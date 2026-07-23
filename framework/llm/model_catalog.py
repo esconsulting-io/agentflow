@@ -738,8 +738,7 @@ def _discover_litellm_models(
             max_temperature=max_temperature,
             supports_vision=raw_entry.get("supports_vision") is True,
             supports_tools=raw_entry.get("supports_function_calling") is True,
-            supports_json_schema_response_format=raw_entry.get("supports_response_schema") is True
-            or "response_format" in params,
+            supports_json_schema_response_format=raw_entry.get("supports_response_schema") is True,
             supported_text_verbosity=_text_verbosity_for_params(params),
             supports_prompt_caching=raw_entry.get("supports_prompt_caching") is True,
             supports_sampling_params=raw_entry.get("supports_sampling_params") is not False,
@@ -818,9 +817,7 @@ def _openrouter_discovered_spec(
             max_temperature=2.0,
             supports_vision="image" in input_modalities,
             supports_tools="tools" in supported_params,
-            supports_json_schema_response_format=bool(
-                {"structured_outputs", "response_format", "json_schema"} & supported_params
-            ),
+            supports_json_schema_response_format=bool({"structured_outputs", "json_schema"} & supported_params),
             supported_text_verbosity=_text_verbosity_for_params(supported_params),
             supports_prompt_caching=pricing.get("input_cache_read") is not None
             or pricing.get("input_cache_write") is not None,

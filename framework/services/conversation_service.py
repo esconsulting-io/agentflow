@@ -782,7 +782,7 @@ class ConversationService:
         conversation_id: str,
         message_id: str | None = None,
         root_call_id: str | None = None,
-        user_id: str | None = None,
+        user_id: str,
         status: str = "running",
         metadata: dict[str, Any] | None = None,
         run_id: str | None = None,
@@ -842,6 +842,22 @@ class ConversationService:
         return await db.update_conversation_run(run_id, updates)
 
     @staticmethod
+    async def record_run_guardrail_evaluation(
+        run_id: str,
+        evaluation_key: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Atomically persist one guardrail outcome without losing peer audits."""
+        if not evaluation_key or evaluation_key != evaluation_key.strip():
+            raise ValueError("evaluation_key must be a non-empty canonical string")
+        db = await get_database()
+        await db.record_conversation_run_guardrail_evaluation(
+            run_id,
+            evaluation_key,
+            json_object_arg(payload, "payload"),
+        )
+
+    @staticmethod
     async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
         db = await get_database()
@@ -851,7 +867,7 @@ class ConversationService:
     async def update_guardrail_evaluation_if_status(
         run_id: str,
         *,
-        expected_status: str,
+        expected_status: str | None,
         evaluation_updates: dict[str, Any],
     ) -> ConversationRunData | None:
         """Atomically merge a guardrail transition when its durable status matches."""

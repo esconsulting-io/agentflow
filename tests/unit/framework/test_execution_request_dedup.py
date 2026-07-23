@@ -14,10 +14,12 @@ from app.endpoints import (
     chat_preparation as prep_mod,
     detached_stream as det_mod,
     direct_runs as direct_run_mod,
+    execution as exec_mod,
     shared as shared_mod,
 )
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.utils import request_dedup as request_dedup_module
@@ -47,6 +49,7 @@ TEST_MACHINE = authenticated_principal_fixture(
 @pytest.fixture(autouse=True)
 def _direct_run_authority(monkeypatch):
     monkeypatch.setattr(direct_run_mod, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", AsyncMock(return_value=GuardrailExecutionPlan()))
 
     @contextlib.asynccontextmanager
     async def _noop_execution_guard(**_kwargs):
@@ -1103,6 +1106,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             "start_conversation_run_best_effort",
             AsyncMock(return_value="run-subagent-test"),
         )
+        monkeypatch.setattr(direct_run_mod, "prepare_prompt_guardrails", AsyncMock(return_value=object()))
         monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
         monkeypatch.setattr(
             exec_mod.agent_chat_runtime,
@@ -4366,7 +4370,9 @@ def _patch_direct_subagent_execution_deps(
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])
 
-        def execute_as_tool(self, **_kwargs):  # noqa: ANN003
+        def execute_as_tool(self, **kwargs):  # noqa: ANN003
+            _patch_direct_subagent_execution_deps.last_execute_kwargs = dict(kwargs)
+
             async def _events():
                 if False:
                     yield None
@@ -4408,6 +4414,8 @@ def _patch_direct_subagent_execution_deps(
 
     release_lock_mock = AsyncMock(return_value=None)
     finish_run_mock = AsyncMock(return_value=None)
+    guardrail_execution_plan = object()
+    prepare_prompt_guardrails = AsyncMock(return_value=guardrail_execution_plan)
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
@@ -4419,6 +4427,7 @@ def _patch_direct_subagent_execution_deps(
     monkeypatch.setattr(direct_run_mod, "resolve_requested_agent_knowledge_base_scope", _fake_resolve_kb_scope)
     monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_mod, "_prepare_agent_chat_run", _fake_prepare)
+    monkeypatch.setattr(direct_run_mod, "prepare_prompt_guardrails", prepare_prompt_guardrails)
     monkeypatch.setattr(direct_run_mod, "_build_runtime_kwargs", lambda request, **kwargs: {})  # noqa: ARG005
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
@@ -4427,6 +4436,8 @@ def _patch_direct_subagent_execution_deps(
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
     _patch_direct_subagent_execution_deps.last_prepare_kwargs = {}
+    _patch_direct_subagent_execution_deps.last_execute_kwargs = {}
+    _patch_direct_subagent_execution_deps.guardrail_execution_plan = guardrail_execution_plan
     return release_lock_mock, finish_run_mock
 
 
@@ -4440,7 +4451,13 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
         active_goal_id="goal_1",
         active_goal_version=4,
     )
-    execute_prepared_run = AsyncMock(return_value={"ok": True})
+
+    async def _execute_prepared_run(**kwargs):
+        async for _event in kwargs["event_generator"]:
+            pass
+        return {"ok": True}
+
+    execute_prepared_run = AsyncMock(side_effect=_execute_prepared_run)
     monkeypatch.setattr(direct_run_mod, "_execute_prepared_run", execute_prepared_run)
 
     response = await direct_run_mod.run_sub_agent_directly(
@@ -4461,6 +4478,17 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
     assert prepared_root_call_id.startswith("subagent_")
     assert execute_prepared_run.await_args.kwargs["active_goal_id"] == "goal_1"
     assert execute_prepared_run.await_args.kwargs["active_goal_version"] == 4
+    guardrail_call = direct_run_mod.prepare_prompt_guardrails.await_args
+    assert guardrail_call.kwargs["user_id"] == TEST_USER.user_id
+    assert guardrail_call.kwargs["agent_id"] == "sub-agent-db-id"
+    assert guardrail_call.kwargs["conversation_id"] == "conv-subagent"
+    assert guardrail_call.kwargs["message_id"] == "msg-goal"
+    assert guardrail_call.kwargs["run_id"] == "run-subagent"
+    assert guardrail_call.kwargs["user_text"] == "hi"
+    execute_kwargs = _patch_direct_subagent_execution_deps.last_execute_kwargs
+    assert execute_kwargs["guardrail_execution_plan"] is _patch_direct_subagent_execution_deps.guardrail_execution_plan
+    assert execute_kwargs["prompt_background_job_scheduled"] is True
+    assert execute_kwargs["guardrail_run_id"] == "run-subagent"
 
 
 @pytest.mark.asyncio

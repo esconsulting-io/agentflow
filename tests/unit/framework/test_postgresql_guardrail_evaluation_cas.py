@@ -70,6 +70,27 @@ def _db(session: _Session) -> PostgreSQLDatabase:
 
 
 @pytest.mark.asyncio
+async def test_guardrail_evaluation_cas_initializes_settlement_without_losing_keyed_audits() -> None:
+    row = _run(evaluation_status="unused")
+    guardrails = row.extra_metadata["guardrails"]
+    guardrails.pop("evaluation")
+    guardrails["evaluations"] = {"response:blocking": {"status": "allowed"}}
+
+    updated = await _db(_Session(row)).update_conversation_run_guardrail_evaluation_if_status(
+        "run-1",
+        expected_status=None,
+        evaluation_updates={"status": "block_pending"},
+    )
+
+    assert updated is not None
+    assert updated.metadata["guardrails"] == {
+        "review": {"status": "completed"},
+        "evaluations": {"response:blocking": {"status": "allowed"}},
+        "evaluation": {"status": "block_pending"},
+    }
+
+
+@pytest.mark.asyncio
 async def test_guardrail_evaluation_cas_locks_row_and_preserves_sibling_metadata() -> None:
     row = _run(evaluation_status="block_pending")
     session = _Session(row)

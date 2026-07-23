@@ -1109,8 +1109,10 @@ def _guardrail_evaluation_ready(run_context: dict | None) -> bool:
     guardrails = run_context.get("guardrails")
     if not isinstance(guardrails, dict):
         return False
-    evaluation = guardrails.get("evaluation")
-    return isinstance(evaluation, dict) and bool(evaluation.get("status"))
+    evaluations = guardrails.get("evaluations")
+    return isinstance(evaluations, dict) and any(
+        isinstance(evaluation, dict) and bool(evaluation.get("status")) for evaluation in evaluations.values()
+    )
 
 
 def _run_context_is_terminal(run_context: dict) -> bool:

@@ -12,6 +12,7 @@ from app.endpoints.agent_lab import (
     AgentLabCreateSessionRequest,
     AgentLabTarget,
     AgentLabUpdateMessageLaneRequest,
+    AgentLabUpdateTargetOverridesRequest,
     _agent_lab_should_auto_title,
     _agent_lab_targets,
     _cleanup_agent_lab_conversations,
@@ -24,7 +25,9 @@ from app.endpoints.agent_lab import (
     list_agent_lab_sessions,
     list_agent_lab_targets,
     update_agent_lab_message_lane,
+    update_agent_lab_target_overrides,
 )
+from app.endpoints.shared import AgentRuntimeOverrides
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ORIGIN_TYPES,
@@ -217,6 +220,47 @@ def test_create_session_rejects_duplicate_targets():
         AgentLabCreateSessionRequest(target_ids=["a", "a"])
 
 
+def _strict_response_format() -> dict[str, object]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "lab_result",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def test_agent_lab_runtime_overrides_accept_strict_response_format():
+    overrides = AgentRuntimeOverrides(response_format=_strict_response_format())
+
+    assert overrides.response_format == _strict_response_format()
+
+
+def test_agent_lab_runtime_overrides_reject_non_strict_nested_object():
+    response_format = _strict_response_format()
+    response_format["json_schema"]["schema"]["properties"]["answer"] = {
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+    }
+
+    with pytest.raises(ValidationError, match="additionalProperties"):
+        AgentRuntimeOverrides(response_format=response_format)
+
+
+def test_agent_lab_override_update_uses_null_as_the_clear_contract():
+    assert AgentLabUpdateTargetOverridesRequest(runtime_overrides=None).runtime_overrides is None
+
+    with pytest.raises(ValidationError, match="null or include at least one override"):
+        AgentLabUpdateTargetOverridesRequest(runtime_overrides=AgentRuntimeOverrides())
+
+
 def test_iso_returns_timezone_aware_utc_for_missing_and_naive_values():
     assert _iso(None).endswith("+00:00")
 
@@ -282,6 +326,148 @@ def test_conversation_to_session_reads_agent_lab_metadata():
     assert session.id == "conv_lab"
     assert [target.display_name for target in session.targets] == ["Main Agent", "Research"]
     assert [lane.conversation_id for lane in session.lanes] == ["conv_lane_main", "conv_lane_research"]
+
+
+@pytest.mark.asyncio
+async def test_update_target_overrides_persists_response_format_and_preserves_metadata(monkeypatch):
+    now = datetime.utcnow()
+    metadata = {
+        "unrelated": {"preserved": True},
+        AGENT_LAB_METADATA_KEY: {
+            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
+            "title_mode": "manual",
+            "custom": "preserved",
+            "targets": [
+                {
+                    "id": "agent-main",
+                    "kind": "agent",
+                    "agent_id": "agent-main",
+                    "name": "MainAgent",
+                    "display_name": "Main Agent",
+                },
+                {
+                    "id": "agent-research",
+                    "kind": "sub_agent",
+                    "agent_id": "agent-research",
+                    "parent_agent_id": "agent-main",
+                    "name": "ResearchAgent",
+                    "display_name": "Research",
+                },
+            ],
+            "lanes": [],
+        },
+    }
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=metadata,
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    update_conversation = Mock()
+
+    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
+        assert session_id == "conv_lab"
+        assert user_id == "auth0|user"
+        assert access_level == "editor"
+        return conversation
+
+    async def fake_update_conversation(session_id, *, metadata):
+        assert session_id == "conv_lab"
+        updated = ConversationData(
+            id=conversation.id,
+            owner_user_id=conversation.owner_user_id,
+            title=conversation.title,
+            agent_id=conversation.agent_id,
+            origin_type=conversation.origin_type,
+            metadata=metadata,
+            created_at=conversation.created_at,
+            updated_at=conversation.updated_at,
+            is_active=True,
+        )
+        update_conversation(session_id, metadata=metadata)
+        return updated
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        fake_update_conversation,
+    )
+
+    response = await update_agent_lab_target_overrides(
+        AgentLabUpdateTargetOverridesRequest(
+            runtime_overrides=AgentRuntimeOverrides(
+                model="openai/gpt-5.4",
+                response_format=_strict_response_format(),
+            )
+        ),
+        "conv_lab",
+        "agent-research",
+        SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert response.targets[1].runtime_overrides is not None
+    assert response.targets[1].runtime_overrides.response_format == _strict_response_format()
+    persisted_metadata = update_conversation.call_args.kwargs["metadata"]
+    assert persisted_metadata["unrelated"] == {"preserved": True}
+    assert persisted_metadata[AGENT_LAB_METADATA_KEY]["custom"] == "preserved"
+    assert persisted_metadata[AGENT_LAB_METADATA_KEY]["targets"][0].get("runtime_overrides") is None
+    assert persisted_metadata[AGENT_LAB_METADATA_KEY]["targets"][1]["runtime_overrides"] == {
+        "model": "openai/gpt-5.4",
+        "response_format": _strict_response_format(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_target_overrides_rejects_target_outside_session(monkeypatch):
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[
+                {
+                    "id": "agent-main",
+                    "kind": "agent",
+                    "agent_id": "agent-main",
+                    "name": "MainAgent",
+                    "display_name": "Main Agent",
+                }
+            ],
+            lanes=[],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_agent_lab_session",
+        AsyncMock(return_value=conversation),
+    )
+    update_conversation = AsyncMock()
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        update_conversation,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await update_agent_lab_target_overrides(
+            AgentLabUpdateTargetOverridesRequest(runtime_overrides=AgentRuntimeOverrides(model="openai/gpt-5.4")),
+            "conv_lab",
+            "agent-outside",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc_info.value.status_code == 404
+    update_conversation.assert_not_awaited()
 
 
 def test_conversation_to_session_logs_invalid_agent_lab_metadata(monkeypatch):

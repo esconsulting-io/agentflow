@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import generate_title_background, log_title_generation_error
+from app.endpoints.shared import AgentRuntimeOverrides
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
@@ -74,6 +75,7 @@ class AgentLabStoredTarget(BaseModel):
     icon_type: str | None = None
     icon_display: str | None = None
     icon_color: str | None = None
+    runtime_overrides: AgentRuntimeOverrides | None = None
 
 
 class AgentLabTarget(AgentLabStoredTarget):
@@ -192,6 +194,18 @@ class AgentLabCreateMessageResponse(BaseModel):
     message: AgentLabMessage
 
 
+class AgentLabUpdateTargetOverridesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime_overrides: AgentRuntimeOverrides | None
+
+    @model_validator(mode="after")
+    def validate_runtime_overrides(self) -> AgentLabUpdateTargetOverridesRequest:
+        if self.runtime_overrides is not None and not self.runtime_overrides.model_dump(exclude_none=True):
+            raise ValueError("runtime_overrides must be null or include at least one override")
+        return self
+
+
 class AgentLabUpdateMessageLaneRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -257,7 +271,7 @@ def _agent_lab_metadata(
     return {
         AGENT_LAB_METADATA_KEY: {
             AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
-            "targets": [target.model_dump(exclude={"tool_count"}) for target in targets],
+            "targets": [target.model_dump(exclude={"tool_count"}, exclude_none=True) for target in targets],
             "lanes": [lane.model_dump() for lane in lanes],
             "title_mode": title_mode,
         }
@@ -313,6 +327,7 @@ def _target_from_agent_config(
     agent: AgentConfig,
     tool_assignments: ActiveAgentToolAssignments,
     *,
+    agent_id: str,
     kind: Literal["agent", "sub_agent"],
     parent_agent_id: str | None = None,
     tenant_override: str | None = None,
@@ -323,9 +338,9 @@ def _target_from_agent_config(
         icon_color=agent.icon_color,
     )
     return AgentLabTarget(
-        id=agent.id,
+        id=agent_id,
         kind=kind,
-        agent_id=agent.id,
+        agent_id=agent_id,
         parent_agent_id=parent_agent_id,
         name=agent.name,
         display_name=resolve_agent_display_name(
@@ -399,6 +414,7 @@ async def _agent_lab_targets() -> list[AgentLabTarget]:
             _target_from_agent_config(
                 agent,
                 require_active_agent_tool_assignments(assignments_by_agent_id, agent.id),
+                agent_id=agent.id,
                 kind="sub_agent" if parent_agent_id else "agent",
                 parent_agent_id=parent_agent_id,
                 tenant_override=overrides.get(agent.name),
@@ -553,7 +569,7 @@ async def _create_agent_lab_child_conversation(
             AGENT_LAB_METADATA_KEY: {
                 AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
                 "session_id": session_id,
-                "target": target.model_dump(exclude={"tool_count"}),
+                "target": target.model_dump(exclude={"tool_count"}, exclude_none=True),
             }
         },
     )
@@ -689,6 +705,52 @@ async def get_agent_lab_session(
         messages,
         messages_has_more=messages_has_more,
     )
+
+
+@router.patch(
+    "/sessions/{session_id}/targets/{target_id}/overrides",
+    response_model=AgentLabSession,
+)
+async def update_agent_lab_target_overrides(
+    request: AgentLabUpdateTargetOverridesRequest,
+    session_id: str = Path(..., description="Agent Lab session conversation ID"),
+    target_id: str = Path(..., description="Agent Lab target ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AgentLabSession:
+    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
+    payload = _agent_lab_payload(conversation)
+    updated_targets: list[AgentLabStoredTarget] = []
+    matched_target = False
+    for target in _stored_targets(conversation, payload=payload):
+        if target.id == target_id:
+            target = target.model_copy(update={"runtime_overrides": request.runtime_overrides})
+            matched_target = True
+        updated_targets.append(target)
+    if not matched_target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Agent Lab target '{target_id}' not found in session '{session_id}'",
+        )
+
+    updated = await ConversationService.update_conversation(
+        session_id,
+        metadata={
+            **conversation.metadata,
+            AGENT_LAB_METADATA_KEY: {
+                **payload,
+                "targets": [target.model_dump(exclude_none=True) for target in updated_targets],
+            },
+        },
+    )
+    if updated is None:
+        raise RuntimeError(f"Agent Lab session '{session_id}' was not updated")
+
+    db = await get_database()
+    assignments_by_agent_id = await get_active_agent_tool_assignments(
+        db,
+        [target.agent_id for target in updated_targets],
+    )
+    return _conversation_to_session(updated, assignments_by_agent_id)
 
 
 @router.post("/sessions/{session_id}/messages", response_model=AgentLabCreateMessageResponse)

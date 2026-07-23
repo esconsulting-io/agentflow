@@ -446,6 +446,25 @@ async def test_update_run_rejects_non_object_metadata():
 
 
 @pytest.mark.asyncio
+async def test_record_run_guardrail_evaluation_delegates_atomic_write():
+    db = AsyncMock()
+    payload = {"status": "allowed"}
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.record_run_guardrail_evaluation(
+            "run_123",
+            "response_background",
+            payload,
+        )
+
+    db.record_conversation_run_guardrail_evaluation.assert_awaited_once_with(
+        "run_123",
+        "response_background",
+        payload,
+    )
+
+
+@pytest.mark.asyncio
 async def test_set_last_response_id_rejects_repaired_tokens():
     with pytest.raises(ValueError, match="response_id cannot include leading or trailing whitespace"):
         await ConversationService.set_last_response_id("conv_1", " resp_123", "openai")

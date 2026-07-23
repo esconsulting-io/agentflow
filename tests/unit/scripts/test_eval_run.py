@@ -233,12 +233,12 @@ def test_trace_record_includes_run_context() -> None:
         run_context={
             "id": "run_abc123",
             "status": "cancelled",
-            "guardrails": {"evaluation": {"status": "blocked"}},
+            "guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}},
         },
     )
     record = eval_run._trace_record(result)
     assert record["conversation_run_id"] == "run_abc123"
-    assert record["run_context"]["guardrails"]["evaluation"]["status"] == "blocked"
+    assert record["run_context"]["guardrails"]["evaluations"]["prompt:background"]["status"] == "blocked"
 
 
 @pytest.mark.asyncio
@@ -259,10 +259,12 @@ async def test_enrich_result_run_context_attaches_guardrails(monkeypatch) -> Non
             "conversation_id": "conv_1",
             "status": "cancelled",
             "guardrails": {
-                "evaluation": {
-                    "status": "blocked",
-                    "label": "sensitive_email_content_request",
-                    "triggered_guardrail_ids": ["pii_detection"],
+                "evaluations": {
+                    "prompt:background": {
+                        "status": "blocked",
+                        "label": "sensitive_email_content_request",
+                        "triggered_guardrail_ids": ["pii_detection"],
+                    }
                 }
             },
         }
@@ -272,7 +274,7 @@ async def test_enrich_result_run_context_attaches_guardrails(monkeypatch) -> Non
 
     assert result.conversation_run_id == "run_xyz"
     assert result.run_context["status"] == "cancelled"
-    assert result.run_context["guardrails"]["evaluation"]["status"] == "blocked"
+    assert result.run_context["guardrails"]["evaluations"]["prompt:background"]["status"] == "blocked"
 
 
 @pytest.mark.asyncio
@@ -282,7 +284,7 @@ async def test_fetch_eval_conversation_run_context_retries_transient_errors(monk
         "id": "run_xyz",
         "conversation_id": "conv_1",
         "status": "cancelled",
-        "guardrails": {"evaluation": {"status": "blocked"}},
+        "guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}},
     }
     responses = [
         _FakeResponse(503, {}),
@@ -364,7 +366,7 @@ async def test_fetch_eval_conversation_run_context_waits_for_late_guardrail_meta
     }
     blocked_payload = {
         **cancelled_payload,
-        "guardrails": {"evaluation": {"status": "blocked"}},
+        "guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}},
     }
     responses = [
         _FakeResponse(200, cancelled_payload),

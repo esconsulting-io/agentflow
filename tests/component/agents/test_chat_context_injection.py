@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
@@ -185,6 +186,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)

@@ -24,6 +24,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.utils import request_dedup as request_dedup_module
@@ -194,6 +195,16 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
+    monkeypatch.setattr(
+        execution_endpoints,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)
     monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(

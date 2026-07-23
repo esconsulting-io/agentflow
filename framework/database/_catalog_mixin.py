@@ -460,10 +460,13 @@ class _ContentCatalogMixin:
         slug: str,
         label: str,
         description: str,
-        guardrail_type: str,
-        default_policy: str,
-        default_model: str,
+        stage: str,
+        execution_mode: str,
+        evaluator_type: str,
+        default_policy: str | None,
+        default_model: str | None,
         allowed_models: Sequence[str],
+        default_config: dict[str, object],
         default_replacement_message: str,
         cadence: str,
         default_enabled: bool,
@@ -472,10 +475,9 @@ class _ContentCatalogMixin:
 
         New rows are created with effective values equal to the shipped
         defaults. On conflict only code-owned metadata (label, description,
-        type, cadence, allowed_models, default_*) is refreshed — the tenant's
-        effective ``policy``/``model``/``replacement_message``/``enabled`` and
-        their ``is_custom`` flag are preserved so restarts never clobber an
-        operator's edits.
+        evaluator type, allowed models, and defaults are refreshed. Effective
+        values, including cadence, follow new defaults only until a tenant
+        customizes the guardrail.
         """
         try:
             async with self.async_session_factory() as session:
@@ -483,37 +485,47 @@ class _ContentCatalogMixin:
                     text(
                         """
                         INSERT INTO guardrails (
-                            id, slug, label, description, type,
-                            policy, model, allowed_models, replacement_message, cadence,
+                            id, slug, label, description, stage, execution_mode, evaluator_type,
+                            policy, model, allowed_models, config, replacement_message, cadence,
                             enabled, available_in_catalog, is_custom,
-                            default_policy, default_model, default_replacement_message, default_enabled,
+                            default_policy, default_model, default_config, default_replacement_message,
+                            default_cadence, default_enabled,
                             is_active
                         )
                         VALUES (
-                            CAST(:id AS uuid), :slug, :label, :description, :type,
+                            CAST(:id AS uuid), :slug, :label, :description, :stage, :execution_mode, :evaluator_type,
                             :default_policy, :default_model, CAST(:allowed_models AS jsonb),
+                            CAST(:default_config AS jsonb),
                             :default_replacement_message, :cadence,
                             :default_enabled, true, false,
-                            :default_policy, :default_model, :default_replacement_message, :default_enabled,
+                            :default_policy, :default_model, CAST(:default_config AS jsonb),
+                            :default_replacement_message, :cadence, :default_enabled,
                             true
                         )
                         ON CONFLICT (id) DO UPDATE SET
                             slug = EXCLUDED.slug,
                             label = EXCLUDED.label,
                             description = EXCLUDED.description,
-                            type = EXCLUDED.type,
-                            cadence = EXCLUDED.cadence,
+                            stage = EXCLUDED.stage,
+                            execution_mode = EXCLUDED.execution_mode,
+                            evaluator_type = EXCLUDED.evaluator_type,
                             allowed_models = EXCLUDED.allowed_models,
                             default_policy = EXCLUDED.default_policy,
                             default_model = EXCLUDED.default_model,
+                            default_config = EXCLUDED.default_config,
                             default_replacement_message = EXCLUDED.default_replacement_message,
+                            default_cadence = EXCLUDED.default_cadence,
                             default_enabled = EXCLUDED.default_enabled,
                             policy = CASE WHEN guardrails.is_custom
                                 THEN guardrails.policy ELSE EXCLUDED.default_policy END,
                             model = CASE WHEN guardrails.is_custom
                                 THEN guardrails.model ELSE EXCLUDED.default_model END,
+                            config = CASE WHEN guardrails.is_custom
+                                THEN guardrails.config ELSE EXCLUDED.default_config END,
                             replacement_message = CASE WHEN guardrails.is_custom
                                 THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
+                            cadence = CASE WHEN guardrails.is_custom
+                                THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
                             enabled = CASE WHEN guardrails.is_custom
                                 THEN guardrails.enabled ELSE EXCLUDED.default_enabled END,
                             is_active = true,
@@ -525,10 +537,13 @@ class _ContentCatalogMixin:
                         "slug": slug,
                         "label": label,
                         "description": description,
-                        "type": guardrail_type,
+                        "stage": stage,
+                        "execution_mode": execution_mode,
+                        "evaluator_type": evaluator_type,
                         "default_policy": default_policy,
                         "default_model": default_model,
                         "allowed_models": json.dumps(list(allowed_models)),
+                        "default_config": json.dumps(default_config),
                         "default_replacement_message": default_replacement_message,
                         "cadence": cadence,
                         "default_enabled": default_enabled,
@@ -544,9 +559,9 @@ class _ContentCatalogMixin:
             raise
 
     _GUARDRAIL_COLUMNS = (
-        "id::text, slug, label, description, type, policy, model, allowed_models, "
-        "replacement_message, cadence, enabled, available_in_catalog, is_custom, "
-        "default_policy, default_model, default_replacement_message, default_enabled, "
+        "id::text, slug, label, description, stage, execution_mode, evaluator_type, policy, model, allowed_models, "
+        "config, replacement_message, cadence, enabled, available_in_catalog, is_custom, "
+        "default_policy, default_model, default_config, default_replacement_message, default_cadence, default_enabled, "
         "created_by_user_id, updated_by_user_id, created_at, updated_at"
     )
 

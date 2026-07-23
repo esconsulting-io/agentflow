@@ -334,6 +334,20 @@ class TestSubAgentCapabilityParameters:
         captured_run_kwargs = {}
         content_parts = [{"type": "text", "text": "Review this image"}]
         history = [{"role": "user", "content": "Previous turn"}]
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "result",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {"answer": {"type": "string"}},
+                    "required": ["answer"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        guardrail_execution_plan = object()
 
         async def fake_run(**kwargs):
             captured_run_kwargs.update(kwargs)
@@ -352,6 +366,10 @@ class TestSubAgentCapabilityParameters:
                 selected_tools=["lookup"],
                 enable_reflection=False,
                 reasoning_summary="auto",
+                response_format=response_format,
+                guardrail_execution_plan=guardrail_execution_plan,
+                prompt_background_job_scheduled=True,
+                guardrail_run_id="run_1",
             )
         ]
 
@@ -365,3 +383,7 @@ class TestSubAgentCapabilityParameters:
         assert captured_run_kwargs["selected_tools"] == ["lookup"]
         assert captured_run_kwargs["enable_reflection"] is False
         assert captured_run_kwargs["reasoning_summary"] == "auto"
+        assert captured_run_kwargs["response_format"] is response_format
+        assert captured_run_kwargs["guardrail_execution_plan"] is guardrail_execution_plan
+        assert captured_run_kwargs["prompt_background_job_scheduled"] is True
+        assert captured_run_kwargs["guardrail_run_id"] == "run_1"

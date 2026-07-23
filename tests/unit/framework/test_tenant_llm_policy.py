@@ -312,6 +312,21 @@ async def test_resolve_model_rejects_policy_without_json_schema_fallback() -> No
 
 
 @pytest.mark.asyncio
+async def test_resolve_model_enforces_json_schema_capability_without_tenant() -> None:
+    try:
+        non_json_model = _install_non_json_openai_model()
+
+        with pytest.raises(TenantModelPolicyError, match="strict JSON-schema responses"):
+            await TenantLLMService().resolve_model(
+                None,
+                non_json_model,
+                require_json_schema=True,
+            )
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"anthropic/claude-haiku-4-5-20251001"}))

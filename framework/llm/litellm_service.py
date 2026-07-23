@@ -420,7 +420,7 @@ def _redact_provider_diagnostic(error: BaseException | str) -> str:
 
 def _event_type_value(event: Any) -> str:
     raw_type = getattr(event, "type", "")
-    return raw_type.value if hasattr(raw_type, "value") else str(raw_type)
+    return str(getattr(raw_type, "value", raw_type))
 
 
 def _object_to_mapping(value: Any) -> dict[str, Any]:
@@ -3098,7 +3098,7 @@ def _require_supported_response_format(response_format: dict[str, Any] | None, m
         return
     raise ValueError(
         f"Model '{model_name}' does not support strict json_schema response_format. "
-        "Use a model with declared JSON-schema support or request response_format={'type':'json_object'}."
+        "Choose a model with declared JSON-schema support or omit response_format."
     )
 
 
@@ -3129,15 +3129,18 @@ _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
 _LOGGED_UNSUPPORTED_LITELLM_PARAMS: set[tuple[str, str]] = set()
 
 
-def _strip_unsupported_litellm_params(
+def _preflight_litellm_params(
     params: dict[str, Any],
     *,
     model_name: str,
     candidate_params: frozenset[str] = _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT,
+    required_params: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     try:
         supported_params = litellm.get_supported_openai_params(model=model_name)
     except Exception as exc:  # noqa: BLE001 - final drop_params still protects the provider call
+        if required_params & params.keys():
+            raise ValueError(f"Could not verify required LiteLLM parameters for model '{model_name}'") from exc
         logger.warning(
             f"Could not inspect LiteLLM supported params for model '{model_name}': {exc}",
             event="llm.param_support_lookup_failed",
@@ -3145,14 +3148,23 @@ def _strip_unsupported_litellm_params(
         )
         return params
     if supported_params is None:
+        if required_params & params.keys():
+            raise ValueError(f"Could not verify required LiteLLM parameters for model '{model_name}'")
         return params
     if not isinstance(supported_params, list | tuple | set | frozenset):
+        if required_params & params.keys():
+            raise ValueError(f"Could not verify required LiteLLM parameters for model '{model_name}'")
         return params
 
     supported = set(supported_params)
     unsupported = sorted(param for param in candidate_params if param in params and param not in supported)
     if not unsupported:
         return params
+
+    unsupported_required = required_params.intersection(unsupported)
+    if unsupported_required:
+        names = ", ".join(sorted(unsupported_required))
+        raise ValueError(f"Model '{model_name}' does not support required LiteLLM parameter(s): {names}")
 
     provider = _provider_tag_for_model(model_name)
     updated = dict(params)
@@ -4836,7 +4848,16 @@ class LiteLLMService:
                     "capacity_reserved": bool(tenant_id),
                 }
         litellm_params.update(credential_params.params)
-        litellm_params = _strip_unsupported_litellm_params(litellm_params, model_name=target_model)
+        required_litellm_params = (
+            frozenset({"response_format"})
+            if response_format is not None and response_format.get("type") == "json_schema"
+            else frozenset()
+        )
+        litellm_params = _preflight_litellm_params(
+            litellm_params,
+            model_name=target_model,
+            required_params=required_litellm_params,
+        )
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -6586,7 +6607,7 @@ class LiteLLMService:
                     "capacity_reserved": bool(tenant_id),
                 }
         params.update(credential_params.params)
-        params = _strip_unsupported_litellm_params(
+        params = _preflight_litellm_params(
             params,
             model_name=target_model,
             candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},

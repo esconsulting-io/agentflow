@@ -8,7 +8,6 @@ from typing import Any
 import litellm
 
 from framework.guardrails.constants import (
-    GUARDRAIL_IDS,
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
@@ -19,7 +18,6 @@ from framework.guardrails.parsing import (
     extract_json_object,
 )
 from framework.llm.http_client import install_shared_http_client
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import get_tenant_llm_service
@@ -31,14 +29,16 @@ _PROBE_USER_TEXT = "What are your store hours?"
 
 async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, policy: str) -> None:
     """Raise ``ValueError`` when the guardrail model cannot be reached for ``tenant``."""
-    if guardrail_id not in GUARDRAIL_IDS:
+    from framework.guardrails.definitions import load_guardrail_definitions
+
+    definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
+    if definition is None or definition.evaluator_type != "llm":
         raise ValueError("guardrail_id is invalid")
-    canonical_model = normalize_supported_model_id(model, allow_none=False)
-    if canonical_model is None:
-        raise ValueError("model is required")
+    if model not in definition.allowed_models:
+        raise ValueError(f"model is not allowed for guardrail {guardrail_id!r}")
     tenant_service = get_tenant_llm_service()
     try:
-        credentials = await tenant_service.resolve_litellm_credentials(tenant, canonical_model)
+        credentials = await tenant_service.resolve_litellm_credentials(tenant, model)
     except RuntimeError as exc:
         # BYO resolution fails closed in the tenant service. Preserve its
         # actionable configuration error while keeping it on the endpoint's
@@ -50,11 +50,11 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
     started = time.perf_counter()
 
     try:
-        if canonical_model in GUARDRAIL_POLICY_NATIVE_MODELS:
+        if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
             response_format = build_guardrail_verdict_response_format((guardrail_id,))
             response: Any = await litellm.acompletion(
-                model=canonical_model,
+                model=model,
                 messages=messages,
                 temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
                 max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
@@ -66,10 +66,10 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             content = response.choices[0].message.content if getattr(response, "choices", None) else None
             payload = extract_json_object(content)
             if not isinstance(payload, dict) or payload.get("state") not in (0, -1, 1):
-                raise ValueError(f"Guardrail model {canonical_model!r} returned an invalid probe verdict")
+                raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict")
         else:
             response: Any = await litellm.acompletion(
-                model=canonical_model,
+                model=model,
                 messages=[
                     {"role": "system", "content": policy},
                     {"role": "user", "content": _PROBE_USER_TEXT},
@@ -81,20 +81,17 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 **params,
             )
             if not getattr(response, "choices", None):
-                raise ValueError(f"Guardrail model {canonical_model!r} returned an empty probe response")
+                raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
     except litellm.exceptions.AuthenticationError:
         # LiteLLM may legitimately source platform credentials from standard
         # provider environment variables when ``params`` has no explicit key.
         # Only reject after LiteLLM confirms that those effective credentials
         # are unavailable or invalid, and never surface its credential-bearing
         # exception text.
-        raise ValueError(f"Guardrail model {canonical_model!r} credentials were unavailable or rejected") from None
+        raise ValueError(f"Guardrail model {model!r} credentials were unavailable or rejected") from None
 
     logger.debug(
-        (
-            f"Guardrail model probe succeeded for model={canonical_model} "
-            f"in {int((time.perf_counter() - started) * 1000)}ms"
-        ),
+        (f"Guardrail model probe succeeded for model={model} in {int((time.perf_counter() - started) * 1000)}ms"),
         event="guardrails.model_probe.succeeded",
-        data={"model": canonical_model, "tenant": tenant},
+        data={"model": model, "tenant": tenant},
     )

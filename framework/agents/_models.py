@@ -6,6 +6,8 @@ from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any
 
+from framework.guardrails.execution import GuardrailExecutionPlan
+
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
@@ -82,8 +84,10 @@ class TurnBudget:
 
     base_max_turns: int
     reflection_extension_limit: int = 0
+    response_guardrail_extension_limit: int = 0
     completion_continuation_recheck_limit: int = _COMPLETION_CONTINUATION_RECHECK_LIMIT
     reflection_extensions_granted: int = 0
+    response_guardrail_extensions_granted: int = 0
     completion_continuation_rechecks: int = 0
     completion_continuation_extensions_granted: int = 0
     parent_reply_extensions_granted: int = 0
@@ -97,6 +101,7 @@ class TurnBudget:
         return (
             self.base_max_turns
             + self.reflection_extensions_granted
+            + self.response_guardrail_extensions_granted
             + self.completion_continuation_extensions_granted
             + self.parent_reply_extensions_granted
         )
@@ -122,6 +127,12 @@ class TurnBudget:
         self.reflection_extensions_granted += 1
         return True
 
+    def grant_response_guardrail_extension(self) -> bool:
+        if not self.enabled or self.response_guardrail_extensions_granted >= self.response_guardrail_extension_limit:
+            return False
+        self.response_guardrail_extensions_granted += 1
+        return True
+
     def can_recheck_completion_continuation(self) -> bool:
         return self.completion_continuation_rechecks < self.completion_continuation_recheck_limit
 
@@ -143,6 +154,8 @@ class TurnBudget:
             "remaining_turns": self.remaining_turns(turn),
             "reflection_extensions_granted": self.reflection_extensions_granted,
             "reflection_extension_limit": self.reflection_extension_limit,
+            "response_guardrail_extensions_granted": self.response_guardrail_extensions_granted,
+            "response_guardrail_extension_limit": self.response_guardrail_extension_limit,
             "completion_continuation_rechecks": self.completion_continuation_rechecks,
             "completion_continuation_recheck_limit": self.completion_continuation_recheck_limit,
             "completion_continuation_extensions_granted": self.completion_continuation_extensions_granted,
@@ -158,6 +171,7 @@ class TurnState:
     turn: int = 0
     completed: bool = False
     reflection_attempts: int = 0
+    response_guardrail_attempts: int = 0
     # Transient empty-LLM-response retries. Tracked separately from ``turn``
     # so a model that returns nothing (no content, no tool calls) does not
     # burn the user's ``max_turns`` budget for zero progress. Reset to 0 on
@@ -248,6 +262,7 @@ class LLMCallOverrides:
     reasoning_effort: str | None = None
     reasoning_summary: str | None = None
     tool_choice: str | dict[str, Any] | None = None
+    response_format: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -278,6 +293,9 @@ class _RunState:
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
+    guardrail_execution_plan: GuardrailExecutionPlan = dataclasses.field(default_factory=GuardrailExecutionPlan)
+    guardrail_run_id: str | None = None
+    max_response_guardrail_retries: int = 2
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
     context_usage_snapshot_tasks: list[asyncio.Task[Any]] = dataclasses.field(default_factory=list)
     resolved_tenant_model: "ResolvedTenantModel | None" = None
@@ -307,4 +325,5 @@ class _RunState:
         self.turn_budget = TurnBudget(
             base_max_turns=max_turns,
             reflection_extension_limit=self.max_reflection_attempts,
+            response_guardrail_extension_limit=self.max_response_guardrail_retries,
         )

@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -307,6 +308,10 @@ class SubAgent(Agent):
         max_turns: int | None = None,
         selected_tools: list[str] | None = None,
         enable_reflection: bool | None = None,
+        response_format: dict[str, Any] | None = None,
+        guardrail_execution_plan: GuardrailExecutionPlan | None = None,
+        prompt_background_job_scheduled: bool = False,
+        guardrail_run_id: str | None = None,
         mcp_use_user_credential: bool = False,
         persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
@@ -438,6 +443,10 @@ class SubAgent(Agent):
             "max_turns": max_turns,
             "selected_tools": selected_tools,
             "enable_reflection": enable_reflection,
+            "response_format": response_format,
+            "guardrail_execution_plan": guardrail_execution_plan,
+            "prompt_background_job_scheduled": prompt_background_job_scheduled,
+            "guardrail_run_id": guardrail_run_id,
             "request_context": run_request_context,
             "blocking": blocking if blocking is not None else True,
             "cancellation_token": cancellation_token,

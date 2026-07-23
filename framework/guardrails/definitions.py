@@ -1,17 +1,15 @@
-"""Code-declared definitions for the framework-shipped prompt guardrails.
+"""Code-declared definitions for framework-shipped guardrails.
 
-Importing this module registers the three built-in guardrails into
+Importing this module registers the built-in guardrails into
 ``framework.registry.guardrail_registry``. The shipped defaults here are the
 single source of truth for guardrail configuration — tenant bootstrap copies
 them into each tenant's ``guardrails`` catalog table and the ``agent_guardrails``
 junction, and ``tenant_config_service`` reads/writes the effective values back
 on that table.
 
-All three bind to every agent (prompt guardrails run for a conversation
-regardless of which agent is its root), so bootstrap seeds them for every active
-agent. The three share the generic policy evaluator in
-``framework.guardrails.prompt_guardrails``; there is no per-guardrail evaluator
-code — a definition is pure configuration.
+All built-ins bind to every agent, so bootstrap seeds them for every active
+agent. LLM guardrails share the generic policy evaluator; deterministic
+guardrails dispatch by their catalog definition.
 """
 
 from __future__ import annotations
@@ -20,6 +18,7 @@ from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GUARDRAIL_ALLOWED_MODELS,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
@@ -30,12 +29,28 @@ from framework.registry import guardrail_registry
 _ALLOWED_MODELS = tuple(sorted(GUARDRAIL_ALLOWED_MODELS))
 _ROOST_OPEN_SAFETY_MODEL = "openrouter/openai/gpt-oss-safeguard-20b"
 
+
+def _maximum_response_length_feedback(
+    content: str,
+    config: dict[str, object],
+) -> tuple[str, ...]:
+    maximum = config["max_characters"]
+    if not isinstance(maximum, int):
+        raise ValueError("max_characters must be an integer")
+    length = len(content)
+    if length <= maximum:
+        return ()
+    return (f"The response is {length} characters; revise it to at most {maximum} characters.",)
+
+
 _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
     GuardrailDefinition(
         slug=PII_GUARDRAIL_ID,
         label="PII detection",
         description="Flags personally identifiable, confidential, or sensitive information in user prompts.",
-        guardrail_type="policy_evaluator",
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
         default_policy=(
             "Flag the prompt if it contains personally identifiable information, confidential information, "
             "or sensitive information that should not be sent to an agent. Examples include government IDs, "
@@ -58,7 +73,9 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         slug=ADHERENCE_GUARDRAIL_ID,
         label="Adherence detection",
         description="Flags prompts that are clearly unrelated to the workspace or the agent's task.",
-        guardrail_type="policy_evaluator",
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
         default_policy=(
             "Flag the prompt if it is clearly unrelated to the workspace's intended business task, redirects "
             "the agent away from its configured purpose, or asks for unrelated general content. Allow greetings, "
@@ -78,7 +95,9 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID,
         label="ROOST Open Safety",
         description="OpenAI gpt-oss-safeguard customer-service safety policy for broad trust and safety coverage.",
-        guardrail_type="policy_evaluator",
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
         default_policy=load_guardrail_policy_file("roost_open_safety"),
         default_model=_ROOST_OPEN_SAFETY_MODEL,
         allowed_models=_ALLOWED_MODELS,
@@ -88,6 +107,32 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         ),
         cadence="first_message",
         default_enabled=True,
+    ),
+    GuardrailDefinition(
+        slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+        label="Maximum response length",
+        description="Requires the final response to stay within a configured character limit.",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        default_replacement_message="The response could not satisfy the configured maximum length.",
+        cadence="every_turn",
+        default_enabled=False,
+        default_config={"max_characters": 2000},
+        config_schema={
+            "type": "object",
+            "properties": {
+                "max_characters": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "title": "Maximum characters",
+                    "description": "Counted as Unicode code points in the completed response.",
+                }
+            },
+            "required": ["max_characters"],
+            "additionalProperties": False,
+        },
+        deterministic_evaluator=_maximum_response_length_feedback,
     ),
 )
 

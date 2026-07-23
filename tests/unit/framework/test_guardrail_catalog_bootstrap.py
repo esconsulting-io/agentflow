@@ -10,6 +10,7 @@ import pytest
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
@@ -71,20 +72,28 @@ async def test_sync_guardrail_catalog_upserts_all_and_seeds_every_agent(monkeypa
 
     synced = await _sync_guardrail_catalog(db)
 
-    assert synced == 3
+    assert synced == 4
     upserted_slugs = {u["slug"] for u in db.upserts}
-    assert upserted_slugs == {PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID}
+    expected_slugs = {
+        PII_GUARDRAIL_ID,
+        ADHERENCE_GUARDRAIL_ID,
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+    }
+    assert upserted_slugs == expected_slugs
     # Each upsert carries deterministic id + defaults copied from the registry.
     for upsert in db.upserts:
         assert upsert["id"] == guardrail_id_for(upsert["slug"])
-        assert upsert["default_model"] in upsert["allowed_models"]
+        if upsert["evaluator_type"] == "llm":
+            assert upsert["default_model"] in upsert["allowed_models"]
+        else:
+            assert upsert["default_model"] is None
+            assert upsert["allowed_models"] == ()
 
-    # agent=None binds to every active agent: 3 guardrails x 2 agents = 6 grants.
-    assert len(db.assignments) == 6
+    # agent=None binds to every active agent: 4 guardrails x 2 agents = 8 grants.
+    assert len(db.assignments) == 8
     assert set(db.assignments) == {
-        (agent_id, guardrail_id_for(slug))
-        for agent_id in ("agent-main", "agent-research")
-        for slug in (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+        (agent_id, guardrail_id_for(slug)) for agent_id in ("agent-main", "agent-research") for slug in expected_slugs
     }
     # Seeding runs in its own session and commits once at the bootstrap boundary.
     assert sum(session.commits for session in db.sessions) == 1

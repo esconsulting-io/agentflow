@@ -69,6 +69,24 @@ async def test_start_conversation_run_does_not_create_lifecycle_marker(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start_run",
+    [agent_chat_runtime.start_conversation_run, agent_chat_runtime.start_conversation_run_best_effort],
+)
+async def test_conversation_run_starts_require_canonical_user_id(start_run) -> None:
+    with pytest.raises(ValueError, match="user_id must be a non-empty canonical string"):
+        await start_run(
+            conversation_id="conv_123",
+            message_id="msg_123",
+            root_call_id="call_123",
+            user_id=" auth0|user ",
+            agent_id="agent_123",
+            stream=True,
+            origin_type="user_chat",
+        )
+
+
+@pytest.mark.asyncio
 async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypatch) -> None:
     update_run = AsyncMock(return_value=None)
     create_marker = AsyncMock()

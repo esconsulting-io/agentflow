@@ -680,6 +680,25 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     }
 
 
+def test_generic_response_format_parameter_does_not_imply_json_schema_support(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["generic-format-model"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000002,
+        "max_input_tokens": 128000,
+        "supported_openai_params": ["response_format"],
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    _refresh(ModelCatalogService())
+
+    spec = get_model_spec("openai/generic-format-model")
+    assert spec is not None
+    assert spec.supports_json_schema_response_format is False
+
+
 def test_litellm_tool_capability_requires_explicit_function_calling_support(monkeypatch):
     raw_map = dict(_LITELLM_MAP)
     raw_map["gpt-no-tools"] = {

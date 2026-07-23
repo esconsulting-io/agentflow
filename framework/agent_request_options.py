@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from framework.llm.model_registry import REASONING_EFFORT_VALUES, ReasoningEffortValue, SupportedModelId
+from framework.llm.response_formats import validate_strict_json_schema_response_format
 
 AGENT_REQUEST_ID_LIST_MAX_ITEMS = 50
 AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000
@@ -191,6 +192,7 @@ class AgentRequestOptions(BaseModel):
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     model: SupportedModelId | None = None
+    response_format: dict[str, Any] | None = Field(default=None, alias="responseFormat")
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1, alias="maxTokens")
     max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
@@ -235,6 +237,13 @@ class AgentRequestOptions(BaseModel):
     @classmethod
     def validate_agent_request_tool_approval_policy_size(cls, value: ToolApprovalPoliciesRequest | None):
         return validate_tool_approval_policy_size(value)
+
+    @field_validator("response_format")
+    @classmethod
+    def validate_agent_request_response_format(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_strict_json_schema_response_format(value)
 
     @model_validator(mode="after")
     def validate_agent_request_tool_approval_policies_match_selected_tools(self) -> AgentRequestOptions:

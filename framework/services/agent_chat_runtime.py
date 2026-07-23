@@ -410,18 +410,24 @@ def terminal_error_response_flags(error_info: dict[str, Any] | None) -> dict[str
     return flags
 
 
+def _require_conversation_run_user_id(user_id: str) -> None:
+    if not isinstance(user_id, str) or not user_id or user_id != user_id.strip():
+        raise ValueError("user_id must be a non-empty canonical string")
+
+
 async def start_conversation_run(
     *,
     conversation_id: str,
     message_id: str,
     root_call_id: str,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
 ) -> str:
     """Persist the root conversation run and fail if lifecycle tracking cannot start."""
+    _require_conversation_run_user_id(user_id)
     run = await ConversationService.create_run(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -443,13 +449,14 @@ async def start_conversation_run_best_effort(
     conversation_id: str,
     message_id: str,
     root_call_id: str,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
     stream: bool,
     origin_type: str,
     client_call_id: str | None = None,
 ) -> str | None:
     """Persist the root run without blocking chat on lifecycle bookkeeping failures."""
+    _require_conversation_run_user_id(user_id)
     try:
         return await start_conversation_run(
             conversation_id=conversation_id,

@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import get_current_tenant
+from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.definition import GuardrailDefinition
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -838,6 +839,7 @@ class GuardrailRegistry:
         self._lock = threading.RLock()
 
     def register(self, definition: GuardrailDefinition) -> GuardrailDefinition:
+        validate_guardrail_config(definition, definition.default_config)
         with self._lock:
             existing = self._definitions.get(definition.slug)
             if existing is not None and existing != definition:

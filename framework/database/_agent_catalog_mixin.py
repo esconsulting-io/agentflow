@@ -986,28 +986,53 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to unassign guardrail_id={guardrail_id!r} from agent {agent_id}: {e}")
             raise
 
-    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, str]]:
+    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, Any]]:
         """Active guardrail bindings for an agent joined to the live catalog.
 
-        Returns ``[{"slug": ..., "cadence": ...}]`` for enforcement scheduling.
-        ``available_in_catalog`` does not gate enforcement — only ``is_active``
-        on both the junction row and the catalog row — so an assigned guardrail
-        keeps enforcing even after it is hidden from the catalog.
+        Returns the effective evaluator contract for enforcement scheduling.
+        ``available_in_catalog`` does not gate enforcement. The junction and
+        catalog rows must be active and the catalog guardrail must be enabled.
         """
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT g.slug, g.cadence "
+                        "SELECT g.slug, g.stage, g.execution_mode, g.evaluator_type, "
+                        "g.policy, g.model, g.config, g.replacement_message, g.cadence "
                         "FROM agent_guardrails ag JOIN guardrails g ON g.id = ag.guardrail_id "
-                        "WHERE ag.agent_id = :agent_id AND ag.is_active = true AND g.is_active = true "
+                        "WHERE ag.agent_id = :agent_id AND ag.is_active = true "
+                        "AND g.is_active = true AND g.enabled = true "
                         "ORDER BY g.slug"
                     ),
                     {"agent_id": agent_id},
                 )
-                return [{"slug": row.slug, "cadence": row.cadence} for row in result.fetchall()]
+                return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list active guardrails for agent {agent_id}: {e}")
+            raise
+
+    async def list_assigned_agent_guardrail_slugs(self, agent_id: str) -> list[str]:
+        """Guardrail slugs assigned to an agent, including globally disabled rows."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT g.slug FROM agent_guardrails ag "
+                        "JOIN guardrails g ON g.id = ag.guardrail_id "
+                        "WHERE ag.agent_id = :agent_id AND ag.is_active = true "
+                        "AND g.is_active = true ORDER BY g.slug"
+                    ),
+                    {"agent_id": agent_id},
+                )
+                slugs: list[str] = []
+                for row in result.fetchall():
+                    slug = row[0]
+                    if not isinstance(slug, str) or not slug or slug != slug.strip():
+                        raise ValueError("Assigned guardrail rows must contain exact non-empty slugs")
+                    slugs.append(slug)
+                return slugs
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list assigned guardrails for agent {agent_id}: {e}")
             raise
 
     async def _assign_resource(

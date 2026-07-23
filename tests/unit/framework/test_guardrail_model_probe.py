@@ -137,6 +137,7 @@ async def test_openrouter_probe_uses_canonical_litellm_params(monkeypatch: pytes
 
 @pytest.mark.asyncio
 async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
     call: dict[str, Any] = {}
     params = {
         "aws_region_name": "us-west-2",
@@ -151,10 +152,20 @@ async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.M
     monkeypatch.setattr(model_probe, "get_tenant_llm_service", lambda: _TenantService(params))
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
+    monkeypatch.setattr(
+        "framework.guardrails.definitions.load_guardrail_definitions",
+        lambda: [
+            SimpleNamespace(
+                slug="pii_detection",
+                evaluator_type="llm",
+                allowed_models=(bedrock_model,),
+            )
+        ],
+    )
 
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
-        model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+        model=bedrock_model,
         tenant="syncly",
         policy="Policy text.",
     )

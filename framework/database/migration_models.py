@@ -1210,18 +1210,23 @@ class GuardrailModel(Base):
     slug = Column(String(64), unique=True, nullable=False)
     label = Column(String(255), nullable=False)
     description = Column(String(1024), nullable=False, server_default="")
-    type = Column(String(64), nullable=False, server_default="policy_evaluator")
-    policy = Column(Text, nullable=False)
-    model = Column(String(255), nullable=False)
+    stage = Column(String(16), nullable=False, server_default="prompt")
+    execution_mode = Column(String(16), nullable=False, server_default="background")
+    evaluator_type = Column(String(64), nullable=False, server_default="llm")
+    policy = Column(Text, nullable=True)
+    model = Column(String(255), nullable=True)
     allowed_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     available_in_catalog = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_custom = Column(Boolean, nullable=False, server_default=sa.text("false"))
-    default_policy = Column(Text, nullable=False)
-    default_model = Column(String(255), nullable=False)
+    default_policy = Column(Text, nullable=True)
+    default_model = Column(String(255), nullable=True)
+    default_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     default_replacement_message = Column(Text, nullable=False)
+    default_cadence = Column(String(32), nullable=False)
     default_enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=True)
     updated_by_user_id = Column(String(255), nullable=True)
@@ -1232,7 +1237,26 @@ class GuardrailModel(Base):
     __table_args__ = (
         CheckConstraint("slug ~ '^[a-z0-9_]+$'", name="check_guardrails_slug"),
         CheckConstraint("cadence IN ('every_turn', 'first_message')", name="check_guardrails_cadence"),
+        CheckConstraint(
+            "default_cadence IN ('every_turn', 'first_message')",
+            name="check_guardrails_default_cadence",
+        ),
+        CheckConstraint("stage IN ('prompt', 'response')", name="check_guardrails_stage"),
+        CheckConstraint("execution_mode IN ('blocking', 'background')", name="check_guardrails_execution_mode"),
+        CheckConstraint(
+            "evaluator_type IN ('llm', 'deterministic')",
+            name="check_guardrails_evaluator_type",
+        ),
+        CheckConstraint(
+            "(evaluator_type = 'llm' AND policy IS NOT NULL AND model IS NOT NULL "
+            "AND default_policy IS NOT NULL AND default_model IS NOT NULL) "
+            "OR (evaluator_type = 'deterministic' AND policy IS NULL AND model IS NULL "
+            "AND default_policy IS NULL AND default_model IS NULL)",
+            name="check_guardrails_evaluator_fields",
+        ),
         CheckConstraint("jsonb_typeof(allowed_models) = 'array'", name="check_guardrails_allowed_models_array"),
+        CheckConstraint("jsonb_typeof(config) = 'object'", name="check_guardrails_config_object"),
+        CheckConstraint("jsonb_typeof(default_config) = 'object'", name="check_guardrails_default_config_object"),
         Index("idx_guardrails_slug", "slug", unique=True),
         Index("idx_guardrails_available_active", "available_in_catalog", "is_active"),
         Index("idx_guardrails_is_active", "is_active"),
@@ -2042,9 +2066,8 @@ class AgentArtifacts(Base):
 class AgentGuardrails(Base):
     """Agent guardrail assignments (many-to-many).
 
-    Mirrors ``AgentArtifacts``. Seeded from each guardrail's registry agent
-    scope at bootstrap. Dormant in the foundation PR — enforcement selection
-    does not yet read this junction.
+    Mirrors ``AgentArtifacts``. The junction owns assignment only; effective
+    evaluator configuration lives on the guardrail catalog row.
     """
 
     __tablename__ = "agent_guardrails"
@@ -2054,7 +2077,6 @@ class AgentGuardrails(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="CASCADE"), primary_key=True
     )
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
-    config = Column(JSONB, server_default="{}", nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -2064,7 +2086,6 @@ class AgentGuardrails(Base):
             "assignment_source IN ('system_default', 'user')",
             name="check_agent_guardrails_assignment_source",
         ),
-        CheckConstraint("jsonb_typeof(config) = 'object'", name="check_agent_guardrails_config_object"),
         Index("idx_agent_guardrails_agent", "agent_id"),
         Index("idx_agent_guardrails_guardrail", "guardrail_id"),
         Index("idx_agent_guardrails_active", "is_active"),

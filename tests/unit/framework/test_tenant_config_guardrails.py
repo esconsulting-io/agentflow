@@ -7,6 +7,7 @@ JSONB blob), using a fake DB that returns realistic catalog rows.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -27,12 +28,17 @@ _GUARDRAIL_UPDATE_RETURNING_COLUMNS = (
     "slug",
     "label",
     "description",
+    "stage",
+    "execution_mode",
+    "evaluator_type",
     "policy",
     "default_policy",
     "replacement_message",
     "default_replacement_message",
     "model",
     "default_model",
+    "config",
+    "default_config",
     "cadence",
     "enabled",
     "default_enabled",
@@ -54,19 +60,28 @@ def _row(
     default_model: str = "openai/gpt-5.4-mini",
     default_replacement_message: str = "Default block.",
     default_enabled: bool = True,
+    cadence: str = "every_turn",
+    default_cadence: str = "every_turn",
     available_in_catalog: bool = True,
+    stage: str = "prompt",
+    execution_mode: str = "background",
+    evaluator_type: str = "llm",
+    config: dict[str, object] | None = None,
+    default_config: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": f"id-{slug}",
         "slug": slug,
         "label": slug.replace("_", " ").title(),
         "description": f"{slug} description",
-        "type": "policy_evaluator",
+        "evaluator_type": evaluator_type,
+        "stage": stage,
+        "execution_mode": execution_mode,
         "policy": policy,
         "model": model,
         "allowed_models": list(_ALLOWED),
         "replacement_message": replacement_message,
-        "cadence": "every_turn",
+        "cadence": cadence,
         "enabled": enabled,
         "available_in_catalog": available_in_catalog,
         "is_custom": is_custom,
@@ -74,11 +89,47 @@ def _row(
         "default_model": default_model,
         "default_replacement_message": default_replacement_message,
         "default_enabled": default_enabled,
+        "default_cadence": default_cadence,
+        "config": config or {},
+        "default_config": default_config or {},
         "created_by_user_id": None,
         "updated_by_user_id": None,
         "created_at": None,
         "updated_at": None,
     }
+
+
+def _complete_catalog_rows(*overrides: dict[str, Any]) -> list[dict[str, Any]]:
+    from framework.guardrails.definitions import load_guardrail_definitions
+
+    rows_by_slug = {row["slug"]: row for row in overrides}
+    for definition in load_guardrail_definitions():
+        if definition.slug in rows_by_slug:
+            continue
+        row = _row(
+            definition.slug,
+            policy=definition.default_policy or "",
+            model=definition.default_model or "",
+            replacement_message=definition.default_replacement_message,
+            enabled=definition.default_enabled,
+            is_custom=False,
+            stage=definition.stage,
+            execution_mode=definition.execution_mode,
+            evaluator_type=definition.evaluator_type,
+            config=dict(definition.default_config),
+            default_config=dict(definition.default_config),
+            cadence=definition.cadence,
+            default_cadence=definition.cadence,
+        )
+        row.update(
+            policy=definition.default_policy,
+            default_policy=definition.default_policy,
+            model=definition.default_model,
+            default_model=definition.default_model,
+            allowed_models=list(definition.allowed_models),
+        )
+        rows_by_slug[definition.slug] = row
+    return list(rows_by_slug.values())
 
 
 class _RecordingSession:
@@ -100,7 +151,7 @@ class _RecordingSession:
         # Emulate ``UPDATE guardrails SET ... RETURNING``: apply the submitted
         # values to the base row and recompute ``is_custom`` in the same way the
         # SQL does — against the row's own ``default_*`` columns — so the fetched
-        # RETURNING row exercises the row-sourced is_custom contract. ``None``
+        # RETURNING row exercises the row-sourced contract. ``None``
         # base row models an absent target so the service raises.
         if self._base_row is None:
             return SimpleNamespace(rowcount=0, fetchone=lambda: None)
@@ -108,11 +159,15 @@ class _RecordingSession:
         updated["policy"] = parameters["policy"]
         updated["model"] = parameters["model"]
         updated["replacement_message"] = parameters["replacement_message"]
+        updated["config"] = json.loads(parameters["config"])
+        updated["cadence"] = parameters["cadence"]
         updated["enabled"] = parameters["enabled"]
         updated["is_custom"] = (
             parameters["policy"] != self._base_row["default_policy"]
             or parameters["model"] != self._base_row["default_model"]
             or parameters["replacement_message"] != self._base_row["default_replacement_message"]
+            or updated["config"] != self._base_row["default_config"]
+            or parameters["cadence"] != self._base_row["default_cadence"]
             or parameters["enabled"] != self._base_row["default_enabled"]
         )
         # Project to exactly the columns named in the UPDATE ... RETURNING clause,
@@ -136,12 +191,15 @@ class _FakeDB:
         # available_in_catalog (mirrors the real DB method the service now uses).
         return list(self._rows)
 
+    async def get_db_guardrail(self, *, slug: str) -> dict[str, Any] | None:
+        return next((row for row in self._rows if row["slug"] == slug), None)
+
     def async_session_factory(self) -> _RecordingSession:
         return self.session
 
 
 @pytest.mark.asyncio
-async def test_get_guardrail_settings_orders_by_fixed_ids_and_maps_row(monkeypatch) -> None:
+async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypatch) -> None:
     rows = [
         _row(
             "roost_open_safety",
@@ -169,12 +227,17 @@ async def test_get_guardrail_settings_orders_by_fixed_ids_and_maps_row(monkeypat
             is_custom=False,
         ),
     ]
+    rows = _complete_catalog_rows(*rows)
     monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB(rows)))
 
     settings = await tenant_config_service.get_guardrail_settings()
 
-    # Stable display order = GUARDRAIL_IDS = (pii, adherence, roost).
-    assert [s["id"] for s in settings] == ["pii_detection", "adherence_detection", "roost_open_safety"]
+    assert [s["id"] for s in settings] == [
+        "pii_detection",
+        "adherence_detection",
+        "roost_open_safety",
+        "maximum_response_length",
+    ]
     assert settings[0]["policy"] == "Custom PII policy"
     assert settings[0]["is_custom"] is True
     assert settings[0]["allowed_models"] == _ALLOWED
@@ -183,112 +246,49 @@ async def test_get_guardrail_settings_orders_by_fixed_ids_and_maps_row(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_get_guardrail_runtime_settings_returns_only_enabled(monkeypatch) -> None:
-    rows = [
-        _row(
-            "pii_detection",
-            policy="P",
-            model="openai/gpt-5.4-mini",
-            replacement_message="Block P",
-            enabled=False,
-            is_custom=False,
-        ),
-        _row(
-            "adherence_detection",
-            policy="A",
-            model="openai/gpt-5.4-mini",
-            replacement_message="Block A",
-            enabled=True,
-            is_custom=False,
-        ),
-    ]
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB(rows)))
-
-    settings = await tenant_config_service.get_guardrail_runtime_settings(("pii_detection", "adherence_detection"))
-
-    assert settings == {
-        "adherence_detection": {
-            "policy": "A",
-            "replacement_message": "Block A",
-            "model": "openai/gpt-5.4-mini",
-        }
-    }
-
-
-@pytest.mark.asyncio
-async def test_get_guardrail_runtime_settings_missing_row_falls_back_to_registry_default(monkeypatch) -> None:
-    # Empty catalog: the built-in must still resolve at its shipped default,
-    # never silently dropped (fail-open regression guard).
-    from framework.guardrails.definitions import load_guardrail_definitions
-
-    definitions = {d.slug: d for d in load_guardrail_definitions()}
-    pii = definitions["pii_detection"]
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB([])))
-
-    settings = await tenant_config_service.get_guardrail_runtime_settings(("pii_detection",))
-
-    assert pii.default_enabled is True
-    assert settings == {
-        "pii_detection": {
-            "policy": pii.default_policy,
-            "replacement_message": pii.default_replacement_message,
-            "model": pii.default_model,
-        }
-    }
-
-
-@pytest.mark.asyncio
-async def test_get_guardrail_settings_lists_builtins_when_catalog_empty(monkeypatch) -> None:
-    from framework.guardrails.definitions import load_guardrail_definitions
-
-    definitions = {d.slug: d for d in load_guardrail_definitions()}
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB([])))
+async def test_deterministic_response_guardrail_exposes_config_without_llm_fields(monkeypatch) -> None:
+    row = _row(
+        "maximum_response_length",
+        policy="",
+        model="",
+        replacement_message="The response exceeded the configured maximum length.",
+        enabled=True,
+        is_custom=True,
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        config={"max_characters": 120},
+        default_config={"max_characters": 2000},
+    )
+    row.update(policy=None, model=None, default_policy=None, default_model=None, allowed_models=[])
+    monkeypatch.setattr(
+        tenant_config_service,
+        "get_database",
+        AsyncMock(return_value=_FakeDB(_complete_catalog_rows(row))),
+    )
 
     settings = await tenant_config_service.get_guardrail_settings()
+    maximum_length = next(setting for setting in settings if setting["id"] == "maximum_response_length")
 
-    # All three built-ins listed at their registry defaults, in fixed order.
-    assert [s["id"] for s in settings] == ["pii_detection", "adherence_detection", "roost_open_safety"]
-    for payload in settings:
-        definition = definitions[payload["id"]]
-        assert payload["is_custom"] is False
-        assert payload["policy"] == definition.default_policy
-        assert payload["model"] == definition.default_model
-        assert payload["enabled"] is definition.default_enabled
-
-
-@pytest.mark.asyncio
-async def test_get_guardrail_settings_layers_present_row_over_default(monkeypatch) -> None:
-    # A present row wins; a missing sibling still falls back to its default.
-    from framework.guardrails.definitions import load_guardrail_definitions
-
-    definitions = {d.slug: d for d in load_guardrail_definitions()}
-    rows = [
-        _row(
-            "pii_detection",
-            policy="Custom PII",
-            model="openai/gpt-5.4-mini",
-            replacement_message="Custom block",
-            enabled=False,
-            is_custom=True,
-        )
-    ]
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB(rows)))
-
-    settings = await tenant_config_service.get_guardrail_settings()
-    by_id = {s["id"]: s for s in settings}
-
-    assert by_id["pii_detection"]["policy"] == "Custom PII"
-    assert by_id["pii_detection"]["is_custom"] is True
-    assert by_id["adherence_detection"]["policy"] == definitions["adherence_detection"].default_policy
-    assert by_id["adherence_detection"]["is_custom"] is False
+    assert maximum_length["stage"] == "response"
+    assert maximum_length["execution_mode"] == "blocking"
+    assert maximum_length["evaluator_type"] == "deterministic"
+    assert maximum_length["policy"] is None
+    assert maximum_length["model"] is None
+    assert maximum_length["config"] == {"max_characters": 120}
+    assert maximum_length["config_schema"]["required"] == ["max_characters"]
 
 
 @pytest.mark.asyncio
-async def test_catalog_hidden_disabled_row_is_not_resurrected_by_registry_default(monkeypatch) -> None:
-    # An active but catalog-hidden row that the tenant DISABLED must stay
-    # disabled at runtime, and its custom policy/model must be honored — the
-    # registry-default fallback only applies to genuinely absent rows, never to
-    # a hidden one (which would re-enforce a guardrail the tenant turned off).
+async def test_get_guardrail_settings_rejects_incomplete_catalog(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB([])))
+
+    with pytest.raises(RuntimeError, match="Missing guardrail catalog rows"):
+        await tenant_config_service.get_guardrail_settings()
+
+
+@pytest.mark.asyncio
+async def test_catalog_hidden_disabled_row_remains_disabled(monkeypatch) -> None:
     rows = [
         _row(
             "pii_detection",
@@ -300,10 +300,11 @@ async def test_catalog_hidden_disabled_row_is_not_resurrected_by_registry_defaul
             available_in_catalog=False,
         )
     ]
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB(rows)))
-
-    runtime = await tenant_config_service.get_guardrail_runtime_settings(("pii_detection",))
-    assert runtime == {}  # disabled row honored, not resurrected to a default
+    monkeypatch.setattr(
+        tenant_config_service,
+        "get_database",
+        AsyncMock(return_value=_FakeDB(_complete_catalog_rows(*rows))),
+    )
 
     settings = await tenant_config_service.get_guardrail_settings()
     pii = next(s for s in settings if s["id"] == "pii_detection")
@@ -336,6 +337,8 @@ async def test_set_guardrail_setting_persists_updater(monkeypatch) -> None:
         policy="Flag secrets.",
         replacement_message="Block secrets.",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
         enabled=True,
         updated_by="user-x",
     )
@@ -370,6 +373,8 @@ async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch)
         policy="Flag secrets.",
         replacement_message="Block secrets.",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
         enabled=True,
         updated_by="auth0|admin",
     )
@@ -390,6 +395,45 @@ async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch)
     assert result["cadence"] == "every_turn"
     assert result["available_in_catalog"] is True
     assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_set_guardrail_setting_persists_cadence_and_marks_custom(monkeypatch) -> None:
+    row = _row(
+        "pii_detection",
+        policy="default pii policy",
+        model="openai/gpt-5.4-mini",
+        replacement_message="Default block.",
+        enabled=True,
+        is_custom=False,
+        default_policy="default pii policy",
+    )
+    session = _RecordingSession(base_row=row)
+    monkeypatch.setattr(
+        tenant_config_service,
+        "get_database",
+        AsyncMock(return_value=_FakeDB([row], session=session)),
+    )
+    monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "syncly")
+    probe = AsyncMock()
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", probe)
+    monkeypatch.setattr(tenant_config_service, "invalidate_tenant_cache", lambda _tenant=None: None)
+
+    result = await tenant_config_service.set_guardrail_setting(
+        "pii_detection",
+        policy="default pii policy",
+        replacement_message="Default block.",
+        model="openai/gpt-5.4-mini",
+        config={},
+        cadence="first_message",
+        enabled=True,
+        updated_by="auth0|admin",
+    )
+
+    assert session.parameters[0]["cadence"] == "first_message"
+    assert result["cadence"] == "first_message"
+    assert result["is_custom"] is True
+    probe.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -420,6 +464,8 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
         policy="row default policy",
         replacement_message="Default block.",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
         enabled=True,
         updated_by="auth0|admin",
     )
@@ -460,16 +506,13 @@ async def test_set_guardrail_setting_idempotent_update_preserves_effective_value
         policy="Flag sensitive information.",
         replacement_message="Blocked PII.",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
         enabled=True,
         updated_by="auth0|admin",
     )
 
-    probe.assert_awaited_once_with(
-        guardrail_id="pii_detection",
-        model="openai/gpt-5.4-mini",
-        tenant="syncly",
-        policy="Flag sensitive information.",
-    )
+    probe.assert_not_awaited()
     assert result["policy"] == "Flag sensitive information."
     assert result["replacement_message"] == "Blocked PII."
     assert result["model"] == "openai/gpt-5.4-mini"
@@ -491,6 +534,8 @@ async def test_set_guardrail_setting_missing_row_raises(monkeypatch) -> None:
             policy="Flag secrets.",
             replacement_message="Block secrets.",
             model="openai/gpt-5.4-mini",
+            config={},
+            cadence="every_turn",
             enabled=True,
             updated_by="auth0|admin",
         )
@@ -507,7 +552,7 @@ async def test_guardrail_setting_payload_exposes_available_in_catalog_and_cadenc
         is_custom=False,
         available_in_catalog=False,
     )
-    db = _FakeDB([row])
+    db = _FakeDB(_complete_catalog_rows(row))
     monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
 
     settings = await tenant_config_service.get_guardrail_settings()

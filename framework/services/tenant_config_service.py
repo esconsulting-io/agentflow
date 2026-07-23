@@ -6,7 +6,7 @@ cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
 ``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
 ``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer.
 
-Prompt guardrail settings live in the per-tenant ``guardrails`` catalog table
+Guardrail settings live in the per-tenant ``guardrails`` catalog table
 (seeded from ``framework.registry.guardrail_registry`` at bootstrap); the
 guardrail accessors in this module read and write that table.
 
@@ -26,21 +26,20 @@ the cache stays coherent.
 
 from __future__ import annotations
 
+import json
 import time
+from typing import cast
 
 from sqlalchemy import text as sa_text
 
 from framework.database.connection import get_current_tenant, get_database
+from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
-    GUARDRAIL_ALLOWED_MODELS,
-    GUARDRAIL_IDS,
     GUARDRAIL_POLICY_MAX_LENGTH,
     GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
 )
-from framework.guardrails.definition import GuardrailDefinition
+from framework.guardrails.definition import GUARDRAIL_CADENCES, GuardrailCadence, GuardrailDefinition
 from framework.guardrails.model_probe import probe_guardrail_model
-from framework.guardrails.types import GuardrailRuntimeSettings
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -73,7 +72,7 @@ def _validate_agent_display_name_key(value: object) -> str:
 
 
 def _validate_guardrail_id(value: object) -> str:
-    if not isinstance(value, str) or value not in GUARDRAIL_IDS:
+    if not isinstance(value, str) or value not in _guardrail_definitions_by_slug():
         raise ValueError(f"Unsupported guardrail id: {value!r}")
     return value
 
@@ -88,18 +87,17 @@ def _validate_guardrail_policy(value: object) -> str:
     return value
 
 
-def _validate_guardrail_model(value: object) -> str:
+def _validate_guardrail_model(value: object, allowed_models: tuple[str, ...]) -> str:
     if not isinstance(value, str):
         raise ValueError("model must be a string")
     if not value:
         raise ValueError("model must be a non-empty string")
     if value != value.strip():
         raise ValueError("model cannot include leading or trailing whitespace")
-    canonical = normalize_supported_model_id(value)
-    if canonical not in GUARDRAIL_ALLOWED_MODELS:
-        allowed = ", ".join(sorted(GUARDRAIL_ALLOWED_MODELS))
+    if value not in allowed_models:
+        allowed = ", ".join(sorted(allowed_models))
         raise ValueError(f"model must be one of: {allowed}")
-    return canonical
+    return value
 
 
 def _validate_guardrail_replacement_message(value: object) -> str:
@@ -118,32 +116,46 @@ def _validate_guardrail_enabled(value: object) -> bool:
     return value
 
 
-def _guardrail_runtime_settings_from_row(row: dict[str, object]) -> GuardrailRuntimeSettings:
-    return {
-        "policy": str(row["policy"]),
-        "replacement_message": str(row["replacement_message"]),
-        "model": str(row["model"]),
-    }
+def _validate_guardrail_cadence(value: object) -> GuardrailCadence:
+    if value not in GUARDRAIL_CADENCES:
+        raise ValueError(f"cadence must be one of {sorted(GUARDRAIL_CADENCES)}")
+    return cast(GuardrailCadence, value)
 
 
-def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, str | bool | list[str]]:
+def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
     """Build the tenant-facing guardrail payload from a ``guardrails`` catalog row."""
+    slug = row["slug"]
+    if not isinstance(slug, str):
+        raise ValueError("Guardrail catalog slug must be a string")
+    definition = _guardrail_definitions_by_slug().get(slug)
+    if definition is None:
+        raise ValueError(f"Unknown guardrail catalog row: {slug!r}")
     allowed_models = row["allowed_models"]
+    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
+        raise ValueError(f"Guardrail {slug!r} allowed_models must be a string array")
+    config = validate_guardrail_config(definition, row["config"])
+    default_config = validate_guardrail_config(definition, row["default_config"])
     return {
-        "id": str(row["slug"]),
-        "label": str(row["label"]),
-        "description": str(row["description"]),
-        "policy": str(row["policy"]),
-        "default_policy": str(row["default_policy"]),
-        "replacement_message": str(row["replacement_message"]),
-        "default_replacement_message": str(row["default_replacement_message"]),
-        "model": str(row["model"]),
-        "default_model": str(row["default_model"]),
-        "cadence": str(row["cadence"]),
+        "id": slug,
+        "label": row["label"],
+        "description": row["description"],
+        "stage": row["stage"],
+        "execution_mode": row["execution_mode"],
+        "evaluator_type": row["evaluator_type"],
+        "policy": row["policy"],
+        "default_policy": row["default_policy"],
+        "replacement_message": row["replacement_message"],
+        "default_replacement_message": row["default_replacement_message"],
+        "model": row["model"],
+        "default_model": row["default_model"],
+        "config": config,
+        "default_config": default_config,
+        "config_schema": definition.config_schema,
+        "cadence": _validate_guardrail_cadence(row["cadence"]),
         "enabled": bool(row["enabled"]),
         "default_enabled": bool(row["default_enabled"]),
         "available_in_catalog": bool(row["available_in_catalog"]),
-        "allowed_models": sorted(allowed_models) if isinstance(allowed_models, list) else [],
+        "allowed_models": sorted(allowed_models),
         "is_custom": bool(row["is_custom"]),
     }
 
@@ -159,30 +171,16 @@ def _guardrail_definitions_by_slug() -> dict[str, GuardrailDefinition]:
     return {definition.slug: definition for definition in load_guardrail_definitions()}
 
 
-def _default_row_from_definition(definition: GuardrailDefinition) -> dict[str, object]:
-    """Synthetic catalog row for a built-in with no ``guardrails`` row yet.
-
-    Carries the same keys a real row does, with effective values equal to the
-    shipped defaults and ``is_custom=False``, so the missing-row fallback flows
-    through the same row-based builders as a present row.
-    """
-    return {
-        "slug": definition.slug,
-        "label": definition.label,
-        "description": definition.description,
-        "policy": definition.default_policy,
-        "default_policy": definition.default_policy,
-        "replacement_message": definition.default_replacement_message,
-        "default_replacement_message": definition.default_replacement_message,
-        "model": definition.default_model,
-        "default_model": definition.default_model,
-        "cadence": definition.cadence,
-        "enabled": definition.default_enabled,
-        "default_enabled": definition.default_enabled,
-        "available_in_catalog": True,
-        "allowed_models": list(definition.allowed_models),
-        "is_custom": False,
-    }
+def _guardrail_rows_by_slug(rows: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+    by_slug: dict[str, dict[str, object]] = {}
+    for row in rows:
+        slug = row["slug"]
+        if not isinstance(slug, str):
+            raise ValueError("Guardrail catalog slug must be a string")
+        if slug in by_slug:
+            raise ValueError(f"Duplicate guardrail catalog row: {slug!r}")
+        by_slug[slug] = row
+    return by_slug
 
 
 def _redacted_error_message(exc: Exception) -> str:
@@ -588,83 +586,67 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
-async def get_guardrail_settings() -> list[dict[str, str | bool | list[str]]]:
-    """Return the effective tenant guardrail settings in stable display order.
-
-    The catalog row (per-tenant override store) is layered over the shipped
-    registry default: when a built-in's row exists it wins, and when the row is
-    missing the code-declared default is used instead. A built-in is therefore
-    never silently dropped by an empty/incomplete ``guardrails`` table — this
-    reproduces the old in-code ``_GUARDRAIL_DEFINITIONS`` + overlay behavior.
-    Rows are ordered by the fixed ``GUARDRAIL_IDS`` sequence.
-    """
+async def get_guardrail_settings() -> list[dict[str, object]]:
+    """Return complete tenant guardrail settings in code-declared order."""
     db = await get_database()
-    rows_by_slug = {str(row["slug"]): row for row in await db.list_active_db_guardrails()}
+    rows_by_slug = _guardrail_rows_by_slug(await db.list_active_db_guardrails())
     definitions_by_slug = _guardrail_definitions_by_slug()
-    payloads: list[dict[str, str | bool | list[str]]] = []
-    for guardrail_id in GUARDRAIL_IDS:
-        row = rows_by_slug.get(guardrail_id)
-        if row is None and guardrail_id in definitions_by_slug:
-            row = _default_row_from_definition(definitions_by_slug[guardrail_id])
-        if row is not None:
-            payloads.append(_guardrail_setting_payload(row))
-    return payloads
-
-
-async def get_guardrail_runtime_settings(guardrail_ids: tuple[str, ...]) -> dict[str, GuardrailRuntimeSettings]:
-    """Return effective runtime settings for the requested guardrails, enabled only.
-
-    A requested built-in with no catalog row falls back to its shipped registry
-    default (including ``default_enabled``) rather than vanishing, so a missing
-    row can never silently disable enforcement.
-    """
-    db = await get_database()
-    rows_by_slug = {str(row["slug"]): row for row in await db.list_active_db_guardrails()}
-    definitions_by_slug = _guardrail_definitions_by_slug()
-    settings: dict[str, GuardrailRuntimeSettings] = {}
-    for guardrail_id in guardrail_ids:
-        key = _validate_guardrail_id(guardrail_id)
-        row = rows_by_slug.get(key)
-        if row is None:
-            definition = definitions_by_slug.get(key)
-            if definition is None:
-                continue
-            row = _default_row_from_definition(definition)
-        if bool(row["enabled"]):
-            settings[key] = _guardrail_runtime_settings_from_row(row)
-    return settings
+    missing = definitions_by_slug.keys() - rows_by_slug.keys()
+    unknown = rows_by_slug.keys() - definitions_by_slug.keys()
+    if missing:
+        raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
+    if unknown:
+        raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
+    return [_guardrail_setting_payload(rows_by_slug[slug]) for slug in definitions_by_slug]
 
 
 async def set_guardrail_setting(
     guardrail_id: str,
     *,
-    policy: str,
+    policy: str | None,
     replacement_message: str,
-    model: str,
+    model: str | None,
+    config: dict[str, object],
+    cadence: GuardrailCadence,
     enabled: bool,
     updated_by: str,
-) -> dict[str, str | bool | list[str]]:
+) -> dict[str, object]:
     """Set one guardrail setting on the catalog row and return the effective setting.
 
-    ``is_custom`` is recomputed against the row's shipped ``default_*`` columns so
-    a submission equal to the defaults reverts the guardrail to its default state.
+    ``is_custom`` is recomputed against the shipped defaults so a submission
+    equal to them reverts the guardrail to its default state.
     """
     key = _validate_guardrail_id(guardrail_id)
-    cleaned_policy = _validate_guardrail_policy(policy)
+    definition = _guardrail_definitions_by_slug()[key]
+    if definition.evaluator_type == "llm":
+        cleaned_policy = _validate_guardrail_policy(policy)
+        cleaned_model = _validate_guardrail_model(model, definition.allowed_models)
+    else:
+        if policy is not None or model is not None:
+            raise ValueError("Deterministic guardrails do not accept policy or model")
+        cleaned_policy = None
+        cleaned_model = None
+    cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
-    cleaned_model = _validate_guardrail_model(model)
+    cleaned_cadence = _validate_guardrail_cadence(cadence)
     cleaned_enabled = _validate_guardrail_enabled(enabled)
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
-    await probe_guardrail_model(guardrail_id=key, model=cleaned_model, tenant=tenant, policy=cleaned_policy)
+    db = await get_database()
+    if definition.evaluator_type == "llm":
+        assert cleaned_model is not None and cleaned_policy is not None
+        current = await db.get_db_guardrail(slug=key)
+        if current is None:
+            raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+        if current["model"] != cleaned_model or current["policy"] != cleaned_policy:
+            await probe_guardrail_model(guardrail_id=key, model=cleaned_model, tenant=tenant, policy=cleaned_policy)
 
     # ``is_custom`` is recomputed in-statement against the row's own ``default_*``
     # columns, the same source GET (``_guardrail_setting_payload``) exposes as the
     # defaults. A submission equal to those defaults reverts the guardrail to its
     # non-custom state. Keeping this on the row (never the in-process registry)
     # means a rolling deploy with changed shipped defaults can't mislabel a row.
-    db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa_text(
@@ -674,25 +656,32 @@ async def set_guardrail_setting(
                     policy = CAST(:policy AS text),
                     model = CAST(:model AS text),
                     replacement_message = CAST(:replacement_message AS text),
+                    config = CAST(:config AS jsonb),
+                    cadence = CAST(:cadence AS text),
                     enabled = CAST(:enabled AS boolean),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
                         OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
+                        OR CAST(:config AS jsonb) IS DISTINCT FROM default_config
+                        OR CAST(:cadence AS text) IS DISTINCT FROM default_cadence
                         OR CAST(:enabled AS boolean) IS DISTINCT FROM default_enabled
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE slug = :slug AND is_active = true
-                RETURNING slug, label, description, policy, default_policy, replacement_message,
+                RETURNING slug, label, description, stage, execution_mode, evaluator_type, policy, default_policy,
+                    replacement_message,
                     default_replacement_message, model, default_model, cadence, enabled, default_enabled,
-                    available_in_catalog, allowed_models, is_custom
+                    available_in_catalog, allowed_models, config, default_config, is_custom
                 """
             ),
             {
                 "policy": cleaned_policy,
                 "model": cleaned_model,
                 "replacement_message": cleaned_replacement_message,
+                "config": json.dumps(cleaned_config),
+                "cadence": cleaned_cadence,
                 "enabled": cleaned_enabled,
                 "updated_by": updated_by,
                 "slug": key,
@@ -719,7 +708,7 @@ async def set_guardrail_available_in_catalog(
     *,
     available: bool,
     updated_by: str,
-) -> dict[str, str | bool | list[str]]:
+) -> dict[str, object]:
     """Flip a guardrail's catalog visibility and return the effective setting.
 
     ``available_in_catalog`` gates only whether the guardrail is offered for

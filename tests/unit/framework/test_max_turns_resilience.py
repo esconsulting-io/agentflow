@@ -38,9 +38,18 @@ from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.trace_phases import TracePhase, is_trace_phase_event
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
+from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.execution import (
+    GuardrailEvaluation,
+    GuardrailExecutionMode,
+    GuardrailExecutionPlan,
+    GuardrailRuntime,
+)
 from framework.llm.litellm_service import StreamIdleTimeout
+from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import MessageRole
-from framework.models.executable import EventType, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 
 
 def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
@@ -87,12 +96,12 @@ def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str 
     )
 
 
-def _run_state(*, max_turns: int) -> _RunState:
+def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(),
         response_chain=None,  # type: ignore[arg-type]  # real-LLM forced-final test lets chat() build its own chain
         executor=SimpleNamespace(),
-        params=LLMCallOverrides(),
+        params=LLMCallOverrides(response_format=response_format),
         system_messages=[],
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
@@ -105,6 +114,663 @@ def _run_state(*, max_turns: int) -> _RunState:
         llmobs_handle=None,
         execution_start=0.0,
     )
+
+
+def _chat_turn_result(
+    context: ExecutionContext,
+    content: str,
+    *,
+    tool_calls: list[dict] | None = None,
+) -> ChatTurnResult:
+    return ChatTurnResult(
+        content=content,
+        tool_calls=tool_calls or [],
+        reasoning="",
+        content_start_seq=context.next_seq(),
+        reasoning_start_seq=None,
+        finish_reason="tool_calls" if tool_calls else "stop",
+    )
+
+
+def _maximum_response_length_guardrail(
+    maximum: int,
+    *,
+    execution_mode: GuardrailExecutionMode = "blocking",
+) -> GuardrailRuntime:
+    definition = next(
+        item for item in load_guardrail_definitions() if item.slug == MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
+    )
+    return GuardrailRuntime(
+        slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+        stage="response",
+        execution_mode=execution_mode,
+        evaluator_type="deterministic",
+        cadence="every_turn",
+        policy=None,
+        model=None,
+        config={"max_characters": maximum},
+        replacement_message="The response exceeded the configured character limit.",
+        deterministic_evaluator=definition.deterministic_evaluator,
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "visible_content", "persisted_content", "error_type"),
+    [
+        ('{"answer":"done"}', ['{"answer":"done"}'], [("final", '{"answer":"done"}')], None),
+        ('{"answer":3}', [], [], "ResponseFormatValidationError"),
+    ],
+)
+@pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
+@pytest.mark.asyncio
+async def test_structured_final_response_is_validated_before_publish(
+    monkeypatch,
+    captured_persist,
+    content,
+    visible_content,
+    persisted_content,
+    error_type,
+    stream,
+):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    context.stream = stream
+    run_state = _run_state(max_turns=1, response_format=response_format)
+    calls: list[tuple[bool, str | dict | None]] = []
+    candidate_results: list[ChatTurnResult] = []
+
+    async def _candidate_turn(self, context, *, durable_stream=True, params=None, **_kwargs):  # noqa: ANN001
+        calls.append((durable_stream, params.tool_choice))
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        turn_result = _chat_turn_result(context, content)
+        candidate_results.append(turn_result)
+        yield None, turn_result
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    visible_deltas = [event for event in events if event.type == EventType.DELTA]
+    assert [event.content for event in visible_deltas] == visible_content
+    assert captured_persist == persisted_content
+    assert calls == [(False, None)]
+    if visible_deltas:
+        assert visible_deltas[0].seq == candidate_results[0].content_start_seq
+        publish_index = events.index(visible_deltas[0])
+        persist_start_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.START and event.content.get("name") == "persist_final_response"
+        )
+        persist_end_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.END
+            and event.metadata.additional_data.get("phase_name") == "persist_final_response"
+        )
+        assert persist_start_index < publish_index < persist_end_index
+    errors = [event for event in events if event.type == EventType.ERROR]
+    assert [event.content["error_type"] for event in errors] == ([error_type] if error_type else [])
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["streaming", "non_streaming"])
+@pytest.mark.asyncio
+async def test_response_guardrail_retries_structured_candidate_before_publish(monkeypatch, captured_persist, stream):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    context.stream = stream
+    run_state = _run_state(max_turns=1, response_format=response_format)
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(20),)
+    )
+    run_state.guardrail_run_id = "run-1"
+    candidates = iter(['{"answer":"this is too long"}', '{"answer":"ok"}'])
+    recorded_evaluations: list[dict] = []
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = next(candidates)
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+
+    async def _record(*_args, **kwargs):
+        recorded_evaluations.append(kwargs)
+
+    monkeypatch.setattr(agent_module, "record_guardrail_run_evaluation", _record)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert [event.content for event in events if event.type == EventType.DELTA] == ['{"answer":"ok"}']
+    assert captured_persist == [("final", '{"answer":"ok"}')]
+    assert run_state.turn_state.response_guardrail_attempts == 1
+    assert run_state.turn_budget.response_guardrail_extensions_granted == 1
+    assert [item["attempt"] for item in recorded_evaluations] == [1, 2]
+    assert [item["evaluation"].passed for item in recorded_evaluations] == [False, True]
+    assert any("at most 20 characters" in str(message.get("content")) for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_response_guardrail_and_reflection_run_concurrently(monkeypatch, captured_persist):
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(100),)
+    )
+    guardrail_started = asyncio.Event()
+    reflection_started = asyncio.Event()
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, _chat_turn_result(context, "A substantive answer that needs both checks." * 10)
+
+    async def _guardrail_evaluation(*_args, **_kwargs):
+        guardrail_started.set()
+        await reflection_started.wait()
+        return GuardrailEvaluation(passed=True)
+
+    async def _reflection(self, **_kwargs):  # noqa: ANN001, ARG001
+        reflection_started.set()
+        await guardrail_started.wait()
+        if False:
+            yield None, None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _guardrail_evaluation)
+    monkeypatch.setattr(Agent, "_run_reflection", _reflection)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert guardrail_started.is_set() and reflection_started.is_set()
+    assert captured_persist == [("final", "A substantive answer that needs both checks." * 10)]
+    assert not any(event.type == EventType.ERROR for event in events)
+
+
+@pytest.mark.asyncio
+async def test_response_guardrail_and_reflection_failures_share_one_retry(monkeypatch, captured_persist):
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+    run_state.turn_budget.reflection_extension_limit = 1
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(100),)
+    )
+    first_draft = "A substantive first draft that needs both independent checks. " * 2
+    corrected_draft = "A substantive corrected draft that passes both checks. " * 2
+    candidates = iter([first_draft, corrected_draft])
+    evaluations = iter(
+        [
+            GuardrailEvaluation(
+                passed=False,
+                triggered_guardrail_ids=(MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,),
+                feedback=("Keep the answer within 100 characters.",),
+            ),
+            GuardrailEvaluation(passed=True),
+        ]
+    )
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, _chat_turn_result(context, next(candidates))
+
+    async def _guardrail_evaluation(*_args, **_kwargs):
+        return next(evaluations)
+
+    async def _reflection(self, **_kwargs):  # noqa: ANN001, ARG001
+        run_state.turn_state.reflection_attempts += 1
+        if run_state.turn_state.reflection_attempts == 1:
+            run_state.reflection_history.append({"adequate": False, "critique": "Address the user's actual question."})
+            yield None, "refine"
+            return
+        raise AssertionError("The combined rejection should consume one retry")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _guardrail_evaluation)
+    monkeypatch.setattr(Agent, "_run_reflection", _reflection)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    feedback = [
+        message["content"] for message in context.conversation_history if message.get("role") == MessageRole.SYSTEM
+    ]
+    assert len(feedback) == 1
+    assert "Address the user's actual question." in feedback[0]
+    assert "Keep the answer within 100 characters." in feedback[0]
+    assert captured_persist == [("final", corrected_draft)]
+    assert [event.content for event in events if event.type == EventType.DELTA] == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_reflection_also_cancels_parallel_response_guardrail(monkeypatch):
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    context = _context()
+    context.stream = False
+    run_state = _run_state(max_turns=1)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(100),)
+    )
+    guardrail_started = asyncio.Event()
+    guardrail_cancelled = asyncio.Event()
+    reflection_started = asyncio.Event()
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, _chat_turn_result(context, "A substantive answer that needs review." * 10)
+
+    async def _guardrail_evaluation(*_args, **_kwargs):
+        guardrail_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            guardrail_cancelled.set()
+            raise
+
+    async def _reflection(self, **_kwargs):  # noqa: ANN001, ARG001
+        reflection_started.set()
+        await asyncio.Event().wait()
+        if False:
+            yield None, None
+
+    async def _collect_events():
+        return [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _guardrail_evaluation)
+    monkeypatch.setattr(Agent, "_run_reflection", _reflection)
+
+    run = asyncio.create_task(_collect_events())
+    await guardrail_started.wait()
+    await reflection_started.wait()
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert guardrail_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_response_guardrail_exhaustion_fails_without_publishing(monkeypatch, captured_persist):
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(5),)
+    )
+    durable_stream_values: list[bool] = []
+
+    async def _candidate_turn(self, context, *, durable_stream=True, **_kwargs):  # noqa: ANN001, ARG001
+        durable_stream_values.append(durable_stream)
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content="too long",
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield None, _chat_turn_result(context, "too long")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert not any(event.type == EventType.DELTA for event in events)
+    assert captured_persist == []
+    assert durable_stream_values == [False, False, False]
+    assert [event.content["error_type"] for event in events if event.type == EventType.ERROR] == [
+        "ResponseGuardrailValidationError"
+    ]
+
+
+@pytest.mark.parametrize("forced_final", [False, True], ids=["normal_final", "forced_final"])
+@pytest.mark.asyncio
+async def test_blocking_response_guardrail_evaluator_failure_fails_closed(monkeypatch, captured_persist, forced_final):
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(100),)
+    )
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, _chat_turn_result(context, "private draft")
+
+    async def _fail_evaluation(*_args, **_kwargs):
+        raise RuntimeError("evaluator unavailable")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _fail_evaluation)
+
+    run = agent._run_forced_final_turn if forced_final else agent._run_turn_loop
+    events = [event async for event in run(context=context, run_state=run_state)]
+
+    assert captured_persist == []
+    assert not any(event.type == EventType.DELTA for event in events)
+    assert [event.content["error_type"] for event in events if event.type == EventType.ERROR] == [
+        "ResponseGuardrailEvaluationError"
+    ]
+    assert context.custom_metrics["response_blocking_guardrails"]["status"] == "failed_closed"
+
+
+@pytest.mark.asyncio
+async def test_background_response_guardrail_failure_is_recorded_and_fails_open(monkeypatch):
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    guardrail = _maximum_response_length_guardrail(5, execution_mode="background")
+    recorded: list[dict] = []
+
+    async def _fail_evaluation(*_args, **_kwargs):
+        raise RuntimeError("evaluator unavailable")
+
+    async def _record(*_args, **kwargs):
+        recorded.append(kwargs)
+
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _fail_evaluation)
+    monkeypatch.setattr(agent_module, "record_guardrail_run_evaluation", _record)
+
+    await agent._evaluate_background_guardrails(
+        content="visible response",
+        guardrails=(guardrail,),
+        stage="response",
+        context=context,
+        run_id="run-1",
+    )
+
+    assert recorded[0]["status"] == "failed_open"
+    assert recorded[0]["error_type"] == "RuntimeError"
+    assert recorded[0]["error_message"] == "evaluator unavailable"
+
+
+@pytest.mark.asyncio
+async def test_structured_final_is_not_published_when_persistence_fails(monkeypatch):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    context.conversation_id = "conv_structured"
+    run_state = _run_state(max_turns=1, response_format=response_format)
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = '{"answer":"done"}'
+        yield None, _chat_turn_result(context, content)
+
+    async def _fail_persistence(**_kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module.ExecutionService, "record_agent_text_segment", _fail_persistence)
+
+    events: list[Event] = []
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        async for event in agent._run_turn_loop(context=context, run_state=run_state):
+            events.append(event)
+
+    assert not any(event.type == EventType.DELTA for event in events)
+
+
+@pytest.mark.asyncio
+async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_persist):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=2)
+    context = _context()
+    run_state = _run_state(max_turns=2, response_format=response_format)
+    dispatched_content: list[str] = []
+
+    async def _tool_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = "Great question, let me look into that."
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield (
+            None,
+            _chat_turn_result(
+                context,
+                content,
+                tool_calls=[
+                    {
+                        "id": "call_lookup",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"},
+                    }
+                ],
+            ),
+        )
+
+    async def _execute_tool_calls(**kwargs):
+        dispatched_content.append(kwargs["content"])
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_execute_tool_calls)
+    monkeypatch.setattr(Agent, "_process_chat_turn", _tool_turn)
+
+    events: list[Event] = []
+    outcomes: list[TurnOutcome] = []
+    async for event, outcome in agent._run_turn(
+        context=context,
+        run_state=run_state,
+        conversation_part_ids_appended_as_continuations=set(),
+    ):
+        if event is not None:
+            events.append(event)
+        if outcome is not None:
+            outcomes.append(outcome)
+
+    assert outcomes == [TurnOutcome.CONTINUE]
+    assert not any(event.type == EventType.DELTA for event in events)
+    assert captured_persist == []
+    assert dispatched_content == ["Great question, let me look into that."]
+    assert run_state.turn_state.last_assistant_content == ""
+
+
+@pytest.mark.asyncio
+async def test_short_structured_candidate_still_runs_reflection(monkeypatch):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=True, max_turns=3)
+    context = _context()
+    run_state = _run_state(max_turns=3, response_format=response_format)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+    run_state.turn_budget.reflection_extension_limit = 1
+    reflection_called = False
+
+    async def _valid_candidate(self, context, *, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        content = '{"answer":"done"}'
+        yield None, _chat_turn_result(context, content)
+
+    async def _request_refinement(self, **_kwargs):  # noqa: ANN001, ARG001
+        nonlocal reflection_called
+        reflection_called = True
+        yield None, "refine"
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _valid_candidate)
+    monkeypatch.setattr(Agent, "_run_reflection", _request_refinement)
+
+    outcomes: list[TurnOutcome] = []
+    async for _event, outcome in agent._run_turn(
+        context=context,
+        run_state=run_state,
+        conversation_part_ids_appended_as_continuations=set(),
+    ):
+        if outcome is not None:
+            outcomes.append(outcome)
+
+    assert outcomes == [TurnOutcome.CONTINUE]
+    assert reflection_called is True
+
+
+@pytest.mark.asyncio
+async def test_structured_forced_final_fails_closed_without_streaming_invalid_content(monkeypatch, captured_persist):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1, response_format=response_format)
+    calls: list[tuple[bool, str | dict | None]] = []
+
+    async def _invalid_turn(self, context, *, durable_stream=True, params=None, **_kwargs):  # noqa: ANN001
+        content = '{"answer":3}'
+        calls.append((durable_stream, params.tool_choice))
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _invalid_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert not any(event.type == EventType.DELTA for event in events)
+    error = next(event for event in events if event.type == EventType.ERROR)
+    assert error.content["error_type"] == "ResponseFormatValidationError"
+    assert captured_persist == []
+    assert calls == [(False, "none")]
+    assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_structured_forced_final_publishes_during_persist_phase(monkeypatch, captured_persist):
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1, response_format=response_format)
+
+    async def _valid_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = '{"answer":"done"}'
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _valid_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    publish_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.DELTA and event.content == '{"answer":"done"}'
+    )
+    persist_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START and event.content.get("name") == "persist_forced_final_response"
+    )
+    persist_end_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.END
+        and event.metadata.additional_data.get("phase_name") == "persist_forced_final_response"
+    )
+    assert persist_start_index < publish_index < persist_end_index
+    assert captured_persist == [("final_no_tools", '{"answer":"done"}')]
+
+
+@pytest.mark.asyncio
+async def test_forced_final_response_guardrail_retries_before_publish(monkeypatch, captured_persist):
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(5),)
+    )
+    candidates = iter(["too long", "short"])
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = next(candidates)
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert [event.content for event in events if event.type == EventType.DELTA] == ["short"]
+    assert captured_persist == [("final_no_tools", "short")]
+    assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_forced_final_reflection_and_guardrail_share_private_retry(monkeypatch, captured_persist):
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        response_blocking=(_maximum_response_length_guardrail(100),)
+    )
+    candidates = iter(["first draft", "corrected draft"])
+    guardrail_started = asyncio.Event()
+    reflection_started = asyncio.Event()
+    guardrail_calls = 0
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, _chat_turn_result(context, next(candidates))
+
+    async def _guardrail_evaluation(*_args, **_kwargs):
+        nonlocal guardrail_calls
+        guardrail_calls += 1
+        if guardrail_calls == 1:
+            guardrail_started.set()
+            await reflection_started.wait()
+        return GuardrailEvaluation(passed=True)
+
+    async def _reflection(self, **_kwargs):  # noqa: ANN001, ARG001
+        run_state.turn_state.reflection_attempts += 1
+        reflection_started.set()
+        await guardrail_started.wait()
+        run_state.reflection_history.append({"adequate": False, "critique": "Answer the user's question directly."})
+        yield None, "refine"
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _guardrail_evaluation)
+    monkeypatch.setattr(Agent, "_run_reflection", _reflection)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert guardrail_started.is_set() and reflection_started.is_set()
+    assert guardrail_calls == 2
+    assert captured_persist == [("final_no_tools", "corrected draft")]
+    assert not any(event.type == EventType.DELTA for event in events)
 
 
 class _EmptyThenTextLLM:
@@ -287,6 +953,82 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
     # ...but only the END phase event is dispatched for persistence; the
     # START event is a no-op in persistence and must not be dispatched.
     assert dispatched == [(context, trace_events[1])]
+
+
+@pytest.mark.parametrize(
+    ("evaluation_outcome", "error_type", "metric_status"),
+    [
+        ("blocked", "PromptGuardrailBlockedError", "blocked"),
+        ("error", "PromptGuardrailEvaluationError", "failed_closed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
+    monkeypatch, evaluation_outcome, error_type, metric_status
+):
+    agent = Agent(
+        name="PromptGuardedAgent",
+        llm_service=SimpleNamespace(),
+        enable_reflection=False,
+        max_turns=1,
+    )
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    prompt_guardrail = GuardrailRuntime(
+        slug="prompt_policy",
+        stage="prompt",
+        execution_mode="blocking",
+        evaluator_type="llm",
+        cadence="every_turn",
+        policy="Reject this prompt.",
+        model="openai/gpt-5.4-mini",
+        config={},
+        replacement_message="This prompt is blocked.",
+    )
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+        prompt_blocking=(prompt_guardrail,),
+    )
+
+    async def _prepare_run(**kwargs):  # noqa: ANN003
+        await agent._resolve_and_enforce_prompt_guardrails(
+            content=kwargs["input"],
+            context=kwargs["context"],
+            execution_plan=run_state.guardrail_execution_plan,
+            prompt_background_job_scheduled=False,
+            run_id=None,
+            is_first_message=True,
+        )
+        raise AssertionError("A blocked prompt must not continue preparing the agent run")
+
+    async def _evaluate(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        if evaluation_outcome == "error":
+            raise RuntimeError("evaluator unavailable")
+        return GuardrailEvaluation(
+            passed=False,
+            state=1,
+            triggered_guardrail_ids=(prompt_guardrail.slug,),
+            replacement_message=prompt_guardrail.replacement_message,
+        )
+
+    def _close(coro, **_kwargs):  # noqa: ANN001
+        coro.close()
+
+    monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
+    monkeypatch.setattr(agent_module, "evaluate_guardrails", _evaluate)
+    monkeypatch.setattr(agent_module, "fire_and_forget", _close)
+
+    events = [
+        event
+        async for event in agent._do(
+            "blocked request",
+            context,
+            guardrail_execution_plan=run_state.guardrail_execution_plan,
+        )
+    ]
+
+    errors = [event for event in events if event.type == EventType.ERROR]
+    assert [event.content["error_type"] for event in errors] == [error_type]
+    assert context.custom_metrics["prompt_blocking_guardrails"]["status"] == metric_status
 
 
 @pytest.mark.asyncio
@@ -922,9 +1664,18 @@ async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, captured_persist):
-    """C4: a productive run whose forced wrap-up turn stays empty must still
-    deliver the agent's last substantive answer, not a bare error."""
+@pytest.mark.parametrize(
+    ("maximum_response_length", "fallback_allowed"),
+    [(None, True), (100, True), (20, False)],
+    ids=["unguarded", "guardrail_passes", "guardrail_blocks"],
+)
+async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
+    monkeypatch,
+    captured_persist,
+    maximum_response_length,
+    fallback_allowed,
+):
+    """A valid prior answer survives an empty wrap-up; an invalid one does not."""
     agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1)
@@ -932,6 +1683,10 @@ async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, 
     # to the user during an earlier tool-calling turn.
     run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
     run_state.turn_state.last_assistant_finish_reason = "length"
+    if maximum_response_length is not None:
+        run_state.guardrail_execution_plan = GuardrailExecutionPlan(
+            response_blocking=(_maximum_response_length_guardrail(maximum_response_length),)
+        )
 
     async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
         # Turn 1: request a tool (consumes the only turn). Forced-final
@@ -976,12 +1731,18 @@ async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, 
         and isinstance(event.content, dict)
         and event.content.get("status") == "response_length_limit_reached"
     ]
-    assert error_events == [], "max-turns with prior work must not emit a bare error"
-    assert len(status_events) == 1
-    assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
-    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
-    assert context.get_custom_metrics()["final_response_truncated"] is True
-    assert run_state.turn_state.completed is True
+    if fallback_allowed:
+        assert error_events == [], "a valid prior answer must remain usable"
+        assert len(status_events) == 1
+        assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
+        assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+        assert context.get_custom_metrics()["final_response_truncated"] is True
+        assert run_state.turn_state.completed is True
+    else:
+        assert [event.content["error_type"] for event in error_events] == ["ResponseGuardrailValidationError"]
+        assert status_events == []
+        assert captured_persist == []
+        assert run_state.turn_state.completed is False
 
 
 @pytest.mark.asyncio

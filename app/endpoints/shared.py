@@ -56,7 +56,13 @@ from framework.database.base import (
     ConversationRecallMatch,
     validate_conversation_grant_values,
 )
-from framework.llm.model_registry import ReasoningEffortValue, SupportedModelId, normalize_llm_config
+from framework.llm.model_registry import (
+    ReasoningEffortValue,
+    SupportedModelId,
+    normalize_llm_config,
+    supports_json_schema_response_format,
+)
+from framework.llm.response_formats import validate_strict_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ArchivalRecallMatch,
@@ -1170,7 +1176,42 @@ ChatConfigurationChangeRequest = Annotated[
 ]
 
 
-class BaseAgentRequest(BaseModel):
+class AgentRuntimeOverrides(BaseModel):
+    """Per-run agent behavior that any chat surface may override."""
+
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    model: SupportedModelId | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, ge=1)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
+    presence_penalty: float | None = Field(default=None, ge=-2, le=2)
+    reasoning_effort: ReasoningEffortValue | None = None
+    reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
+    enable_reflection: StrictBool | None = None
+    memory_policy: MemoryPolicy | None = None
+    response_format: dict[str, Any] | None = None
+
+    @field_validator("response_format")
+    @classmethod
+    def validate_response_format(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        return validate_strict_json_schema_response_format(value)
+
+    @model_validator(mode="after")
+    def validate_response_format_model(self) -> Self:
+        if (
+            self.response_format is not None
+            and self.model is not None
+            and not supports_json_schema_response_format(self.model)
+        ):
+            raise ValueError(f"Model {self.model!r} does not support strict JSON Schema responses")
+        return self
+
+
+class BaseAgentRequest(AgentRuntimeOverrides):
     """Clean request model with file attachment support."""
 
     # Hard-breaking: reject unknown fields at the API boundary.
@@ -1213,10 +1254,6 @@ class BaseAgentRequest(BaseModel):
     # Artifacts override (allowlist; narrows agent's effective artifact catalog for this run)
     artifacts: list[str] | None = None
 
-    # Memory context controls. Core memory is included by default; archival
-    # memory is tool-only unless a caller explicitly opts into auto recall.
-    memory_policy: MemoryPolicy | None = None
-
     # Request-time prompt context supplied by SDK/client. These persist as
     # hidden model input with the turn, separate from visible chat content.
     prompt_blocks: list[InlinePromptBlock] | None = None
@@ -1236,13 +1273,6 @@ class BaseAgentRequest(BaseModel):
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
-    # Conversation-specific capability overrides. These default from user
-    # settings when absent and are passed through to Agent._do().
-    enable_reflection: bool | None = None
-
-    # LLM overrides
-    model: SupportedModelId | None = None
-    temperature: float | None = None
     # Selector changes applied by this turn. These are persisted as durable,
     # timeline-visible system events but are explicitly excluded from LLM
     # history. The backend validates each target against the actual turn.
@@ -1252,10 +1282,6 @@ class BaseAgentRequest(BaseModel):
     )
 
     # Fine-grained generation overrides
-    max_tokens: int | None = Field(default=None, ge=1)
-    top_p: float | None = Field(default=None, ge=0.0, le=1.0)
-    frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
-    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     max_turns: int | None = None
     voice: str | None = None
     style: str | None = None
@@ -1271,8 +1297,6 @@ class BaseAgentRequest(BaseModel):
     enable_query_rewrite: bool = False
 
     # Reasoning parameters (for GPT-5, o1, etc.)
-    reasoning_effort: ReasoningEffortValue | None = None
-    reasoning_summary: str | None = None  # "auto", "concise", "detailed"
     tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None
 
     selected_tools: list[str] | None = Field(default=None, description=SELECTED_TOOLS_FIELD_DESCRIPTION)

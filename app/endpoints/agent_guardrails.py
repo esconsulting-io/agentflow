@@ -4,10 +4,8 @@ Exposes the ``agent_guardrails`` junction between the ``guardrails`` catalog and
 an agent: the catalog guardrails available for assignment, which are currently
 assigned, and admin-gated attach/detach. Layout parallels the per-agent skill
 routes in ``app/endpoints/skills.py`` (admin guard, catalog-availability check,
-junction write). Enforcement (``framework.guardrails.prompt_guardrails``) reads
-the active junction rows at runtime; assignments here take effect on the next
-conversation turn without a cache invalidation because that path always reads
-the junction fresh.
+junction write). Runtime plan resolution reads the active junction rows on every
+conversation turn, so assignment changes need no cache invalidation.
 """
 
 from __future__ import annotations
@@ -31,9 +29,12 @@ class AgentGuardrail(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: Literal["pii_detection", "adherence_detection", "roost_open_safety"]
+    id: str
     label: str
     description: str
+    stage: Literal["prompt", "response"]
+    execution_mode: Literal["blocking", "background"]
+    evaluator_type: Literal["llm", "deterministic"]
     cadence: Literal["every_turn", "first_message"]
     enabled: bool
     available_in_catalog: bool
@@ -67,17 +68,22 @@ async def get_agent_guardrails(
     agent = await get_agent_by_id(id)
     db = await get_database()
     agent_db_id = _resolve_agent_db_id(agent, id)
-    assigned_slugs = {row["slug"] for row in await db.list_active_agent_guardrails(agent_db_id)}
+    assigned_slugs = set(await db.list_assigned_agent_guardrail_slugs(agent_db_id))
     catalog = await get_guardrail_settings()
     return [
-        AgentGuardrail(
-            id=setting["id"],
-            label=setting["label"],
-            description=setting["description"],
-            cadence=setting["cadence"],
-            enabled=setting["enabled"],
-            available_in_catalog=setting["available_in_catalog"],
-            assigned=setting["id"] in assigned_slugs,
+        AgentGuardrail.model_validate(
+            {
+                "id": setting["id"],
+                "label": setting["label"],
+                "description": setting["description"],
+                "stage": setting["stage"],
+                "execution_mode": setting["execution_mode"],
+                "evaluator_type": setting["evaluator_type"],
+                "cadence": setting["cadence"],
+                "enabled": setting["enabled"],
+                "available_in_catalog": setting["available_in_catalog"],
+                "assigned": setting["id"] in assigned_slugs,
+            }
         )
         for setting in catalog
     ]
@@ -101,7 +107,7 @@ async def assign_guardrail_to_agent(
     # Idempotent upsert: re-applying an already-active binding must succeed even
     # if the guardrail later became unavailable. Only block NEWLY assigning a
     # hidden guardrail — an existing active binding short-circuits the 409.
-    already_active = guardrail["slug"] in {b["slug"] for b in await db.list_active_agent_guardrails(agent_db_id)}
+    already_active = guardrail["slug"] in set(await db.list_assigned_agent_guardrail_slugs(agent_db_id))
     if not already_active and not bool(guardrail["available_in_catalog"]):
         raise HTTPException(
             status_code=409,

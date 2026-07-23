@@ -977,6 +977,12 @@ class TenantLLMService:
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
         if not tenant_id:
+            if require_vision and not self._model_supports_policy_vision(requested):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
+            if require_tools and not supports_tools(requested):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if require_json_schema and not supports_json_schema_response_format(requested):
+                raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
 
         policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)

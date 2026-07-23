@@ -51,3 +51,4 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
 
     assert [model["id"] for model in models] == [supported_model]
     assert models[0]["capabilities"]["supportsTools"] is True
+    assert models[0]["capabilities"]["supportsJsonSchemaResponseFormat"] is True

@@ -6,6 +6,7 @@ import pytest
 
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
@@ -16,7 +17,13 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 _ALL_BUILTINS = {
-    guardrail_id_for(slug) for slug in (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+    guardrail_id_for(slug)
+    for slug in (
+        PII_GUARDRAIL_ID,
+        ADHERENCE_GUARDRAIL_ID,
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+    )
 }
 
 
@@ -54,7 +61,7 @@ async def test_seed_default_guardrails_binds_every_builtin_as_system_default() -
 
     count = await seed_default_guardrails_for_agent(db, "agent-x", session=session)
 
-    assert count == 3
+    assert count == 4
     # The default (bootstrap) path writes every built-in as active and writes NO
     # inactive row — so it never disturbs an existing opt-out on reseed.
     assert db.active_ids() == _ALL_BUILTINS

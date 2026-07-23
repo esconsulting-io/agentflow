@@ -34,6 +34,7 @@ async def test_prepare_run_binds_tools_before_propagating_request_context_failur
             top_p=None,
             frequency_penalty=None,
             presence_penalty=None,
+            response_format=None,
             verbosity=None,
             reasoning_effort=None,
             reasoning_summary=None,

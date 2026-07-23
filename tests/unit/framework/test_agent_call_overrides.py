@@ -1,8 +1,4 @@
-"""Agent-instance max_tokens resolution in Agent.chat().
-
-Precedence: per-call override > agent ``llm_config["max_tokens"]`` > None
-(no cap parameter sent; the provider default applies).
-"""
+"""Agent configuration and per-call overrides passed to the LLM boundary."""
 
 from unittest.mock import AsyncMock
 
@@ -18,6 +14,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
@@ -82,6 +79,53 @@ async def test_no_max_tokens_anywhere_sends_no_cap():
     await _run_chat(agent)
 
     assert service.create_response_calls[0]["max_tokens"] is None
+
+
+@pytest.mark.asyncio
+async def test_response_format_reaches_provider_and_disables_model_fallback():
+    service = _RecordingLLMService(responses=['{"answer":"ok"}'])
+    agent = Agent(
+        name="StructuredAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+    )
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+
+    await _run_chat(agent, response_format=response_format)
+
+    call = service.create_response_calls[0]
+    assert call["response_format"] is response_format
+    assert call["allow_model_policy_fallback"] is False
+
+
+@pytest.mark.asyncio
+async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
+    content = '{"answer":"<artifact ref=\\"art_1\\" />"}'
+    service = _RecordingLLMService(responses=[content])
+    agent = Agent(name="StructuredAgent", llm_service=service)
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conversation_1",
+    )
+    response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
+
+    class _UnexpectedArtifactMiddleware:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("structured responses must bypass artifact markup processing")
+
+    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _UnexpectedArtifactMiddleware)
+
+    terminal_payloads = []
+    async for _event, payload in agent.chat(
+        messages=[{"role": "user", "content": "hi"}],
+        context=context,
+        params=LLMCallOverrides(response_format=response_format),
+    ):
+        if payload is not None:
+            terminal_payloads.append(payload)
+
+    assert [payload.final_response for payload in terminal_payloads] == [content]
 
 
 @pytest.mark.asyncio

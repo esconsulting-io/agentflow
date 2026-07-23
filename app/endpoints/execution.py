@@ -123,7 +123,7 @@ from framework.execution.scoped_runtime import (
     merge_runtime_effective_settings,
     runtime_model_policy_overlay,
 )
-from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
+from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability.request_debug import request_debug_capture
@@ -2309,7 +2309,7 @@ async def _chat_with_agent_impl(
                             conversation_run_id=conversation_run_id,
                         )
                     )
-                    schedule_prompt_guardrails(
+                    guardrail_execution_plan = await prepare_prompt_guardrails(
                         tenant=current_user.tenant_name,
                         user_id=current_user.user_id,
                         agent_id=agent._db_agent_id,
@@ -2346,6 +2346,9 @@ async def _chat_with_agent_impl(
                         preloaded_last_response=prepared_run.preloaded_last_response,
                         last_response_prechecked=True,
                         allow_background_cold_start_summary=True,
+                        guardrail_execution_plan=guardrail_execution_plan,
+                        prompt_background_job_scheduled=True,
+                        guardrail_run_id=conversation_run_id,
                         **kwargs,
                     )
                     consume_started = True
@@ -2554,7 +2557,7 @@ async def _chat_with_agent_impl(
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
         await lifecycle.release_conversation_turn_lock()
-        schedule_prompt_guardrails(
+        guardrail_execution_plan = await prepare_prompt_guardrails(
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
             agent_id=agent._db_agent_id,
@@ -2595,6 +2598,9 @@ async def _chat_with_agent_impl(
             preloaded_last_response=prepared_run.preloaded_last_response,
             last_response_prechecked=True,
             allow_background_cold_start_summary=True,
+            guardrail_execution_plan=guardrail_execution_plan,
+            prompt_background_job_scheduled=True,
+            guardrail_run_id=lifecycle.run_id,
             **kwargs,
         )
 

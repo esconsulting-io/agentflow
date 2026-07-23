@@ -53,18 +53,21 @@ async def _cleanup(db, slugs: tuple[str, ...]) -> None:
         await session.commit()
 
 
-async def _upsert(db, *, slug: str, policy: str, model: str) -> None:
+async def _upsert(db, *, slug: str, policy: str, model: str, cadence: str = "every_turn") -> None:
     await db.upsert_db_guardrail(
         id=guardrail_id_for(slug),
         slug=slug,
         label=slug,
         description="d",
-        guardrail_type="policy_evaluator",
+        stage="prompt",
+        execution_mode="background",
+        evaluator_type="llm",
         default_policy=policy,
         default_model=model,
         allowed_models=_ALLOWED,
+        default_config={},
         default_replacement_message="block",
-        cadence="every_turn",
+        cadence=cadence,
         default_enabled=True,
     )
 
@@ -78,7 +81,13 @@ async def test_resync_refreshes_non_custom_row_and_preserves_custom() -> None:
 
         # First sync seeds effective == default for both.
         await _upsert(db, slug="gr_resync_plain", policy="old policy", model="openai/gpt-5.4-mini")
-        await _upsert(db, slug="gr_resync_custom", policy="old policy", model="openai/gpt-5.4-mini")
+        await _upsert(
+            db,
+            slug="gr_resync_custom",
+            policy="old policy",
+            model="openai/gpt-5.4-mini",
+            cadence="first_message",
+        )
 
         # Operator customizes gr_resync_custom (what set_guardrail_setting does).
         async with db.async_session_factory() as session:
@@ -93,7 +102,13 @@ async def test_resync_refreshes_non_custom_row_and_preserves_custom() -> None:
 
         # Ship a new default and re-sync both.
         await _upsert(db, slug="gr_resync_plain", policy="new policy", model="openrouter/openai/gpt-oss-safeguard-20b")
-        await _upsert(db, slug="gr_resync_custom", policy="new policy", model="openrouter/openai/gpt-oss-safeguard-20b")
+        await _upsert(
+            db,
+            slug="gr_resync_custom",
+            policy="new policy",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+            cadence="every_turn",
+        )
 
         plain = await db.get_db_guardrail(slug="gr_resync_plain")
         custom = await db.get_db_guardrail(slug="gr_resync_custom")
@@ -103,12 +118,16 @@ async def test_resync_refreshes_non_custom_row_and_preserves_custom() -> None:
         assert plain["policy"] == "new policy"
         assert plain["model"] == "openrouter/openai/gpt-oss-safeguard-20b"
         assert plain["default_policy"] == "new policy"
+        assert plain["cadence"] == "every_turn"
+        assert plain["default_cadence"] == "every_turn"
 
-        # Customized row keeps its edit but still records the new default for reset.
+        # Customized row keeps its effective values while defaults advance.
         assert custom["is_custom"] is True
         assert custom["policy"] == "MY POLICY"
         assert custom["model"] == "openrouter/openai/gpt-oss-safeguard-20b"
         assert custom["default_policy"] == "new policy"
+        assert custom["cadence"] == "first_message"
+        assert custom["default_cadence"] == "every_turn"
     finally:
         await _cleanup(db, _SLUGS)
         await db.close()

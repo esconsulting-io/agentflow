@@ -1392,7 +1392,7 @@ class PostgreSQLDatabase(
         self,
         run_id: str,
         *,
-        expected_status: str,
+        expected_status: str | None,
         evaluation_updates: dict[str, Any],
     ) -> ConversationRunData | None:
         """Merge guardrail evaluation fields only when its current status matches.
@@ -1428,6 +1428,57 @@ class PostgreSQLDatabase(
             return self._conversation_run_to_data(db_run)
         except SQLAlchemyError as e:
             logger.error(f"Failed to compare-and-set guardrail evaluation for run {run_id}: {e}")
+            raise
+
+    async def record_conversation_run_guardrail_evaluation(
+        self,
+        run_id: str,
+        evaluation_key: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Atomically record one keyed guardrail outcome."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_runs
+                        SET extra_metadata = (
+                            COALESCE(extra_metadata, '{}'::jsonb)
+                            || jsonb_build_object(
+                                'guardrails',
+                                COALESCE(extra_metadata -> 'guardrails', '{}'::jsonb)
+                                    || jsonb_build_object(
+                                        'evaluations',
+                                    COALESCE(
+                                        extra_metadata #> '{guardrails,evaluations}',
+                                        '{}'::jsonb
+                                    )
+                                    || jsonb_build_object(
+                                        CAST(:evaluation_key AS text),
+                                        CAST(:payload AS jsonb)
+                                    )
+                                )
+                            )
+                        ),
+                        updated_at = :updated_at
+                        WHERE id = :run_id
+                        RETURNING conversation_id
+                        """
+                    ),
+                    {
+                        "run_id": run_id,
+                        "evaluation_key": evaluation_key,
+                        "payload": json.dumps(payload),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+                conversation_id = result.scalar_one_or_none()
+                await session.commit()
+                if conversation_id is not None:
+                    await notify_conversation_stream_changed(conversation_id)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to record guardrail evaluation for run {run_id}: {e}")
             raise
 
     async def list_conversation_runs(

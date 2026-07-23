@@ -29,12 +29,12 @@ def _sub_agent_context() -> ExecutionContext:
     )
 
 
-def _run_state(*, max_turns: int = 3) -> _RunState:
+def _run_state(*, max_turns: int = 3, response_format: dict | None = None) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
-        params=LLMCallOverrides(),
+        params=LLMCallOverrides(response_format=response_format),
         system_messages=[],
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
@@ -387,6 +387,60 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     ]
     assert message_seq(context.conversation_history[-2]) == 10
     assert message_seq(context.conversation_history[-1]) is None
+
+
+@pytest.mark.asyncio
+async def test_parent_message_reply_does_not_use_or_publish_final_response_format(monkeypatch):
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "final_result",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    run_state = _run_state(response_format=response_format)
+    injected_part = _injected_parent_message()
+    received_response_formats: list[dict | None] = []
+
+    async def _get_pending_injections(**_kwargs):
+        return [injected_part]
+
+    async def _fake_process_chat_turn(self, context, *, params, **_kwargs):  # noqa: ANN001, ARG001
+        received_response_formats.append(params.response_format)
+        yield (
+            None,
+            ChatTurnResult(
+                content="Still working on the delegated task.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, **_kwargs):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
+
+    assert outcomes == [TurnOutcome.CONTINUE]
+    assert received_response_formats == [None]
+    assert not any(event.type == EventType.DELTA for event in events)
 
 
 @pytest.mark.asyncio

@@ -56,6 +56,7 @@ _LLM_OVERRIDE_FIELDS = (
     "top_p",
     "frequency_penalty",
     "presence_penalty",
+    "response_format",
 )
 
 

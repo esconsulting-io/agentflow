@@ -1228,7 +1228,7 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_dev_bypass_honors_snc_tenant_header_in_local_dev(monkeypatch):
+async def test_get_current_user_dev_bypass_honors_identity_headers_in_local_dev(monkeypatch):
     seen: list[str | None] = []
 
     def capture_set_current_tenant(tenant_name: str | None) -> None:
@@ -1239,10 +1239,28 @@ async def test_get_current_user_dev_bypass_honors_snc_tenant_header_in_local_dev
     monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(_request({"snc-tenant": "runtime_demo_tenant"}), None)
+    user = await auth0_middleware.get_current_user(
+        _request({"snc-tenant": "runtime_demo_tenant", "snc-userid": "auth0|runtime-user"}),
+        None,
+    )
 
     assert user.tenant_name == "runtime_demo_tenant"
+    assert user.identity.subject == "auth0|runtime-user"
     assert seen == ["runtime_demo_tenant"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header_name", ["snc-tenant", "snc-userid"])
+async def test_get_current_user_dev_bypass_rejects_padded_identity_header(monkeypatch, header_name):
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
+    monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware.get_current_user(_request({header_name: " padded "}), None)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == f"{header_name} header must be a non-empty string without padding."
 
 
 def test_parse_special_keys_extracts_agentflow_claims():

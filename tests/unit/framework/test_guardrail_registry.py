@@ -1,4 +1,4 @@
-"""Registry-level tests for the guardrail definitions and the three built-ins."""
+"""Registry-level tests for the guardrail definitions and built-ins."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GUARDRAIL_ALLOWED_MODELS,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
@@ -26,7 +27,9 @@ def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
         "slug": slug,
         "label": "Custom probe",
         "description": "A test guardrail.",
-        "guardrail_type": "policy_evaluator",
+        "stage": "prompt",
+        "execution_mode": "background",
+        "evaluator_type": "llm",
         "default_policy": "Flag anything suspicious.",
         "default_model": _ALLOWED[0],
         "allowed_models": _ALLOWED,
@@ -38,10 +41,15 @@ def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
     return GuardrailDefinition(**kwargs)
 
 
-def test_three_builtin_guardrails_registered_with_shipped_defaults() -> None:
+def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     by_slug = {d.slug: d for d in load_guardrail_definitions()}
 
-    assert set(by_slug) == {PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID}
+    assert set(by_slug) == {
+        PII_GUARDRAIL_ID,
+        ADHERENCE_GUARDRAIL_ID,
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+    }
 
     # Cadence must reproduce the position-based enforcement selection:
     # pii runs every turn; roost + adherence run on the first user message only.
@@ -49,9 +57,15 @@ def test_three_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert by_slug[ADHERENCE_GUARDRAIL_ID].cadence == "first_message"
     assert by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID].cadence == "first_message"
 
-    for definition in by_slug.values():
+    for definition in (
+        by_slug[PII_GUARDRAIL_ID],
+        by_slug[ADHERENCE_GUARDRAIL_ID],
+        by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
+    ):
         assert definition.default_enabled is True
-        assert definition.guardrail_type == "policy_evaluator"
+        assert definition.stage == "prompt"
+        assert definition.execution_mode == "background"
+        assert definition.evaluator_type == "llm"
         assert definition.default_model in definition.allowed_models
         # Deterministic catalog id keyed on slug.
         assert definition.id == guardrail_id_for(definition.slug)
@@ -60,15 +74,95 @@ def test_three_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert by_slug[PII_GUARDRAIL_ID].default_policy.strip()
     assert by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID].default_policy.strip()
 
+    maximum_length = by_slug[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]
+    assert maximum_length.stage == "response"
+    assert maximum_length.execution_mode == "blocking"
+    assert maximum_length.evaluator_type == "deterministic"
+    assert maximum_length.default_policy is None
+    assert maximum_length.default_model is None
+    assert maximum_length.allowed_models == ()
+    assert maximum_length.default_config == {"max_characters": 2000}
+    assert maximum_length.config_schema == {
+        "type": "object",
+        "properties": {
+            "max_characters": {
+                "type": "integer",
+                "minimum": 1,
+                "title": "Maximum characters",
+                "description": "Counted as Unicode code points in the completed response.",
+            }
+        },
+        "required": ["max_characters"],
+        "additionalProperties": False,
+    }
+    assert maximum_length.default_enabled is False
+
 
 def test_definition_rejects_default_model_outside_allowed() -> None:
     with pytest.raises(ValueError, match="must be in allowed_models"):
         _definition("bad_model", default_model="openai/not-allowed")
 
 
+def test_llm_definition_requires_policy_and_model() -> None:
+    with pytest.raises(ValueError, match="requires a default policy"):
+        _definition("missing_policy", default_policy=None)
+    with pytest.raises(ValueError, match="requires a default model"):
+        _definition("missing_model", default_model=None)
+
+
+def test_deterministic_definition_rejects_llm_configuration() -> None:
+    with pytest.raises(ValueError, match="cannot declare LLM configuration"):
+        _definition(
+            "deterministic_with_model",
+            evaluator_type="deterministic",
+            default_policy=None,
+            default_model=None,
+            allowed_models=_ALLOWED,
+        )
+
+
+def test_deterministic_definition_requires_evaluator() -> None:
+    with pytest.raises(ValueError, match="requires a deterministic evaluator"):
+        _definition(
+            "missing_evaluator",
+            evaluator_type="deterministic",
+            default_policy=None,
+            default_model=None,
+            allowed_models=(),
+        )
+
+
 def test_definition_rejects_unknown_cadence() -> None:
     with pytest.raises(ValueError, match="cadence"):
         _definition("bad_cadence", cadence="hourly")
+
+
+def test_registry_rejects_a_default_config_that_violates_its_schema() -> None:
+    registry = GuardrailRegistry()
+    with pytest.raises(ValueError, match="Additional properties are not allowed"):
+        registry.register(_definition("bad_default", default_config={"unexpected": True}))
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {
+            "type": "object",
+            "properties": {"enabled": {"type": "boolean"}},
+            "required": [],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {"nested": {"type": "object", "properties": {}}},
+            "required": [],
+            "additionalProperties": False,
+        },
+    ],
+)
+def test_definition_rejects_config_schema_the_settings_ui_cannot_render(schema: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="config field"):
+        _definition("unsupported_config_schema", config_schema=schema)
 
 
 def test_registry_reregistration_is_idempotent() -> None:

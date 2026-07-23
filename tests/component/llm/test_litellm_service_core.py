@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.llm.litellm_service import _BudgetReservationBundle
+from framework.llm.litellm_service import _BudgetReservationBundle, _preflight_litellm_params
 
 pytestmark = [
     pytest.mark.core,
@@ -976,6 +976,49 @@ async def test_json_schema_response_format_rejects_unsupported_model(service):
             temperature=0.7,
             stream=False,
             response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": {}}},
+        )
+
+
+def test_required_response_format_is_not_silently_stripped():
+    with (
+        patch("framework.llm.litellm_service.litellm.get_supported_openai_params", return_value=["temperature"]),
+        pytest.raises(ValueError, match="does not support required LiteLLM parameter.*response_format"),
+    ):
+        _preflight_litellm_params(
+            {"response_format": {"type": "json_schema"}},
+            model_name="openai/gpt-5.4",
+            required_params=frozenset({"response_format"}),
+        )
+
+
+@pytest.mark.parametrize(
+    "supported_params",
+    [None, {"response_format": True}],
+)
+def test_required_response_format_rejects_unverifiable_litellm_support(supported_params):
+    with (
+        patch("framework.llm.litellm_service.litellm.get_supported_openai_params", return_value=supported_params),
+        pytest.raises(ValueError, match="Could not verify required LiteLLM parameters"),
+    ):
+        _preflight_litellm_params(
+            {"response_format": {"type": "json_schema"}},
+            model_name="openai/gpt-5.4",
+            required_params=frozenset({"response_format"}),
+        )
+
+
+def test_required_response_format_rejects_litellm_support_lookup_failure():
+    with (
+        patch(
+            "framework.llm.litellm_service.litellm.get_supported_openai_params",
+            side_effect=RuntimeError("registry unavailable"),
+        ),
+        pytest.raises(ValueError, match="Could not verify required LiteLLM parameters"),
+    ):
+        _preflight_litellm_params(
+            {"response_format": {"type": "json_schema"}},
+            model_name="openai/gpt-5.4",
+            required_params=frozenset({"response_format"}),
         )
 
 

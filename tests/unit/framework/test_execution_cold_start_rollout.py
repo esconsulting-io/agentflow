@@ -9,6 +9,7 @@ from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -675,6 +676,11 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         _fake_reserve_conversation_part_seq_block,
     )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
@@ -842,6 +848,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         _fake_reserve_conversation_part_seq_block,
     )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr(
+        exec_mod,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))

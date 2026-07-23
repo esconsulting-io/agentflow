@@ -73,6 +73,8 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.scoped_runtime import runtime_model_policy_overlay
+from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.observability.request_debug import request_debug_capture
@@ -920,6 +922,19 @@ async def run_sub_agent_directly(
         # so drop the conversation-turn lock for the next legitimate turn
         # instead of holding it for the run (mirrors the chat endpoint).
         await lifecycle.release_conversation_turn_lock()
+        guardrail_execution_plan = await prepare_prompt_guardrails(
+            tenant=current_user.tenant_name,
+            user_id=current_user.user_id,
+            agent_id=sub_agent_db_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=lifecycle.runtime_call_id,
+            run_id=lifecycle.run_id,
+            user_text=request.message,
+            target_user_seq=prepared_run.initial_seq - 1,
+            target_assistant_seq=prepared_run.initial_seq,
+            model_policy_overlay=runtime_model_policy_overlay(current_user),
+        )
 
         async def _run_direct_sub_agent() -> AsyncIterator[Any]:
             async for event in sub_agent.execute_as_tool(
@@ -936,6 +951,9 @@ async def run_sub_agent_directly(
                 user_turn_started_at=prepared_run.user_turn_started_at,
                 persist_trace_phases=persist_trace_phases,
                 request_context=prepared_run.request_context,
+                guardrail_execution_plan=guardrail_execution_plan,
+                prompt_background_job_scheduled=True,
+                guardrail_run_id=lifecycle.run_id,
                 **kwargs,
             ):
                 yield event
@@ -983,7 +1001,7 @@ async def run_sub_agent_directly(
         await lifecycle.fail(status="failed", error_info=http_error_info)
         # After hand-off the shielded run owns failure persistence; persisting
         # here too would write a duplicate error assistant message.
-        if _persisted_conversation_id and not lifecycle.handed_off:
+        if _persisted_conversation_id and lifecycle.runtime_call_id is not None and not lifecycle.handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
                 error_type=type(http_exc).__name__,
@@ -996,7 +1014,7 @@ async def run_sub_agent_directly(
         internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         logger.exception("Error running sub-agent")
         await lifecycle.fail(status="failed", error_info=internal_error_info)
-        if _persisted_conversation_id and not lifecycle.handed_off:
+        if _persisted_conversation_id and lifecycle.runtime_call_id is not None and not lifecycle.handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
                 error_type=type(e).__name__,

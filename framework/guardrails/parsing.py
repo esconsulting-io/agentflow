@@ -22,7 +22,7 @@ def build_policy_native_messages(*, policy: str, user_text: str) -> list[dict[st
 def build_guardrail_verdict_response_format(active_ids: tuple[str, ...]) -> dict[str, Any]:
     """Build the exact structured-output contract for one guardrail evaluation."""
     return strict_json_schema(
-        "prompt_guardrail_verdict",
+        "guardrail_verdict",
         properties={
             "state": {"type": "integer", "enum": list(GUARDRAIL_STATES)},
             "label": {"type": "string", "description": "Empty string when state is 0."},

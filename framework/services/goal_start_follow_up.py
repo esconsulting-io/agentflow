@@ -31,7 +31,7 @@ _FAILURE_STATUS_MESSAGE = (
 async def create_goal_start_follow_up_run(
     *,
     snapshot: GoalSnapshot,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
 ) -> ConversationRunData:
     """Create the active run row the UI uses to track goal-start work."""
@@ -58,7 +58,7 @@ async def create_goal_start_follow_up_run(
 async def create_and_enqueue_goal_start_follow_up(
     *,
     snapshot: GoalSnapshot,
-    user_id: str | None,
+    user_id: str,
     agent_id: str,
 ) -> ConversationRunData:
     """Create the hidden start run and enqueue the worker job that consumes it."""

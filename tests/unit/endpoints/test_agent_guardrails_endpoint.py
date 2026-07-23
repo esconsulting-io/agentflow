@@ -19,11 +19,23 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 _ADMIN_USER = SimpleNamespace(user_id="auth0|admin", tenant_name="tenant-a")
 
 
-def _catalog_setting(slug: str, *, cadence: str, available_in_catalog: bool = True, enabled: bool = True) -> dict:
+def _catalog_setting(
+    slug: str,
+    *,
+    cadence: str,
+    stage: str = "prompt",
+    execution_mode: str = "background",
+    evaluator_type: str = "llm",
+    available_in_catalog: bool = True,
+    enabled: bool = True,
+) -> dict:
     return {
         "id": slug,
         "label": slug.replace("_", " ").title(),
         "description": f"{slug} description",
+        "stage": stage,
+        "execution_mode": execution_mode,
+        "evaluator_type": evaluator_type,
         "cadence": cadence,
         "enabled": enabled,
         "available_in_catalog": available_in_catalog,
@@ -34,6 +46,14 @@ _CATALOG = [
     _catalog_setting("adherence_detection", cadence="first_message"),
     _catalog_setting("pii_detection", cadence="every_turn"),
     _catalog_setting("roost_open_safety", cadence="first_message", available_in_catalog=False),
+    _catalog_setting(
+        "maximum_response_length",
+        cadence="every_turn",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        enabled=False,
+    ),
 ]
 
 
@@ -54,8 +74,8 @@ class _FakeDB:
     async def get_db_guardrail(self, *, slug: str) -> dict | None:
         return self._rows_by_slug.get(slug)
 
-    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, str]]:  # noqa: ARG002
-        return list(self._assigned)
+    async def list_assigned_agent_guardrail_slugs(self, agent_id: str) -> list[str]:  # noqa: ARG002
+        return [row["slug"] for row in self._assigned]
 
     async def assign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
         self.assigned_calls.append((agent_id, guardrail_id))
@@ -75,6 +95,11 @@ def _default_rows() -> dict[str, dict]:
             "available_in_catalog": True,
         },
         "roost_open_safety": {"id": "uuid-roost", "slug": "roost_open_safety", "available_in_catalog": False},
+        "maximum_response_length": {
+            "id": "uuid-max-length",
+            "slug": "maximum_response_length",
+            "available_in_catalog": True,
+        },
     }
 
 
@@ -111,6 +136,9 @@ async def test_get_agent_guardrails_marks_assigned(monkeypatch: pytest.MonkeyPat
     assert by_id["roost_open_safety"].assigned is False
     assert by_id["pii_detection"].cadence == "every_turn"
     assert by_id["roost_open_safety"].available_in_catalog is False
+    assert by_id["maximum_response_length"].stage == "response"
+    assert by_id["maximum_response_length"].execution_mode == "blocking"
+    assert by_id["maximum_response_length"].evaluator_type == "deterministic"
 
 
 @pytest.mark.asyncio

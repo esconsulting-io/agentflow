@@ -307,10 +307,12 @@ def test_internal_eval_run_context_returns_guardrails(monkeypatch):
         updated_at=datetime.now(tz=UTC),
         metadata={
             "guardrails": {
-                "evaluation": {
-                    "status": "blocked",
-                    "label": "sensitive_email_content_request",
-                    "triggered_guardrail_ids": ["pii_detection"],
+                "evaluations": {
+                    "prompt:background": {
+                        "status": "blocked",
+                        "label": "sensitive_email_content_request",
+                        "triggered_guardrail_ids": ["pii_detection"],
+                    }
                 }
             }
         },
@@ -329,10 +331,12 @@ def test_internal_eval_run_context_returns_guardrails(monkeypatch):
         "conversation_id": "conv_123",
         "status": "cancelled",
         "guardrails": {
-            "evaluation": {
-                "status": "blocked",
-                "label": "sensitive_email_content_request",
-                "triggered_guardrail_ids": ["pii_detection"],
+            "evaluations": {
+                "prompt:background": {
+                    "status": "blocked",
+                    "label": "sensitive_email_content_request",
+                    "triggered_guardrail_ids": ["pii_detection"],
+                }
             }
         },
     }

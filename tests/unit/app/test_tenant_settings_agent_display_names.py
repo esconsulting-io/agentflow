@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import uuid
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import tenant_settings
@@ -14,6 +15,12 @@ MAIN_AGENT_ID = str(uuid.uuid4())
 RESEARCH_AGENT_ID = str(uuid.uuid4())
 INACTIVE_AGENT_ID = str(uuid.uuid4())
 ADMIN_USER_ID = canonical_test_user_id("auth0|admin")
+EMPTY_CONFIG_SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": False,
+}
 
 
 class _FakeRegistry:
@@ -140,7 +147,7 @@ async def test_put_tenant_agent_display_name_setting_clears_blank_override(monke
 
 
 @pytest.mark.asyncio
-async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None:
+async def test_get_tenant_guardrails_returns_catalog_settings(monkeypatch) -> None:
     allowed_models = ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"]
     monkeypatch.setattr(
         tenant_settings,
@@ -151,12 +158,18 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "id": "pii_detection",
                     "label": "PII detection",
                     "description": "PII",
+                    "stage": "prompt",
+                    "execution_mode": "background",
+                    "evaluator_type": "llm",
                     "policy": "Flag sensitive information.",
                     "default_policy": "Flag sensitive information.",
                     "replacement_message": "Blocked PII.",
                     "default_replacement_message": "Blocked PII.",
                     "model": "openai/gpt-5.4-mini",
                     "default_model": "openai/gpt-5.4-mini",
+                    "config": {},
+                    "default_config": {},
+                    "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": True,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
@@ -168,16 +181,22 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "id": "adherence_detection",
                     "label": "Adherence detection",
                     "description": "Adherence",
+                    "stage": "prompt",
+                    "execution_mode": "background",
+                    "evaluator_type": "llm",
                     "policy": "Flag unrelated prompts.",
                     "default_policy": "Flag unrelated prompts.",
                     "replacement_message": "Blocked adherence.",
                     "default_replacement_message": "Default blocked adherence.",
                     "model": "openai/gpt-5.4-mini",
                     "default_model": "openai/gpt-5.4-mini",
+                    "config": {},
+                    "default_config": {},
+                    "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": False,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
-                    "cadence": "every_turn",
+                    "cadence": "first_message",
                     "available_in_catalog": True,
                     "is_custom": True,
                 },
@@ -185,16 +204,22 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "id": "roost_open_safety",
                     "label": "ROOST Open Safety",
                     "description": "Safety",
+                    "stage": "prompt",
+                    "execution_mode": "background",
+                    "evaluator_type": "llm",
                     "policy": "# CS policy",
                     "default_policy": "# CS policy",
                     "replacement_message": "Blocked safety.",
                     "default_replacement_message": "Blocked safety.",
                     "model": "openrouter/openai/gpt-oss-safeguard-20b",
                     "default_model": "openrouter/openai/gpt-oss-safeguard-20b",
+                    "config": {},
+                    "default_config": {},
+                    "config_schema": EMPTY_CONFIG_SCHEMA,
                     "enabled": True,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
-                    "cadence": "every_turn",
+                    "cadence": "first_message",
                     "available_in_catalog": True,
                     "is_custom": False,
                 },
@@ -217,16 +242,22 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             "id": "pii_detection",
             "label": "PII detection",
             "description": "PII",
+            "stage": "prompt",
+            "execution_mode": "background",
+            "evaluator_type": "llm",
             "policy": "  Custom policy  ",
             "default_policy": "Default policy",
             "replacement_message": "  Custom blocked message  ",
             "default_replacement_message": "Default blocked message",
             "model": "openai/gpt-5.4-mini",
             "default_model": "openai/gpt-5.4-mini",
+            "config": {},
+            "default_config": {},
+            "config_schema": EMPTY_CONFIG_SCHEMA,
             "enabled": False,
             "default_enabled": True,
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
-            "cadence": "every_turn",
+            "cadence": "first_message",
             "available_in_catalog": True,
             "is_custom": True,
         }
@@ -239,6 +270,8 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             policy="  Custom policy  ",
             replacement_message="  Custom blocked message  ",
             model="openai/gpt-5.4-mini",
+            config={},
+            cadence="first_message",
             enabled=False,
         ),
         guardrail_id="pii_detection",
@@ -250,13 +283,40 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
         policy="  Custom policy  ",
         replacement_message="  Custom blocked message  ",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="first_message",
         enabled=False,
         updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump()["policy"] == "  Custom policy  "
     assert response.model_dump()["model"] == "openai/gpt-5.4-mini"
+    assert response.model_dump()["cadence"] == "first_message"
     assert response.model_dump()["enabled"] is False
     assert response.model_dump()["is_custom"] is True
+
+
+def test_tenant_guardrail_update_rejects_padded_model_id() -> None:
+    with pytest.raises(ValidationError, match="leading or trailing whitespace"):
+        tenant_settings.TenantGuardrailUpdateRequest(
+            policy="Custom policy",
+            replacement_message="Custom blocked message",
+            model=" openai/gpt-5.4-mini ",
+            config={},
+            cadence="every_turn",
+            enabled=True,
+        )
+
+
+def test_tenant_guardrail_update_rejects_unknown_cadence() -> None:
+    with pytest.raises(ValidationError, match="cadence"):
+        tenant_settings.TenantGuardrailUpdateRequest(
+            policy="Custom policy",
+            replacement_message="Custom blocked message",
+            model="openai/gpt-5.4-mini",
+            config={},
+            cadence="hourly",
+            enabled=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -266,16 +326,22 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             "id": "adherence_detection",
             "label": "Adherence detection",
             "description": "Adherence",
+            "stage": "prompt",
+            "execution_mode": "background",
+            "evaluator_type": "llm",
             "policy": "Default policy",
             "default_policy": "Default policy",
             "replacement_message": "Default blocked message",
             "default_replacement_message": "Default blocked message",
             "model": "openai/gpt-5.4-mini",
             "default_model": "openai/gpt-5.4-mini",
+            "config": {},
+            "default_config": {},
+            "config_schema": EMPTY_CONFIG_SCHEMA,
             "enabled": True,
             "default_enabled": True,
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
-            "cadence": "every_turn",
+            "cadence": "first_message",
             "available_in_catalog": True,
             "is_custom": False,
         }
@@ -288,6 +354,8 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             policy="Default policy",
             replacement_message="Default blocked message",
             model="openai/gpt-5.4-mini",
+            config={},
+            cadence="first_message",
             enabled=True,
         ),
         guardrail_id="adherence_detection",
@@ -299,6 +367,8 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
         policy="Default policy",
         replacement_message="Default blocked message",
         model="openai/gpt-5.4-mini",
+        config={},
+        cadence="first_message",
         enabled=True,
         updated_by=ADMIN_USER_ID,
     )
@@ -314,6 +384,8 @@ async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
                 policy="Custom policy",
                 replacement_message="Custom blocked message",
                 model="openai/gpt-5.4-mini",
+                config={},
+                cadence="every_turn",
                 enabled=True,
             ),
             guardrail_id="unknown",
@@ -328,12 +400,18 @@ def _guardrail_payload(*, available_in_catalog: bool) -> dict:
         "id": "pii_detection",
         "label": "PII detection",
         "description": "PII",
+        "stage": "prompt",
+        "execution_mode": "background",
+        "evaluator_type": "llm",
         "policy": "Flag sensitive information.",
         "default_policy": "Flag sensitive information.",
         "replacement_message": "Blocked PII.",
         "default_replacement_message": "Blocked PII.",
         "model": "openai/gpt-5.4-mini",
         "default_model": "openai/gpt-5.4-mini",
+        "config": {},
+        "default_config": {},
+        "config_schema": EMPTY_CONFIG_SCHEMA,
         "cadence": "every_turn",
         "enabled": True,
         "default_enabled": True,

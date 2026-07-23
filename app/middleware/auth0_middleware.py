@@ -88,14 +88,14 @@ def _claim_prefixes() -> tuple[str, ...]:
     return tuple(sorted(prefixes, key=len, reverse=True))
 
 
-def _normalize_non_empty_header(value: str | None, *, header_name: str) -> str:
-    """Normalize required header values and reject blank content."""
-    if not isinstance(value, str) or not value.strip():
+def _require_unpadded_header(value: str | None, *, header_name: str) -> str:
+    """Require a non-empty header without repairing its identity."""
+    if not isinstance(value, str) or not value or value != value.strip():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required header: {header_name}",
+            detail=f"{header_name} header must be a non-empty string without padding.",
         )
-    return value.strip()
+    return value
 
 
 def _issuer_cache_key(issuer: str) -> str:
@@ -735,12 +735,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     )
     raw_declared_user_id = request.headers.get(SNC_USERID_HEADER)
     if raw_declared_user_id is not None:
-        declared_user_id = _normalize_non_empty_header(raw_declared_user_id, header_name=SNC_USERID_HEADER)
-        if declared_user_id != raw_declared_user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"{SNC_USERID_HEADER} header must be a non-empty string without padding.",
-            )
+        declared_user_id = _require_unpadded_header(raw_declared_user_id, header_name=SNC_USERID_HEADER)
         # The legacy header attests the verified service identity; it never selects an on-behalf-of user.
         if declared_user_id != user_id:
             raise HTTPException(
@@ -755,7 +750,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         )
     raw_header_tenant = request.headers.get(SNC_TENANT_HEADER)
     header_tenant_name = (
-        _normalize_non_empty_header(raw_header_tenant, header_name=SNC_TENANT_HEADER)
+        _require_unpadded_header(raw_header_tenant, header_name=SNC_TENANT_HEADER)
         if raw_header_tenant is not None
         else None
     )
@@ -1270,10 +1265,14 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
+    user_id = "dev|local-dev-user"
     if request is not None and local_development_features_enabled():
         requested_tenant = request.headers.get(SNC_TENANT_HEADER)
-        if isinstance(requested_tenant, str) and requested_tenant.strip():
-            tenant_name = requested_tenant.strip()
+        if requested_tenant is not None:
+            tenant_name = _require_unpadded_header(requested_tenant, header_name=SNC_TENANT_HEADER)
+        requested_user_id = request.headers.get(SNC_USERID_HEADER)
+        if requested_user_id is not None:
+            user_id = _require_unpadded_header(requested_user_id, header_name=SNC_USERID_HEADER)
     if not tenant_name:
         raise RuntimeError(
             "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
@@ -1284,7 +1283,7 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
             identity=PrincipalRef(
                 provider="agentflow-dev",
                 issuer="agentflow://local-development",
-                subject="dev|local-dev-user",
+                subject=user_id,
                 kind="human",
             ),
             email=os.environ.get("DEV_USER_EMAIL", "dev@localhost"),

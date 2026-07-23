@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 import pytest
@@ -27,6 +28,7 @@ from app.endpoints import chat_preparation as prep_mod, execution as execution_m
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
@@ -289,6 +291,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _stub_auto_skip_pending_question_requests,
     )
     monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr(
+        execution_module,
+        "prepare_prompt_guardrails",
+        AsyncMock(return_value=GuardrailExecutionPlan()),
+    )
     monkeypatch.setattr(prep_mod, "_build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
     monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)

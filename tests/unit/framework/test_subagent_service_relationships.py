@@ -1147,7 +1147,7 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
     # new agent chats with zero guardrails until the next bootstrap.
     expected_guardrails = {(created.id, definition.id) for definition in load_guardrail_definitions()}
     assert set(fake_database.seeded_guardrails) == expected_guardrails
-    assert len(expected_guardrails) == 3
+    assert len(expected_guardrails) == 4
 
 
 @pytest.mark.asyncio
