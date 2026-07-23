@@ -28,13 +28,18 @@ from framework.guardrails.review import (
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_chat_error_classifier import classification_from_error_info
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
     is_execution_response_part_type,
     validate_terminal_outcome,
 )
-from framework.services.system_events import project_system_event_timeline_metadata
+from framework.services.system_events import (
+    SystemEventTimelinePosition,
+    project_system_event_timeline_metadata,
+    system_event_timeline_position,
+)
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
@@ -408,11 +413,16 @@ class TimelineBuilder:
 
         ui_messages.sort(
             key=lambda m: (
+                int(m.get("_timeline_sort_seq", m.get("seq") or 0)),
+                int(m.get("_timeline_sort_priority", 1)),
                 int(m.get("seq") or 0),
                 int(m.get("timestamp") or 0),
                 str(m.get("id") or ""),
             )
         )
+        for message in ui_messages:
+            message.pop("_timeline_sort_seq", None)
+            message.pop("_timeline_sort_priority", None)
         return ui_messages
 
     def visible_assistant_part_ids(self) -> set[str]:
@@ -888,22 +898,28 @@ class TimelineBuilder:
         """Split durable system events from regular conversation parts."""
         sc_events: list[dict[str, Any]] = []
         non_sc: list[ConversationPartData] = []
+        turn_user_seq = next((part.seq for part in turn_parts if part.part_type == "user"), None)
         for p in turn_parts:
             if p.part_type in SYSTEM_EVENT_PART_TYPES:
                 sc_extra = p.extra_metadata
                 if sc_extra.get("show_in_timeline") is False:
                     continue
-                sc_events.append(
-                    {
-                        "type": "event",
-                        "id": p.id,
-                        "role": "event",
-                        "content": str(sc_extra.get("trigger_display", "System update")),
-                        "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
-                        "seq": p.seq,
-                        "metadata": self._system_event_metadata(sc_extra),
-                    }
-                )
+                event = {
+                    "type": "event",
+                    "id": p.id,
+                    "role": "event",
+                    "content": str(sc_extra.get("trigger_display", "System update")),
+                    "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
+                    "seq": p.seq,
+                    "metadata": self._system_event_metadata(sc_extra),
+                }
+                if (
+                    turn_user_seq is not None
+                    and system_event_timeline_position(sc_extra) == SystemEventTimelinePosition.BEFORE_TURN_USER
+                ):
+                    event["_timeline_sort_seq"] = turn_user_seq
+                    event["_timeline_sort_priority"] = 0
+                sc_events.append(event)
             else:
                 non_sc.append(p)
         return sc_events, non_sc
@@ -1033,6 +1049,7 @@ class TimelineBuilder:
         if is_error_root:
             error_extra = error_agent_parts[-1].extra_metadata
             asst_metadata["is_error"] = True
+            asst_metadata.update(classification_from_error_info(error_extra))
             if error_extra.get("error_type"):
                 asst_metadata["error_type"] = error_extra.get("error_type")
             if error_extra.get("error_message"):

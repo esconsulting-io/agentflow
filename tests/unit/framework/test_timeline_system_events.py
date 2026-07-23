@@ -13,13 +13,14 @@ def _system_event_part(
     part_id: str,
     trigger_type: str,
     trigger_display: str,
+    seq: int = 1,
     extra_metadata: dict[str, object] | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
         id=part_id,
         conversation_id="conv_goal",
         part_type="system_event",
-        seq=1,
+        seq=seq,
         content="<system_events>Goal completed</system_events>",
         started_at=datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc),
         extra_metadata={
@@ -106,3 +107,94 @@ def test_chat_configuration_system_event_preserves_renderer_metadata() -> None:
         "chat_change_model_id": "openai/gpt-5.5",
         "chat_change_model_provider": "openai",
     }
+
+
+def test_chat_configuration_system_event_stays_before_its_completed_turn() -> None:
+    parts = [
+        ConversationPartData(
+            id="msg_1",
+            conversation_id="conv_goal",
+            part_type="user",
+            seq=1,
+            content="Hi",
+            started_at=datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc),
+        ),
+        ConversationPartData(
+            id="agent_1",
+            conversation_id="conv_goal",
+            part_type="agent_text",
+            seq=2,
+            content="Hello!",
+            call_id="call_1",
+            root_call_id="call_1",
+            started_at=datetime(2026, 6, 22, 12, 0, 1, tzinfo=timezone.utc),
+        ),
+        _system_event_part(
+            part_id="ctx_chat_configuration_msg_1_model",
+            trigger_type="chat_configuration_changed",
+            trigger_display="Model changed from GPT-5.5 to Claude Sonnet 4.5.",
+            seq=65537,
+            extra_metadata={
+                "show_in_history": False,
+                "chat_change_kind": "model",
+                "chat_change_from_id": "openai/gpt-5.5",
+                "chat_change_to_id": "anthropic/claude-sonnet-4.5",
+                "chat_change_from": "GPT-5.5",
+                "chat_change_to": "Claude Sonnet 4.5",
+            },
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    assert [message["id"] for message in messages] == [
+        "ctx_chat_configuration_msg_1_model",
+        "msg_1",
+        "agent_1",
+    ]
+
+
+def test_chat_configuration_system_events_keep_their_relative_order_before_turn() -> None:
+    parts = [
+        ConversationPartData(
+            id="msg_1",
+            conversation_id="conv_goal",
+            part_type="user",
+            seq=1,
+            content="Hi",
+            started_at=datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc),
+        ),
+        ConversationPartData(
+            id="agent_1",
+            conversation_id="conv_goal",
+            part_type="agent_text",
+            seq=2,
+            content="Hello!",
+            call_id="call_1",
+            root_call_id="call_1",
+            started_at=datetime(2026, 6, 22, 12, 0, 1, tzinfo=timezone.utc),
+        ),
+        _system_event_part(
+            part_id="ctx_chat_configuration_msg_1_root_agent",
+            trigger_type="chat_configuration_changed",
+            trigger_display="Root agent changed from Sales Agent to Syncly Agent.",
+            seq=65537,
+            extra_metadata={"chat_change_kind": "root_agent"},
+        ),
+        _system_event_part(
+            part_id="ctx_chat_configuration_msg_1_model",
+            trigger_type="chat_configuration_changed",
+            trigger_display="Model changed from GPT-5.5 to Claude Sonnet 4.5.",
+            seq=65538,
+            extra_metadata={"chat_change_kind": "model"},
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    assert [message["id"] for message in messages] == [
+        "ctx_chat_configuration_msg_1_root_agent",
+        "ctx_chat_configuration_msg_1_model",
+        "msg_1",
+        "agent_1",
+    ]

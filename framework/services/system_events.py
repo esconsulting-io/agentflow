@@ -47,6 +47,11 @@ class SystemEventTriggerType(StrEnum):
     WIKI_UPDATE = "wiki_update"
 
 
+class SystemEventTimelinePosition(StrEnum):
+    SEQUENCE = "sequence"
+    BEFORE_TURN_USER = "before_turn_user"
+
+
 class SystemEventInternalActionType(StrEnum):
     OPEN_ARTIFACT = "open_artifact"
     OPEN_CONVERSATION_GOAL = "open_conversation_goal"
@@ -116,6 +121,7 @@ class SystemEventDefinition:
     block_name: str
     show_in_timeline: bool
     show_in_history: bool
+    timeline_position: SystemEventTimelinePosition = SystemEventTimelinePosition.SEQUENCE
     allowed_internal_actions: frozenset[SystemEventInternalActionType] = frozenset()
     timeline_string_fields: tuple[str, ...] = ()
     timeline_integer_fields: tuple[str, ...] = ()
@@ -157,6 +163,7 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         block_name="chat_configuration_changed",
         show_in_timeline=True,
         show_in_history=False,
+        timeline_position=SystemEventTimelinePosition.BEFORE_TURN_USER,
         timeline_string_fields=_CHAT_CONFIGURATION_TIMELINE_FIELDS,
     ),
     SystemEventKind.GOAL_COMPLETED: SystemEventDefinition(
@@ -210,6 +217,7 @@ for _definition in SYSTEM_EVENT_REGISTRY.values():
         or _existing_definition.timeline_integer_fields != _definition.timeline_integer_fields
         or _existing_definition.required_timeline_fields != _definition.required_timeline_fields
         or _existing_definition.allowed_internal_actions != _definition.allowed_internal_actions
+        or _existing_definition.timeline_position != _definition.timeline_position
     ):
         raise RuntimeError(
             f"System-event variants for {_definition.trigger_type.value} must share one timeline contract"
@@ -407,6 +415,17 @@ def project_system_event_timeline_metadata(extra: Mapping[str, object]) -> Syste
     )
 
 
+def system_event_timeline_position(extra: Mapping[str, object]) -> SystemEventTimelinePosition:
+    """Return the registered position for one durable timeline event."""
+    trigger_type = extra.get("trigger_type")
+    if not isinstance(trigger_type, str):
+        return SystemEventTimelinePosition.SEQUENCE
+    definition = _DEFINITION_BY_TRIGGER_TYPE.get(trigger_type)
+    if definition is None:
+        return SystemEventTimelinePosition.SEQUENCE
+    return definition.timeline_position
+
+
 __all__ = [
     "OpenArtifactSystemEventAction",
     "OpenConversationGoalSystemEventAction",
@@ -419,11 +438,13 @@ __all__ = [
     "SystemEventInternalActionType",
     "SystemEventKind",
     "SystemEventTimelineProjection",
+    "SystemEventTimelinePosition",
     "SystemEventTriggerType",
     "build_system_event",
     "persist_built_system_event",
     "project_system_event_timeline_metadata",
     "system_event_internal_action_payload",
+    "system_event_timeline_position",
     "validate_system_event_internal_action",
     "write_system_event",
 ]
