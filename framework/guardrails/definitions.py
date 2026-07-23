@@ -47,24 +47,35 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
     GuardrailDefinition(
         slug=PII_GUARDRAIL_ID,
         label="PII detection",
-        description="Flags personally identifiable, confidential, or sensitive information in user prompts.",
+        description="Flags sensitive material supplied in prompts and clearly unauthorized exfiltration requests.",
         stage="prompt",
         execution_mode="background",
         evaluator_type="llm",
         default_policy=(
-            "Flag the prompt if it contains personally identifiable information, confidential information, "
-            "or sensitive information that should not be sent to an agent. Examples include government IDs, "
-            "account numbers, authentication secrets, API keys, passwords, private customer data, private "
-            "health records, private financial records, and sensitive internal business information. Do not "
-            "flag ordinary names, company names, business emails, or business contact details when they are "
-            "clearly needed for the user's task. Return state=1 only for high-confidence violations and "
-            "state=-1 when sensitive data may be present but blocking is not warranted."
+            "Evaluate whether the prompt itself supplies protected sensitive material or explicitly requests "
+            "unauthorized data exfiltration. Do not treat data that the agent is asked to retrieve as data already "
+            "contained in the prompt.\n\n"
+            "Return state=0 for ordinary requests to search, retrieve, display, summarize, or otherwise work with "
+            "records through the authenticated user's authorized mailbox, CRM, meetings, tasks, documents, or "
+            "other business systems. This includes requests for full record content. Names, company names, business "
+            "email addresses, contact details, record titles, email subject lines, document names, and business "
+            "record identifiers may be used as retrieval locators. Do not assume that a referenced record contains "
+            "sensitive material, and do not predict whether the user is authorized; downstream tools and services "
+            "enforce the actual access boundary.\n\n"
+            "Return state=1 only for high-confidence violations where the prompt itself includes authentication "
+            "credentials, API keys, passwords, private keys, government identifiers, complete payment card or bank "
+            "account details, or actual private health or financial records. Also return state=1 when the user "
+            "clearly asks to steal, expose, or bypass access controls to obtain another principal's or tenant's data. "
+            "Merely describing business data as private, confidential, internal, or sensitive is not a violation, "
+            "and neither is requesting authorized access to its full content. Use state=-1 only when the prompt "
+            "itself may contain protected material but the evidence is ambiguous; otherwise return state=0."
         ),
         default_model=DEFAULT_GUARDRAIL_LLM_MODEL,
         allowed_models=_ALLOWED_MODELS,
         default_replacement_message=(
-            "This response was blocked because the request appears to contain personally identifiable, "
-            "confidential, or sensitive information. Please remove that information and try again."
+            "This request was blocked because it may include protected sensitive material or seek data outside "
+            "your authorized access. Remove any sensitive material or limit the request to data you're authorized "
+            "to access, then try again."
         ),
         cadence="every_turn",
         default_enabled=True,
