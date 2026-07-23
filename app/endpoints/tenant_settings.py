@@ -14,9 +14,14 @@ from typing import Any, Literal, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    BRANDING_WRITE_SCOPE,
+    require_tenant_admin_principal,
+    require_tenant_scope_or_admin_principal,
+)
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.guardrails.definition import GuardrailCadence
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -174,14 +179,17 @@ async def get_tenant_brand_assets() -> TenantBrandAssetsResponse:
 @router.put(
     "/tenant/brand-assets",
     summary="Update tenant brand asset URLs (partial)",
+    description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
     response_model=TenantBrandAssetsResponse,
 )
 async def put_tenant_brand_assets(
     request: TenantBrandAssets,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantBrandAssetsResponse:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for brand-asset changes."
+    await require_tenant_scope_or_admin_principal(
+        current_user,
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Tenant admin permission required for brand-asset changes.",
     )
 
     fields = request.model_dump(exclude_unset=True)
@@ -400,15 +408,18 @@ async def get_tenant_agent_display_name_setting(
 @router.put(
     "/tenant/agents/{id}/display-name",
     summary="Set or clear the per-tenant display-name override for one agent",
+    description=f"Requires `{AGENT_IDENTITY_WRITE_SCOPE}` or tenant-admin authority.",
     response_model=TenantAgentDisplayNameSetting,
 )
 async def put_tenant_agent_display_name_setting(
     request: TenantAgentDisplayNameUpdateRequest,
     id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantAgentDisplayNameSetting:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for agent display-name changes."
+    await require_tenant_scope_or_admin_principal(
+        current_user,
+        required_scope=AGENT_IDENTITY_WRITE_SCOPE,
+        detail="Tenant admin permission required for agent display-name changes.",
     )
     agent = await _get_active_agent_config(id)
     try:

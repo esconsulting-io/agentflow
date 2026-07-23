@@ -12,6 +12,12 @@ from fastapi.encoders import jsonable_encoder
 import jwt
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    BRANDING_WRITE_SCOPE,
+    MACHINE_TENANT_ADMIN_SCOPE,
+    scope_values_include_scope,
+)
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
     AuthenticatedPrincipal,
@@ -214,8 +220,11 @@ def _effective_config_payload(effective_config: EffectiveScopedConfig | None) ->
 def _capabilities(scopes: tuple[str, ...]) -> dict[str, bool]:
     scope_set = set(scopes)
     has_all = "agentflow:*" in scope_set
+    can_manage_tenant = has_all or MACHINE_TENANT_ADMIN_SCOPE in scope_set
     return {
-        "canManageTenant": has_all or "agentflow:admin" in scope_set,
+        "canManageTenant": can_manage_tenant,
+        "canManageBranding": can_manage_tenant or scope_values_include_scope(scopes, BRANDING_WRITE_SCOPE),
+        "canManageAgentIdentity": can_manage_tenant or scope_values_include_scope(scopes, AGENT_IDENTITY_WRITE_SCOPE),
         "canChat": has_all or "agentflow:agent:chat" in scope_set,
         "canUseConversations": has_all or "agentflow:conversations" in scope_set,
     }

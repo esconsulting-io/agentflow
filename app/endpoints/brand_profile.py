@@ -13,8 +13,11 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from app.endpoints.principal_guards import (
+    BRANDING_WRITE_SCOPE,
+    require_tenant_scope_or_admin_principal,
+)
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_profile_service import (
@@ -131,13 +134,19 @@ async def get_brand_profile_endpoint() -> dict:
     return await get_brand_profile()
 
 
-@router.put("/brand-profile", summary="Update brand profile")
+@router.put(
+    "/brand-profile",
+    summary="Update brand profile",
+    description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
+)
 async def put_brand_profile_endpoint(
     request: BrandProfileBase,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> dict:
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required for brand profile changes."
+    await require_tenant_scope_or_admin_principal(
+        current_user,
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Tenant admin permission required for brand profile changes.",
     )
     # ``model_dump`` collapses nested profile models into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
@@ -147,9 +156,10 @@ async def put_brand_profile_endpoint(
 @router.post(
     "/brand-profile/regenerate",
     summary="Regenerate the brand profile from the tenant's website",
+    description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
 )
 async def regenerate_brand_profile_endpoint(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> dict:
     """Re-scrape ``tenant_config.website_url`` and overwrite the saved profile.
 
@@ -157,7 +167,11 @@ async def regenerate_brand_profile_endpoint(
     Returns the updated profile. ``409`` when no website URL is set, ``400``
     if the URL fails SSRF validation, ``502`` on fetch failure.
     """
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for brand regenerate.")
+    await require_tenant_scope_or_admin_principal(
+        current_user,
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Tenant admin permission required for brand regenerate.",
+    )
     try:
         return await regenerate_brand_profile_from_website(updated_by=current_user.user_id)
     except UnsafeUrlError as exc:
@@ -173,7 +187,15 @@ async def regenerate_brand_profile_endpoint(
         raise HTTPException(status_code=502, detail="Could not regenerate brand profile.") from None
 
 
-@router.post("/brand-profile/reset", summary="Reset brand profile to defaults")
-async def reset_brand_profile_endpoint(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for brand reset.")
+@router.post(
+    "/brand-profile/reset",
+    summary="Reset brand profile to defaults",
+    description=f"Requires `{BRANDING_WRITE_SCOPE}` or tenant-admin authority.",
+)
+async def reset_brand_profile_endpoint(current_user: AuthenticatedPrincipal = Depends(get_current_principal)) -> dict:
+    await require_tenant_scope_or_admin_principal(
+        current_user,
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Tenant admin permission required for brand reset.",
+    )
     return await reset_brand_profile(updated_by=current_user.user_id)

@@ -78,8 +78,9 @@ check `context.cancellation_token`.
   health probes). `app/endpoints/*.py` parse inputs, check
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
-  middleware. `app/endpoints/principal_guards.py` scopes machine
-  principals to specific endpoints; scoped FastAPI dependencies also keep
+  middleware. `app/endpoints/principal_guards.py` applies endpoint-specific
+  scopes to verified user and machine principals while preserving explicit
+  tenant-admin fallback; scoped FastAPI dependencies also keep
   service-delegated user tokens confined to their signed runtime scopes.
 - `framework/` — the engine. `agents/` (base `Agent`, `SubAgent`,
   `AgentFactory`, `ToolExecutor`, memory, history), `models/` (the

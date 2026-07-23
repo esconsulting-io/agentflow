@@ -99,7 +99,7 @@ async def test_put_tenant_agent_display_name_setting_persists_by_resolved_agent(
     set_override = AsyncMock(return_value={"MainAgent": "Acme Copilot"})
     monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", set_override)
-    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(tenant_settings, "require_tenant_scope_or_admin_principal", AsyncMock())
 
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name=" Acme Copilot "),
@@ -125,7 +125,7 @@ async def test_put_tenant_agent_display_name_setting_clears_blank_override(monke
     set_override = AsyncMock(return_value={})
     monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", set_override)
-    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(tenant_settings, "require_tenant_scope_or_admin_principal", AsyncMock())
 
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="   "),

@@ -65,3 +65,19 @@ Every new principal-funded wakeup stores the complete principal snapshot.
 Syncly Core admin lookup is enabled only with
 `AGENTFLOW_ADMIN_AUTH_PROVIDER=syncly`. Standalone installations authorize
 tenant administrators from signed `agentflow:admin` scopes.
+
+## Tenant-Setting Capabilities
+
+Verified user and machine principals may receive narrower tenant-setting
+authority without `agentflow:admin`:
+
+| Scope | Authority |
+|---|---|
+| `agentflow:branding:write` | Update, regenerate, or reset the brand profile and update tenant brand assets |
+| `agentflow:agent-identity:write` | Set or clear tenant agent display-name overrides |
+
+`agentflow:admin` and hierarchical wildcards such as `agentflow:*` remain
+authoritative fallbacks. These scopes never select a tenant: the verified
+token's tenant binding continues to drive database routing. Runtime auth
+exchange responses expose the same decisions as `canManageBranding` and
+`canManageAgentIdentity` while preserving the existing capability keys.

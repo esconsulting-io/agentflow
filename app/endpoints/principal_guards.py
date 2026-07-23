@@ -36,6 +36,8 @@ MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:request"
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
+BRANDING_WRITE_SCOPE = "agentflow:branding:write"
+AGENT_IDENTITY_WRITE_SCOPE = "agentflow:agent-identity:write"
 
 # Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
 # token, so we can't call the Core API on its behalf. Treat it as admin so
@@ -48,25 +50,30 @@ MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
 _DEV_BYPASS_USER_ID = "dev|local-dev-user"
 
 
-def principal_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
-    """Return true when a principal has an exact or hierarchical wildcard scope.
+def scope_values_include_scope(scopes: tuple[str, ...] | list[str], required_scope: str) -> bool:
+    """Return true when scope values include an exact or hierarchical wildcard.
 
     ``agentflow:*`` remains supported for existing machine tokens, while
     narrower grants such as ``agentflow:conversations:*`` can authorize one
     API family without implicitly unlocking every AgentFlow capability.
     """
-    scopes = set(current_principal.token_scopes or [])
-    if required_scope in scopes:
+    scope_set = set(scopes)
+    if required_scope in scope_set:
         return True
-    if f"{required_scope}:*" in scopes:
+    if f"{required_scope}:*" in scope_set:
         return True
 
     parts = required_scope.split(":")
     for index in reversed(range(1, len(parts))):
         wildcard_scope = ":".join(parts[:index] + ["*"])
-        if wildcard_scope in scopes:
+        if wildcard_scope in scope_set:
             return True
     return False
+
+
+def principal_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
+    """Return true when a principal has an exact or hierarchical wildcard scope."""
+    return scope_values_include_scope(current_principal.token_scopes or (), required_scope)
 
 
 def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
@@ -207,6 +214,20 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     )
     if permission_type != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def require_tenant_scope_or_admin_principal(
+    current_principal: AuthenticatedPrincipal,
+    *,
+    required_scope: str,
+    detail: str,
+) -> None:
+    """Require a verified user or machine principal with a narrow scope or tenant-admin authority."""
+    if getattr(current_principal, "principal_type", None) not in {"user", "machine"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    if principal_has_scope(current_principal, required_scope):
+        return
+    await require_tenant_admin_principal(current_principal, detail=detail)
 
 
 async def is_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:

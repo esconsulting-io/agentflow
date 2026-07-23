@@ -24,7 +24,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.database.connection import get_database, set_current_tenant
 from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
 from framework.services.tenant_config_service import (
@@ -101,7 +101,7 @@ def admin_client():
     # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
     # to admin without hitting the Syncly Core API. CI doesn't run Core, so a
     # real lookup would fail closed and break every admin-gated assertion.
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
@@ -109,10 +109,13 @@ def admin_client():
         token_scopes=[],
         raw_token=None,
     )
+    app.dependency_overrides[get_current_user] = lambda: principal
+    app.dependency_overrides[get_current_principal] = lambda: principal
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_current_principal, None)
 
 
 # ---------------------------------------------------------------------------

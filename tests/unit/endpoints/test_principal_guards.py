@@ -16,12 +16,15 @@ import pytest
 
 from app.endpoints import principal_guards
 from app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    BRANDING_WRITE_SCOPE,
     is_tenant_admin_principal,
     is_tenant_admin_user_principal,
     principal_has_scope,
     require_machine_principal,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
+    require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.principal import DelegatedActor, PrincipalRef
@@ -323,6 +326,91 @@ async def test_machine_with_namespace_wildcard_accepted():
         _principal(principal_type="machine", scopes=["agentflow:*"], raw_token=None),
         detail="Tenant admin required.",
     )
+
+
+# ---------------------------------------------------------------------------
+# Narrow tenant-setting scopes with tenant-admin fallback
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("principal_type", ["user", "machine"])
+async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(principal_type: str):
+    await require_tenant_scope_or_admin_principal(
+        _principal(
+            principal_type=principal_type,
+            scopes=[BRANDING_WRITE_SCOPE],
+            raw_token=None if principal_type == "machine" else "fake-jwt",
+        ),
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Branding permission required.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_tenant_setting_guard_preserves_legacy_admin_fallback():
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ) as mock_lookup:
+        await require_tenant_scope_or_admin_principal(
+            _principal(scopes=[]),
+            required_scope=AGENT_IDENTITY_WRITE_SCOPE,
+            detail="Agent identity permission required.",
+        )
+
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+
+
+@pytest.mark.asyncio
+async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
+    await require_tenant_scope_or_admin_principal(
+        _principal(scopes=["agentflow:admin"]),
+        required_scope=AGENT_IDENTITY_WRITE_SCOPE,
+        detail="Agent identity permission required.",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["agentflow:branding:*", "agentflow:*"])
+async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
+    await require_tenant_scope_or_admin_principal(
+        _principal(principal_type="machine", scopes=[scope], raw_token=None),
+        required_scope=BRANDING_WRITE_SCOPE,
+        detail="Branding permission required.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_tenant_setting_guard_rejects_ordinary_user():
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_scope_or_admin_principal(
+            _principal(scopes=["agentflow:conversations"]),
+            required_scope=BRANDING_WRITE_SCOPE,
+            detail="Branding permission required.",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Branding permission required."
+
+
+@pytest.mark.asyncio
+async def test_tenant_setting_guard_rejects_unknown_principal_even_with_wildcard():
+    with pytest.raises(HTTPException) as exc_info:
+        await require_tenant_scope_or_admin_principal(
+            _system_principal().model_copy(update={"token_scopes": ("agentflow:*",)}),
+            required_scope=BRANDING_WRITE_SCOPE,
+            detail="Branding permission required.",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Branding permission required."
 
 
 # ---------------------------------------------------------------------------

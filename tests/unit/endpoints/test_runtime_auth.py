@@ -7,6 +7,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import runtime_auth
+from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.identity.principal import PrincipalRef
@@ -23,6 +24,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 class _FakeRuntimeAuthProvider:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.scopes = ("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat")
 
     async def authenticate(self, *, token: str | None, headers=None, metadata=None) -> AuthPrincipal | None:
         self.calls.append({"token": token, "headers": dict(headers or {}), "metadata": dict(metadata or {})})
@@ -36,7 +38,7 @@ class _FakeRuntimeAuthProvider:
             user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
-            scopes=("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat"),
+            scopes=self.scopes,
             metadata={
                 "product_id": "demo-product",
                 "account_id": "demo-account",
@@ -189,6 +191,8 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert body["accountId"] == "demo-account"
     assert body["capabilities"] == {
         "canManageTenant": True,
+        "canManageBranding": True,
+        "canManageAgentIdentity": True,
         "canChat": True,
         "canUseConversations": True,
     }
@@ -282,3 +286,58 @@ async def test_runtime_exchange_accepts_authorization_bearer_token(configured_ru
     assert response.status_code == 200, response.text
     assert response.json()["tenant"] == "runtime_tenant"
     assert configured_runtime.calls[0]["token"] == "external-runtime-token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scopes", "expected"),
+    [
+        (
+            (BRANDING_WRITE_SCOPE, AGENT_IDENTITY_WRITE_SCOPE),
+            {
+                "canManageTenant": False,
+                "canManageBranding": True,
+                "canManageAgentIdentity": True,
+                "canChat": False,
+                "canUseConversations": False,
+            },
+        ),
+        (
+            ("agentflow:*",),
+            {
+                "canManageTenant": True,
+                "canManageBranding": True,
+                "canManageAgentIdentity": True,
+                "canChat": True,
+                "canUseConversations": True,
+            },
+        ),
+        (
+            ("agentflow:conversations",),
+            {
+                "canManageTenant": False,
+                "canManageBranding": False,
+                "canManageAgentIdentity": False,
+                "canChat": False,
+                "canUseConversations": True,
+            },
+        ),
+    ],
+    ids=["narrow-settings", "wildcard", "ordinary"],
+)
+async def test_runtime_exchange_reports_tenant_setting_capabilities(
+    configured_runtime,
+    scopes: tuple[str, ...],
+    expected: dict[str, bool],
+):
+    configured_runtime.scopes = scopes
+    app = _test_app(_FakeEffectiveConfigService())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["capabilities"] == expected
