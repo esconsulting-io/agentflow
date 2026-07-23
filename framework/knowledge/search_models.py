@@ -123,7 +123,7 @@ class SearchParams:
 
     # Core parameters
     query: str = ""  # Required for search execution
-    top_k: int = 10  # Number of results to return
+    top_k: int = 10  # Maximum evidence candidates to return
     search_type: SearchType | str = SearchType.HYBRID
     similarity_threshold: float | None = None  # Uses YAML config default if None
 
@@ -144,7 +144,7 @@ class SearchParams:
     conversation_history: list[dict[str, Any]] | None = None
 
     # Result processing
-    enable_mmr: bool = True
+    enable_mmr: bool = True  # Applied only to semantic-only search
     mmr_lambda: float = 0.5
     enable_surrounding_chunks: bool = False
     neighboring_chunks_count: int = 0

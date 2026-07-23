@@ -419,6 +419,27 @@ async def test_refresh_run_activity_uses_empty_update_to_refresh_updated_at():
 
 
 @pytest.mark.asyncio
+async def test_guardrail_evaluation_transition_uses_database_compare_and_set():
+    db = AsyncMock()
+    db.update_conversation_run_guardrail_evaluation_if_status.return_value = SimpleNamespace(id="run_123")
+    updates = {"status": "blocked_not_applied", "error_type": "GuardrailSettlementInterrupted"}
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        result = await ConversationService.update_guardrail_evaluation_if_status(
+            "run_123",
+            expected_status="block_pending",
+            evaluation_updates=updates,
+        )
+
+    assert result.id == "run_123"
+    db.update_conversation_run_guardrail_evaluation_if_status.assert_awaited_once_with(
+        "run_123",
+        expected_status="block_pending",
+        evaluation_updates=updates,
+    )
+
+
+@pytest.mark.asyncio
 async def test_update_run_rejects_non_object_metadata():
     with pytest.raises(ValueError, match="metadata must be a JSON object"):
         await ConversationService.update_run("run_123", metadata=[])  # type: ignore[arg-type]

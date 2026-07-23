@@ -1,4 +1,3 @@
-from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import search as search_endpoint
@@ -49,23 +48,20 @@ async def test_website_search_uses_last_published_index_when_refresh_is_needed(m
 
 
 @pytest.mark.asyncio
-async def test_website_search_blocks_queued_background_crawls(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_search_endpoint_does_not_reinterpret_source_processing_state(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeProcessingWebsiteKB:
         return _FakeProcessingWebsiteKB()
 
     monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await search_endpoint.search_knowledge_base(
-            KBSearchRequest(query="pricing"),
-            id="kb-id",
-            current_user=_auth_user("syncly"),
-        )
-
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == (
-        "Website knowledge base 'Website KB' is still processing and cannot be searched yet"
+    result = await search_endpoint.search_knowledge_base(
+        KBSearchRequest(query="pricing"),
+        id="kb-id",
+        current_user=_auth_user("syncly"),
     )
+
+    assert result["total_results"] == 0
+    assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]
 
 
 @pytest.mark.asyncio

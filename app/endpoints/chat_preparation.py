@@ -738,10 +738,9 @@ async def _search_knowledge_bases_best_effort(
         if search_result.get("results") and search_result["total_results"] > 0:
             return KnowledgeSearchOutcome(search_result, [])
     except HTTPException:
-        # Surface user-facing errors verbatim (e.g. when every requested
-        # website KB is still processing or failed). The explicit re-raise
-        # keeps the broad `except Exception`
-        # below from swallowing the 409 as a non-fatal warning.
+        # Surface user-facing search errors verbatim. The explicit re-raise
+        # keeps the broad `except Exception` below from swallowing them as a
+        # non-fatal warning.
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
         # Warn whenever a search fails, regardless of how the KBs were

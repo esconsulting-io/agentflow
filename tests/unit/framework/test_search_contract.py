@@ -33,6 +33,20 @@ def test_hybrid_contract_explains_that_lexical_matches_survive_threshold() -> No
     assert metadata["score_kind"] == "rrf"
     assert metadata["threshold_applied_to"] == "semantic_branch"
     assert "lexical matches can still appear" in metadata["explanation"]
+    assert "PostgreSQL FTS" in metadata["explanation"]
+
+
+def test_keyword_contract_names_fts_qualification_without_a_numeric_cutoff() -> None:
+    metadata = build_search_contract_metadata(
+        query="retention policy",
+        search_type="keyword",
+        limit=5,
+        similarity_threshold=0.9,
+    )
+
+    assert metadata["threshold_applied_to"] == "none"
+    assert "PostgreSQL FTS qualification" in metadata["explanation"]
+    assert "numeric lexical cutoff" in metadata["explanation"]
 
 
 def test_citation_locator_is_stable_and_rejects_missing_parts() -> None:

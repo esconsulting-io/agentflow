@@ -226,7 +226,7 @@ class KnowledgeBaseCreationActionRequest(BaseModel):
 
 
 class KnowledgeBaseUrlCreateResponse(BaseModel):
-    """Response returned after creating a website-backed knowledge base."""
+    """Response returned after creating a knowledge base from a website source."""
 
     message: str = Field(..., description="Human-readable creation result")
     id: str = Field(..., description="Knowledge base ID")

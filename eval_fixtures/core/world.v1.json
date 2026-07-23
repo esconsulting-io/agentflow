@@ -263,11 +263,6 @@
     },
     "knowledge_bases": [
       {
-        "id": "kb-cs-001",
-        "name": "Customer Success",
-        "description": "CS playbooks and onboarding docs"
-      },
-      {
         "id": "kb-sales-001",
         "name": "Sales Playbooks",
         "description": "Opportunity qualification, pricing, and renewal guidance"
@@ -5025,11 +5020,6 @@
       "result": {
         "knowledge_bases": [
           {
-            "id": "kb-cs-001",
-            "name": "Customer Success",
-            "description": "CS playbooks and onboarding docs"
-          },
-          {
             "id": "kb-sales-001",
             "name": "Sales Playbooks",
             "description": "Opportunity qualification, pricing, and renewal guidance"
@@ -5045,31 +5035,6 @@
             "description": "Contract standards, security reviews, and compliance policies"
           }
         ]
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "retrieval",
-      "arguments": {},
-      "result": {
-        "results": [
-          {
-            "title": "Onboarding Playbook",
-            "content": "1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in",
-            "source": "kb://kb-cs-001/onboarding-playbook"
-          }
-        ]
-      },
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "read_kb_document",
-      "arguments": {},
-      "result": {
-        "uri": "kb://kb-cs-001/onboarding-playbook",
-        "content": "Onboarding Playbook\n\n1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in"
       },
       "access": "read",
       "is_default": true

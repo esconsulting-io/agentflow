@@ -100,3 +100,20 @@ async def test_management_lookup_can_include_unavailable_rows(monkeypatch):
 
     assert "knowledge_bases.is_active is true" in _sql(statements[0])
     assert "knowledge_bases.available is true" not in _sql(statements[0])
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_recovery_can_load_an_unpublished_row(monkeypatch):
+    statements: list[object] = []
+    monkeypatch.setattr(
+        "framework.database.connection.get_database",
+        AsyncMock(return_value=_Db(statements)),
+    )
+
+    assert (
+        await kb_lookup.load_provisional_knowledge_base_without_initialization("550e8400-e29b-41d4-a716-446655440000")
+        is None
+    )
+
+    assert "knowledge_bases.is_active is true" not in _sql(statements[0])
+    assert "knowledge_bases.available is true" not in _sql(statements[0])

@@ -150,6 +150,7 @@ CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
 STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
+STALE_GUARDRAIL_SETTLEMENT_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
@@ -1220,6 +1221,100 @@ def _conversation_stream_change_state_from_snapshot(snapshot: dict[str, Any]) ->
     }
 
 
+_PENDING_GUARDRAIL_SETTLEMENT_STATUSES = frozenset({"block_pending", "block_applying"})
+
+
+def _guardrail_evaluation_status(run: ConversationRunData) -> str | None:
+    metadata = run.metadata
+    if not isinstance(metadata, Mapping):
+        return None
+    guardrails = metadata.get("guardrails")
+    if not isinstance(guardrails, Mapping):
+        return None
+    evaluation = guardrails.get("evaluation")
+    if not isinstance(evaluation, Mapping):
+        return None
+    status = evaluation.get("status")
+    return status if isinstance(status, str) else None
+
+
+def _run_has_pending_guardrail_settlement(run: ConversationRunData) -> bool:
+    return _guardrail_evaluation_status(run) in _PENDING_GUARDRAIL_SETTLEMENT_STATUSES
+
+
+def _pending_guardrail_settlement_started_at(run: ConversationRunData) -> datetime:
+    metadata = run.metadata
+    if isinstance(metadata, Mapping):
+        guardrails = metadata.get("guardrails")
+        if isinstance(guardrails, Mapping):
+            evaluation = guardrails.get("evaluation")
+            if isinstance(evaluation, Mapping):
+                timestamp_keys = (
+                    ("apply_heartbeat_at", "apply_started_at", "evaluated_at")
+                    if _guardrail_evaluation_status(run) == "block_applying"
+                    else ("evaluated_at",)
+                )
+                settlement_timestamp = None
+                for timestamp_key in timestamp_keys:
+                    candidate = evaluation.get(timestamp_key)
+                    if isinstance(candidate, str):
+                        settlement_timestamp = candidate
+                        break
+                if settlement_timestamp is not None:
+                    try:
+                        parsed = datetime.fromisoformat(settlement_timestamp)
+                    except ValueError:
+                        pass
+                    else:
+                        if parsed.tzinfo is not None and parsed.utcoffset() is not None:
+                            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                        return parsed
+    fallback = run.updated_at or run.started_at
+    if fallback.tzinfo is not None and fallback.utcoffset() is not None:
+        return fallback.astimezone(timezone.utc).replace(tzinfo=None)
+    return fallback
+
+
+def _is_stale_pending_guardrail_settlement(run: ConversationRunData) -> bool:
+    return _run_has_pending_guardrail_settlement(run) and (
+        utc_now_naive() - _pending_guardrail_settlement_started_at(run) > STALE_GUARDRAIL_SETTLEMENT_AFTER
+    )
+
+
+async def _recover_stale_pending_guardrail_settlement(run: ConversationRunData) -> bool:
+    """Terminalize an orphaned block settlement after its root call is inactive."""
+    if not _is_stale_pending_guardrail_settlement(run):
+        return False
+
+    if run.root_call_id is not None:
+        from framework.cancellation import wait_for_call_inactive
+
+        if not await wait_for_call_inactive(run.root_call_id, timeout=0.0, poll_interval=0.05):
+            return False
+
+    expected_status = _guardrail_evaluation_status(run)
+    if expected_status not in _PENDING_GUARDRAIL_SETTLEMENT_STATUSES:
+        return False
+    updated = await ConversationService.update_guardrail_evaluation_if_status(
+        run.id,
+        expected_status=expected_status,
+        evaluation_updates={
+            "status": "blocked_not_applied",
+            "error_type": "GuardrailSettlementInterrupted",
+            "error_message": "Guardrail settlement was interrupted after cancellation and could not be resumed.",
+            "recovered_at": utc_now_naive().isoformat(),
+        },
+    )
+    if updated is None:
+        return False
+    logger.warning(
+        f"Recovered stale prompt guardrail settlement for run {run.id}",
+        event="prompt_guardrails.block_apply_recovered",
+        data={"conversation_id": run.conversation_id, "run_id": run.id},
+    )
+    return True
+
+
 async def _list_conversation_stream_runs(
     conversation_id: str,
 ) -> tuple[list[ConversationRunData], list[ConversationRunData]]:
@@ -1245,6 +1340,34 @@ async def _list_conversation_stream_runs(
                     f"Failed to mark stale conversation run {run.id}",
                     data={"conversation_id": conversation_id, "run_id": run.id, "error": str(result)},
                 )
+        recent_runs, active_status_runs = await asyncio.gather(
+            ConversationService.list_runs(conversation_id, limit=CONVERSATION_STREAM_RUN_LIMIT),
+            ConversationService.list_runs(
+                conversation_id,
+                statuses=tuple(CONVERSATION_RUN_OPEN_STATUSES),
+                limit=CONVERSATION_STREAM_RUN_LIMIT * len(CONVERSATION_RUN_OPEN_STATUSES),
+            ),
+        )
+    all_runs_by_id = {run.id: run for run in (*recent_runs, *active_status_runs)}
+    stale_pending_runs = [run for run in all_runs_by_id.values() if _is_stale_pending_guardrail_settlement(run)]
+    pending_recoveries = await asyncio.gather(
+        *(_recover_stale_pending_guardrail_settlement(run) for run in stale_pending_runs),
+        return_exceptions=True,
+    )
+    recovered_pending = False
+    for run, result in zip(
+        stale_pending_runs,
+        pending_recoveries,
+        strict=True,
+    ):
+        if isinstance(result, Exception):
+            logger.warning(
+                f"Failed to recover stale prompt guardrail settlement for run {run.id}",
+                data={"conversation_id": conversation_id, "run_id": run.id, "error": str(result)},
+            )
+        else:
+            recovered_pending = recovered_pending or result
+    if recovered_pending:
         recent_runs, active_status_runs = await asyncio.gather(
             ConversationService.list_runs(conversation_id, limit=CONVERSATION_STREAM_RUN_LIMIT),
             ConversationService.list_runs(
@@ -1309,6 +1432,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
     is_active = (
         bool(active_runs)
         or bool(pending_execution_count)
+        or any(_run_has_pending_guardrail_settlement(run) for run in runs)
         or (not runs and bool(parts_stats.get("streaming_text_count")))
     )
 
@@ -1400,7 +1524,12 @@ async def _build_conversation_stream_snapshot(
     # Historical conversations may have a durable streaming assistant row but no
     # conversation_runs row. Prefer runs when they exist so a stale streaming part
     # from a terminal run does not hold the reconnect stream open forever.
-    is_active = bool(active_runs) or bool(pending_execution_parts) or (not runs and bool(streaming_parts))
+    is_active = (
+        bool(active_runs)
+        or bool(pending_execution_parts)
+        or any(_run_has_pending_guardrail_settlement(run) for run in runs)
+        or (not runs and bool(streaming_parts))
+    )
     max_seq = max((part.seq for part in parts), default=0)
     parts_latest_time = max((part.started_at for part in parts if part.started_at), default=None)
 

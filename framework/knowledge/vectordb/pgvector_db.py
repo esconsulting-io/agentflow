@@ -1299,8 +1299,10 @@ class PGVectorDB(HybridSearchMixin):
 
         where_clause = " AND ".join(where_parts)
 
-        # Use ts_rank_cd (cover density) for better scoring of chunked documents.
-        # Flag 32 enables length normalization so scores are comparable across chunks.
+        # Use ts_rank_cd (cover density) for lexical ordering of admitted rows.
+        # Flag 32 applies rank / (rank + 1), bounding the direct PostgreSQL rank
+        # without changing its order. The FTS predicate is the admission boundary;
+        # this rank is not compared with cosine similarity or used as a cutoff.
         # websearch_to_tsquery keeps AND semantics between terms (and supports
         # quoted phrases / OR / negation) instead of forcing every term to OR,
         # which floods RRF with single-term-only matches.
@@ -1324,58 +1326,25 @@ class PGVectorDB(HybridSearchMixin):
             try:
                 rows = await conn.fetch(sql, *params)
 
-                raw_results: list[tuple[Document, float]] = []
                 for row in rows:
                     rank = float(row["rank"]) if row["rank"] is not None else 0.0
                     md = self._parse_row_metadata(
                         row,
-                        extra={"source": "keyword", "search_source": "keyword", "ts_rank_score": rank},
+                        extra={
+                            "source": "keyword",
+                            "search_source": "keyword",
+                            "ts_rank_score": rank,
+                            "fts_rank": rank,
+                        },
                     )
                     doc = Document(id=row["id"], content=row["content"], metadata=md)
-                    raw_results.append((doc, rank))
-
-                # Apply min-max normalization across the result set
-                results = self._normalize_ts_rank_scores(raw_results)
-
-                for doc, norm_score in results:
-                    doc.metadata["fts_rank"] = norm_score
+                    results.append((doc, rank))
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)
                 raise
 
         return results
-
-    @staticmethod
-    def _normalize_ts_rank_scores(results: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
-        """
-        Min-max normalize ts_rank_cd scores into [0.0, 1.0].
-
-        The weakest match in a result set normalizes toward a tiny epsilon so that fusion
-        and reranking discount marginal keyword hits instead of treating every
-        row that cleared the FTS predicate as comparably relevant. The raw
-        ts_rank score is preserved separately in ``ts_rank_score`` metadata for
-        cross-KB comparison, so collapsing the old 0.1 floor here does not lose
-        signal while still avoiding "0 means no match" downstream ambiguity.
-
-        Args:
-            results: List of (document, raw_score) tuples
-
-        Returns:
-            List of (document, normalized_score) tuples with scores in [0.0, 1.0]
-        """
-        if not results:
-            return results
-
-        scores = [s for _, s in results]
-        min_score = min(scores)
-        max_score = max(scores)
-        score_range = max_score - min_score
-
-        if score_range <= 0.0:
-            return [(doc, 1.0 if max_score > 0 else 0.0) for doc, _ in results]
-
-        return [(doc, max((s - min_score) / score_range, 1e-9) if s > 0 else 0.0) for doc, s in results]
 
     async def document_count(self) -> int:
         """Return number of documents for current kb_id."""

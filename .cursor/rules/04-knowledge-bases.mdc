@@ -64,9 +64,10 @@ framework/knowledge/
 - **Freshness scoring**: time-based relevance boosting
 - **Metadata filtering**: by document type, date, source, etc.
 - **Query processing**: query enhancement and rewriting
-- **Website publication state**: `source_config.website.needs_refresh` is an admin signal; search continues against
-  the last published index. Queued/processing/failed website KBs return HTTP `409` when searched alone and are
-  reported as per-KB errors without blocking healthy KBs in a broad search.
+- **Publication is source-neutral**: an active KB is a published searchable index regardless of whether its source
+  is a website, file, or another supported input. Initial ingestion stays inactive until it has indexed searchable
+  chunks. Source refresh state (including `source_config.website.needs_refresh` and queued/processing/failed jobs)
+  never gates the last published index; failed refreshes preserve it. Stale unpublished ingestions are removed.
 
 ## API Endpoints
 

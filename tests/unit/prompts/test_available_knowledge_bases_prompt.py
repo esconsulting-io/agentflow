@@ -38,6 +38,26 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
     assert "<knowledge_base_full_doc_access>" in rendered
 
 
+def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
+    rendered = _render_xml(
+        [
+            KnowledgeBase(id="kb_ops", name="Operations", description="Current operating procedures."),
+            KnowledgeBase(id="kb_legal", name="Legal", description="Approved legal policies."),
+        ],
+        include_doc_access=False,
+    )
+
+    for value in (
+        "kb_ops",
+        "Operations",
+        "Current operating procedures.",
+        "kb_legal",
+        "Legal",
+        "Approved legal policies.",
+    ):
+        assert rendered.count(value) == 1
+
+
 def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
     rendered = _render_xml(
         [KnowledgeBase(id="kb_1", name="Playbook", description="Escalation notes.")],
@@ -77,13 +97,13 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
 @pytest.mark.asyncio
 async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_clean_context) -> None:
     set_tools(["retrieval", "read_kb_document"])
-    set_knowledge_bases(["kb-cs-001"])
+    set_knowledge_bases(["kb-product-001"])
 
     with fixture_prompt_catalog_scope("core"):
         rendered = await render()
 
-    assert "<id>kb-cs-001</id>" in rendered
-    assert "<name>Customer Success</name>" in rendered
+    assert "<id>kb-product-001</id>" in rendered
+    assert "<name>Product Documentation</name>" in rendered
     assert "Legal and Compliance" not in rendered
     assert "kb://&lt;kb_id&gt;/&lt;document_id&gt;" not in rendered
     assert "kb://<kb_id>/<document_id>" in rendered

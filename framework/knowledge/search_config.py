@@ -138,11 +138,11 @@ def _create_fallback_config() -> SearchConfig:
         fusion_algorithms={
             "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
         },
-        scoring={"lexical_normalization_factor": 10.0, "context_score_decay": 0.8},
+        scoring={"context_score_decay": 0.8},
         performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
-            "similarity_threshold": 0.5,
+            "similarity_threshold": 0.45,
             "top_k": 5,
             "search_type": "semantic",
         },
@@ -227,7 +227,7 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     # Resolve None → YAML default, then clamp to valid range
     threshold = validated.get("similarity_threshold")
     if threshold is None:
-        threshold = global_config.global_defaults.get("similarity_threshold", 0.3)
+        threshold = global_config.global_defaults.get("similarity_threshold", 0.45)
     validated["similarity_threshold"] = max(0.0, min(1.0, float(threshold)))
 
     top_k = validated.get("top_k")

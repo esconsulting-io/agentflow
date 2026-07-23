@@ -455,6 +455,8 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
     monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_fallback)
     monkeypatch.setattr(prompt_guardrails, "safe_increment", Mock())
     monkeypatch.setattr(prompt_guardrails.logger, "warning", Mock())
+    cancel = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", cancel)
     settings = {
         ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
             policy="ROOST policy",
@@ -481,6 +483,7 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
         effective_policy=policy,
     )
     assert structured_evaluate.await_args.kwargs["model"] == "openai/gpt-5.4-mini"
+    cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -882,6 +885,48 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_run_prompt_guardrails_transitions_pending_block_to_applied(monkeypatch) -> None:
+    merge_metadata = AsyncMock()
+    finalize_metadata = AsyncMock()
+    metric = Mock()
+    verdict = _verdict(state=GUARDRAIL_BLOCK_STATE, label="PII", triggered=(PII_GUARDRAIL_ID,))
+    monkeypatch.setattr(prompt_guardrails, "_guardrail_ids_for_turn", AsyncMock(return_value=(PII_GUARDRAIL_ID,)))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "get_guardrail_runtime_settings",
+        AsyncMock(
+            return_value={
+                PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                    policy="policy",
+                    replacement_message=REPLACEMENT_MESSAGE,
+                    model="openai/gpt-5.4-mini",
+                )
+            }
+        ),
+    )
+    monkeypatch.setattr(prompt_guardrails, "evaluate_prompt_guardrails", AsyncMock(return_value=verdict))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "apply_prompt_guardrail_block",
+        AsyncMock(return_value=prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_merge_prompt_guardrail_metadata", merge_metadata)
+    monkeypatch.setattr(prompt_guardrails, "_finalize_prompt_guardrail_block_metadata", finalize_metadata)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails, "tenant_context", lambda _tenant: _AsyncContext())
+
+    await prompt_guardrails._run_prompt_guardrails(_job())
+
+    assert [awaited.args[1]["status"] for awaited in merge_metadata.await_args_list] == ["block_pending"]
+    assert finalize_metadata.await_args.kwargs["outcome"] is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert finalize_metadata.await_args.kwargs["payload"]["status"] == "blocked"
+    assert metric.call_args_list == [
+        call("prompt_guardrails.block_apply", tags=["status:block_pending"]),
+        call("prompt_guardrails.block_apply", tags=["status:blocked"]),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_run_prompt_guardrails_records_typed_parse_failure_as_failed_open(monkeypatch) -> None:
     merge_metadata = AsyncMock()
     metric = Mock()
@@ -1153,14 +1198,195 @@ async def test_apply_block_skips_when_newer_visible_user_turn_exists(monkeypatch
     monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
     monkeypatch.setattr(prompt_guardrails, "cancel_call", cancel)
 
-    applied = await prompt_guardrails.apply_prompt_guardrail_block(
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(
         _job("user_1", 0),
         _verdict(state=GUARDRAIL_BLOCK_STATE, label="Off task", triggered=(ADHERENCE_GUARDRAIL_ID,)),
         REPLACEMENT_MESSAGE,
     )
 
-    assert applied is False
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
     cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_retries_after_multiple_bounded_settlement_timeouts(monkeypatch) -> None:
+    latest = AsyncMock(return_value=True)
+    wait_for_inactive = AsyncMock(side_effect=[False, False, True])
+    replace = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", latest)
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    touch = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_touch_prompt_guardrail_block_application", touch)
+    monkeypatch.setattr(prompt_guardrails.asyncio, "sleep", AsyncMock())
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert wait_for_inactive.await_count == 3
+    assert prompt_guardrails.cancel_call.await_count == 3
+    assert latest.await_count == 4
+    assert touch.await_count == 2
+    replace.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_stops_when_newer_turn_arrives_during_settlement(monkeypatch) -> None:
+    latest = AsyncMock(side_effect=[True, False])
+    wait_for_inactive = AsyncMock(return_value=False)
+    replace = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", latest)
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails.asyncio, "sleep", AsyncMock())
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
+    assert wait_for_inactive.await_count == 1
+    replace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_retries_unknown_cancellation_until_known_inactive(monkeypatch) -> None:
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    cancel = AsyncMock(side_effect=[False, True])
+    wait_for_inactive = AsyncMock(side_effect=[False, True])
+    touch = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", cancel)
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "_touch_prompt_guardrail_block_application", touch)
+    monkeypatch.setattr(prompt_guardrails.asyncio, "sleep", AsyncMock())
+    replace = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace)
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert cancel.await_count == 2
+    assert wait_for_inactive.await_count == 2
+    touch.assert_awaited_once()
+    replace.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_can_replace_after_call_already_became_inactive(monkeypatch) -> None:
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=False))
+    wait_for_inactive = AsyncMock(return_value=True)
+    replace = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert wait_for_inactive.await_args.kwargs["timeout"] == prompt_guardrails._BLOCK_SETTLE_WAIT_SECONDS
+    replace.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_does_not_replace_after_recovery_wins_claim(monkeypatch) -> None:
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=False))
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_claim_prompt_guardrail_block_application",
+        AsyncMock(return_value=False),
+    )
+    replace = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace)
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
+    prompt_guardrails.cancel_call.assert_not_awaited()
+    replace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_applied_block_never_falls_back_to_unowned_pending_metadata(monkeypatch) -> None:
+    compare_and_set = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        prompt_guardrails.ConversationService,
+        "update_guardrail_evaluation_if_status",
+        compare_and_set,
+    )
+
+    await prompt_guardrails._finalize_prompt_guardrail_block_metadata(
+        "run-1",
+        outcome=prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED,
+        payload={"status": "blocked"},
+    )
+
+    compare_and_set.assert_awaited_once_with(
+        "run-1",
+        expected_status="block_applying",
+        evaluation_updates={"status": "blocked"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_block_application_claim_is_compare_and_set_before_visible_replacement(monkeypatch) -> None:
+    compare_and_set = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        prompt_guardrails.ConversationService,
+        "update_guardrail_evaluation_if_status",
+        compare_and_set,
+    )
+
+    claimed = await prompt_guardrails._claim_prompt_guardrail_block_application("run-1")
+
+    assert claimed is True
+    assert compare_and_set.await_args.kwargs["expected_status"] == "block_pending"
+    assert compare_and_set.await_args.kwargs["evaluation_updates"]["status"] == "block_applying"
+    assert "apply_started_at" in compare_and_set.await_args.kwargs["evaluation_updates"]
+    assert "apply_heartbeat_at" in compare_and_set.await_args.kwargs["evaluation_updates"]
+    assert "evaluated_at" not in compare_and_set.await_args.kwargs["evaluation_updates"]
+
+
+@pytest.mark.asyncio
+async def test_live_block_application_heartbeat_renews_only_owned_state(monkeypatch) -> None:
+    compare_and_set = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        prompt_guardrails.ConversationService,
+        "update_guardrail_evaluation_if_status",
+        compare_and_set,
+    )
+
+    touched = await prompt_guardrails._touch_prompt_guardrail_block_application("run-1")
+
+    assert touched is True
+    assert compare_and_set.await_args.kwargs["expected_status"] == "block_applying"
+    assert set(compare_and_set.await_args.kwargs["evaluation_updates"]) == {"apply_heartbeat_at"}
+
+
+@pytest.mark.asyncio
+async def test_preclaim_failure_terminalizes_only_owned_pending_metadata(monkeypatch) -> None:
+    compare_and_set = AsyncMock(side_effect=[None, object()])
+    monkeypatch.setattr(
+        prompt_guardrails.ConversationService,
+        "update_guardrail_evaluation_if_status",
+        compare_and_set,
+    )
+
+    await prompt_guardrails._finalize_prompt_guardrail_block_metadata(
+        "run-1",
+        outcome=prompt_guardrails.PromptGuardrailBlockOutcome.TERMINAL_FAILURE,
+        payload={"status": "blocked_not_applied"},
+    )
+
+    assert [call.kwargs["expected_status"] for call in compare_and_set.await_args_list] == [
+        "block_applying",
+        "block_pending",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1186,6 +1412,33 @@ async def test_apply_block_reuses_first_visible_assistant_row(monkeypatch) -> No
     assert session.assistant_rows[1].extra_metadata["ui_hidden"] is True
     assert session.bumped is True
     notify.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
+async def test_apply_block_retry_is_idempotent_and_keeps_one_visible_assistant_row(monkeypatch) -> None:
+    session = _FakeSession(
+        latest_user=_user_row("user_1", 0),
+        assistant_rows=[_assistant_row("seg_1", 1), _assistant_row("seg_2", 2)],
+    )
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", AsyncMock())
+
+    first = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(),
+        _verdict(),
+        REPLACEMENT_MESSAGE,
+    )
+    second = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(),
+        _verdict(),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert first is second is True
+    visible = [part for part in session.assistant_rows if not part.extra_metadata.get("ui_hidden")]
+    assert [part.id for part in visible] == ["seg_1"]
+    assert visible[0].content == REPLACEMENT_MESSAGE
+    assert session.added == []
 
 
 @pytest.mark.asyncio

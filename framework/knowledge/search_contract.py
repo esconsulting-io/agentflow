@@ -39,7 +39,7 @@ def score_explanation(search_type: str, *, multi_kb: bool = False) -> str:
         if threshold == "semantic_branch":
             return (
                 "Fused rank (RRF) across knowledge bases; the similarity threshold gates only the semantic branch, "
-                "so lexical matches can still appear."
+                "so lexical matches can still appear through independent PostgreSQL FTS qualification."
             )
         if threshold == "all_results":
             return "Fused rank (RRF) across knowledge bases; the similarity threshold gates each semantic result."
@@ -47,11 +47,14 @@ def score_explanation(search_type: str, *, multi_kb: bool = False) -> str:
     if search_type == "semantic":
         return "Cosine similarity; the similarity threshold gates all semantic results."
     if search_type == "keyword":
-        return "BM25 lexical rank; no similarity threshold is applied."
+        return (
+            "PostgreSQL FTS qualification with ts_rank_cd ordering (exposed through the BM25 compatibility field); "
+            "no similarity threshold or numeric lexical cutoff is applied."
+        )
     if search_type == "hybrid":
         return (
             "Fused rank (RRF); the similarity threshold gates only the semantic branch, "
-            "so lexical matches can still appear."
+            "so lexical matches can still appear through independent PostgreSQL FTS qualification."
         )
     raise ValueError(f"Unsupported search type: {search_type!r}")
 

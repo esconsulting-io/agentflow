@@ -305,10 +305,11 @@ LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RE
 AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", "21")
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
-# Website KB ingestion runs as an in-process FastAPI BackgroundTasks job; a
-# worker restart mid-crawl strands a KB at processing_status "queued"/"processing"
-# forever. The kb_processing_reaper scheduled job marks such KBs "failed" once
-# their last status write is older than this threshold.
+# Website-source ingestion runs as an in-process FastAPI BackgroundTasks job; a
+# worker restart mid-crawl can strand the source at processing_status
+# "queued"/"processing". The kb_processing_reaper removes unpublished
+# provisional rows and marks refreshes of published indexes failed once their
+# last status write is older than this threshold.
 KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_CHUNK_CONTEXT_MODEL = None

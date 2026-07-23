@@ -44,8 +44,6 @@ fusion_algorithms:
 
 # Score calculation constants
 scoring:
-  lexical_normalization_factor: 10.0
-  lexical_max_normalized_score: 1.0
   distance_to_similarity_base: 1.0
   distance_to_similarity_offset: 1.0
   context_score_decay: 0.8
@@ -67,9 +65,13 @@ tokenization:
   default_case_conversion: true
 
 # Global search defaults (applied if not specified)
-# Updated based on RAG evaluation results (September 2025)
+# Calibrated against authenticated Agent Chat retrieval cases (July 2026).
 global_search_defaults:
-  similarity_threshold: 0.3  # Lowered from 0.5 based on FRAMES evaluation success
+  # Undecayed cosine gate for semantic candidates. PostgreSQL FTS matches are
+  # admitted independently and do not use this threshold. 0.45 is the lowest
+  # observed cutoff that retained every labeled supporting chunk while
+  # removing the semantic-only no-match tail.
+  similarity_threshold: 0.45
   top_k: 10                  # Increased from 5 for better recall
   context_window: 0
   search_type: "hybrid"      # Changed from "semantic" for better performance

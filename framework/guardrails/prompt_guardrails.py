@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 import hashlib
 import json
 import time
@@ -19,7 +20,7 @@ from config.settings import (
     DEFAULT_GUARDRAIL_MAX_TOKENS,
     DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
 )
-from framework.cancellation import cancel_call, is_call_active
+from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
@@ -61,7 +62,11 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
-_BLOCK_SETTLE_TIMEOUT_SECONDS = 3.0
+_BLOCK_SETTLE_WAIT_SECONDS = 1.0
+_BLOCK_SETTLE_POLL_INTERVAL_SECONDS = 0.05
+_BLOCK_RETRY_INITIAL_DELAY_SECONDS = 0.05
+_BLOCK_RETRY_MAX_DELAY_SECONDS = 0.5
+_BLOCK_APPLYING_STATUS = "block_applying"
 _FAILED_OPEN_CIRCUIT_THRESHOLD = 5
 _POLICY_NATIVE_PARSE_ATTEMPTS = 2
 _failed_open_counts_by_tenant: dict[str, int] = {}
@@ -105,6 +110,14 @@ class PolicyNativeGuardrailVerdictError(ValueError):
 
 class PolicyNativeGuardrailFallbackError(RuntimeError):
     """Both a policy-native evaluation and its strict-schema fallback failed."""
+
+
+class PromptGuardrailBlockOutcome(StrEnum):
+    """Terminal result of applying a positive prompt-guardrail verdict."""
+
+    APPLIED = "blocked"
+    SUPERSEDED = "superseded"
+    TERMINAL_FAILURE = "blocked_not_applied"
 
 
 def schedule_prompt_guardrails(
@@ -203,7 +216,7 @@ async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
 
         _reset_failed_open_count(job.tenant)
         latency_ms = int((time.perf_counter() - started) * 1000)
-        status = _status_for_state(verdict.state)
+        status = "block_pending" if verdict.state == GUARDRAIL_BLOCK_STATE else _status_for_state(verdict.state)
         await _merge_prompt_guardrail_metadata(
             job.run_id,
             _metadata_payload(
@@ -218,17 +231,28 @@ async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
             return
 
         replacement_message = _replacement_message_for_verdict(verdict, guardrail_settings)
-        applied = await apply_prompt_guardrail_block(job, verdict, replacement_message)
-        if not applied:
-            await _merge_prompt_guardrail_metadata(
-                job.run_id,
-                _metadata_payload(
-                    status="blocked_not_applied",
-                    guardrail_ids=active_guardrail_ids,
-                    latency_ms=latency_ms,
-                    verdict=verdict,
-                ),
-            )
+        _record_block_apply_transition(job, status="block_pending")
+        error_type: str | None = None
+        error_message: str | None = None
+        try:
+            outcome = await apply_prompt_guardrail_block(job, verdict, replacement_message)
+        except Exception as exc:  # noqa: BLE001 — persist a terminal apply failure for review
+            outcome = PromptGuardrailBlockOutcome.TERMINAL_FAILURE
+            error_type = type(exc).__name__
+            error_message = redact_text(str(exc), max_chars=512)
+        await _finalize_prompt_guardrail_block_metadata(
+            job.run_id,
+            outcome=outcome,
+            payload=_metadata_payload(
+                status=outcome.value,
+                guardrail_ids=active_guardrail_ids,
+                latency_ms=latency_ms,
+                verdict=verdict,
+                error_type=error_type,
+                error_message=error_message,
+            ),
+        )
+        _record_block_apply_transition(job, status=outcome.value, error_type=error_type)
 
 
 def _status_for_state(state: int) -> str:
@@ -237,6 +261,28 @@ def _status_for_state(state: int) -> str:
     if state == GUARDRAIL_CAUTION_STATE:
         return "caution"
     return "allowed"
+
+
+def _record_block_apply_transition(
+    job: PromptGuardrailJob,
+    *,
+    status: str,
+    error_type: str | None = None,
+) -> None:
+    safe_increment("prompt_guardrails.block_apply", tags=[f"status:{status}"])
+    data = {
+        "conversation_id": job.conversation_id,
+        "root_call_id": job.root_call_id,
+        "status": status,
+    }
+    if error_type is not None:
+        data["error_type"] = error_type
+    log = logger.warning if status == PromptGuardrailBlockOutcome.TERMINAL_FAILURE.value else logger.info
+    log(
+        f"Prompt guardrail block transition status={status} conversation_id={job.conversation_id}",
+        event="prompt_guardrails.block_apply",
+        data=data,
+    )
 
 
 def _group_guardrails_by_model(
@@ -694,19 +740,38 @@ async def apply_prompt_guardrail_block(
     job: PromptGuardrailJob,
     verdict: PromptGuardrailVerdict,
     replacement_message: str,
-) -> bool:
+) -> PromptGuardrailBlockOutcome:
     """Replace the current assistant output if this guardrail result is still current."""
     if not await _target_is_latest_visible_user(job):
-        return False
+        return PromptGuardrailBlockOutcome.SUPERSEDED
+    if not await _claim_prompt_guardrail_block_application(job.run_id):
+        return PromptGuardrailBlockOutcome.SUPERSEDED
 
-    if await cancel_call(job.root_call_id, tenant=job.tenant, user_id=job.user_id):
-        deadline = time.monotonic() + _BLOCK_SETTLE_TIMEOUT_SECONDS
-        while time.monotonic() < deadline and await is_call_active(job.root_call_id):
-            await asyncio.sleep(0.05)
-    if await is_call_active(job.root_call_id):
-        return False
+    retry_delay = _BLOCK_RETRY_INITIAL_DELAY_SECONDS
+    while True:
+        await cancel_call(job.root_call_id, tenant=job.tenant, user_id=job.user_id)
+        settled = await wait_for_call_inactive(
+            job.root_call_id,
+            timeout=_BLOCK_SETTLE_WAIT_SECONDS,
+            poll_interval=_BLOCK_SETTLE_POLL_INTERVAL_SECONDS,
+        )
+        if settled:
+            break
+        if not await _target_is_latest_visible_user(job):
+            return PromptGuardrailBlockOutcome.SUPERSEDED
+        if not await _touch_prompt_guardrail_block_application(job.run_id):
+            return PromptGuardrailBlockOutcome.SUPERSEDED
+        await asyncio.sleep(retry_delay)
+        retry_delay = min(retry_delay * 2, _BLOCK_RETRY_MAX_DELAY_SECONDS)
 
-    return await _replace_or_insert_blocked_assistant_part(job, verdict, replacement_message)
+    if not await _target_is_latest_visible_user(job):
+        return PromptGuardrailBlockOutcome.SUPERSEDED
+    applied = await _replace_or_insert_blocked_assistant_part(job, verdict, replacement_message)
+    if applied:
+        return PromptGuardrailBlockOutcome.APPLIED
+    if not await _target_is_latest_visible_user(job):
+        return PromptGuardrailBlockOutcome.SUPERSEDED
+    return PromptGuardrailBlockOutcome.TERMINAL_FAILURE
 
 
 async def _guardrail_ids_for_turn(job: PromptGuardrailJob) -> tuple[str, ...]:
@@ -1094,6 +1159,58 @@ async def _merge_prompt_guardrail_metadata(run_id: str | None, payload: dict[str
     guardrails["evaluation"] = payload
     metadata["guardrails"] = guardrails
     await ConversationService.update_run(run_id, metadata=metadata)
+
+
+async def _claim_prompt_guardrail_block_application(run_id: str | None) -> bool:
+    """Fence the user-visible replacement against stale settlement recovery."""
+    if run_id is None:
+        return True
+    started_at = utc_now_naive().isoformat()
+    updated = await ConversationService.update_guardrail_evaluation_if_status(
+        run_id,
+        expected_status="block_pending",
+        evaluation_updates={
+            "status": _BLOCK_APPLYING_STATUS,
+            "apply_started_at": started_at,
+            "apply_heartbeat_at": started_at,
+        },
+    )
+    return updated is not None
+
+
+async def _touch_prompt_guardrail_block_application(run_id: str | None) -> bool:
+    """Renew a live block-application lease while cancellation settles."""
+    if run_id is None:
+        return True
+    updated = await ConversationService.update_guardrail_evaluation_if_status(
+        run_id,
+        expected_status=_BLOCK_APPLYING_STATUS,
+        evaluation_updates={"apply_heartbeat_at": utc_now_naive().isoformat()},
+    )
+    return updated is not None
+
+
+async def _finalize_prompt_guardrail_block_metadata(
+    run_id: str | None,
+    *,
+    outcome: PromptGuardrailBlockOutcome,
+    payload: dict[str, Any],
+) -> None:
+    """Commit the terminal result only from the state owned by this worker."""
+    if run_id is None:
+        return
+    updated = await ConversationService.update_guardrail_evaluation_if_status(
+        run_id,
+        expected_status=_BLOCK_APPLYING_STATUS,
+        evaluation_updates=payload,
+    )
+    if updated is not None or outcome is PromptGuardrailBlockOutcome.APPLIED:
+        return
+    await ConversationService.update_guardrail_evaluation_if_status(
+        run_id,
+        expected_status="block_pending",
+        evaluation_updates=payload,
+    )
 
 
 def _blocked_part_id(root_call_id: str) -> str:

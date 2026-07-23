@@ -90,7 +90,9 @@ async def test_keyword_search_is_case_insensitive_and_uses_english_stemming() ->
         assert lowercase[0][0].metadata["source"] == "keyword"
         assert lowercase[0][0].metadata["search_source"] == "keyword"
         assert lowercase[0][0].metadata["ts_rank_score"] > 0
-        assert lowercase[0][0].metadata["fts_rank"] == pytest.approx(1.0)
+        assert lowercase[0][0].metadata["fts_rank"] == pytest.approx(lowercase[0][0].metadata["ts_rank_score"])
+        assert lowercase[0][1] == pytest.approx(lowercase[0][0].metadata["ts_rank_score"])
+        assert lowercase[0][1] < 1.0
     finally:
         await _drop_test_table(database)
 
@@ -139,7 +141,7 @@ async def test_keyword_search_applies_metadata_filters_before_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_keyword_search_normalizes_distinct_ranks_without_losing_raw_score() -> None:
+async def test_keyword_search_preserves_direct_bounded_rank_and_sql_order() -> None:
     database = await _fresh_database()
 
     try:
@@ -160,13 +162,13 @@ async def test_keyword_search_normalizes_distinct_ranks_without_losing_raw_score
         )
 
         results = await database._keyword_search("renewal", top_k=10)
-        normalized_scores = [score for _document, score in results]
+        scores = [score for _document, score in results]
         raw_scores = [document.metadata["ts_rank_score"] for document, _score in results]
 
         assert len(results) == 2
-        assert normalized_scores[0] == pytest.approx(1.0)
-        assert 0 < normalized_scores[1] < normalized_scores[0]
+        assert 0 < scores[1] < scores[0] < 1.0
         assert raw_scores[0] > raw_scores[1] > 0
-        assert [document.metadata["fts_rank"] for document, _score in results] == normalized_scores
+        assert scores == pytest.approx(raw_scores)
+        assert [document.metadata["fts_rank"] for document, _score in results] == pytest.approx(scores)
     finally:
         await _drop_test_table(database)

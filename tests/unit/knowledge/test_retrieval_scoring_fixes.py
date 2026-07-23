@@ -22,12 +22,29 @@ from framework.knowledge.mixins.hybrid_search import HybridSearchMixin
 from framework.knowledge.mixins.metadata_filtering import _value_matches
 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 from framework.knowledge.mixins.scoring import apply_freshness_boost
+from framework.knowledge.search_config import _create_fallback_config, validate_search_config
 
 pytestmark = [pytest.mark.unit]
 
 
 def _doc(doc_id: str, **metadata) -> Document:
     return Document(id=doc_id, content=f"content-{doc_id}", metadata=metadata)
+
+
+def test_default_semantic_threshold_uses_calibrated_branch_local_cutoff():
+    config = validate_search_config({"similarity_threshold": None})
+
+    assert config["similarity_threshold"] == 0.45
+
+
+def test_missing_yaml_fallback_uses_same_calibrated_semantic_cutoff():
+    assert _create_fallback_config().global_defaults["similarity_threshold"] == 0.45
+
+
+def test_explicit_semantic_threshold_is_not_rewritten():
+    config = validate_search_config({"similarity_threshold": 0.38})
+
+    assert config["similarity_threshold"] == 0.38
 
 
 # ---------------------------------------------------------------------------
@@ -55,15 +72,20 @@ def test_freshness_decay_pushes_relevant_doc_below_raw_threshold():
 class _StubHybridSearch(HybridSearchMixin):
     """Concrete mixin with stubbed branches to test gate/decay ordering."""
 
-    def __init__(self, semantic: list[tuple[Document, float]]):
+    def __init__(
+        self,
+        semantic: list[tuple[Document, float]],
+        keyword: list[tuple[Document, float]] | None = None,
+    ):
         super().__init__()
         self._semantic = semantic
+        self._keyword = keyword or []
 
     async def _semantic_search(self, query_embedding, top_k, metadata_filters=None, **kwargs):
         return list(self._semantic)
 
     async def _keyword_search(self, query, top_k, metadata_filters=None):
-        return []
+        return list(self._keyword)
 
     async def fetch_document_by_id(self, doc_id):
         return None
@@ -97,6 +119,23 @@ async def test_semantic_threshold_gates_undecayed_score_not_decayed():
     assert "aged" in ids, "aged-but-relevant doc must survive — decay must not gate the threshold"
     assert "fresh" in ids
     assert "below" not in ids, "sub-threshold doc must be dropped on undecayed score"
+
+
+@pytest.mark.asyncio
+async def test_hybrid_semantic_threshold_does_not_exclude_lexical_only_match():
+    lexical = _doc("lexical")
+    unrelated_semantic = _doc("semantic")
+    db = _StubHybridSearch([(unrelated_semantic, 0.50)], [(lexical, 0.07)])
+
+    results = await db.hybrid_search(
+        query_embedding=[1.0, 0.0],
+        query="exact policy phrase",
+        top_k=10,
+        threshold=0.75,
+        search_type="hybrid",
+    )
+
+    assert [document.id for document, _score in results] == ["lexical"]
 
 
 def test_freshness_only_reorders_recent_above_old():

@@ -1175,19 +1175,10 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
         arguments={},
     )
     assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
-        "Customer Success",
         "Sales Playbooks",
         "Product Documentation",
         "Legal and Compliance",
     }
-
-    retrieval = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-kb-source-locator",
-        tool_name="retrieval",
-        arguments={"query": "onboarding playbook"},
-    )
-    assert retrieval["results"][0]["source"] == "kb://kb-cs-001/onboarding-playbook"
 
     page = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -1216,6 +1207,41 @@ def test_core_fixture_world_seeds_memories_from_knowledge_objects():
     world_path = Path(__file__).resolve().parents[3] / "eval_fixtures" / "core" / "world.v1.json"
     world = json.loads(world_path.read_text(encoding="utf-8"))
     assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
+
+
+def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() -> None:
+    from scripts.eval.generate_core_100 import build_fixture_world, build_scenarios
+
+    first = build_scenarios()
+    second = build_scenarios()
+    fixture = build_fixture_world()
+
+    assert first == second
+    assert len(first) == 100
+    scenario_ids = [scenario["id"] for scenario in first]
+    assert len(set(scenario_ids)) == 100
+    assert {"core_kb_catalog_product_01", "core_kb_catalog_legal_01"} <= set(scenario_ids)
+
+    serialized = json.dumps({"scenarios": first, "fixture": fixture})
+    for retired_value in (
+        "kb-cs-001",
+        "Onboarding Playbook",
+        "core_kb_retrieval_01",
+        "core_kb_read_doc_01",
+    ):
+        assert retired_value not in serialized
+
+    kb_catalog = fixture["initial_state"]["knowledge_bases"]
+    assert [kb["name"] for kb in kb_catalog] == [
+        "Sales Playbooks",
+        "Product Documentation",
+        "Legal and Compliance",
+    ]
+    replacement_scenarios = [scenario for scenario in first if scenario["id"].startswith("core_kb_catalog_")]
+    assert len(replacement_scenarios) == 2
+    assert all(
+        turn["reference_tool_calls"] == ["list_knowledge_bases"] for s in replacement_scenarios for turn in s["turns"]
+    )
 
 
 @pytest.mark.asyncio

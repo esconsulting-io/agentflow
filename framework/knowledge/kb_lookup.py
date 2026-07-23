@@ -268,6 +268,15 @@ async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBas
     )
 
 
+async def load_provisional_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBase | None:
+    """Load one unpublished KB for lifecycle recovery without source I/O."""
+    return await KnowledgeBase.load_from_database(
+        kb_id,
+        include_unavailable=True,
+        include_inactive=True,
+    )
+
+
 async def load_knowledge_base_by_name(
     name: str,
     *,

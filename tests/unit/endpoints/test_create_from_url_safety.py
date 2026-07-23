@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -14,6 +16,19 @@ from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def processing_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def renew(_kb_id: str) -> bool:
+        return True
+
+    async def publish(*_args, **_kwargs) -> bool:
+        return True
+
+    monkeypatch.setattr(create_from_url_module, "start_provisional_website_ingestion", renew)
+    monkeypatch.setattr(create_from_url_module, "touch_website_processing_heartbeat", renew)
+    monkeypatch.setattr(create_from_url_module, "publish_provisional_website_ingestion", publish)
 
 
 @pytest.fixture
@@ -71,24 +86,68 @@ async def test_background_url_safety_failure_cleans_up_queued_kb(
         async def save_to_database(self) -> None:
             return None
 
-        async def initialize(self) -> None:
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
             raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    async def _delete_failed_kb_record(kb_id: str, *, kb_name: str | None, tenant_name: str | None) -> None:
-        deleted_kb_ids.append((kb_id, kb_name, tenant_name))
+    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str) -> None:
+        deleted_kb_ids.append((kb_id, kb_name))
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
-    monkeypatch.setattr(create_from_url_module, "_delete_failed_kb_record", _delete_failed_kb_record)
+    monkeypatch.setattr(
+        create_from_url_module,
+        "delete_kb_resources_by_identity",
+        _delete_kb_resources_by_identity,
+    )
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert deleted_kb_ids == [("00000000-0000-0000-0000-000000000002", "background-unsafe-redirect", "test")]
+    assert deleted_kb_ids == [("00000000-0000-0000-0000-000000000002", "background-unsafe-redirect")]
 
 
 @pytest.mark.asyncio
-async def test_background_empty_website_marks_failed_and_skips_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_background_url_cleanup_failure_is_left_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _TenantContext:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _FakeKb:
+        id = "00000000-0000-0000-0000-000000000008"
+        name = "cleanup-retry"
+        source_config = {"website": {"processing_status": "queued"}}
+
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+            assert is_active is False
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            raise WebsiteIngestionError("no searchable website content")
+
+    async def _fail_cleanup(**_kwargs) -> None:
+        raise RuntimeError("cleanup unavailable")
+
+    monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
+    monkeypatch.setattr(create_from_url_module, "delete_kb_resources_by_identity", _fail_cleanup)
+
+    kb = _FakeKb()
+    await create_from_url_module._process_url_kb_in_background(kb, "test")
+
+    assert kb.source_config["website"]["processing_status"] == "cleanup_pending"
+    assert kb.source_config["website"]["needs_refresh"] is True
+
+
+@pytest.mark.asyncio
+async def test_background_empty_website_removes_provisional_kb_and_skips_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[str] = []
+    deleted: list[str] = []
 
     class _TenantContext:
         async def __aenter__(self):
@@ -105,34 +164,165 @@ async def test_background_empty_website_marks_failed_and_skips_registration(monk
         async def save_to_database(self) -> None:
             return None
 
-        async def initialize(self) -> None:
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
             raise WebsiteIngestionError("no website HTML content found")
 
     async def _register_kb_in_registry(_kb) -> None:
         calls.append("register")
 
-    async def _assign_kb_to_main_agent(_kb_id: str) -> None:
-        calls.append("assign")
+    async def _delete_kb_resources_by_identity(*, kb_id: str, **_kwargs) -> None:
+        deleted.append(kb_id)
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
+    monkeypatch.setattr(
+        create_from_url_module,
+        "delete_kb_resources_by_identity",
+        _delete_kb_resources_by_identity,
+    )
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"] == {
-        "processing_status": "failed",
-        "processing_error": "no website HTML content found",
-        "needs_refresh": True,
-    }
+    assert deleted == ["00000000-0000-0000-0000-000000000006"]
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_background_zero_chunk_ingestion_is_not_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class _TenantContext:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _FakeKb:
+        id = "00000000-0000-0000-0000-000000000007"
+        name = "empty-index"
+        source_config = {"website": {"processing_status": "queued"}}
+
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+            if is_active is True:
+                calls.append("publish")
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            return None
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return set()
+
+    async def _delete_kb_resources_by_identity(*, kb_id: str, kb_name: str) -> None:
+        assert kb_id == _FakeKb.id
+        assert kb_name == _FakeKb.name
+        calls.append("delete")
+
+    async def _register_kb_in_registry(_kb) -> None:
+        calls.append("register")
+
+    monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
+    monkeypatch.setattr(
+        create_from_url_module,
+        "delete_kb_resources_by_identity",
+        _delete_kb_resources_by_identity,
+    )
+    monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
+
+    await create_from_url_module._process_url_kb_in_background(_FakeKb(), "test")
+
+    assert calls == ["delete"]
+
+
+@pytest.mark.asyncio
+async def test_processing_heartbeat_cancels_work_after_lease_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work_cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            work_cancelled.set()
+
+    async def lease_lost(_kb_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(create_from_url_module, "_WEBSITE_PROCESSING_HEARTBEAT_SECONDS", 0.0)
+    monkeypatch.setattr(create_from_url_module, "touch_website_processing_heartbeat", lease_lost)
+
+    with pytest.raises(RuntimeError, match="processing lease was lost"):
+        await create_from_url_module._run_with_website_processing_heartbeat(work(), "kb-1")
+
+    assert work_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_processing_heartbeat_treats_storage_error_as_unknown_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unavailable(_kb_id: str) -> bool:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(create_from_url_module, "touch_website_processing_heartbeat", unavailable)
+
+    with pytest.raises(
+        create_from_url_module._WebsiteIngestionLeaseLostError,
+        match="could not be verified",
+    ):
+        await create_from_url_module._require_website_processing_lease("kb-1")
+
+
+@pytest.mark.asyncio
+async def test_background_lease_loss_defers_cleanup_to_the_reaper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _TenantContext:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _FakeKb:
+        id = "00000000-0000-0000-0000-000000000009"
+        name = "lease-lost"
+        source_config = {"website": {"processing_status": "queued"}}
+
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+            return None
+
+    async def lose_lease(_awaitable, _kb_id: str):  # noqa: ANN001, ANN202
+        _awaitable.close()
+        raise create_from_url_module._WebsiteIngestionLeaseLostError("lost")
+
+    deleted: list[str] = []
+
+    async def delete(*, kb_id: str, **_kwargs) -> None:
+        deleted.append(kb_id)
+
+    monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
+    monkeypatch.setattr(create_from_url_module, "_run_with_website_processing_heartbeat", lose_lease)
+    monkeypatch.setattr(create_from_url_module, "delete_kb_resources_by_identity", delete)
+
+    await create_from_url_module._process_url_kb_in_background(_FakeKb(), "test")
+
+    assert deleted == []
 
 
 @pytest.mark.asyncio
 async def test_background_url_post_processing_failure_keeps_completed_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    publication_calls: list[tuple[str, str, str]] = []
+
     class _TenantContext:
         async def __aenter__(self):
             return None
@@ -145,31 +335,44 @@ async def test_background_url_post_processing_failure_keeps_completed_status(
         name = "post-processing-failure"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
             return None
 
-        async def initialize(self) -> None:
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
             return None
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return {"document-1"}
 
     async def _register_kb_in_registry(_kb) -> None:
-        return None
+        raise RuntimeError("registry unavailable")
 
-    async def _assign_kb_to_main_agent(_kb_id: str) -> None:
-        raise RuntimeError("agent assignment unavailable")
+    async def publish(kb_id: str, *, expected_status: str, required_protocol: str) -> bool:
+        publication_calls.append((kb_id, expected_status, required_protocol))
+        return True
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
+    monkeypatch.setattr(create_from_url_module, "publish_provisional_website_ingestion", publish)
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
     assert kb.source_config["website"]["processing_status"] == "completed"
     assert "processing_error" not in kb.source_config["website"]
+    assert publication_calls == [
+        (
+            _FakeKb.id,
+            "processing",
+            kb_persistence_module.WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
+        )
+    ]
 
 
 @pytest.mark.asyncio
-async def test_background_url_completed_status_failure_skips_registration(
+async def test_background_url_publication_fence_skips_registration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
@@ -183,25 +386,29 @@ async def test_background_url_completed_status_failure_skips_registration(
 
     class _FakeKb:
         id = "00000000-0000-0000-0000-000000000004"
-        name = "completed-status-failure"
+        name = "publication-fenced"
         source_config = {"website": {"processing_status": "queued"}}
 
-        async def save_to_database(self) -> None:
-            if self.source_config["website"]["processing_status"] == "completed":
-                raise RuntimeError("database unavailable")
-
-        async def initialize(self) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
             return None
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            return None
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return {"document-1"}
 
     async def _register_kb_in_registry(_kb) -> None:
         calls.append("register")
 
-    async def _assign_kb_to_main_agent(_kb_id: str) -> None:
-        calls.append("assign")
+    async def publication_fenced(*_args, **_kwargs) -> bool:
+        return False
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
+    monkeypatch.setattr(create_from_url_module, "publish_provisional_website_ingestion", publication_fenced)
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
@@ -211,7 +418,7 @@ async def test_background_url_completed_status_failure_skips_registration(
 
 
 @pytest.mark.asyncio
-async def test_background_url_completed_status_retry_handles_transient_failure(
+async def test_background_url_publication_error_is_left_for_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _TenantContext:
@@ -223,38 +430,30 @@ async def test_background_url_completed_status_retry_handles_transient_failure(
 
     class _FakeKb:
         id = "00000000-0000-0000-0000-000000000005"
-        name = "status-retry"
+        name = "publication-deferred"
         source_config = {"website": {"processing_status": "queued"}}
-        completed_save_attempts = 0
 
-        async def save_to_database(self) -> None:
-            if self.source_config["website"]["processing_status"] == "completed":
-                self.completed_save_attempts += 1
-                if self.completed_save_attempts == 1:
-                    raise RuntimeError("transient database error")
-
-        async def initialize(self) -> None:
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
             return None
 
-    async def _register_kb_in_registry(_kb) -> None:
-        return None
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            return None
 
-    async def _assign_kb_to_main_agent(_kb_id: str) -> None:
-        return None
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return {"document-1"}
 
-    async def _skip_sleep(_delay: float) -> None:
-        return None
+    async def publication_error(*_args, **_kwargs) -> bool:
+        raise RuntimeError("database unavailable")
 
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
-    monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
-    monkeypatch.setattr(kb_persistence_module.asyncio, "sleep", _skip_sleep)
+    monkeypatch.setattr(create_from_url_module, "publish_provisional_website_ingestion", publication_error)
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
-    assert kb.source_config["website"]["processing_status"] == "completed"
-    assert kb.completed_save_attempts == 2
+    assert kb.source_config["website"]["processing_status"] == "processing"
 
 
 def test_create_from_url_persists_crawl_config_and_overlap(
@@ -268,8 +467,20 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         name = "docs-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self) -> None:
+        active_writes: list[bool] = []
+
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+            if is_active is not None:
+                self.active_writes.append(is_active)
             return None
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            return None
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return {"document-1"}
 
         def to_dict(self) -> dict[str, object]:
             return {"name": self.name, "source_type": "website"}
@@ -291,7 +502,6 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _noop_async)
 
     response = client.post(
         "/api/v1/knowledge-bases/create-from-url",
@@ -316,6 +526,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     assert payload["website_url"] == "https://docs.example.test"
     assert payload["status"] == "processing"
     assert payload["pages_crawled"] == 0
+    assert _FakeKb.active_writes == [False]
 
     validated = captured["validated"]
     assert isinstance(validated, dict)
@@ -332,6 +543,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
             "crawl_delay": 0.5,
             "exclude_patterns": ["archive"],
             "include_patterns": ["docs"],
+            "provisional_publication_protocol": kb_persistence_module.WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
         }
     }
 
@@ -381,8 +593,20 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
         name = "single-page-kb"
         source_config: dict[str, object] = {}
 
-        async def save_to_database(self) -> None:
+        active_writes: list[bool] = []
+
+        async def save_to_database(self, *, is_active: bool | None = None) -> None:
+            if is_active is not None:
+                self.active_writes.append(is_active)
             return None
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            return None
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return {"document-1"}
 
         def to_dict(self) -> dict[str, object]:
             return {"name": self.name, "source_type": "website"}
@@ -404,7 +628,6 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
     monkeypatch.setattr(create_from_url_module, "create_kb_instance", _create_kb_instance)
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
-    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _noop_async)
 
     response = client.post(
         "/api/v1/knowledge-bases/create-from-url",
@@ -417,6 +640,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     )
 
     assert response.status_code == 202, response.text
+    assert _FakeKb.active_writes == [False]
     created = captured["created"]
     assert isinstance(created, dict)
     assert created["source_config"]["website"]["max_crawl_depth"] == 0

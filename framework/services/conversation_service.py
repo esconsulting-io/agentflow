@@ -848,6 +848,22 @@ class ConversationService:
         return await db.update_conversation_run(run_id, {})
 
     @staticmethod
+    async def update_guardrail_evaluation_if_status(
+        run_id: str,
+        *,
+        expected_status: str,
+        evaluation_updates: dict[str, Any],
+    ) -> ConversationRunData | None:
+        """Atomically merge a guardrail transition when its durable status matches."""
+        updates = json_object_arg(evaluation_updates, "evaluation_updates")
+        db = await get_database()
+        return await db.update_conversation_run_guardrail_evaluation_if_status(
+            run_id,
+            expected_status=expected_status,
+            evaluation_updates=updates,
+        )
+
+    @staticmethod
     async def list_runs(
         conversation_id: str,
         *,

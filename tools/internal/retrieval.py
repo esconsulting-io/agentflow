@@ -6,6 +6,7 @@ Uses @tool decorator for clean tool integration.
 
 import asyncio
 from collections.abc import AsyncGenerator
+import re
 import time
 from typing import Annotated, Any, Literal, cast
 import uuid
@@ -32,7 +33,14 @@ _MIN_RETRIEVAL_LIMIT = 1
 _MAX_RETRIEVAL_LIMIT = 20
 RetrievalLimit = Annotated[
     int,
-    Field(ge=_MIN_RETRIEVAL_LIMIT, le=_MAX_RETRIEVAL_LIMIT, description="Maximum result chunks to return."),
+    Field(
+        ge=_MIN_RETRIEVAL_LIMIT,
+        le=_MAX_RETRIEVAL_LIMIT,
+        description=(
+            "Maximum evidence budget. If search_metadata.truncated=true and the omitted tail may matter, "
+            "search again with a higher limit."
+        ),
+    ),
 ]
 
 logger = get_logger()
@@ -59,6 +67,41 @@ def _require_search_type(search_type: str) -> SearchType:
     if not isinstance(search_type, str) or search_type not in _SEARCH_TYPES:
         raise ToolError("search_type must be 'semantic', 'keyword', or 'hybrid'.", tool_name="retrieval")
     return cast(SearchType, search_type)
+
+
+def _content_query_for_scope(
+    query: str,
+    available_kbs: list[KnowledgeBase],
+    *,
+    explicit_scope: bool,
+) -> str:
+    """Remove redundant KB titles when the search scope is already known.
+
+    KB identity belongs in ``knowledge_bases``. Repeating a selected title in
+    the content query can dominate semantic similarity without adding evidence.
+    Preserve titles for unscoped multi-KB searches because they may still help
+    identify the intended source, and preserve the original query if stripping
+    would leave no search terms.
+    """
+    if not explicit_scope and len(available_kbs) != 1:
+        return query
+
+    content_query = query
+    names = {
+        kb.name.strip()
+        for kb in available_kbs
+        if isinstance(getattr(kb, "name", None), str) and len(kb.name.strip().split()) >= 2
+    }
+    for name in sorted(names, key=len, reverse=True):
+        content_query = re.sub(
+            rf"(?<!\w){re.escape(name)}(?:['’]s)?(?!\w)",
+            " ",
+            content_query,
+            flags=re.IGNORECASE,
+        )
+
+    content_query = re.sub(r"\s+", " ", content_query).strip(" \t\r\n:;,-–—")
+    return content_query or query
 
 
 async def _get_available_kbs(
@@ -175,7 +218,8 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "Each result chunk includes a percent-encoded 'source' field like "
         "'kb://<kb_id>/<document_id>' — "
         "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
-        "to fetch the full document."
+        "to fetch the full document. Treat limit as a maximum evidence budget; when "
+        "search_metadata.truncated=true and omitted results could affect the answer, search again with a higher limit."
     ),
     timeline_source="knowledge",
     evictable=True,
@@ -192,7 +236,8 @@ async def retrieval(
     Args:
         query: Natural language search query.
         knowledge_bases: KB IDs to search. Use your context to pick the most relevant KBs.
-        limit: Maximum results to return (default: 5).
+        limit: Maximum evidence budget (default: 5). If search_metadata.truncated=true and the omitted tail may
+            matter, search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").
 
     Returns:
@@ -230,6 +275,8 @@ async def retrieval(
                     multi_kb=True,
                     processing_time_ms=round((time.time() - start_time) * 1000, 2),
                     knowledge_bases_searched=[],
+                    qualified_result_count=0,
+                    truncated=False,
                     explanation=(
                         f"No knowledge bases available{' matching filter' if knowledge_bases else ''}; "
                         "no search was performed."
@@ -238,8 +285,16 @@ async def retrieval(
             )
             return
 
+        content_query = _content_query_for_scope(
+            query,
+            available_kbs,
+            explicit_scope=knowledge_bases is not None,
+        )
+        if content_query != query:
+            logger.info("[Retrieval] Removed selected KB title from content query")
+
         params = SearchParams(
-            query=query,
+            query=content_query,
             top_k=limit,
             search_type=search_type,
         )
@@ -278,6 +333,8 @@ async def retrieval(
                 multi_kb=True,
                 processing_time_ms=round(execution_time * 1000, 2),
                 knowledge_bases_searched=[],
+                qualified_result_count=0,
+                truncated=False,
                 error=f"Timeout after {timeout_limit} seconds",
                 error_type="TimeoutError",
             ),

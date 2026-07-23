@@ -472,6 +472,47 @@ async def is_call_active(call_id: str) -> bool:
         return False
 
 
+async def _call_activity_state(call_id: str) -> bool | None:
+    """Return active/inactive, or None when distributed visibility is unknown."""
+    async with _ACTIVE_CALLS_LOCK:
+        if call_id in ACTIVE_CALLS:
+            return True
+    try:
+        return await _read_distributed_active_call(call_id) is not None
+    except Exception as exc:  # noqa: BLE001 — unknown state must remain conservative for settlement waits
+        logger.debug(f"Distributed active call lookup failed for {call_id}: {exc}")
+        return None
+
+
+async def wait_for_call_inactive(
+    call_id: str,
+    *,
+    timeout: float,
+    poll_interval: float = 0.05,
+) -> bool:
+    """Wait for local and distributed registries to agree that a call is inactive.
+
+    Returns ``True`` only after a known inactive observation. A transient
+    distributed lookup failure is an unknown state and cannot satisfy the
+    wait. ``False`` means this bounded wait expired; callers may retry.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout < 0:
+        raise ValueError("timeout must be a non-negative number")
+    if isinstance(poll_interval, bool) or not isinstance(poll_interval, int | float) or poll_interval <= 0:
+        raise ValueError("poll_interval must be a positive number")
+
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        activity = await _call_activity_state(call_id)
+        if activity is False:
+            return True
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(float(poll_interval), remaining))
+
+
 async def is_call_cancelled(call_id: str) -> bool:
     """Check if a call has been cancelled."""
     async with _ACTIVE_CALLS_LOCK:

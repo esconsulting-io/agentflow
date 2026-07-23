@@ -142,7 +142,10 @@ class TestBuildPrompt:
         assert "Follow the current tool schema exactly" in tool_guidance.content
         assert "Load only skills listed in the current `<available_skills>` catalog" in tool_guidance.content
         assert "playbooks, policies, procedures, or published organizational documentation" in tool_guidance.content
-        assert "search the relevant internal sources in parallel" in tool_guidance.content
+        assert "When multiple listed KBs are plausibly relevant, search those KBs in parallel" in tool_guidance.content
+        assert "available knowledge-base catalog" in tool_guidance.content
+        assert "`truncated=true`" in tool_guidance.content
+        assert "wiki, recall, past conversations, files, and knowledge bases" not in tool_guidance.content
         for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
             assert phrase not in tool_guidance.content
 

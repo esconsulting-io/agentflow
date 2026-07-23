@@ -49,6 +49,17 @@ class _FakeSearchKB(_FakeKB):
         self.embedder = embedder
 
 
+class _ColdSearchKB(_FakeSearchKB):
+    def __init__(self, name: str, embedder: _FakeEmbedder) -> None:
+        super().__init__(name, embedder)
+        self._initialized = False
+        self.initialization_modes: list[bool] = []
+
+    async def initialize(self, *, load_source: bool = True) -> None:
+        self.initialization_modes.append(load_source)
+        self._initialized = True
+
+
 @pytest.mark.asyncio
 async def test_kb_search_called_without_timeout_kwarg() -> None:
     kb = _FakeKB()
@@ -88,3 +99,17 @@ async def test_multi_kb_search_does_not_share_embeddings_across_different_embedd
     assert second_params.precomputed_queries == ["hello"]
     assert first_params.precomputed_query_embeddings is None
     assert second_params.precomputed_query_embeddings is None
+
+
+@pytest.mark.asyncio
+async def test_cold_search_with_query_capabilities_uses_runtime_only_initialization() -> None:
+    kb = _ColdSearchKB("website-source", _FakeEmbedder())
+
+    await search_multiple_kbs(
+        knowledge_bases=[kb],
+        params=SearchParams(query="published policy", top_k=5),
+        limit=5,
+    )
+
+    assert kb.initialization_modes == [False]
+    assert len(kb.search_calls) == 1

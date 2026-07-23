@@ -211,9 +211,9 @@ async def submit_refresh_job(
     """Create or deduplicate a durable refresh job for one authorized KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
     if kb.source_type != "website":
-        raise ValueError("Durable refresh currently supports website knowledge bases only")
+        raise ValueError("Durable refresh currently supports knowledge bases with website sources only")
     if not kb.source_paths:
-        raise ValueError("Website knowledge base has no source URL configured")
+        raise ValueError("Knowledge base has no website source URL configured")
 
     idempotency_key = f"kb-refresh:{kb_id}"
     job_id = str(uuid.uuid4())
@@ -261,7 +261,7 @@ async def submit_refresh_job(
 
 async def _refresh_website(kb: KnowledgeBase, *, force_rebuild: bool) -> dict[str, int]:
     if not kb.source_paths:
-        raise ValueError("Website knowledge base has no source URL configured")
+        raise ValueError("Knowledge base has no website source URL configured")
     if not kb._initialized:
         await kb.initialize(load_source=False)
 
@@ -388,7 +388,7 @@ async def process_kb_refresh_job(
         if kb is None:
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type != "website":
-            raise ValueError("Durable refresh currently supports website knowledge bases only")
+            raise ValueError("Durable refresh currently supports knowledge bases with website sources only")
 
         pending_marker = _refresh_finalization_marker(kb)
         if pending_marker is not None and pending_marker.get("job_id") == job_id:

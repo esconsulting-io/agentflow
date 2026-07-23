@@ -924,7 +924,6 @@ def build_knowledge_interactions(
     knowledge: dict[str, Any],
     read_interaction: ReadInteraction,
 ) -> list[dict[str, Any]]:
-    doc = knowledge["documents"]["onboarding-playbook"]
     launch = knowledge["wiki_pages"]["projects/launch.md"]
     memory = knowledge["memories"]["mem-001"]
     write_template = knowledge["write_templates"]["notes/q3-planning.md"]
@@ -938,29 +937,6 @@ def build_knowledge_interactions(
             is_default=True,
         )
     )
-    interactions.append(
-        read_interaction(
-            "retrieval",
-            {
-                "results": [
-                    {
-                        "title": doc["title"],
-                        "content": doc["retrieval_excerpt"],
-                        "source": doc["uri"],
-                    }
-                ]
-            },
-            is_default=True,
-        )
-    )
-    interactions.append(
-        read_interaction(
-            "read_kb_document",
-            {"uri": doc["uri"], "content": doc["content"]},
-            is_default=True,
-        )
-    )
-
     launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
     interactions.extend(
         [

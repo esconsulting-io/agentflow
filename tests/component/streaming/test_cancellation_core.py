@@ -8,6 +8,7 @@ cancellation registry.
 import asyncio
 import fnmatch
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -21,6 +22,7 @@ from framework.cancellation import (
     get_active_calls,
     is_call_cancelled,
     register_call,
+    wait_for_call_inactive,
 )
 
 pytestmark = [pytest.mark.core, pytest.mark.slow]
@@ -194,6 +196,31 @@ class TestCancellationCore:
 
         assert await cancel_call("remote-call", tenant="tenant-a", user_id="user-a") is True
         assert await is_call_cancelled("remote-call") is True
+
+    @pytest.mark.asyncio
+    async def test_wait_for_call_inactive_keeps_waiting_for_distributed_settlement(self, monkeypatch):
+        distributed_reads: list[object] = [RuntimeError("redis unavailable"), object(), None]
+
+        async def _read_distributed_active_call(_call_id: str):
+            result = distributed_reads.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        async def _no_wait(_seconds: float):
+            return None
+
+        monkeypatch.setattr(cancellation_module, "_read_distributed_active_call", _read_distributed_active_call)
+        monkeypatch.setattr(cancellation_module.asyncio, "sleep", _no_wait)
+
+        assert await wait_for_call_inactive("remote-settling", timeout=1.0, poll_interval=0.01) is True
+        assert distributed_reads == []
+
+    @pytest.mark.asyncio
+    async def test_wait_for_call_inactive_reports_bounded_timeout_while_call_remains_active(self, monkeypatch):
+        monkeypatch.setattr(cancellation_module, "_read_distributed_active_call", AsyncMock(return_value=object()))
+
+        assert await wait_for_call_inactive("remote-active", timeout=0.0, poll_interval=0.01) is False
 
     @pytest.mark.asyncio
     async def test_distributed_active_scan_accepts_byte_keys(self, monkeypatch):

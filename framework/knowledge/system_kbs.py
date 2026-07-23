@@ -446,17 +446,19 @@ async def reindex_system_kb_sources(
                     # load_from_database() from the upserted row config above.
                     if not kb._initialized:
                         await kb.initialize(load_source=False)
-                    await kb.build_or_load(force_rebuild=force_rebuild)
-                    indexed_documents = await kb.vector_db.list_documents()
-                    if indexed_documents:
+                    indexed_document_ids = await kb.build_or_load(force_rebuild=force_rebuild)
+                    chunk_count = kb._last_build_chunk_count
+                    if indexed_document_ids and chunk_count:
                         stats["source_kbs_indexed"] += 1
                         logger.info(
                             f"Reindexed website '{spec.source_path}' into '{spec.name}' "
-                            f"({len(indexed_documents)} documents)"
+                            f"({len(indexed_document_ids)} documents, {chunk_count} chunks)"
                         )
                     else:
+                        stats["source_kbs_failed"] += 1
                         logger.warning(
-                            f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no documents"
+                            f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no searchable index; "
+                            "the previously published index was preserved"
                         )
                     continue
 
@@ -468,17 +470,14 @@ async def reindex_system_kb_sources(
 
                 if not kb._initialized:
                     await kb.initialize(load_source=False)
-                result = await kb.add_content(path=str(source_file), force_reprocess=True)
-                if result.get("status") in ("added", "updated"):
+                await kb.replace_files([str(source_file)])
+                chunk_count = kb._last_build_chunk_count
+                if chunk_count:
                     stats["source_kbs_indexed"] += 1
-                    logger.info(
-                        f"Reindexed '{spec.source_path}' into '{spec.name}' ({result.get('chunk_count', 0)} chunks)"
-                    )
-                elif result.get("status") == "skipped":
-                    stats["source_kbs_skipped"] += 1
+                    logger.info(f"Reindexed '{spec.source_path}' into '{spec.name}' ({chunk_count} chunks)")
                 else:
                     stats["source_kbs_failed"] += 1
-                    logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' did not complete: {result}")
+                    logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' produced no chunks")
             except _best_effort_reindex_exception_types() as e:
                 stats["source_kbs_failed"] += 1
                 logger.warning(f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}")

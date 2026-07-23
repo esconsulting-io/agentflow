@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 _WEBSITE_STATUS_SAVE_ATTEMPTS = 3
+WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL = "atomic-v1"
 
 
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
@@ -135,12 +136,19 @@ async def update_kb_description(kb_id: str, description: str) -> None:
         await session.commit()
 
 
-async def mark_website_processing_status(kb: "KnowledgeBase", status: str, error: str | None = None) -> None:
-    """Merge a website ingestion ``processing_status`` (and optional error) into source_config.
+async def mark_website_processing_status(
+    kb: "KnowledgeBase",
+    status: str,
+    error: str | None = None,
+    *,
+    is_active: bool | None = None,
+) -> None:
+    """Merge website ingestion state and optionally change publication state.
 
     Writes through ``source_config["website"]`` and persists via the KB's own
-    ``save_to_database``. On a save failure the in-memory ``source_config`` is
-    rolled back to its previous value so the object stays consistent with the row.
+    ``save_to_database`` so status and ``is_active`` can be committed atomically.
+    On failure, the in-memory ``source_config`` is rolled back to its previous
+    value so the object stays consistent with the row.
     """
     previous_source_config = getattr(kb, "source_config", None)
     source_config = dict(previous_source_config or {})
@@ -153,16 +161,23 @@ async def mark_website_processing_status(kb: "KnowledgeBase", status: str, error
     source_config["website"] = website_config
     kb.source_config = source_config
     try:
-        await kb.save_to_database()
+        if is_active is None:
+            await kb.save_to_database()
+        else:
+            await kb.save_to_database(is_active=is_active)
     except Exception:
         kb.source_config = previous_source_config
         raise
 
 
 async def save_website_processing_status_best_effort(
-    kb: "KnowledgeBase", status: str, error: str | None = None
+    kb: "KnowledgeBase",
+    status: str,
+    error: str | None = None,
+    *,
+    is_active: bool | None = None,
 ) -> bool:
-    """Persist a website ingestion status with bounded retries; never raise.
+    """Persist website ingestion/publication state with bounded retries; never raise.
 
     Background ingestion and the stranded-KB reaper both need the failure/completion
     state recorded without letting a transient save error abort their work, so this
@@ -171,7 +186,7 @@ async def save_website_processing_status_best_effort(
     attempt = 1
     while True:
         try:
-            await mark_website_processing_status(kb, status, error)
+            await mark_website_processing_status(kb, status, error, is_active=is_active)
             return True
         except Exception as e:  # noqa: BLE001 — best-effort status write must not abort the caller
             if attempt == _WEBSITE_STATUS_SAVE_ATTEMPTS:
@@ -185,6 +200,175 @@ async def save_website_processing_status_best_effort(
             logger.warning(f"Retrying website URL KB '{kb.name}' status update to {status} after error: {e}")
             await asyncio.sleep(0.2 * attempt)
             attempt += 1
+
+
+async def touch_website_processing_heartbeat(kb_id: str) -> bool:
+    """Renew the lease for one inactive request-owned website ingestion."""
+    from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE knowledge_bases
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = CAST(:kb_id AS uuid)
+                  AND is_active = false
+                  AND config->'source_config'->'website'->>'processing_status' = 'processing'
+                RETURNING id
+                """
+            ),
+            {"kb_id": kb_id},
+        )
+        renewed = result.scalar_one_or_none() is not None
+        await session.commit()
+        return renewed
+
+
+async def start_provisional_website_ingestion(kb_id: str) -> bool:
+    """Acquire queued request-owned ingestion exactly once."""
+    from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE knowledge_bases
+                SET config = jsonb_set(
+                        config,
+                        '{source_config,website,processing_status}',
+                        to_jsonb(CAST('processing' AS text)),
+                        true
+                    ),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = CAST(:kb_id AS uuid)
+                  AND is_active = false
+                  AND config->'source_config'->'website'->>'processing_status' = 'queued'
+                  AND config->'source_config'->'website'->>'provisional_publication_protocol'
+                      = :required_protocol
+                RETURNING id
+                """
+            ),
+            {
+                "kb_id": kb_id,
+                "required_protocol": WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
+            },
+        )
+        started = result.scalar_one_or_none() is not None
+        await session.commit()
+        return started
+
+
+async def claim_stale_provisional_website_ingestion(
+    kb_id: str,
+    *,
+    expected_status: str,
+    expected_updated_at: Any,
+) -> bool:
+    """Fence a stale provisional ingestion before a later reaper deletes it."""
+    from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE knowledge_bases
+                SET config = jsonb_set(
+                        config #- '{source_config,website,processing_error}',
+                        '{source_config,website,processing_status}',
+                        to_jsonb(CAST('cleanup_pending' AS text)),
+                        true
+                    ),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = CAST(:kb_id AS uuid)
+                  AND is_active = false
+                  AND updated_at = :expected_updated_at
+                  AND config->'source_config'->'website'->>'processing_status' = :expected_status
+                RETURNING id
+                """
+            ),
+            {
+                "kb_id": kb_id,
+                "expected_status": expected_status,
+                "expected_updated_at": expected_updated_at,
+            },
+        )
+        claimed = result.scalar_one_or_none() is not None
+        await session.commit()
+        return claimed
+
+
+async def publish_provisional_website_ingestion(
+    kb_id: str,
+    *,
+    expected_status: str,
+    expected_updated_at: Any | None = None,
+    required_protocol: str | None = None,
+) -> bool:
+    """Atomically publish and assign a complete provisional website index."""
+    from framework.database.connection import get_async_session
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                WITH activated AS (
+                    UPDATE knowledge_bases
+                    SET config = jsonb_set(
+                            config #- '{source_config,website,processing_error}',
+                            '{source_config,website,processing_status}',
+                            to_jsonb(CAST('completed' AS text)),
+                            true
+                        ),
+                        is_active = true,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = CAST(:kb_id AS uuid)
+                      AND is_active = false
+                      AND (
+                          CAST(:expected_updated_at AS timestamptz) IS NULL
+                          OR updated_at = CAST(:expected_updated_at AS timestamptz)
+                      )
+                      AND config->'source_config'->'website'->>'processing_status' = :expected_status
+                      AND (
+                          CAST(:required_protocol AS text) IS NULL
+                          OR config->'source_config'->'website'->>'provisional_publication_protocol'
+                             = CAST(:required_protocol AS text)
+                      )
+                      AND EXISTS (
+                          SELECT 1 FROM kb_documents
+                          WHERE kb_documents.kb_id = knowledge_bases.id
+                    )
+                    RETURNING id
+                ), main_agent AS (
+                    SELECT id
+                    FROM agents
+                    WHERE name = 'MainAgent'
+                      AND is_system_agent = true
+                      AND is_active = true
+                    LIMIT 1
+                ), assigned AS (
+                    INSERT INTO agent_knowledge_bases (agent_id, knowledge_base_id, is_active)
+                    SELECT main_agent.id, activated.id, true
+                    FROM main_agent CROSS JOIN activated
+                    ON CONFLICT (agent_id, knowledge_base_id)
+                    DO UPDATE SET is_active = true, updated_at = CURRENT_TIMESTAMP
+                    RETURNING knowledge_base_id
+                )
+                SELECT activated.id
+                FROM activated
+                LEFT JOIN assigned ON assigned.knowledge_base_id = activated.id
+                """
+            ),
+            {
+                "kb_id": kb_id,
+                "expected_status": expected_status,
+                "expected_updated_at": expected_updated_at,
+                "required_protocol": required_protocol,
+            },
+        )
+        published = result.scalar_one_or_none() is not None
+        await session.commit()
+        return published
 
 
 async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:

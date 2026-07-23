@@ -7,7 +7,9 @@ from typing import Any
 from framework.database.base import ConversationRunData
 from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE
 
-_REVIEWABLE_STATUSES = frozenset({"caution", "blocked", "failed_open", "blocked_not_applied"})
+_REVIEWABLE_STATUSES = frozenset(
+    {"caution", "block_pending", "block_applying", "blocked", "failed_open", "blocked_not_applied"}
+)
 
 _REVIEW_KEYS = (
     "status",
@@ -18,6 +20,8 @@ _REVIEW_KEYS = (
     "guardrail_ids",
     "latency_ms",
     "evaluated_at",
+    "apply_started_at",
+    "apply_heartbeat_at",
     "error_type",
     "error_message",
 )

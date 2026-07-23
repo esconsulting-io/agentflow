@@ -32,6 +32,8 @@ def test_is_reviewable_guardrail_evaluation_detects_caution_and_block():
     assert is_reviewable_guardrail_evaluation({"status": "caution", "state": GUARDRAIL_CAUTION_STATE}) is True
     assert is_reviewable_guardrail_evaluation({"status": "blocked", "state": GUARDRAIL_BLOCK_STATE}) is True
     assert is_reviewable_guardrail_evaluation({"status": "failed_open", "error_type": "TimeoutError"}) is True
+    assert is_reviewable_guardrail_evaluation({"status": "block_pending", "state": GUARDRAIL_BLOCK_STATE}) is True
+    assert is_reviewable_guardrail_evaluation({"status": "block_applying", "state": GUARDRAIL_BLOCK_STATE}) is True
 
 
 def test_guardrail_review_from_run_metadata_normalizes_review_payload():

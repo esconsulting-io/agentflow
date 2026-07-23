@@ -139,8 +139,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   even on early middleware/handler failures.
 - KB search request models use strict validation: unknown fields are rejected, `filters_sql` is rejected in favor
   of `metadata_filters`, and `alpha` / `vector_weight` / `keyword_weight` must describe the same hybrid weights.
-- Website knowledge bases whose source config has `needs_refresh` are rejected with HTTP `409` before REST search,
-  agent-scoped KB search, or chat-time retrieval runs.
+- Retrieval is source-neutral: an active, available knowledge base remains searchable from its last published index
+  while website-source refresh state is queued, running, or failed. Initial source ingestion stays inactive until it
+  publishes searchable chunks, so catalog and search paths never need a website-specific availability gate.
 
 ## Tenant Brand APIs
 - `/api/v1/brand-profile` exposes the singleton structured brand profile (`company_name`, `overview`,

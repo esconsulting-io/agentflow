@@ -220,6 +220,41 @@ async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatc
     kb._embedder.embed_query.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_hybrid_search_does_not_reorder_branch_fused_results_with_mmr(monkeypatch):
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._embedder = AsyncMock()
+    kb._attach_stored_embeddings = AsyncMock(  # type: ignore[method-assign]
+        side_effect=AssertionError("hybrid search must not attach embeddings for MMR")
+    )
+    exact_lexical = Document(
+        id="lexical",
+        content="exact policy phrase",
+        metadata={"score": 0.03, "source": "keyword"},
+    )
+    semantic = Document(
+        id="semantic",
+        content="general policy context",
+        metadata={"score": 0.02, "source": "semantic"},
+    )
+
+    async def _hybrid_response(_self, params):
+        return SearchResponse(
+            results=[exact_lexical, semantic],
+            total_found=2,
+            search_time_ms=1.0,
+            query_processing=ProcessedQuery(original_query=params.query, processed_query=params.query),
+            query_embedding=[1.0, 0.0],
+        )
+
+    monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", _hybrid_response)
+
+    results = await kb._search_impl("exact policy phrase", params=SearchParams(search_type="hybrid", enable_mmr=True))
+
+    assert [document.id for document in results] == ["lexical", "semantic"]
+    kb._attach_stored_embeddings.assert_not_awaited()
+
+
 def test_kb_reranker_uses_configured_model(monkeypatch):
     captured: dict[str, object] = {}
 

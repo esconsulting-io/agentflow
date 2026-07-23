@@ -39,6 +39,56 @@ async def test_retrieval_validates_limit(monkeypatch):
         await _collect(retrieval_module.retrieval(query="docs", limit=10000))
 
 
+async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):
+    captured: dict[str, object] = {}
+    kb = SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")
+    monkeypatch.setattr(retrieval_module, "_get_available_kbs", AsyncMock(return_value=[kb]))
+
+    async def _fake_search_multiple_kbs(*, params, **_kwargs):
+        captured["query"] = params.query
+        return {"results": [], "total_results": 0, "search_metadata": {}}
+
+    monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
+
+    await _collect(
+        retrieval_module.retrieval(
+            query="BMW Supply Chain Operations Playbook: Tier 1 and Tier 2 standards",
+            knowledge_bases=["kb-1"],
+        )
+    )
+
+    assert captured["query"] == "Tier 1 and Tier 2 standards"
+
+
+async def test_content_query_keeps_titles_for_unscoped_multi_kb_search():
+    kbs = [
+        SimpleNamespace(id="kb-1", name="Customer Success Playbook"),
+        SimpleNamespace(id="kb-2", name="Engineering Handbook"),
+    ]
+    query = "Customer Success Playbook onboarding steps"
+
+    assert retrieval_module._content_query_for_scope(query, kbs, explicit_scope=False) == query
+
+
+async def test_content_query_keeps_title_only_and_single_word_queries():
+    assert (
+        retrieval_module._content_query_for_scope(
+            "BMW Supply Chain Operations Playbook",
+            [SimpleNamespace(id="kb-1", name="BMW Supply Chain Operations Playbook")],
+            explicit_scope=True,
+        )
+        == "BMW Supply Chain Operations Playbook"
+    )
+    assert (
+        retrieval_module._content_query_for_scope(
+            "Support escalation policy",
+            [SimpleNamespace(id="kb-2", name="Support")],
+            explicit_scope=True,
+        )
+        == "Support escalation policy"
+    )
+
+
 async def test_retrieval_rejects_blank_query():
     with pytest.raises(ToolError, match="query is required"):
         await _collect(retrieval_module.retrieval(query="   "))
@@ -60,6 +110,8 @@ async def test_retrieval_schema_bounds_limit():
 
     assert limit_schema["minimum"] == retrieval_module._MIN_RETRIEVAL_LIMIT
     assert limit_schema["maximum"] == retrieval_module._MAX_RETRIEVAL_LIMIT
+    assert "evidence budget" in limit_schema["description"]
+    assert "truncated=true" in limit_schema["description"]
 
 
 async def test_list_knowledge_bases_omits_plumbing_fields(monkeypatch):

@@ -2,11 +2,6 @@
   "description": "Canonical knowledge base, wiki, and memory eval fixtures.",
   "knowledge_bases": [
     {
-      "id": "kb-cs-001",
-      "name": "Customer Success",
-      "description": "CS playbooks and onboarding docs"
-    },
-    {
       "id": "kb-sales-001",
       "name": "Sales Playbooks",
       "description": "Opportunity qualification, pricing, and renewal guidance"
@@ -22,16 +17,6 @@
       "description": "Contract standards, security reviews, and compliance policies"
     }
   ],
-  "documents": {
-    "onboarding-playbook": {
-      "eval_description": "Onboarding playbook with 4 steps; answer for KB retrieval scenarios",
-      "kb_id": "kb-cs-001",
-      "uri": "kb://kb-cs-001/onboarding-playbook",
-      "title": "Onboarding Playbook",
-      "content": "Onboarding Playbook\n\n1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in",
-      "retrieval_excerpt": "1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in"
-    }
-  },
   "wiki_pages": {
     "projects/launch.md": {
       "eval_description": "Launch checklist wiki page; read and edit scenarios",

@@ -56,14 +56,13 @@ async def test_agent_default_kb_search_failure_warns(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kb_search_http_exception_still_surfaces(monkeypatch):
-    """User-facing HTTP errors (e.g. a website-KB refresh 409) are not swallowed
-    into a warning — they propagate verbatim."""
+    """User-facing KB HTTP errors are not swallowed into a warning."""
     from fastapi import HTTPException
 
-    async def _needs_refresh(**kwargs):  # noqa: ANN003, ARG001
-        raise HTTPException(status_code=409, detail="needs refresh")
+    async def _search_conflict(**kwargs):  # noqa: ANN003, ARG001
+        raise HTTPException(status_code=409, detail="search conflict")
 
-    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _needs_refresh)
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _search_conflict)
 
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod._search_knowledge_bases_best_effort(

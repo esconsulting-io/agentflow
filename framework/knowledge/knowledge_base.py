@@ -738,7 +738,8 @@ class KnowledgeBase:
             crawl_error_count = len(getattr(self._source, "crawl_errors", []) or [])
             if self.source_type == "website" and force_rebuild and crawl_error_count:
                 logger.warning(
-                    f"Website KB '{self.name}' rebuild aborted after crawl errors; preserving the existing index",
+                    f"Website-source rebuild for KB '{self.name}' aborted after crawl errors; "
+                    "preserving the existing index",
                     data={"kb_id": self.id, "crawl_errors": crawl_error_count},
                 )
                 return set()
@@ -969,9 +970,17 @@ class KnowledgeBase:
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
         pre_existing = await self._snapshot_existing_documents()
+        previous_source_paths = list(self.source_paths)
+        previous_source = self._source
+        previous_source_loaded = self._source_loaded
         self.source_paths = list(replacement_paths or [])
         self._source = self._create_source()
         indexed = await self.build_or_load(force_rebuild=True)
+        if self.source_paths and not indexed:
+            self.source_paths = previous_source_paths
+            self._source = previous_source
+            self._source_loaded = previous_source_loaded
+            raise ValueError("replacement source produced no searchable documents")
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
             await self.save_to_database()
@@ -1031,7 +1040,19 @@ class KnowledgeBase:
             except Exception as e:  # noqa: BLE001 — log + continue so one failure doesn't block S3 cleanup
                 logger.warning(f"Failed to delete orphan chunks for document '{document_id}' in KB '{self.id}': {e}")
 
-        orphan_s3_keys = [doc["s3_key"] for doc in orphans if doc.get("s3_key")]
+        candidate_s3_keys = list(dict.fromkeys(doc["s3_key"] for doc in orphans if doc.get("s3_key")))
+        if not candidate_s3_keys:
+            return
+
+        try:
+            remaining_documents = await self.vector_db.list_documents()
+        except Exception as e:  # noqa: BLE001 — preserve source objects when live-reference verification is unavailable
+            logger.warning(
+                f"Could not verify live S3 references while cleaning orphan documents in KB '{self.id}': {e}"
+            )
+            return
+        live_s3_keys = {doc["s3_key"] for doc in remaining_documents if doc.get("s3_key")}
+        orphan_s3_keys = [s3_key for s3_key in candidate_s3_keys if s3_key not in live_s3_keys]
         if not orphan_s3_keys:
             return
 
@@ -1616,7 +1637,7 @@ class KnowledgeBase:
             response = await orchestrator.search(params)
             final_documents = response.results
 
-            if params.enable_mmr and params.search_type.value != "keyword" and final_documents:
+            if params.enable_mmr and params.search_type.value == "semantic" and final_documents:
                 from framework.knowledge.mixins.result_fusion import apply_maximal_marginal_relevance
 
                 # Reuse the embedding from the search executor instead of re-embedding
@@ -1871,18 +1892,23 @@ class KnowledgeBase:
         kb_id: str,
         *,
         include_unavailable: bool = False,
+        include_inactive: bool = False,
     ) -> Optional["KnowledgeBase"]:
-        """Load KB from PostgreSQL by UUID."""
+        """Load KB from PostgreSQL by UUID.
+
+        Inactive rows are excluded by default because they are not published
+        knowledge bases. Lifecycle recovery may opt in explicitly to finish or
+        remove a provisional row.
+        """
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
 
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            query = sa.select(KnowledgeBaseModel).where(
-                KnowledgeBaseModel.id == kb_id,
-                KnowledgeBaseModel.is_active.is_(True),
-            )
+            query = sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id)
+            if not include_inactive:
+                query = query.where(KnowledgeBaseModel.is_active.is_(True))
             if not include_unavailable:
                 query = query.where(KnowledgeBaseModel.available.is_(True))
             result = await session.execute(query)

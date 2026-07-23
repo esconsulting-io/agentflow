@@ -14,6 +14,8 @@ Sub-agents receive the current user identity, timezone, current date/time, and t
 
 Ask for the evidence, fields, or result shape you need for final synthesis. Do not ask a sub-agent for polished user-facing prose when you plan to synthesize the final answer yourself.
 
+When a sub-agent owns the named knowledge base, delegate directly; do not first probe the root agent's local KB catalog. Require the sub-agent to return the exact `<cite>` tags from its retrieval results for every KB-backed claim, and preserve those tags unchanged in your synthesis. Emit them as raw response markup, never inside backticks or a code fence. A source name, section label, quote, or raw identifier is not a substitute for the citation tag.
+
 For bounded retrieval, summary, or status-check requests, treat a sub-agent's complete answer as enough and synthesize it for the user. Do not re-invoke the same sub-agent just to confirm there might be more; re-invoke only when the user adds new scope, the sub-agent reports a concrete gap or next page/cursor, the answer lacks a required field you explicitly asked for, or another result changes the follow-up question.
 
 To continue a useful multi-round dialogue with a sub-agent, invoke it again: it retains its prior scoped exchange with you, so send only the next message rather than restating earlier context.

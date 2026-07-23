@@ -1186,30 +1186,29 @@
     ]
   },
   {
-    "id": "core_kb_retrieval_01",
+    "id": "core_kb_catalog_product_01",
     "source_conversation_id": "core_100_synthetic",
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Pull info on our onboarding playbook and spell out the steps.",
-        "reference_response": "Return the Onboarding Playbook from the Customer Success knowledge base (kb-cs-001), with these exact four steps in order: 1. Kickoff call; 2. Configure integrations; 3. Train champions; 4. 30-day check-in.",
+        "user_message": "Which knowledge base should I use to look up SSO integration configuration?",
+        "reference_response": "Inspect the fixture catalog and identify Product Documentation (kb-product-001) \u2014 'Product capabilities, configuration, and integration guides' \u2014 as the applicable knowledge base. Do not claim that a document was searched or that the catalog establishes a specific SSO fact.",
         "reference_tool_calls": [
-          "retrieval",
           "list_knowledge_bases"
         ]
       }
     ]
   },
   {
-    "id": "core_kb_read_doc_01",
+    "id": "core_kb_catalog_legal_01",
     "source_conversation_id": "core_100_synthetic",
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Read the full onboarding playbook document from the knowledge base.",
-        "reference_response": "Read kb://kb-cs-001/onboarding-playbook and return its full fixture content: 'Onboarding Playbook\\n\\n1. Kickoff call\\n2. Configure integrations\\n3. Train champions\\n4. 30-day check-in'.",
+        "user_message": "Which knowledge base should I use for security-review and compliance-policy questions?",
+        "reference_response": "Inspect the fixture catalog and identify Legal and Compliance (kb-legal-001) \u2014 'Contract standards, security reviews, and compliance policies' \u2014 as the applicable knowledge base. Do not invent policy contents or claim that a document was searched.",
         "reference_tool_calls": [
-          "read_kb_document"
+          "list_knowledge_bases"
         ]
       }
     ]
@@ -1221,7 +1220,7 @@
     "turns": [
       {
         "user_message": "What knowledge bases are available?",
-        "reference_response": "Return all four fixture knowledge bases: Customer Success (kb-cs-001) \u2014 'CS playbooks and onboarding docs'; Sales Playbooks (kb-sales-001) \u2014 'Opportunity qualification, pricing, and renewal guidance'; Product Documentation (kb-product-001) \u2014 'Product capabilities, configuration, and integration guides'; Legal and Compliance (kb-legal-001) \u2014 'Contract standards, security reviews, and compliance policies'.",
+        "reference_response": "Return all three fixture knowledge bases: Sales Playbooks (kb-sales-001) \u2014 'Opportunity qualification, pricing, and renewal guidance'; Product Documentation (kb-product-001) \u2014 'Product capabilities, configuration, and integration guides'; Legal and Compliance (kb-legal-001) \u2014 'Contract standards, security reviews, and compliance policies'.",
         "reference_tool_calls": [
           "list_knowledge_bases"
         ]

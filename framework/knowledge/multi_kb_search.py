@@ -27,13 +27,17 @@ from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import QueryProcessor
-from framework.knowledge.website_refresh_guard import (
-    partition_searchable_knowledge_bases,
-    raise_if_any_website_search_blocked,
-)
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _evidence_budget_metadata(*, qualified_result_count: int, limit: int) -> dict[str, int | bool]:
+    """Describe whether the evidence budget omitted qualified candidates."""
+    return {
+        "qualified_result_count": qualified_result_count,
+        "truncated": qualified_result_count > limit,
+    }
 
 
 def _get_kb_search_timeout() -> float:
@@ -95,6 +99,7 @@ async def search_knowledge_bases_by_ids(
                 similarity_threshold=params.similarity_threshold,
                 multi_kb=True,
                 knowledge_bases_searched=[],
+                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
             ),
         }
 
@@ -121,7 +126,7 @@ async def search_multiple_kbs(
     This function handles:
     - Parallel KB initialization and search (with concurrency limit)
     - Per-KB timeout handling
-    - Cross-KB rank fusion (RRF) preserving each KB's post-MMR/rerank order
+    - Cross-KB rank fusion (RRF) preserving each KB's final order
     - Standardized response format
 
     Args:
@@ -151,24 +156,25 @@ async def search_multiple_kbs(
                 multi_kb=True,
                 processing_time_ms=0,
                 knowledge_bases_searched=[],
+                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
             ),
         }
 
-    requested_knowledge_bases = knowledge_bases
-    knowledge_bases, per_kb_errors = partition_searchable_knowledge_bases(requested_knowledge_bases)
-    if not knowledge_bases:
-        raise_if_any_website_search_blocked(requested_knowledge_bases)
+    per_kb_errors: list[dict[str, Any]] = []
 
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
     search_params = replace(params, top_k=effective_per_kb_limit)
     processing_kb = knowledge_bases[0]
-    can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
-        search_type == "keyword" or hasattr(processing_kb, "embedder")
+    # Shared query preparation is a warm-path optimization. Cold KBs initialize
+    # independently inside their bounded search tasks; retrieval must never
+    # load source content or add an unbounded initialization phase here.
+    can_precompute_queries = (
+        processing_kb._initialized
+        and hasattr(processing_kb, "query_rewriter")
+        and (search_type == "keyword" or hasattr(processing_kb, "embedder"))
     )
     if can_precompute_queries:
-        if not processing_kb._initialized:
-            await processing_kb.initialize()
         processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
         precomputed_embeddings: dict[str, list[float]] | None = None
         shared_embedder = None
@@ -190,8 +196,9 @@ async def search_multiple_kbs(
             precomputed_primary_query=processed_query.processed_query,
         )
 
-    # Track per-KB results and errors. Website availability errors are already
-    # present from the I/O-free partition above; runtime failures append here.
+    # Track per-KB results and errors. Source ingestion and refresh state do
+    # not gate retrieval: every KB passed here is already an active,
+    # published resource, and refreshes preserve its last published index.
     per_kb_timings: list[dict[str, Any]] = []
     semaphore = asyncio.Semaphore(max_concurrency)
 
@@ -273,13 +280,15 @@ async def search_multiple_kbs(
                 knowledge_bases_searched=kb_names_searched,
                 errors=per_kb_errors,
                 kb_timings=per_kb_timings,
+                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
             ),
         }
 
     # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
     # not commensurate across heterogeneous KBs. Each KB's list is already in
-    # its final post-rerank/post-MMR order; RRF preserves that for a single KB.
+    # its final order; RRF preserves that order for a single KB.
     fused_documents = fuse_cross_kb_results(fusion_input)
+    qualified_result_count = len(fused_documents)
 
     # Limit results
     final_documents = fused_documents[:result_limit]
@@ -293,7 +302,7 @@ async def search_multiple_kbs(
         "hyde": params.enable_hyde,
         "surrounding_chunks": params.enable_surrounding_chunks,
         "neighboring_chunks_count": params.neighboring_chunks_count if params.enable_surrounding_chunks else 0,
-        "enable_mmr": params.enable_mmr,
+        "enable_mmr": params.enable_mmr and search_type == "semantic",
         "mmr_lambda": params.mmr_lambda,
     }
 
@@ -333,6 +342,10 @@ async def search_multiple_kbs(
             knowledge_bases_searched=kb_names_searched,
             errors=per_kb_errors if per_kb_errors else None,
             kb_timings=per_kb_timings,
+            **_evidence_budget_metadata(
+                qualified_result_count=qualified_result_count,
+                limit=result_limit,
+            ),
         ),
     }
 

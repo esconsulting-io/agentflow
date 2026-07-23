@@ -1803,6 +1803,103 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
 
 
 @pytest.mark.asyncio
+async def test_conversation_stream_waits_for_pending_guardrail_replacement():
+    conv = _make_conversation(conversation_id="conv_guardrail_pending")
+    user_part = _make_part(
+        part_id="p_guardrail_user",
+        conversation_id="conv_guardrail_pending",
+        part_type="user",
+        seq=0,
+        content="Write an unrelated pirate limerick.",
+    )
+    cancelled_part = _make_part(
+        part_id="p_guardrail_assistant",
+        conversation_id="conv_guardrail_pending",
+        part_type="agent_text",
+        seq=1,
+        content="",
+        status="completed",
+    )
+    blocked_part = _make_part(
+        part_id="p_guardrail_assistant",
+        conversation_id="conv_guardrail_pending",
+        part_type="agent_text",
+        seq=1,
+        content=("This response was blocked because the request appears unrelated to this workspace or agent task."),
+        status="completed",
+        extra_metadata={"guardrail_block": True, "guardrail_label": "off_topic"},
+    )
+    pending_run = _make_run(conversation_id="conv_guardrail_pending", status="cancelled")
+    pending_run.metadata = {"guardrails": {"evaluation": {"status": "block_pending"}}}
+    blocked_run = _make_run(conversation_id="conv_guardrail_pending", status="cancelled")
+    blocked_run.metadata = {"guardrails": {"evaluation": {"status": "blocked"}}}
+
+    part_snapshots = [
+        [user_part, cancelled_part],
+        [user_part, blocked_part],
+    ]
+    run_snapshots = [[pending_run], [blocked_run]]
+    state = {"index": 0}
+
+    async def fake_get_conversation_parts(*args, **kwargs):
+        return part_snapshots[state["index"]]
+
+    async def fake_list_runs(*args, **kwargs):
+        runs = run_snapshots[state["index"]]
+        statuses = kwargs.get("statuses")
+        if statuses is not None:
+            return [run for run in runs if run.status in statuses]
+        status = kwargs.get("status")
+        return runs if status is None else [run for run in runs if run.status == status]
+
+    async def fake_sleep(_delay):
+        state["index"] += 1
+
+    async def fake_get_conversation_parts_stats(_conversation_id):
+        parts = part_snapshots[state["index"]]
+        return {
+            "type_counts": {},
+            "total": len(parts),
+            "latest_time": max((part.started_at for part in parts if part.started_at), default=None),
+            "max_seq": max((part.seq for part in parts), default=0),
+            "streaming_text_count": 0,
+            "streaming_text_signature": None,
+        }
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(conversations.ConversationService, "get_conversation_parts", new=fake_get_conversation_parts),
+        patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_guardrail_pending",
+                canonical_test_user_id("auth0|user_test"),
+                poll_interval=0,
+            )
+        ]
+
+    assert [event["type"] for event in events] == [
+        "conversation_snapshot",
+        "conversation_update",
+        "conversation_stream_complete",
+    ]
+    assert events[0]["content"]["is_active"] is True
+    assert events[0]["content"]["conversation"]["has_active_generation"] is False
+    assert events[1]["content"]["delta"]["messages"][0]["content"].startswith("This response was blocked")
+    assert events[1]["content"]["delta"]["is_active"] is False
+
+
+@pytest.mark.asyncio
 async def test_conversation_stream_events_waits_for_active_goal_projection_before_completing():
     active_goal_conv = _make_conversation(
         conversation_id="conv_stream_goal_watch",

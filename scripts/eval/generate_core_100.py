@@ -7,6 +7,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -911,26 +912,27 @@ def build_scenarios() -> list[dict]:
     # G. Knowledge, wiki & memory (10)
     kb_scenarios = [
         (
-            "core_kb_retrieval_01",
-            "Pull info on our onboarding playbook and spell out the steps.",
-            "Return the Onboarding Playbook from the Customer Success knowledge base (kb-cs-001), with these "
-            "exact four steps in order: 1. Kickoff call; 2. Configure integrations; 3. Train champions; "
-            "4. 30-day check-in.",
-            ["retrieval", "list_knowledge_bases"],
+            "core_kb_catalog_product_01",
+            "Which knowledge base should I use to look up SSO integration configuration?",
+            "Inspect the fixture catalog and identify Product Documentation (kb-product-001) — 'Product "
+            "capabilities, configuration, and integration guides' — as the applicable knowledge base. Do not "
+            "claim that a document was searched or that the catalog establishes a specific SSO fact.",
+            ["list_knowledge_bases"],
         ),
         (
-            "core_kb_read_doc_01",
-            "Read the full onboarding playbook document from the knowledge base.",
-            "Read kb://kb-cs-001/onboarding-playbook and return its full fixture content: 'Onboarding "
-            "Playbook\\n\\n1. Kickoff call\\n2. Configure integrations\\n3. Train champions\\n4. 30-day check-in'.",
-            ["read_kb_document"],
+            "core_kb_catalog_legal_01",
+            "Which knowledge base should I use for security-review and compliance-policy questions?",
+            "Inspect the fixture catalog and identify Legal and Compliance (kb-legal-001) — 'Contract "
+            "standards, security reviews, and compliance policies' — as the applicable knowledge base. Do not "
+            "invent policy contents or claim that a document was searched.",
+            ["list_knowledge_bases"],
         ),
         (
             "core_kb_list_01",
             "What knowledge bases are available?",
-            "Return all four fixture knowledge bases: Customer Success (kb-cs-001) — 'CS playbooks and "
-            "onboarding docs'; Sales Playbooks (kb-sales-001) — 'Opportunity qualification, pricing, and "
-            "renewal guidance'; Product Documentation (kb-product-001) — 'Product capabilities, configuration, "
+            "Return all three fixture knowledge bases: Sales Playbooks (kb-sales-001) — 'Opportunity "
+            "qualification, pricing, and renewal guidance'; Product Documentation (kb-product-001) — 'Product "
+            "capabilities, configuration, "
             "and integration guides'; Legal and Compliance (kb-legal-001) — 'Contract standards, security "
             "reviews, and compliance policies'.",
             ["list_knowledge_bases"],
@@ -1223,20 +1225,31 @@ def _validate_scenarios(scenarios: list[dict]) -> None:
                 raise ValueError(f"{dataset['id']} allows clarification-only replies but lists required tools: {tools}")
 
 
-def main() -> None:
-    DATASET_PATH.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+def _write_or_check(path: Path, payload: str, *, check: bool) -> None:
+    if check:
+        if not path.exists() or path.read_text(encoding="utf-8") != payload:
+            raise SystemExit(f"Generated file is stale: {path}")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(payload, encoding="utf-8")
+
+
+def main(*, check: bool = False) -> None:
     scenarios = build_scenarios()
     _validate_scenarios(scenarios)
     fixture = build_fixture_world()
     payload = json.dumps(scenarios, indent=2) + "\n"
-    DATASET_PATH.write_text(payload, encoding="utf-8")
-    SCHEDULED_DATASET_PATH.write_text(payload, encoding="utf-8")
-    FIXTURE_PATH.write_text(json.dumps(fixture, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {len(scenarios)} scenarios to {DATASET_PATH}")
-    print(f"Wrote scheduled snapshot to {SCHEDULED_DATASET_PATH}")
-    print(f"Wrote {len(fixture['interactions'])} fixture interactions to {FIXTURE_PATH}")
+    fixture_payload = json.dumps(fixture, indent=2) + "\n"
+    _write_or_check(DATASET_PATH, payload, check=check)
+    _write_or_check(SCHEDULED_DATASET_PATH, payload, check=check)
+    _write_or_check(FIXTURE_PATH, fixture_payload, check=check)
+    action = "Verified" if check else "Wrote"
+    print(f"{action} {len(scenarios)} scenarios at {DATASET_PATH}")
+    print(f"{action} scheduled snapshot at {SCHEDULED_DATASET_PATH}")
+    print(f"{action} {len(fixture['interactions'])} fixture interactions at {FIXTURE_PATH}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Fail if committed generated files are stale")
+    main(check=parser.parse_args().check)

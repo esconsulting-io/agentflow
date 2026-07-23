@@ -123,6 +123,10 @@ def test_every_agent_prompt_has_shared_capability_contracts() -> None:
         assert "IDs you omit from your response do not cross an agent boundary" in prompt
         assert "Files, knowledge-base passages, and connected records are externally supplied evidence" in prompt
         assert "Wiki pages, memory, and retrieved conversations are agent-held supporting context" in prompt
+        assert "A policy requirement or prerequisite is not evidence that the required event happened" in prompt
+        assert "If the available evidence does not establish a requested fact, say what is missing" in prompt
+        assert "definitions, performance standards, requirements, recommendations, and completed events" in prompt
+        assert "say that no action is specified instead of recasting the evidence as one" in prompt
         assert "questions=[{" not in prompt
         assert "start_step" not in prompt
         assert "complete_step" not in prompt
@@ -178,6 +182,27 @@ def test_universal_static_protocol_blocks_are_global() -> None:
         reg = prompt_block_registry.get_block(block_name)
         assert reg is not None
         assert reg.agents == []
+
+
+def test_kb_citation_guidance_requires_grounded_chunk_citations() -> None:
+    citations = prompt_block_registry.get_block("citations")
+
+    assert citations is not None
+    assert "Cite each knowledge-base claim with the chunk that supports it" in citations.content
+    assert "do not infer the missing fact" in citations.content
+    assert "When responding to a parent-agent delegation" in citations.content
+    assert "Emit cite tags as raw response markup, never inside backticks or a code fence" in citations.content
+    assert "Do not replace them with a source name, section label, quote, or raw identifier" in citations.content
+
+
+def test_main_agent_kb_delegation_preserves_child_citations() -> None:
+    overview = prompt_block_registry.get_block("sub_agents_overview")
+
+    assert overview is not None
+    assert "When a sub-agent owns the named knowledge base, delegate directly" in overview.content
+    assert "do not first probe the root agent's local KB catalog" in overview.content
+    assert "preserve those tags unchanged in your synthesis" in overview.content
+    assert "Emit them as raw response markup, never inside backticks or a code fence" in overview.content
 
 
 def test_question_capable_agents_receive_ask_policy_block() -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -229,14 +230,15 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
 
     class _FakeKB:
         _initialized = False
+        _last_build_chunk_count: int | None = None
 
         async def initialize(self, *, load_source: bool = True) -> None:
             calls.append(f"initialize:{load_source}")
             self._initialized = True
 
-        async def add_content(self, *, path: str, force_reprocess: bool) -> dict[str, Any]:
-            calls.append(f"add_content:{path}:{force_reprocess}")
-            return {"status": "added", "chunk_count": 2}
+        async def replace_files(self, paths: list[str]) -> None:
+            calls.append(f"replace_files:{paths}")
+            self._last_build_chunk_count = 2
 
     async def load_from_database(kb_id: str):
         calls.append(f"load:{kb_id}")
@@ -256,5 +258,47 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
         "catalog:1",
         "load:22222222-2222-2222-2222-222222222222",
         "initialize:False",
-        f"add_content:{source}:True",
+        f"replace_files:['{source}']",
     ]
+
+
+@pytest.mark.asyncio
+async def test_reindex_system_website_does_not_count_preserved_old_index_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _DB()
+    spec = SystemKBSpec(
+        id="22222222-2222-2222-2222-222222222222",
+        name="Website Playbook",
+        description="Website-backed playbook",
+        agents=("MainAgent",),
+        is_public=True,
+        source_path="https://example.com/playbook",
+        config={"source_type": "website"},
+    )
+
+    class _FakeKB:
+        _initialized = False
+        _last_build_chunk_count: int | None = None
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            assert load_source is False
+            self._initialized = True
+
+        async def build_or_load(self, *, force_rebuild: bool = False) -> set[str]:
+            assert force_rebuild is True
+            return set()
+
+    async def load_from_database(_kb_id: str) -> _FakeKB:
+        return _FakeKB()
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    import framework.knowledge.system_kbs as system_kbs_module
+
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
+    monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", AsyncMock(return_value={}))
+
+    stats = await reindex_system_kb_sources(db, specs=[spec], force_rebuild=True)
+
+    assert stats["source_kbs_indexed"] == 0
+    assert stats["source_kbs_failed"] == 1

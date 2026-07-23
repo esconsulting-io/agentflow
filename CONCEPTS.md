@@ -1,5 +1,13 @@
 # Domain Concepts
 
+## Knowledge base
+
+An active, published searchable index. Its source may be a website, file, or another supported input, but source type does not change retrieval semantics. Initial ingestion creates a provisional resource that is not a knowledge base for catalog or search purposes until it is published.
+
+## Knowledge base source
+
+The provenance and ingestion configuration used to build or refresh a knowledge base. Source lifecycle state belongs to creation and refresh operations; it does not make an already-published index unsearchable. A failed refresh preserves and continues serving the last published index.
+
 ## Knowledge base availability
 
 Tenant-wide administrator policy that determines whether a knowledge base may appear in agent catalogs or be used during agent execution. Availability does not create, remove, or rewrite an agent registration.

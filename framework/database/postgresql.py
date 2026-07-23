@@ -1388,6 +1388,48 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to update conversation run {run_id}: {e}")
             raise
 
+    async def update_conversation_run_guardrail_evaluation_if_status(
+        self,
+        run_id: str,
+        *,
+        expected_status: str,
+        evaluation_updates: dict[str, Any],
+    ) -> ConversationRunData | None:
+        """Merge guardrail evaluation fields only when its current status matches.
+
+        The row lock makes stale settlement recovery a compare-and-set against
+        the same durable row updated by the live guardrail worker. Whichever
+        transition commits second observes the first instead of clobbering it.
+        """
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                result = await session.execute(
+                    select(ConversationRun).where(ConversationRun.id == run_id).with_for_update()
+                )
+                db_run = result.scalar_one_or_none()
+                if db_run is None:
+                    return None
+
+                metadata = dict(typing_cast(dict[str, Any] | None, db_run.extra_metadata) or {})
+                existing_guardrails = metadata.get("guardrails")
+                guardrails = dict(existing_guardrails) if isinstance(existing_guardrails, dict) else {}
+                existing_evaluation = guardrails.get("evaluation")
+                evaluation = dict(existing_evaluation) if isinstance(existing_evaluation, dict) else {}
+                if evaluation.get("status") != expected_status:
+                    return None
+
+                evaluation.update(evaluation_updates)
+                guardrails["evaluation"] = evaluation
+                metadata["guardrails"] = guardrails
+                db_run.extra_metadata = typing_cast(Any, metadata)
+                db_run.updated_at = typing_cast(Any, utc_now_naive())
+
+            await notify_conversation_stream_changed(db_run.conversation_id)
+            return self._conversation_run_to_data(db_run)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to compare-and-set guardrail evaluation for run {run_id}: {e}")
+            raise
+
     async def list_conversation_runs(
         self,
         conversation_id: str,
