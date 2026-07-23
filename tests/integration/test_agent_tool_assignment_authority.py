@@ -272,6 +272,83 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
         await database.close()
 
 
+async def test_removed_domain_default_prunes_only_system_owned_assignments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_ids = {
+        "system": f"removed-domain-default-system-{suffix}",
+        "user_active": f"removed-domain-default-active-{suffix}",
+        "user_inactive": f"removed-domain-default-inactive-{suffix}",
+    }
+    agent_names = {key: f"RemovedDomainDefault{key.title().replace('_', '')}{suffix}" for key in agent_ids}
+    tool_name = f"removed_domain_default_tool_{suffix}"
+    runtime_tool = Tool(name=tool_name, description="Removed domain default probe", func=lambda: {"ok": True})
+    state = TenantToolState()
+
+    async with database.async_session_factory() as session:
+        session.add_all(
+            [Agent(id=agent_id, name=agent_names[key], is_system_agent=True) for key, agent_id in agent_ids.items()]
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        "framework.tools.discovery.import_tool_modules",
+        lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
+    )
+    monkeypatch.setattr(
+        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+        {agent_name: frozenset({tool_name}) for agent_name in agent_names.values()},
+    )
+
+    with tool_registry._lock:
+        original_tools = dict(tool_registry._tools_by_name)
+        original_ids = dict(tool_registry._tools_by_id)
+        tool_registry._tools_by_name = {tool_name: runtime_tool}
+        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+
+    try:
+        await state.sync_system_tools_to_db(database)
+        tool_id = await _tool_id(database, tool_name)
+        for agent_id in agent_ids.values():
+            assert await _assignment(database, agent_id, tool_name) == (
+                True,
+                SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            )
+
+        await database.assign_tool_to_agent(agent_ids["user_active"], tool_id)
+        await database.unassign_tool_from_agent(agent_ids["user_inactive"], tool_id)
+
+        monkeypatch.setattr(
+            "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+            {agent_name: frozenset() for agent_name in agent_names.values()},
+        )
+        await state.sync_system_tools_to_db(database)
+
+        assert await _assignment(database, agent_ids["system"], tool_name) is None
+        assert await _assignment(database, agent_ids["user_active"], tool_name) == (
+            True,
+            USER_ASSIGNMENT_SOURCE,
+        )
+        assert await _assignment(database, agent_ids["user_inactive"], tool_name) == (
+            False,
+            USER_ASSIGNMENT_SOURCE,
+        )
+    finally:
+        with tool_registry._lock:
+            tool_registry._tools_by_name = original_tools
+            tool_registry._tools_by_id = original_ids
+        async with database.async_session_factory() as session:
+            await session.execute(
+                text("DELETE FROM agents WHERE id = ANY(CAST(:agent_ids AS text[]))"),
+                {"agent_ids": list(agent_ids.values())},
+            )
+            await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
+            await session.commit()
+        await database.close()
+
+
 async def test_user_snapshot_preserves_existing_choices_and_receives_future_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

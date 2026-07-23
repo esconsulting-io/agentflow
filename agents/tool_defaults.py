@@ -6,6 +6,7 @@ agents receive seed-owned assignments during tenant convergence.
 Normal agent entries compose the shared tiers below with agent-specific
 additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 ``_DEFAULT_SUB_AGENT_TOOLS`` layers the sub-agent-only tools on top, and
+``_DOMAIN_AGENT_TOOLS`` removes general web/wiki access from specialists.
 ``_GOAL_TOOLS`` carries the goal lifecycle/wait surface. Internal execution
 agents with narrower contracts declare their exact tools instead.
 """
@@ -42,6 +43,18 @@ _DEFAULT_AGENT_TOOLS = frozenset(
 )
 
 _DEFAULT_SUB_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS | frozenset({"message_parent"})
+
+_WEB_WIKI_TOOL_NAMES = frozenset(
+    {
+        "delete_wiki",
+        "edit_wiki",
+        "load_wiki",
+        "search_web",
+        "write_wiki",
+    }
+)
+
+_DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
 _GOAL_TOOLS = frozenset(
     {
@@ -123,7 +136,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
-    "EmailsAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "EmailsAgent": _DOMAIN_AGENT_TOOLS
     | {
         "email_threads",
         "emails",
@@ -136,7 +149,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "manage_email",
         "send_email",
     },
-    "MeetingsAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "MeetingsAgent": _DOMAIN_AGENT_TOOLS
     | {
         "check_availability",
         "delete_meeting",
@@ -156,7 +169,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
     "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
-    "RecordsAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "RecordsAgent": _DOMAIN_AGENT_TOOLS
     | {
         "batch_create_records",
         "batch_delete_records",
@@ -182,7 +195,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "update_record",
         "update_record_field",
     },
-    "ResearchAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",
         "get_company_filings_sec",
@@ -194,16 +207,15 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "search_company_reddit",
         "search_company_x_mentions",
     },
-    "SlackAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "SlackAgent": _DOMAIN_AGENT_TOOLS
     | {
         "get_slack_channel_history",
         "get_slack_thread_replies",
         "search_slack_messages",
     },
-    "SnowflakeAgent": _DEFAULT_SUB_AGENT_TOOLS
+    "SnowflakeAgent": _DOMAIN_AGENT_TOOLS
     | {"describe_table", "execute_sql", "list_schemas", "search_tables", "validate_sql"},
-    "TasksAgent": _DEFAULT_SUB_AGENT_TOOLS
-    | {"delete_task", "get_task", "list_tasks", "set_task_completion", "update_task"},
+    "TasksAgent": _DOMAIN_AGENT_TOOLS | {"delete_task", "get_task", "list_tasks", "set_task_completion", "update_task"},
 }
 
 
