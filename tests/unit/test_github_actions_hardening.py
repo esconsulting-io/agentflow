@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+import shlex
+import tomllib
 
 import pytest
 import yaml
@@ -134,9 +136,12 @@ def test_ci_uploads_junit_and_markdown_reports_for_comment_job() -> None:
     assert "coverage" not in uploaded_paths
 
 
-def test_ci_test_reporting_is_junit_only_and_preserves_blocking_selector() -> None:
+def test_test_reporting_is_junit_only_and_coverage_is_opt_in() -> None:
     workflow_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
     wrapper_text = Path("scripts/run_ci_tests.sh").read_text(encoding="utf-8")
+    makefile_text = Path("Makefile").read_text(encoding="utf-8")
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    default_addopts = shlex.split(pyproject["tool"]["pytest"]["ini_options"]["addopts"])
 
     assert "coverage.xml" not in workflow_text
     assert "Coverage report" not in workflow_text
@@ -152,6 +157,9 @@ def test_ci_test_reporting_is_junit_only_and_preserves_blocking_selector() -> No
     assert '-o "addopts=--strict-markers"' in wrapper_text
     assert '--junitxml="${CI_REPORT_DIR}/pytest-junit.xml"' in wrapper_text
     assert "--cov" not in wrapper_text
+    assert not any(option.startswith("--cov") for option in default_addopts)
+    assert "coverage: ## Run core tests with opt-in coverage reporting" in makefile_text
+    assert "--cov=framework --cov=app --cov=tools --cov-report=term-missing" in makefile_text
 
 
 def test_legacy_deploy_workflow_is_manual_only_and_disabled() -> None:

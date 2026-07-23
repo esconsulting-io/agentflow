@@ -296,7 +296,7 @@ ban-relative-imports = "all"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
-addopts = "-v --tb=short --strict-markers --cov=framework --cov=app --cov=tools --cov-report=term-missing"
+addopts = "-v --tb=short --strict-markers"
 markers = [
     "unit: marks tests as unit tests (fast, isolated, single component)",
     "component: marks tests as component tests (single subsystem with controlled dependencies)",

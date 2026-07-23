@@ -23,6 +23,9 @@ uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_run.py tests/
 
 # CI gate: skip-policy check plus the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
+
+# Optional diagnostic: run core tests with coverage reporting.
+make coverage
 ```
 
 ## Directory Guide
