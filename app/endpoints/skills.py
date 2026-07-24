@@ -16,7 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, m
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import (
+    is_tenant_admin_principal,
+    require_tenant_admin_principal,
+)
 from app.endpoints.shared import (
     MessageResponse,
     ResourceAvailabilityUpdate,
@@ -181,12 +184,60 @@ class SkillImportPreviewRequest(BaseModel):
         return files
 
 
-async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
-    await _require_skill_admin(current_user)
+def _require_skill_machine_write_scope(current_user: AuthenticatedPrincipal) -> None:
     require_skill_scope_for_machine(current_user, "skills:write")
 
 
-def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = False) -> dict:
+async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
+    """Tenant-admin write gate for catalog availability and agent skill junction ops."""
+    await _require_skill_admin(current_user)
+    _require_skill_machine_write_scope(current_user)
+
+
+async def _require_skill_authoring(current_user: AuthenticatedPrincipal) -> None:
+    """Allow any authenticated user to create/import skills; M2M needs admin + write scope."""
+    if current_user.principal_type == "user":
+        return
+    await _require_skill_admin(current_user)
+    _require_skill_machine_write_scope(current_user)
+
+
+async def _require_skill_mutation(skill: Skill, current_user: AuthenticatedPrincipal) -> bool:
+    """Allow a custom skill's creator or a tenant admin; return whether the caller is admin."""
+    _require_skill_machine_write_scope(current_user)
+    if skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id:
+        return False
+    if await is_tenant_admin_principal(
+        current_user,
+        detail="Only a skill's creator or a tenant admin may change it.",
+    ):
+        return True
+    raise HTTPException(
+        status_code=403,
+        detail="Only a skill's creator or a tenant admin may change it.",
+    )
+
+
+def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, is_admin: bool) -> bool:
+    if not _is_custom_skill(skill) or _is_managed_skill(skill):
+        return False
+    try:
+        _require_skill_machine_write_scope(current_user)
+    except HTTPException:
+        return False
+    if is_admin:
+        return True
+    return skill.created_by_user_id is not None and skill.created_by_user_id == current_user.user_id
+
+
+def _skill_to_dict(
+    skill: Skill,
+    *,
+    agents: list[str],
+    include_body: bool = False,
+    current_user: AuthenticatedPrincipal,
+    is_admin: bool,
+) -> dict:
     managed = _is_managed_skill(skill)
     custom = _is_custom_skill(skill)
     result = {
@@ -199,7 +250,7 @@ def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = Fals
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,
         "origin": "custom" if custom else "system",
-        "editable": custom and not managed,
+        "editable": _can_edit_skill(skill, current_user=current_user, is_admin=is_admin),
         "managed": managed,
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
@@ -217,26 +268,51 @@ async def _skill_response_item(
     skill: Skill,
     *,
     agents: list[str],
+    current_user: AuthenticatedPrincipal,
+    is_admin: bool,
     include_body: bool = False,
     include_files: bool = False,
     file_entries: list[dict] | None = None,
 ) -> dict:
-    item = _skill_to_dict(skill, agents=agents, include_body=include_body)
+    item = _skill_to_dict(
+        skill,
+        agents=agents,
+        include_body=include_body,
+        current_user=current_user,
+        is_admin=is_admin,
+    )
     if include_files:
         item["files"] = file_entries if file_entries is not None else await skill.list_file_entries(db)
     return item
 
 
-async def _skill_detail_dict(db, skill: Skill) -> dict:
+async def _skill_detail_dict(
+    db,
+    skill: Skill,
+    *,
+    current_user: AuthenticatedPrincipal,
+    is_admin: bool | None = None,
+) -> dict:
     """Detail payload: skill metadata, full body, the support-file listing
     (path + byte size, sorted, excludes SKILL.md), and the agent names this
     skill is bound to via ``agent_skills``. Empty lists for single-file or
     unbound skills."""
+    if is_admin is None:
+        is_admin = (
+            _is_custom_skill(skill)
+            and not _is_managed_skill(skill)
+            and await is_tenant_admin_principal(
+                current_user,
+                detail="Tenant admin permission required for skill changes.",
+            )
+        )
     agents_map = await db.get_agent_names_by_skill([skill.id])
     return await _skill_response_item(
         db,
         skill,
         agents=agents_map.get(skill.id, []),
+        current_user=current_user,
+        is_admin=is_admin,
         include_body=True,
         include_files=True,
     )
@@ -252,6 +328,13 @@ async def get_skills(
         await _require_skill_admin(current_user)
     db = await get_database()
     skills = await list_skills(db=db, include_disabled=include_disabled)
+    is_admin = bool(
+        any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
+        and await is_tenant_admin_principal(
+            current_user,
+            detail="Tenant admin permission required for skill changes.",
+        )
+    )
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
     file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills]) if include_files else {}
     result = []
@@ -261,6 +344,8 @@ async def get_skills(
                 db,
                 skill,
                 agents=agents_map.get(skill.id, []),
+                current_user=current_user,
+                is_admin=is_admin,
                 include_files=include_files,
                 file_entries=file_entries_by_skill[skill.id] if include_files else None,
             )
@@ -278,7 +363,7 @@ async def preview_skill_import(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SkillDraftContent:
     """Parse one uploaded skill directory or Markdown file without persisting it."""
-    await _require_skill_write(current_user)
+    await _require_skill_authoring(current_user)
     try:
         return parse_skill_import(request.files)
     except ValueError as exc:
@@ -297,7 +382,7 @@ async def get_skill_details(
     skill = await get_skill(db, id_or_name, include_disabled=include_disabled)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found")
-    return await _skill_detail_dict(db, skill)
+    return await _skill_detail_dict(db, skill, current_user=current_user)
 
 
 @router.get(
@@ -325,7 +410,7 @@ async def get_skill_content(
 
 @router.post("/skills", summary="Create Skill")
 async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
-    await _require_skill_write(current_user)
+    await _require_skill_authoring(current_user)
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:
         # Block POST'ing a managed name even if the bootstrapped row was deleted
@@ -360,7 +445,7 @@ async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedP
     if skill is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    response = await _skill_detail_dict(db, skill)
+    response = await _skill_detail_dict(db, skill, current_user=current_user, is_admin=False)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -396,13 +481,16 @@ async def update_skill(
     contract). A same-value retry must still converge, so convergence is never
     short-circuited on an unchanged value.
     """
-    await _require_skill_write(current_user)
     db = await get_database()
     skill = await get_skill(db, id_or_name, include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     _guard_editable_skill(skill)
-    before = await _skill_detail_dict(db, skill)
+    is_admin = await _require_skill_mutation(skill, current_user)
+    if request.required_tools is not None and not is_admin:
+        await _require_skill_admin(current_user)
+        is_admin = True
+    before = await _skill_detail_dict(db, skill, current_user=current_user, is_admin=is_admin)
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise HTTPException(
             status_code=409,
@@ -454,7 +542,7 @@ async def update_skill(
     fresh = await get_skill(db, skill.id, include_disabled=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated row not found")
-    response = await _skill_detail_dict(db, fresh)
+    response = await _skill_detail_dict(db, fresh, current_user=current_user, is_admin=is_admin)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -473,13 +561,13 @@ async def delete_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    await _require_skill_write(current_user)
     db = await get_database()
     skill = await get_skill(db, id_or_name, include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     _guard_editable_skill(skill)
-    before = await _skill_detail_dict(db, skill)
+    is_admin = await _require_skill_mutation(skill, current_user)
+    before = await _skill_detail_dict(db, skill, current_user=current_user, is_admin=is_admin)
     await db.delete_db_skill(skill.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     await invalidate_tenant_runtime_caches(tools=False, operation="skill deletion")
@@ -507,7 +595,7 @@ async def update_skill_availability(
     skill = await get_skill(db, id_or_name, include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
-    before = await _skill_detail_dict(db, skill)
+    before = await _skill_detail_dict(db, skill, current_user=current_user, is_admin=True)
     row = await db.set_db_skill_available(skill.id, request.enabled)
     if not row:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
@@ -516,7 +604,7 @@ async def update_skill_availability(
     fresh = await get_skill(db, skill.id, include_disabled=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated row not found")
-    response = await _skill_detail_dict(db, fresh)
+    response = await _skill_detail_dict(db, fresh, current_user=current_user, is_admin=True)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -545,6 +633,13 @@ async def get_agent_skills(
     db = await get_database()
     agent_db_id = _resolve_agent_db_id(agent, id)
     skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled)
+    is_admin = bool(
+        any(_is_custom_skill(skill) and not _is_managed_skill(skill) for skill in skills)
+        and await is_tenant_admin_principal(
+            current_user,
+            detail="Tenant admin permission required for skill changes.",
+        )
+    )
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
     file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills])
     result = []
@@ -554,6 +649,8 @@ async def get_agent_skills(
                 db,
                 skill,
                 agents=agents_map.get(skill.id, []),
+                current_user=current_user,
+                is_admin=is_admin,
                 include_files=True,
                 file_entries=file_entries_by_skill[skill.id],
             )
@@ -641,6 +738,8 @@ async def update_agent_skill_registration(
         db,
         updated,
         agents=agents_map.get(updated.id, []),
+        current_user=current_user,
+        is_admin=True,
         include_files=True,
     )
 

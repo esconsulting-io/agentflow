@@ -14,6 +14,17 @@ from framework.skills import Skill
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def _current_user() -> SimpleNamespace:
+    return SimpleNamespace(user_id="auth0|admin", tenant_name="tenant-a", principal_type="user")
+
+
+def _patch_admin_lookup(monkeypatch, *, is_admin: bool = False) -> None:
+    async def _is_tenant_admin_principal(_current_user, *, detail: str) -> bool:
+        return is_admin
+
+    monkeypatch.setattr(skills_endpoint, "is_tenant_admin_principal", _is_tenant_admin_principal)
+
+
 def _skill(*, id: str, name: str) -> Skill:
     return Skill(id=id, name=name, description=f"{name} description", body="")
 
@@ -69,8 +80,9 @@ async def test_agent_skills_include_registered_support_files(monkeypatch: pytest
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
+    _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_agent_skills(id="agent-1")
+    response = await skills_endpoint.get_agent_skills(id="agent-1", current_user=_current_user())
 
     assert response == [
         {
@@ -142,7 +154,8 @@ async def test_agent_skills_file_query_count_is_constant(
     monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
     monkeypatch.setattr(Skill, "list_file_entries", _individual_file_query_must_not_run)
 
-    response = await skills_endpoint.get_agent_skills(id="agent-id")
+    _patch_admin_lookup(monkeypatch, is_admin=False)
+    response = await skills_endpoint.get_agent_skills(id="agent-id", current_user=_current_user())
 
     assert len(response) == skill_count
     assert query_counts == {"catalog": 1, "agents": 1, "files": 1}
@@ -366,13 +379,13 @@ async def test_delete_skill_invalidates_tenant_runtime_caches(monkeypatch: pytes
         return []
 
     runtime_invalidation = AsyncMock()
-    _stub_skill_write(monkeypatch)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
     monkeypatch.setattr(skills_endpoint, "record_audit_event", AsyncMock())
+    _patch_admin_lookup(monkeypatch, is_admin=False)
 
     response = await skills_endpoint.delete_skill(
         id_or_name="custom-skill",

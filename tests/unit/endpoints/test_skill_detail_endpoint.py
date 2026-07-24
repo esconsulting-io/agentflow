@@ -8,12 +8,25 @@ rather than a missing or null field.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _current_user() -> SimpleNamespace:
+    return SimpleNamespace(user_id="auth0|admin", tenant_name="tenant-a", principal_type="user")
+
+
+def _patch_admin_lookup(monkeypatch: pytest.MonkeyPatch, *, is_admin: bool = False) -> None:
+    async def _is_tenant_admin_principal(_current_user, *, detail: str) -> bool:
+        return is_admin
+
+    monkeypatch.setattr(skills_endpoint, "is_tenant_admin_principal", _is_tenant_admin_principal)
 
 
 def _skill(*, name: str = "account-magazine") -> Skill:
@@ -61,8 +74,9 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     _patch_db(monkeypatch, {skill.id: ["AccountAgent", "ResearchAgent"]})
+    _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skill_details(id_or_name="account-magazine")
+    response = await skills_endpoint.get_skill_details(id_or_name="account-magazine", current_user=_current_user())
 
     assert response == {
         "id": skill.id,
@@ -106,8 +120,9 @@ async def test_skill_detail_returns_empty_files_list_for_single_file_skill(
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     _patch_db(monkeypatch, {})
+    _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skill_details(id_or_name="email-drafting")
+    response = await skills_endpoint.get_skill_details(id_or_name="email-drafting", current_user=_current_user())
 
     assert response["files"] == []
     assert "files" in response
@@ -140,8 +155,9 @@ async def test_skill_detail_preserves_deeply_nested_paths(monkeypatch: pytest.Mo
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     _patch_db(monkeypatch, {})
+    _patch_admin_lookup(monkeypatch, is_admin=False)
 
-    response = await skills_endpoint.get_skill_details(id_or_name="account-magazine")
+    response = await skills_endpoint.get_skill_details(id_or_name="account-magazine", current_user=_current_user())
     paths = [entry["path"] for entry in response["files"]]
 
     assert paths == [
@@ -164,5 +180,5 @@ async def test_skill_detail_returns_404_when_skill_missing(monkeypatch: pytest.M
     _patch_db(monkeypatch, {})
 
     with pytest.raises(skills_endpoint.HTTPException) as exc_info:
-        await skills_endpoint.get_skill_details(id_or_name="nope")
+        await skills_endpoint.get_skill_details(id_or_name="nope", current_user=_current_user())
     assert exc_info.value.status_code == 404
