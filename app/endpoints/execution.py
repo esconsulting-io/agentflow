@@ -1437,7 +1437,6 @@ async def _execute_non_stream_run(
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_checkpoint_target: _GoalCheckpointTarget | None = None,
-    waiting_for_user_event: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
 
@@ -1464,14 +1463,12 @@ async def _execute_non_stream_run(
     async def _project_run_markers() -> AsyncIterator[Any]:
         async with contextlib.aclosing(event_generator) as guarded:
             async for event in guarded:
-                waiting_for_user = await agent_chat_runtime.record_conversation_run_event_markers(
+                await agent_chat_runtime.record_conversation_run_event_markers(
                     event=event,
                     conversation_id=conversation_id,
                     user_id=user_id,
                     run_id=run_id,
                 )
-                if waiting_for_user and waiting_for_user_event is not None:
-                    waiting_for_user_event.set()
                 yield event
 
     try:
@@ -1581,7 +1578,7 @@ async def _execute_prepared_run(
     cancelled_message: str,
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
-    build_waiting_for_user_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    build_in_progress_response: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
@@ -1601,6 +1598,8 @@ async def _execute_prepared_run(
     * **Non-stream success** — the shielded run task owns the lease release
       (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
       shield await so a client disconnect does not strand the lease.
+    * **Automated non-stream chat** — return its persisted in-progress payload
+      immediately after hand-off while the adopted execution task continues.
     * **Non-stream client disconnect** — the shielded task keeps running and
       is adopted so it completes, persists, and releases the lease; the
       handler re-raises ``CancelledError`` with the lease already handed off.
@@ -1637,7 +1636,6 @@ async def _execute_prepared_run(
     # Consume the agent run in a dedicated task shielded from request
     # cancellation: a client disconnect (e.g. the caller's HTTP timeout) must
     # not cancel the run mid-flight. Explicit cancels are unaffected.
-    waiting_for_user_event = asyncio.Event() if build_waiting_for_user_response is not None else None
     execution_task = asyncio.create_task(
         _execute_non_stream_run(
             event_generator=event_generator,
@@ -1657,7 +1655,6 @@ async def _execute_prepared_run(
             cancelled_message=cancelled_message,
             build_response=build_non_stream_response,
             include_trace_phases=include_trace_phases,
-            waiting_for_user_event=waiting_for_user_event,
         ),
         name=f"non_stream_{surface}_{lifecycle.runtime_call_id}",
     )
@@ -1667,7 +1664,7 @@ async def _execute_prepared_run(
 
     def _adopt_execution(description: str) -> None:
         nonlocal execution_adopted
-        if execution_adopted or execution_task.done():
+        if execution_adopted:
             return
         execution_adopted = True
 
@@ -1676,27 +1673,16 @@ async def _execute_prepared_run(
 
         fire_and_forget(_await_execution(), description=description)
 
-    waiting_task: asyncio.Task[bool] | None = None
     try:
-        if waiting_for_user_event is not None and build_waiting_for_user_response is not None:
-            waiting_task = asyncio.create_task(waiting_for_user_event.wait())
-            done, _pending = await asyncio.wait(
-                {execution_task, waiting_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if execution_task not in done:
-                _adopt_execution(f"waiting-for-user non-stream {surface} execution {conversation_id}")
-                return await build_waiting_for_user_response()
+        if build_in_progress_response is not None:
+            _adopt_execution(f"in-progress non-stream {surface} execution {conversation_id}")
+            return await build_in_progress_response()
         return await asyncio.shield(execution_task)
     except asyncio.CancelledError:
         # Client disconnected mid-run. Adopt the still-running task so it
         # completes, persists the run, and drains on shutdown.
         _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
-    finally:
-        if waiting_task is not None and not waiting_task.done():
-            waiting_task.cancel()
-            await asyncio.gather(waiting_task, return_exceptions=True)
 
 
 # --- Context preload ---
@@ -2654,7 +2640,7 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
             )
 
-        async def _build_waiting_for_user_response() -> dict[str, Any]:
+        async def _build_in_progress_response() -> dict[str, Any]:
             response = await _existing_chat_response_payload(conversation_id, message_id)
             if response is None:
                 raise RuntimeError(
@@ -2688,8 +2674,8 @@ async def _chat_with_agent_impl(
             cancelled_message="Agent chat request was cancelled.",
             build_non_stream_response=_build_chat_response,
             detached_description=f"detached chat execution {conversation_id}",
-            build_waiting_for_user_response=(
-                _build_waiting_for_user_response if prepared_run.request_context.automated else None
+            build_in_progress_response=(
+                _build_in_progress_response if prepared_run.request_context.automated else None
             ),
             include_trace_phases=request.debug,
             active_goal_id=prepared_run.active_goal_id,

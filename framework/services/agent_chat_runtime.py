@@ -574,11 +574,11 @@ async def record_conversation_run_event_markers(
     conversation_id: str,
     user_id: str | None,
     run_id: str | None,
-) -> bool:
-    """Project interaction markers and report whether the run now awaits the user."""
+) -> None:
+    """Project interaction events into markers for future inbox filters."""
     raw_event_type = event_type_value(event)
     if raw_event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
-        return False
+        return
     if isinstance(event, Event) and event.seq is None:
         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
@@ -615,7 +615,7 @@ async def record_conversation_run_event_markers(
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
-        return True
+        return
 
     kind = _interaction_marker_kind(raw_event_type)
     marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
@@ -630,7 +630,6 @@ async def record_conversation_run_event_markers(
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
-    return False
 
 
 class _DetachedProgressHeartbeat:

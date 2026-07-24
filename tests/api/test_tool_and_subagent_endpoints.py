@@ -2699,6 +2699,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     get_or_create_calls = {"count": 0}
     user_parts: list[dict[str, object]] = []
+    background_tasks: list[asyncio.Task[object]] = []
 
     async def _mock_get_or_create(**kwargs):
         get_or_create_calls["count"] += 1
@@ -2716,6 +2717,25 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     async def _mock_add_user_message_part(**kwargs):
         user_parts.append(kwargs)
         return None
+
+    async def _mock_existing_chat_response(conversation_id: str, message_id: str):
+        if not user_parts:
+            return None
+        return {
+            "success": True,
+            "events": [],
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "already_processed": True,
+            "in_progress": True,
+            "run_status": "running",
+            "error": None,
+        }
+
+    def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
 
     async def deterministic_run(self, input: str, **kwargs):
         call_id = kwargs.get("call_id") or "agent_chat_test_call"
@@ -2768,6 +2788,8 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(execution_endpoints, "_existing_chat_response_payload", _mock_existing_chat_response)
+    monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         AsyncMock(return_value=[]),
@@ -2792,14 +2814,16 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
 
     assert resp.status_code == 200
     data = resp.json()
-    end_events = [e for e in data.get("events", []) if e.get("type") == "end"]
-    assert end_events, "expected at least one end event"
-    # Runtime call_id is server-generated; assert presence + shape, not value.
-    assert isinstance(end_events[0].get("call_id"), str) and end_events[0]["call_id"].startswith("agent_")
+    assert data["conversation_id"] == "conv_winner_chat"
+    assert data["message_id"] == "m_chat_race"
+    assert data["events"] == []
+    assert data["in_progress"] is True
+    assert data["run_status"] == "running"
     assert get_or_create_calls["count"] == 1
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "conv_winner_chat"
     assert user_parts[0]["part_id"] == "m_chat_race"
+    await asyncio.gather(*background_tasks)
 
 
 @pytest.mark.asyncio

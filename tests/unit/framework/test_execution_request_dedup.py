@@ -21,12 +21,11 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
-from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = pytest.mark.unit
 
@@ -164,6 +163,25 @@ def _assert_non_stream_response(
     assert response["run_status"] == run_status
     if run_status == "completed":
         assert response["error"] is None
+
+
+def _patch_automated_in_progress_response(monkeypatch, exec_mod) -> None:
+    monkeypatch.setattr(
+        exec_mod,
+        "_existing_chat_response_payload",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "events": [],
+                "conversation_id": "conv-lock",
+                "message_id": "msg-lock",
+                "already_processed": True,
+                "in_progress": True,
+                "run_status": "running",
+                "error": None,
+            }
+        ),
+    )
 
 
 @pytest.mark.asyncio
@@ -2252,9 +2270,16 @@ async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypa
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    fire_and_forget_mock = Mock(side_effect=_close_fire_and_forget)
+    _patch_automated_in_progress_response(monkeypatch, exec_mod)
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
     schedule_memory_mock = Mock()
-    monkeypatch.setattr(exec_mod, "fire_and_forget", fire_and_forget_mock)
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
     response = await exec_mod.chat_with_agent(
@@ -2264,8 +2289,13 @@ async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypa
         credentials=None,
     )
 
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    fire_and_forget_mock.assert_not_called()
+    _assert_non_stream_response(
+        response,
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        run_status="running",
+    )
+    assert scheduled == ["in-progress non-stream chat execution conv-lock"]
     schedule_memory_mock.assert_not_called()
 
 
@@ -2279,6 +2309,7 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_automated_in_progress_response(monkeypatch, exec_mod)
     scheduled: list[str] = []
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
@@ -2297,8 +2328,16 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
         credentials=None,
     )
 
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    assert scheduled == ["generate conversation title"]
+    _assert_non_stream_response(
+        response,
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        run_status="running",
+    )
+    assert scheduled == [
+        "generate conversation title",
+        "in-progress non-stream chat execution conv-lock",
+    ]
     schedule_memory_mock.assert_not_called()
 
 
@@ -2310,10 +2349,16 @@ async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeyp
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_automated_in_progress_response(monkeypatch, exec_mod)
     scheduled: list[str] = []
+    adopted: list[asyncio.Task[Any]] = []
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
         scheduled.append(description)
+        if description.startswith("in-progress non-stream"):
+            task = asyncio.create_task(coro)
+            adopted.append(task)
+            return task
         coro.close()
         return None
 
@@ -2341,13 +2386,18 @@ async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeyp
         )
     )
     await asyncio.wait_for(collect_started.wait(), timeout=2)
-    # The run is still in flight (collect is gated) and the title task has
-    # already been scheduled.
+    response = await asyncio.wait_for(request_task, timeout=2)
+    _assert_non_stream_response(
+        response,
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        run_status="running",
+    )
+    # The conversation is available while the run is still in flight.
     assert "generate conversation title" in scheduled
 
     release_collect.set()
-    response = await asyncio.wait_for(request_task, timeout=2)
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    await asyncio.wait_for(asyncio.gather(*adopted), timeout=2)
 
 
 @pytest.mark.asyncio
@@ -2388,6 +2438,7 @@ async def test_user_chat_automated_true_suppresses_memory(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    _patch_automated_in_progress_response(monkeypatch, exec_mod)
     schedule_memory_mock = Mock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
@@ -2398,7 +2449,12 @@ async def test_user_chat_automated_true_suppresses_memory(monkeypatch):
         credentials=None,
     )
 
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    _assert_non_stream_response(
+        response,
+        conversation_id="conv-lock",
+        message_id="msg-lock",
+        run_status="running",
+    )
     schedule_memory_mock.assert_not_called()
 
 
@@ -3402,68 +3458,49 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
 
 
 @pytest.mark.asyncio
-async def test_prepared_automated_run_returns_conversation_after_projecting_interaction_marker(monkeypatch):
+async def test_prepared_automated_run_returns_conversation_before_first_agent_event(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    release_run = asyncio.Event()
-    marker_projected = asyncio.Event()
+    release_first_event = asyncio.Event()
     background_tasks: list[asyncio.Task[Any]] = []
-    approval_id = RealTestDataFactory.create_unique_id("approval")
-    approval_event = Event(
-        EventType.APPROVAL_REQUIRED,
-        call_id="tool-approval",
-        parent_call_id="agent-root",
-        root_call_id="agent-root",
-        content={"id": approval_id},
-        seq=0,
-    )
 
     @contextlib.asynccontextmanager
     async def _noop_freshness(_run_id):
         yield
 
     async def _event_generator():
-        yield approval_event
-        await release_run.wait()
-        yield Event.end(call_id="agent-root", result="done", seq=1)
-
-    async def _project_marker(**_kwargs):
-        marker_projected.set()
+        await release_first_event.wait()
+        yield Event.end(call_id="agent-root", result="done", seq=0)
 
     def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
         task = asyncio.create_task(coro)
         background_tasks.append(task)
         return task
 
-    project_marker_mock = AsyncMock(side_effect=_project_marker)
     finalize_mock = AsyncMock(return_value=("completed", None))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
-    monkeypatch.setattr(
-        exec_mod.agent_chat_runtime.ConversationService,
-        "project_marker_and_run_status",
-        project_marker_mock,
-    )
     monkeypatch.setattr(exec_mod, "_finish_conversation_run_from_events", finalize_mock)
     monkeypatch.setattr(exec_mod, "fire_and_forget", _run_background)
 
-    waiting_response = {
+    in_progress_response = {
         "success": True,
-        "conversation_id": "conv-approval",
-        "message_id": "msg-approval",
+        "conversation_id": "conv-started",
+        "message_id": "msg-started",
         "in_progress": True,
-        "run_status": "waiting_for_user",
+        "run_status": "running",
     }
+    response_builder = AsyncMock(return_value=in_progress_response)
     lifecycle = exec_mod._ExecutionLifecycle(
         tenant_name="syncly",
-        run_id="run-approval",
+        run_id="run-started",
         runtime_call_id="agent-root",
     )
     response = await asyncio.wait_for(
         exec_mod._execute_prepared_run(
             lifecycle=lifecycle,
             event_generator=_event_generator(),
-            conversation_id="conv-approval",
-            message_id="msg-approval",
+            conversation_id="conv-started",
+            message_id="msg-started",
             user_id="test-user",
             tenant_name="syncly",
             agent_id="agent-1",
@@ -3473,21 +3510,18 @@ async def test_prepared_automated_run_returns_conversation_after_projecting_inte
             persist_error_on_failure=True,
             cancelled_message="cancelled",
             build_non_stream_response=AsyncMock(return_value={"run_status": "completed"}),
-            build_waiting_for_user_response=AsyncMock(return_value=waiting_response),
-            detached_description="detached chat execution conv-approval",
+            build_in_progress_response=response_builder,
+            detached_description="detached chat execution conv-started",
         ),
         timeout=0.1,
     )
 
-    assert response == waiting_response
-    assert marker_projected.is_set()
+    assert response == in_progress_response
     assert lifecycle.handed_off is True
     finalize_mock.assert_not_awaited()
-    project_marker_mock.assert_awaited_once()
-    assert project_marker_mock.await_args.kwargs["marker_state"] == "active"
-    assert project_marker_mock.await_args.kwargs["run_status"] == "waiting_for_user"
+    response_builder.assert_awaited_once_with()
 
-    release_run.set()
+    release_first_event.set()
     await asyncio.gather(*background_tasks)
     finalize_mock.assert_awaited_once()
 
