@@ -11,6 +11,14 @@ from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, PromptChip
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def stub_skill_counts(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    skill_counts = AsyncMock(side_effect=lambda _db, agent_ids: dict.fromkeys(agent_ids, 0))
+    monkeypatch.setattr(meta, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(meta, "count_skills_by_agent_ids", skill_counts)
+    return skill_counts
+
+
 @pytest.mark.asyncio
 async def test_list_agents_fails_when_main_agent_cannot_load(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = SimpleNamespace(
@@ -40,7 +48,10 @@ async def test_list_agents_fails_when_main_agent_cannot_load(monkeypatch: pytest
 
 
 @pytest.mark.asyncio
-async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_agents_exposes_resource_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_skill_counts: AsyncMock,
+) -> None:
     custom_chip = PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")
     configs = [
         SimpleNamespace(id="main-id", prompt_chips=None),
@@ -72,6 +83,8 @@ async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pyt
 
     monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(meta, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+    stub_skill_counts.side_effect = None
+    stub_skill_counts.return_value = {"main-id": 3, "default-id": 0}
     monkeypatch.setattr(
         meta.AgentFactory,
         "inherits_parent_tools",
@@ -84,6 +97,7 @@ async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pyt
         ("MainAgent", True),
         ("DefaultSubAgent", False),
     ]
+    assert [agent["skill_count"] for agent in result] == [3, 0]
     assert result[0]["prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
     assert result[0]["prompt_chips_source"] == "default"
     assert result[0]["default_prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]

@@ -9,6 +9,8 @@ follow the versioning scheme.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
@@ -18,6 +20,7 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
+from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
@@ -32,6 +35,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.skills import count_skills_by_agent_ids
 
 logger = get_logger()
 
@@ -86,15 +90,20 @@ async def list_agents() -> list[dict]:
         logger.info("Returning 0 agents via /agents endpoint")
         return []
     main_agent_config = next((cfg for cfg in agent_configs if is_main_agent(cfg)), None)
+    agent_ids = [str(cfg.id) for cfg in agent_configs if cfg.id]
+    db = await get_database()
 
-    batch = await registry.get_agents_by_id(
-        [cfg.id for cfg in agent_configs if cfg.id],
-        use_cache=True,
-        include_tool_assignments=True,
+    batch, skill_counts_by_agent_id, overrides = await asyncio.gather(
+        registry.get_agents_by_id(
+            agent_ids,
+            use_cache=True,
+            include_tool_assignments=True,
+        ),
+        count_skills_by_agent_ids(db, agent_ids),
+        get_agent_display_name_overrides(),
     )
     # A broken optional agent shouldn't 500 the whole listing — skip & log,
     # so the admin UI still renders the agents that did load.
-    overrides = await get_agent_display_name_overrides()
     for cfg in agent_configs:
         error = batch.errors_by_id.get(cfg.id)
         if error is not None:
@@ -122,6 +131,7 @@ async def list_agents() -> list[dict]:
         )
         agent_dict["id"] = cfg.id
         agent_dict["tool_count"] = tool_count
+        agent_dict["skill_count"] = skill_counts_by_agent_id[str(cfg.id)]
         agent_dict["can_be_chat_root"] = not AgentFactory.inherits_parent_tools(agent.name)
         agent_dict["status"] = "active"
         agent_dict["prompt_chips"] = [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)]

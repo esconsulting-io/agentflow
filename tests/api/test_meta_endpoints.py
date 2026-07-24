@@ -121,6 +121,11 @@ def client_with_stub_registry(monkeypatch):
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        "app.endpoints.meta.count_skills_by_agent_ids",
+        AsyncMock(side_effect=lambda _db, agent_ids: dict.fromkeys(agent_ids, 0)),
+    )
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
