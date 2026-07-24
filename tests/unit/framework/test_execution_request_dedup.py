@@ -3402,11 +3402,12 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
 
 
 @pytest.mark.asyncio
-async def test_non_stream_run_projects_interaction_marker_before_completion(monkeypatch):
+async def test_prepared_automated_run_returns_conversation_after_projecting_interaction_marker(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     release_run = asyncio.Event()
     marker_projected = asyncio.Event()
+    background_tasks: list[asyncio.Task[Any]] = []
     approval_id = RealTestDataFactory.create_unique_id("approval")
     approval_event = Event(
         EventType.APPROVAL_REQUIRED,
@@ -3429,6 +3430,11 @@ async def test_non_stream_run_projects_interaction_marker_before_completion(monk
     async def _project_marker(**_kwargs):
         marker_projected.set()
 
+    def _run_background(coro, *, description, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        background_tasks.append(task)
+        return task
+
     project_marker_mock = AsyncMock(side_effect=_project_marker)
     finalize_mock = AsyncMock(return_value=("completed", None))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
@@ -3438,38 +3444,52 @@ async def test_non_stream_run_projects_interaction_marker_before_completion(monk
         project_marker_mock,
     )
     monkeypatch.setattr(exec_mod, "_finish_conversation_run_from_events", finalize_mock)
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _run_background)
 
-    async def _build_response(_events, final_status, _error_info):
-        return {"run_status": final_status}
-
-    execution_task = asyncio.create_task(
-        exec_mod._execute_non_stream_run(
+    waiting_response = {
+        "success": True,
+        "conversation_id": "conv-approval",
+        "message_id": "msg-approval",
+        "in_progress": True,
+        "run_status": "waiting_for_user",
+    }
+    lifecycle = exec_mod._ExecutionLifecycle(
+        tenant_name="syncly",
+        run_id="run-approval",
+        runtime_call_id="agent-root",
+    )
+    response = await asyncio.wait_for(
+        exec_mod._execute_prepared_run(
+            lifecycle=lifecycle,
             event_generator=_event_generator(),
             conversation_id="conv-approval",
             message_id="msg-approval",
             user_id="test-user",
             tenant_name="syncly",
             agent_id="agent-1",
-            root_call_id="agent-root",
-            run_id="run-approval",
+            stream=False,
+            surface="chat",
             schedule_memory=False,
-            lock_lease=None,
             persist_error_on_failure=True,
             cancelled_message="cancelled",
-            build_response=_build_response,
-        )
+            build_non_stream_response=AsyncMock(return_value={"run_status": "completed"}),
+            build_waiting_for_user_response=AsyncMock(return_value=waiting_response),
+            detached_description="detached chat execution conv-approval",
+        ),
+        timeout=0.1,
     )
-    try:
-        await asyncio.wait_for(marker_projected.wait(), timeout=0.1)
-        assert not execution_task.done()
-    finally:
-        release_run.set()
-        response = await execution_task
 
-    assert response == {"run_status": "completed"}
+    assert response == waiting_response
+    assert marker_projected.is_set()
+    assert lifecycle.handed_off is True
+    finalize_mock.assert_not_awaited()
     project_marker_mock.assert_awaited_once()
     assert project_marker_mock.await_args.kwargs["marker_state"] == "active"
     assert project_marker_mock.await_args.kwargs["run_status"] == "waiting_for_user"
+
+    release_run.set()
+    await asyncio.gather(*background_tasks)
+    finalize_mock.assert_awaited_once()
 
 
 @pytest.mark.asyncio
