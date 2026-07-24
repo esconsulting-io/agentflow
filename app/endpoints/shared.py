@@ -59,8 +59,8 @@ from framework.database.base import (
 from framework.llm.model_registry import (
     ReasoningEffortValue,
     SupportedModelId,
-    normalize_llm_config,
     supports_json_schema_response_format,
+    validate_llm_config_update,
 )
 from framework.llm.response_formats import validate_strict_json_schema_response_format
 from framework.logging.enhanced_logger import get_logger
@@ -1949,8 +1949,8 @@ class AgentConfigUpdate(BaseModel):
 
     @field_validator("llm_config")
     @classmethod
-    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return normalize_llm_config(value) if value is not None else None
+    def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return validate_llm_config_update(value) if value is not None else None
 
 
 # =============================================================================

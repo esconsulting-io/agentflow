@@ -62,6 +62,7 @@ from framework.integrations.availability import (
     get_tool_integration_availability,
 )
 from framework.integrations.tool_dependencies import integration_dependency_payload
+from framework.llm.model_registry import apply_llm_config_update
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
@@ -1132,6 +1133,11 @@ async def _apply_agent_config_updates(
     raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
 
     try:
+        if "llm_config" in updates:
+            updates["llm_config"] = apply_llm_config_update(
+                existing_agent.llm_config,
+                updates["llm_config"],
+            )
         new_tool_ids = (
             await validate_tool_ids(db, raw_tool_ids, agent_id=agent_id) if "tool_ids" in resource_fields else None
         )

@@ -12,6 +12,7 @@ import pytest
 
 from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.guardrails.definitions import load_guardrail_definitions
+from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
 from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 
@@ -839,6 +840,32 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
     _, updates = fake_database.updates[0]
     assert updates["llm_config"]["model"] == "xai/grok-4"
     assert updates["llm_config"]["temperature"] == 0.8
+    assert updates["llm_config"]["max_tokens"] == 9000
+
+
+async def test_update_sub_agent_can_remove_only_response_format(fake_database):
+    response_format = strict_json_schema(
+        "agent_response",
+        properties={"answer": {"type": "string"}},
+    )
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+        llm_config={
+            **DEFAULT_TOOL_LLM_CONFIG,
+            "max_tokens": 9000,
+            "response_format": response_format,
+        },
+    )
+
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {"llm_config": {"response_format": None}},
+    )
+
+    _, updates = fake_database.updates[0]
+    assert "response_format" not in updates["llm_config"]
     assert updates["llm_config"]["max_tokens"] == 9000
 
 

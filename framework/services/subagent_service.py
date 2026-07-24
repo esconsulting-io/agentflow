@@ -20,7 +20,7 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import apply_llm_config_update, build_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -398,7 +398,7 @@ class SubAgentService:
             created_by_user_id=user_id,
             is_system_agent=False,
             sub_agent_count=0,
-            llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
+            llm_config=build_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
             additional_context=None,
             max_turns=10,
             voice=voice,
@@ -582,9 +582,9 @@ class SubAgentService:
             if llm_config is None:
                 updates.pop("llm_config")
             else:
-                incoming_llm_config = normalize_llm_config(llm_config)
-                updates["llm_config"] = normalize_llm_config(
-                    {**agent.llm_config, **incoming_llm_config},
+                updates["llm_config"] = apply_llm_config_update(
+                    agent.llm_config,
+                    llm_config,
                     defaults=DEFAULT_TOOL_LLM_CONFIG,
                 )
 

@@ -1035,6 +1035,11 @@ class TestModelOverrideValidation:
             with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
                 AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "max_tokens": invalid})
 
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_agent_llm_config_preserves_explicit_setting_resets(self, request_type):
+        request = request_type(llm_config={"reasoning_effort": None, "response_format": None})
+        assert request.llm_config == {"reasoning_effort": None, "response_format": None}
+
     def test_sub_agent_llm_config_model_is_supported_model(self):
         create_request = SubAgentCreateRequest(
             name="Research helper",

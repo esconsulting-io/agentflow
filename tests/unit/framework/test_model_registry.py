@@ -10,6 +10,8 @@ from framework.llm.model_registry import (
     DEFAULT_REASONING_EFFORT,
     ModelSpec,
     SupportedModelId,
+    apply_llm_config_update,
+    build_llm_config,
     clear_spec_overrides,
     get_canonical_model_id,
     get_default_reasoning_effort,
@@ -20,12 +22,12 @@ from framework.llm.model_registry import (
     is_supported_model,
     map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
-    normalize_llm_config,
     normalize_supported_model_id,
     set_catalog_model_specs,
     supports_json_schema_response_format,
     supports_tools,
 )
+from framework.llm.response_formats import strict_json_schema
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -395,36 +397,36 @@ def test_discovered_catalog_models_reject_internal_whitespace() -> None:
         )
 
 
-def test_normalize_llm_config_validates_model_ids() -> None:
-    assert normalize_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
+def test_build_llm_config_validates_model_ids() -> None:
+    assert build_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
         "model": "openai/gpt-5.4-mini",
         "temperature": 0.7,
     }
 
     with pytest.raises(ValueError, match="leading or trailing whitespace"):
-        normalize_llm_config({"model": " openai/gpt-5.4-mini "})
+        build_llm_config({"model": " openai/gpt-5.4-mini "})
 
     with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
-        normalize_llm_config({"model": "null"})
+        build_llm_config({"model": "null"})
 
     with pytest.raises(ValueError, match="llm_config.model is required"):
-        normalize_llm_config({"model": None})
+        build_llm_config({"model": None})
 
 
-def test_normalize_llm_config_validates_max_tokens() -> None:
-    assert normalize_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
+def test_build_llm_config_validates_max_tokens() -> None:
+    assert build_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
 
     for invalid in (0, -1, True, False, 2.5, "2048"):
         with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-            normalize_llm_config({"max_tokens": invalid})
+            build_llm_config({"max_tokens": invalid})
 
     # max_tokens supplied via defaults is validated too.
     with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-        normalize_llm_config({}, defaults={"max_tokens": 0})
+        build_llm_config({}, defaults={"max_tokens": 0})
 
 
-def test_normalize_llm_config_validates_generation_knobs() -> None:
-    assert normalize_llm_config(
+def test_build_llm_config_validates_generation_knobs() -> None:
+    assert build_llm_config(
         {
             "reasoning_effort": "high",
             "top_p": 0.9,
@@ -447,7 +449,65 @@ def test_normalize_llm_config_validates_generation_knobs() -> None:
     ]
     for config, match in invalid_configs:
         with pytest.raises(ValueError, match=match):
-            normalize_llm_config(config)
+            build_llm_config(config)
+
+
+def test_build_llm_config_validates_agent_response_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response_format = strict_json_schema(
+        "agent_response",
+        properties={"answer": {"type": "string"}},
+    )
+
+    assert build_llm_config(
+        {
+            "model": "openai/gpt-5.4-mini",
+            "response_format": response_format,
+        }
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "response_format": response_format,
+    }
+    assert build_llm_config({"response_format": None}) == {}
+
+    monkeypatch.setattr(
+        "framework.llm.model_registry.supports_json_schema_response_format",
+        lambda _model: False,
+    )
+    with pytest.raises(ValueError, match="does not support strict JSON Schema"):
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "response_format": response_format,
+            }
+        )
+
+
+def test_apply_llm_config_update_enforces_partial_patch_contract() -> None:
+    response_format = strict_json_schema(
+        "agent_response",
+        properties={"answer": {"type": "string"}},
+    )
+    existing = {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.2,
+        "max_tokens": 9000,
+        "response_format": response_format,
+    }
+
+    assert apply_llm_config_update(
+        existing,
+        {"response_format": None, "max_tokens": None},
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 0.2,
+    }
+
+    with pytest.raises(ValueError, match="unsupported keys"):
+        apply_llm_config_update(existing, {"unknown": None})
+    with pytest.raises(ValueError, match="llm_config.model is required"):
+        apply_llm_config_update(existing, {"model": None})
 
 
 def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:

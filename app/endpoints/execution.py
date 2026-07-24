@@ -306,15 +306,17 @@ def _apply_direct_sub_agent_setting_defaults(
 def _build_runtime_kwargs(
     request: Any,
     *,
+    user_id: str,
     include_capability_overrides: bool = False,
     include_llm_overrides: bool = False,
 ) -> dict[str, Any]:
-    """Build execution kwargs with normalized per-endpoint overrides."""
+    """Build execution kwargs for one authenticated request."""
     kwargs = build_execution_kwargs(
         request,
         include_capabilities=False,
         include_llm_overrides=include_llm_overrides,
     )
+    kwargs["user_id"] = user_id
 
     if include_capability_overrides:
         kwargs.update(build_capability_overrides(request))
@@ -2287,6 +2289,7 @@ async def _chat_with_agent_impl(
                         )
                     kwargs = _build_runtime_kwargs(
                         request,
+                        user_id=current_user.user_id,
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
@@ -2549,6 +2552,7 @@ async def _chat_with_agent_impl(
 
         kwargs = _build_runtime_kwargs(
             request,
+            user_id=current_user.user_id,
             include_capability_overrides=True,
             include_llm_overrides=True,
         )

@@ -2948,8 +2948,12 @@ class Agent(PromptMixin, Executable):
         current_model = normalized_model or self.config.llm_config.get("model")
         if not isinstance(current_model, str) or not current_model:
             raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config")
+        configured_response_format = self.config.llm_config.get("response_format")
+        effective_response_format = response_format if response_format is not None else configured_response_format
         validated_response_format = (
-            validate_strict_json_schema_response_format(response_format) if response_format is not None else None
+            validate_strict_json_schema_response_format(effective_response_format)
+            if effective_response_format is not None
+            else None
         )
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for

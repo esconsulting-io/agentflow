@@ -939,6 +939,8 @@ async def _build_draft_request_context(
 async def _run_draft_agent(
     agent_input: str,
     request_context: RuntimeContext,
+    *,
+    user_id: str,
     max_turns: int = 8,
 ) -> str:
     """Run MainAgent for drafting and return the root final text result."""
@@ -952,6 +954,7 @@ async def _run_draft_agent(
     saw_final_result = False
     async for event in agent.run(
         input=agent_input,
+        user_id=user_id,
         conversation_id=None,
         stream=False,
         verbose=False,
@@ -1087,7 +1090,11 @@ async def draft_reply_with_ai(
         sender_email=request.sender_email,
     )
 
-    draft_text = await _run_draft_agent(agent_input, request_context)
+    draft_text = await _run_draft_agent(
+        agent_input,
+        request_context,
+        user_id=user.user_id,
+    )
     reply_body = _parse_reply_draft(draft_text)
     return DraftReplyResponse(
         success=True,
@@ -1256,7 +1263,11 @@ async def draft_email_with_ai(
         sender_email=request.sender_email,
     )
 
-    draft_text = await _run_draft_agent(agent_input, request_context)
+    draft_text = await _run_draft_agent(
+        agent_input,
+        request_context,
+        user_id=user.user_id,
+    )
 
     parsed = _parse_structured_draft(draft_text)
     return DraftEmailResponse(

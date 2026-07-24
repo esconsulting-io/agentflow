@@ -731,6 +731,7 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
     class FakeAgent:
         async def run(self, **kwargs):
             assert kwargs["selected_tools"] == email_ai_drafting.DRAFT_AGENT_SELECTED_TOOLS
+            assert kwargs["user_id"] == "user-1"
             assert kwargs["max_turns"] == 8
             assert kwargs["stream"] is False
             yield Event.end(call_id="call", result="Draft")
@@ -742,7 +743,7 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
 
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
-    result = await email_ai_drafting._run_draft_agent("input", {})
+    result = await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
 
     assert result == "Draft"
 
@@ -767,7 +768,7 @@ async def test_run_draft_agent_uses_final_result_instead_of_reasoning_deltas(mon
 
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
-    result = await email_ai_drafting._run_draft_agent("input", {})
+    result = await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
 
     assert result == "Hello there"
 
@@ -790,7 +791,7 @@ async def test_run_draft_agent_rejects_missing_final_result(monkeypatch):
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
     with pytest.raises(HTTPException) as exc_info:
-        await email_ai_drafting._run_draft_agent("input", {})
+        await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Agent did not produce a final draft"
@@ -810,7 +811,7 @@ async def test_run_draft_agent_rejects_nested_final_result_without_root_result(m
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
     with pytest.raises(HTTPException) as exc_info:
-        await email_ai_drafting._run_draft_agent("input", {})
+        await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Agent did not produce a final draft"

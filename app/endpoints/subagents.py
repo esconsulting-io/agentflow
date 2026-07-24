@@ -37,7 +37,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import build_llm_config, validate_llm_config_update
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
@@ -303,8 +303,8 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 
     @field_validator("llm_config")
     @classmethod
-    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return normalize_llm_config(value) if value is not None else None
+    def build_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return build_llm_config(value) if value is not None else None
 
 
 class SubAgentUpdateRequest(_SubAgentAssignments):
@@ -364,8 +364,8 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
 
     @field_validator("llm_config")
     @classmethod
-    def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return normalize_llm_config(value) if value is not None else None
+    def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return validate_llm_config_update(value) if value is not None else None
 
 
 class SubAgentResponse(BaseModel):

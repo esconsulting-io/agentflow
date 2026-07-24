@@ -17,7 +17,7 @@ from config.settings import (
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
 )
-from framework.llm.model_registry import normalize_llm_config
+from framework.llm.model_registry import build_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import (
@@ -125,7 +125,7 @@ class AgentConfig(BaseAgentInfo):
     @field_validator("llm_config", mode="before")
     @classmethod
     def validate_llm_config(cls, value: Any) -> dict[str, Any]:
-        return normalize_llm_config(value)
+        return build_llm_config(value)
 
     def model_post_init(self, _context: Any) -> None:
         explicitly_set_fields = set(self.model_fields_set)

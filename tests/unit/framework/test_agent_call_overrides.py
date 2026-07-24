@@ -99,6 +99,47 @@ async def test_response_format_reaches_provider_and_disables_model_fallback():
 
 
 @pytest.mark.asyncio
+async def test_agent_response_format_applies_when_run_has_no_override():
+    response_format = strict_json_schema("agent_response", properties={"answer": {"type": "string"}})
+    service = _RecordingLLMService(responses=['{"answer":"ok"}'])
+    agent = Agent(
+        name="StructuredAgent",
+        llm_service=service,
+        llm_config={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 0.2,
+            "response_format": response_format,
+        },
+    )
+
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1")
+    async for _ in agent._do("hi", context):
+        pass
+
+    assert service.create_response_calls[0]["response_format"] == response_format
+
+
+@pytest.mark.asyncio
+async def test_run_response_format_overrides_agent_response_format():
+    agent_response_format = strict_json_schema("agent_response", properties={"answer": {"type": "string"}})
+    run_response_format = strict_json_schema("lab_response", properties={"score": {"type": "number"}})
+    service = _RecordingLLMService(responses=['{"score":1}'])
+    agent = Agent(
+        name="StructuredAgent",
+        llm_service=service,
+        llm_config={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 0.2,
+            "response_format": agent_response_format,
+        },
+    )
+
+    await _run_chat(agent, response_format=run_response_format)
+
+    assert service.create_response_calls[0]["response_format"] is run_response_format
+
+
+@pytest.mark.asyncio
 async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
     content = '{"answer":"<artifact ref=\\"art_1\\" />"}'
     service = _RecordingLLMService(responses=[content])

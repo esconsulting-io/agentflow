@@ -551,6 +551,7 @@ async def run_tool_directly(
             )
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,
+                "user_id": current_user.user_id,
                 "call_id": lifecycle.runtime_call_id,
                 "root_call_id": lifecycle.runtime_call_id,
                 "conversation_id": conversation_id,
@@ -888,6 +889,7 @@ async def run_sub_agent_directly(
             prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
         kwargs = _build_runtime_kwargs(
             request,
+            user_id=current_user.user_id,
             # Pass through capability overrides so the
             # sub-agent body's overrides reach the runtime (mirrors chat).
             include_capability_overrides=True,

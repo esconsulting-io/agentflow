@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal, Mapping, TypeAlias, get_args
 from pydantic import BeforeValidator, Field
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.response_formats import validate_strict_json_schema_response_format
 from framework.llm.utils import extract_provider
 
 
@@ -102,6 +103,7 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "top_p",
         "frequency_penalty",
         "presence_penalty",
+        "response_format",
     }
 )
 
@@ -1304,48 +1306,94 @@ SupportedModelId: TypeAlias = Annotated[
 ]
 
 
-def normalize_llm_config(
+def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> None:
+    if "model" in config:
+        normalize_supported_model_id(
+            config["model"],
+            field_name=f"{field_name}.model",
+            allow_none=False,
+        )
+    if "temperature" in config:
+        temperature = config["temperature"]
+        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
+            raise ValueError(f"{field_name}.temperature must be a number")
+    if "max_tokens" in config:
+        max_tokens = config["max_tokens"]
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+            raise ValueError(f"{field_name}.max_tokens must be an integer")
+        if max_tokens < 1:
+            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
+    if "reasoning_effort" in config:
+        effort = config["reasoning_effort"]
+        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
+    _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
+    _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
+    _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
+    response_format = config.get("response_format")
+    if response_format is not None:
+        validate_strict_json_schema_response_format(response_format)
+        model = config.get("model")
+        if isinstance(model, str) and not supports_json_schema_response_format(model):
+            raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
+
+
+def build_llm_config(
     config: object,
     *,
     field_name: str = "llm_config",
     defaults: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize an LLM config object and validate any model id it contains."""
+    """Build a validated LLM config, omitting optional null values."""
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
     unknown_keys = sorted((set(defaults or {}) | set(config)) - LLM_CONFIG_KEYS)
     if unknown_keys:
         raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
+    if "model" in config and config["model"] is None:
+        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
-    normalized = {key: value for key, value in config.items() if value is not None}
-    if "model" in config:
-        normalized["model"] = normalize_supported_model_id(
-            config["model"],
-            field_name=f"{field_name}.model",
-            allow_none=False,
-        )
-
-    merged = {**dict(defaults or {}), **normalized}
-    if "temperature" in merged:
-        temperature = merged["temperature"]
-        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
-            raise ValueError(f"{field_name}.temperature must be a number")
-    if "max_tokens" in merged:
-        max_tokens = merged["max_tokens"]
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
-            raise ValueError(f"{field_name}.max_tokens must be an integer")
-        if max_tokens < 1:
-            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
-    if "reasoning_effort" in merged:
-        effort = merged["reasoning_effort"]
-        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
-    _validate_optional_float_range(merged, "top_p", field_name, minimum=0.0, maximum=1.0)
-    _validate_optional_float_range(merged, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
-    _validate_optional_float_range(merged, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
+    merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
+    _validate_llm_config_values(merged, field_name)
     return merged
+
+
+def validate_llm_config_update(
+    update: dict[str, Any],
+    *,
+    field_name: str = "llm_config",
+) -> dict[str, Any]:
+    """Validate a partial update without rewriting its patch semantics."""
+    unknown_keys = sorted(set(update) - LLM_CONFIG_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
+    if "model" in update and update["model"] is None:
+        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
+
+    _validate_llm_config_values(
+        {key: value for key, value in update.items() if value is not None},
+        field_name,
+    )
+    return update
+
+
+def apply_llm_config_update(
+    current: Mapping[str, Any],
+    update: Mapping[str, Any],
+    *,
+    defaults: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply a partial LLM-config update; null removes an optional setting."""
+    patch = validate_llm_config_update(dict(update))
+    merged = dict(current)
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return build_llm_config(merged, defaults=defaults)
 
 
 def _validate_optional_float_range(
