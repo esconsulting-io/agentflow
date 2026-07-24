@@ -608,7 +608,7 @@ async def set_guardrail_setting(
     model: str | None,
     config: dict[str, object],
     cadence: GuardrailCadence,
-    enabled: bool,
+    enabled: bool | None,
     updated_by: str,
 ) -> dict[str, object]:
     """Set one guardrail setting on the catalog row and return the effective setting.
@@ -626,10 +626,12 @@ async def set_guardrail_setting(
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
+    # Rollout compatibility only: accept the retired global control from older
+    # SPA builds, but make it read-only before assignment becomes authoritative.
+    del enabled
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
-    cleaned_enabled = _validate_guardrail_enabled(enabled)
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
@@ -658,14 +660,13 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
-                    enabled = CAST(:enabled AS boolean),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
                         OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
                         OR CAST(:config AS jsonb) IS DISTINCT FROM default_config
                         OR CAST(:cadence AS text) IS DISTINCT FROM default_cadence
-                        OR CAST(:enabled AS boolean) IS DISTINCT FROM default_enabled
+                        OR enabled IS DISTINCT FROM default_enabled
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
@@ -682,7 +683,6 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
-                "enabled": cleaned_enabled,
                 "updated_by": updated_by,
                 "slug": key,
             },

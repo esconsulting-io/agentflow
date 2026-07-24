@@ -161,14 +161,13 @@ class _RecordingSession:
         updated["replacement_message"] = parameters["replacement_message"]
         updated["config"] = json.loads(parameters["config"])
         updated["cadence"] = parameters["cadence"]
-        updated["enabled"] = parameters["enabled"]
         updated["is_custom"] = (
             parameters["policy"] != self._base_row["default_policy"]
             or parameters["model"] != self._base_row["default_model"]
             or parameters["replacement_message"] != self._base_row["default_replacement_message"]
             or updated["config"] != self._base_row["default_config"]
             or parameters["cadence"] != self._base_row["default_cadence"]
-            or parameters["enabled"] != self._base_row["default_enabled"]
+            or updated["enabled"] != self._base_row["default_enabled"]
         )
         # Project to exactly the columns named in the UPDATE ... RETURNING clause,
         # so a payload builder that reads a column the query does not return
@@ -348,6 +347,49 @@ async def test_set_guardrail_setting_persists_updater(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_set_guardrail_setting_ignores_legacy_enabled_during_cutover(
+    monkeypatch,
+) -> None:
+    row = _row(
+        "pii_detection",
+        policy="default pii policy",
+        model="openai/gpt-5.4-mini",
+        replacement_message="Default block.",
+        enabled=False,
+        is_custom=True,
+        default_policy="default pii policy",
+    )
+    session = _RecordingSession(base_row=row)
+    monkeypatch.setattr(
+        tenant_config_service,
+        "get_database",
+        AsyncMock(return_value=_FakeDB([row], session=session)),
+    )
+    monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "syncly")
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", AsyncMock())
+    monkeypatch.setattr(
+        tenant_config_service,
+        "invalidate_tenant_cache",
+        lambda _tenant=None: None,
+    )
+
+    result = await tenant_config_service.set_guardrail_setting(
+        "pii_detection",
+        policy="default pii policy",
+        replacement_message="Default block.",
+        model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
+        enabled=True,
+        updated_by="user-x",
+    )
+
+    assert "enabled" not in session.parameters[0]
+    assert result["enabled"] is False
+    assert result["is_custom"] is True
+
+
+@pytest.mark.asyncio
 async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch) -> None:
     # A submission that differs from the row's ``default_*`` marks it custom, and
     # ``is_custom`` is computed in-statement from those columns (never a bound
@@ -444,7 +486,7 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
         policy="a prior custom policy",
         model="openrouter/openai/gpt-oss-safeguard-20b",
         replacement_message="a prior custom block",
-        enabled=False,
+        enabled=True,
         is_custom=True,
         default_policy="row default policy",
         default_model="openai/gpt-5.4-mini",

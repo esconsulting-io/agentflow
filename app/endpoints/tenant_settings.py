@@ -136,7 +136,7 @@ class TenantGuardrailUpdateRequest(BaseModel):
     model: str | None = Field(..., min_length=1, max_length=128)
     config: dict[str, Any]
     cadence: GuardrailCadence
-    enabled: bool
+    enabled: bool | None = None
 
     @field_validator("replacement_message")
     @classmethod

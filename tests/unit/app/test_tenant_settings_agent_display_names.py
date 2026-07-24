@@ -319,6 +319,18 @@ def test_tenant_guardrail_update_rejects_unknown_cadence() -> None:
         )
 
 
+def test_tenant_guardrail_update_accepts_omitted_enabled() -> None:
+    request = tenant_settings.TenantGuardrailUpdateRequest(
+        policy="Custom policy",
+        replacement_message="Custom blocked message",
+        model="openai/gpt-5.4-mini",
+        config={},
+        cadence="every_turn",
+    )
+
+    assert request.enabled is None
+
+
 @pytest.mark.asyncio
 async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatch) -> None:
     set_setting = AsyncMock(
