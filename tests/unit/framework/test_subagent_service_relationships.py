@@ -1172,9 +1172,11 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
     # A newly created agent is seeded with the tenant's default guardrail
     # bindings so enforcement resolves them from the first turn — without this a
     # new agent chats with zero guardrails until the next bootstrap.
-    expected_guardrails = {(created.id, definition.id) for definition in load_guardrail_definitions()}
+    expected_guardrails = {
+        (created.id, definition.id) for definition in load_guardrail_definitions() if definition.assigned_by_default
+    }
     assert set(fake_database.seeded_guardrails) == expected_guardrails
-    assert len(expected_guardrails) == 4
+    assert len(expected_guardrails) == 3
 
 
 @pytest.mark.asyncio

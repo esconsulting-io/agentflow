@@ -110,12 +110,6 @@ def _validate_guardrail_replacement_message(value: object) -> str:
     return value
 
 
-def _validate_guardrail_enabled(value: object) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError("enabled must be a boolean")
-    return value
-
-
 def _validate_guardrail_cadence(value: object) -> GuardrailCadence:
     if value not in GUARDRAIL_CADENCES:
         raise ValueError(f"cadence must be one of {sorted(GUARDRAIL_CADENCES)}")
@@ -608,8 +602,8 @@ async def set_guardrail_setting(
     model: str | None,
     config: dict[str, object],
     cadence: GuardrailCadence,
-    enabled: bool | None,
     updated_by: str,
+    enabled: bool | None = None,
 ) -> dict[str, object]:
     """Set one guardrail setting on the catalog row and return the effective setting.
 
@@ -626,8 +620,8 @@ async def set_guardrail_setting(
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
-    # Rollout compatibility only: accept the retired global control from older
-    # SPA builds, but make it read-only before assignment becomes authoritative.
+    # Rollout compatibility only: the retired global control is accepted from
+    # older SPA builds but no longer owns runtime participation.
     del enabled
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
@@ -666,7 +660,6 @@ async def set_guardrail_setting(
                         OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
                         OR CAST(:config AS jsonb) IS DISTINCT FROM default_config
                         OR CAST(:cadence AS text) IS DISTINCT FROM default_cadence
-                        OR enabled IS DISTINCT FROM default_enabled
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP

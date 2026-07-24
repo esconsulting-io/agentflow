@@ -94,8 +94,9 @@ def _validate_config_schema(slug: str, schema: dict[str, object]) -> None:
 class GuardrailDefinition:
     """One code-declared guardrail and its shipped defaults.
 
-    Tenant bootstrap seeds every built-in into ``agent_guardrails`` for each
-    active agent; catalog availability and assignment jointly control use.
+    Tenant bootstrap seeds each built-in whose ``assigned_by_default`` is true
+    into ``agent_guardrails`` for every active agent. Catalog availability
+    controls new assignment; the junction controls runtime participation.
     """
 
     slug: str
@@ -106,7 +107,7 @@ class GuardrailDefinition:
     evaluator_type: GuardrailEvaluatorType
     default_replacement_message: str
     cadence: GuardrailCadence
-    default_enabled: bool
+    assigned_by_default: bool
     default_policy: str | None = None
     default_model: str | None = None
     allowed_models: tuple[str, ...] = ()

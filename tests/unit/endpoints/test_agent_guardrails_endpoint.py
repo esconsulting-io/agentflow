@@ -52,7 +52,6 @@ _CATALOG = [
         stage="response",
         execution_mode="blocking",
         evaluator_type="deterministic",
-        enabled=False,
     ),
 ]
 

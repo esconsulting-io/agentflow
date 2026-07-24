@@ -90,10 +90,11 @@ async def test_sync_guardrail_catalog_upserts_all_and_seeds_every_agent(monkeypa
             assert upsert["default_model"] is None
             assert upsert["allowed_models"] == ()
 
-    # agent=None binds to every active agent: 4 guardrails x 2 agents = 8 grants.
-    assert len(db.assignments) == 8
+    default_slugs = expected_slugs - {MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}
+    # agent=None binds the three default-enabled guardrails to each active agent.
+    assert len(db.assignments) == 6
     assert set(db.assignments) == {
-        (agent_id, guardrail_id_for(slug)) for agent_id in ("agent-main", "agent-research") for slug in expected_slugs
+        (agent_id, guardrail_id_for(slug)) for agent_id in ("agent-main", "agent-research") for slug in default_slugs
     }
     # Seeding runs in its own session and commits once at the bootstrap boundary.
     assert sum(session.commits for session in db.sessions) == 1

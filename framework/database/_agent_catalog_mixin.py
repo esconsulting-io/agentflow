@@ -947,13 +947,36 @@ class _AgentCatalogMixin:
         )
 
     async def assign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
-        return await self._assign_resource(
-            "agent_guardrails",
-            "guardrail_id",
-            agent_id,
-            guardrail_id,
-            assignment_source=USER_ASSIGNMENT_SOURCE,
-        )
+        """Activate a guardrail assignment and keep legacy runtimes aligned."""
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO agent_guardrails "
+                        "(agent_id, guardrail_id, is_active, assignment_source) "
+                        "VALUES (:agent_id, CAST(:guardrail_id AS uuid), true, :assignment_source) "
+                        "ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET "
+                        "is_active = true, assignment_source = EXCLUDED.assignment_source, "
+                        "updated_at = CURRENT_TIMESTAMP"
+                    ),
+                    {
+                        "agent_id": agent_id,
+                        "guardrail_id": guardrail_id,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    },
+                )
+                # Compatibility write for migration-first rolling deploys and
+                # rollback to the prior enabled-gated runtime. The new runtime
+                # does not read this column.
+                await session.execute(
+                    text("UPDATE guardrails SET enabled = true WHERE id = CAST(:guardrail_id AS uuid)"),
+                    {"guardrail_id": guardrail_id},
+                )
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to assign guardrail_id={guardrail_id!r} to agent {agent_id}: {e}")
+            raise
 
     async def unassign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
         """Deactivate an ACTIVE guardrail binding; return whether one was deactivated.
@@ -990,8 +1013,8 @@ class _AgentCatalogMixin:
         """Active guardrail bindings for an agent joined to the live catalog.
 
         Returns the effective evaluator contract for enforcement scheduling.
-        ``available_in_catalog`` does not gate enforcement. The junction and
-        catalog rows must be active and the catalog guardrail must be enabled.
+        ``available_in_catalog`` does not gate enforcement. The active junction
+        is the sole runtime participation control.
         """
         try:
             async with self.async_session_factory() as session:
@@ -1001,7 +1024,7 @@ class _AgentCatalogMixin:
                         "g.policy, g.model, g.config, g.replacement_message, g.cadence "
                         "FROM agent_guardrails ag JOIN guardrails g ON g.id = ag.guardrail_id "
                         "WHERE ag.agent_id = :agent_id AND ag.is_active = true "
-                        "AND g.is_active = true AND g.enabled = true "
+                        "AND g.is_active = true "
                         "ORDER BY g.slug"
                     ),
                     {"agent_id": agent_id},
@@ -1012,7 +1035,7 @@ class _AgentCatalogMixin:
             raise
 
     async def list_assigned_agent_guardrail_slugs(self, agent_id: str) -> list[str]:
-        """Guardrail slugs assigned to an agent, including globally disabled rows."""
+        """Guardrail slugs assigned to an agent."""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(

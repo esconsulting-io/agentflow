@@ -68,7 +68,6 @@ async def _upsert(db, *, slug: str, policy: str, model: str, cadence: str = "eve
         default_config={},
         default_replacement_message="block",
         cadence=cadence,
-        default_enabled=True,
     )
 
 
@@ -141,11 +140,11 @@ async def test_active_listing_ignores_catalog_visibility_and_persists_updater() 
         await _cleanup(db, (_HIDDEN_SLUG,))
         await _upsert(db, slug=_HIDDEN_SLUG, policy="p", model="openai/gpt-5.4-mini")
 
-        # Hide from catalog + disable + record an updater (what set_guardrail_setting does).
+        # Hide from the catalog and record an updater.
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
-                    "UPDATE guardrails SET available_in_catalog = false, enabled = false, "
+                    "UPDATE guardrails SET available_in_catalog = false, "
                     "updated_by_user_id = 'user-x' WHERE slug = :slug"
                 ),
                 {"slug": _HIDDEN_SLUG},
@@ -160,7 +159,6 @@ async def test_active_listing_ignores_catalog_visibility_and_persists_updater() 
         # Fix D: the updater identity round-trips through the selected columns.
         row = await db.get_db_guardrail(slug=_HIDDEN_SLUG)
         assert row["updated_by_user_id"] == "user-x"
-        assert row["enabled"] is False
     finally:
         await _cleanup(db, (_HIDDEN_SLUG,))
         await db.close()

@@ -58,7 +58,6 @@ async def test_set_guardrail_setting_returns_full_payload_over_real_postgres() -
         model=current["model"],
         config=current["config"],
         cadence=current["cadence"],
-        enabled=True,
         updated_by="guardrail-settings-integration-test",
     )
 

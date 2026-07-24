@@ -78,7 +78,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "to access, then try again."
         ),
         cadence="every_turn",
-        default_enabled=True,
+        assigned_by_default=True,
     ),
     GuardrailDefinition(
         slug=ADHERENCE_GUARDRAIL_ID,
@@ -100,7 +100,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        default_enabled=True,
+        assigned_by_default=True,
     ),
     GuardrailDefinition(
         slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID,
@@ -117,7 +117,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        default_enabled=True,
+        assigned_by_default=True,
     ),
     GuardrailDefinition(
         slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
@@ -128,7 +128,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         evaluator_type="deterministic",
         default_replacement_message="The response could not satisfy the configured maximum length.",
         cadence="every_turn",
-        default_enabled=False,
+        assigned_by_default=False,
         default_config={"max_characters": 2000},
         config_schema={
             "type": "object",

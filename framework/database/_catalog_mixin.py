@@ -469,7 +469,6 @@ class _ContentCatalogMixin:
         default_config: dict[str, object],
         default_replacement_message: str,
         cadence: str,
-        default_enabled: bool,
     ) -> dict[str, Any]:
         """Idempotent convergence of a code-declared guardrail catalog row.
 
@@ -477,7 +476,8 @@ class _ContentCatalogMixin:
         defaults. On conflict only code-owned metadata (label, description,
         evaluator type, allowed models, and defaults are refreshed. Effective
         values, including cadence, follow new defaults only until a tenant
-        customizes the guardrail.
+        customizes the guardrail. Runtime participation belongs exclusively to
+        the per-agent assignment.
         """
         try:
             async with self.async_session_factory() as session:
@@ -487,9 +487,9 @@ class _ContentCatalogMixin:
                         INSERT INTO guardrails (
                             id, slug, label, description, stage, execution_mode, evaluator_type,
                             policy, model, allowed_models, config, replacement_message, cadence,
-                            enabled, available_in_catalog, is_custom,
+                            available_in_catalog, is_custom,
                             default_policy, default_model, default_config, default_replacement_message,
-                            default_cadence, default_enabled,
+                            default_cadence,
                             is_active
                         )
                         VALUES (
@@ -497,9 +497,9 @@ class _ContentCatalogMixin:
                             :default_policy, :default_model, CAST(:allowed_models AS jsonb),
                             CAST(:default_config AS jsonb),
                             :default_replacement_message, :cadence,
-                            :default_enabled, true, false,
+                            true, false,
                             :default_policy, :default_model, CAST(:default_config AS jsonb),
-                            :default_replacement_message, :cadence, :default_enabled,
+                            :default_replacement_message, :cadence,
                             true
                         )
                         ON CONFLICT (id) DO UPDATE SET
@@ -515,7 +515,6 @@ class _ContentCatalogMixin:
                             default_config = EXCLUDED.default_config,
                             default_replacement_message = EXCLUDED.default_replacement_message,
                             default_cadence = EXCLUDED.default_cadence,
-                            default_enabled = EXCLUDED.default_enabled,
                             policy = CASE WHEN guardrails.is_custom
                                 THEN guardrails.policy ELSE EXCLUDED.default_policy END,
                             model = CASE WHEN guardrails.is_custom
@@ -526,8 +525,6 @@ class _ContentCatalogMixin:
                                 THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
                             cadence = CASE WHEN guardrails.is_custom
                                 THEN guardrails.cadence ELSE EXCLUDED.default_cadence END,
-                            enabled = CASE WHEN guardrails.is_custom
-                                THEN guardrails.enabled ELSE EXCLUDED.default_enabled END,
                             is_active = true,
                             updated_at = CURRENT_TIMESTAMP
                         """
@@ -546,7 +543,6 @@ class _ContentCatalogMixin:
                         "default_config": json.dumps(default_config),
                         "default_replacement_message": default_replacement_message,
                         "cadence": cadence,
-                        "default_enabled": default_enabled,
                     },
                 )
                 await session.commit()

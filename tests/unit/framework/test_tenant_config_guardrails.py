@@ -54,8 +54,8 @@ def _row(
     policy: str,
     model: str,
     replacement_message: str,
-    enabled: bool,
     is_custom: bool,
+    enabled: bool = True,
     default_policy: str | None = None,
     default_model: str = "openai/gpt-5.4-mini",
     default_replacement_message: str = "Default block.",
@@ -111,8 +111,9 @@ def _complete_catalog_rows(*overrides: dict[str, Any]) -> list[dict[str, Any]]:
             policy=definition.default_policy or "",
             model=definition.default_model or "",
             replacement_message=definition.default_replacement_message,
-            enabled=definition.default_enabled,
             is_custom=False,
+            enabled=definition.assigned_by_default,
+            default_enabled=definition.assigned_by_default,
             stage=definition.stage,
             execution_mode=definition.execution_mode,
             evaluator_type=definition.evaluator_type,
@@ -167,7 +168,6 @@ class _RecordingSession:
             or parameters["replacement_message"] != self._base_row["default_replacement_message"]
             or updated["config"] != self._base_row["default_config"]
             or parameters["cadence"] != self._base_row["default_cadence"]
-            or updated["enabled"] != self._base_row["default_enabled"]
         )
         # Project to exactly the columns named in the UPDATE ... RETURNING clause,
         # so a payload builder that reads a column the query does not return
@@ -205,7 +205,6 @@ async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypa
             policy="default roost policy",
             model="openrouter/openai/gpt-oss-safeguard-20b",
             replacement_message="Default block.",
-            enabled=True,
             is_custom=False,
             default_model="openrouter/openai/gpt-oss-safeguard-20b",
         ),
@@ -214,7 +213,6 @@ async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypa
             policy="Custom PII policy",
             model="openai/gpt-5.4-mini",
             replacement_message="Custom PII block",
-            enabled=True,
             is_custom=True,
         ),
         _row(
@@ -222,7 +220,6 @@ async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypa
             policy="default adherence policy",
             model="openai/gpt-5.4-mini",
             replacement_message="Default block.",
-            enabled=False,
             is_custom=False,
         ),
     ]
@@ -240,7 +237,6 @@ async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypa
     assert settings[0]["policy"] == "Custom PII policy"
     assert settings[0]["is_custom"] is True
     assert settings[0]["allowed_models"] == _ALLOWED
-    assert settings[1]["enabled"] is False
     assert settings[2]["default_model"] == "openrouter/openai/gpt-oss-safeguard-20b"
 
 
@@ -251,7 +247,6 @@ async def test_deterministic_response_guardrail_exposes_config_without_llm_field
         policy="",
         model="",
         replacement_message="The response exceeded the configured maximum length.",
-        enabled=True,
         is_custom=True,
         stage="response",
         execution_mode="blocking",
@@ -287,14 +282,13 @@ async def test_get_guardrail_settings_rejects_incomplete_catalog(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_catalog_hidden_disabled_row_remains_disabled(monkeypatch) -> None:
+async def test_catalog_hidden_row_preserves_configuration(monkeypatch) -> None:
     rows = [
         _row(
             "pii_detection",
             policy="Tenant custom PII",
             model="openrouter/openai/gpt-oss-safeguard-20b",
             replacement_message="Tenant block",
-            enabled=False,
             is_custom=True,
             available_in_catalog=False,
         )
@@ -307,7 +301,6 @@ async def test_catalog_hidden_disabled_row_remains_disabled(monkeypatch) -> None
 
     settings = await tenant_config_service.get_guardrail_settings()
     pii = next(s for s in settings if s["id"] == "pii_detection")
-    assert pii["enabled"] is False
     assert pii["policy"] == "Tenant custom PII"
     assert pii["model"] == "openrouter/openai/gpt-oss-safeguard-20b"
     assert pii["is_custom"] is True
@@ -320,7 +313,6 @@ async def test_set_guardrail_setting_persists_updater(monkeypatch) -> None:
         policy="default pii policy",
         model="openai/gpt-5.4-mini",
         replacement_message="Default block.",
-        enabled=True,
         is_custom=False,
         default_policy="default pii policy",
     )
@@ -338,7 +330,6 @@ async def test_set_guardrail_setting_persists_updater(monkeypatch) -> None:
         model="openai/gpt-5.4-mini",
         config={},
         cadence="every_turn",
-        enabled=True,
         updated_by="user-x",
     )
 
@@ -347,7 +338,7 @@ async def test_set_guardrail_setting_persists_updater(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_set_guardrail_setting_ignores_legacy_enabled_during_cutover(
+async def test_set_guardrail_setting_ignores_legacy_enabled_after_cutover(
     monkeypatch,
 ) -> None:
     row = _row(
@@ -386,7 +377,7 @@ async def test_set_guardrail_setting_ignores_legacy_enabled_during_cutover(
 
     assert "enabled" not in session.parameters[0]
     assert result["enabled"] is False
-    assert result["is_custom"] is True
+    assert result["is_custom"] is False
 
 
 @pytest.mark.asyncio
@@ -399,7 +390,6 @@ async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch)
         policy="default pii policy",
         model="openai/gpt-5.4-mini",
         replacement_message="Default block.",
-        enabled=True,
         is_custom=False,
         default_policy="default pii policy",
     )
@@ -417,7 +407,6 @@ async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch)
         model="openai/gpt-5.4-mini",
         config={},
         cadence="every_turn",
-        enabled=True,
         updated_by="auth0|admin",
     )
 
@@ -446,7 +435,6 @@ async def test_set_guardrail_setting_persists_cadence_and_marks_custom(monkeypat
         policy="default pii policy",
         model="openai/gpt-5.4-mini",
         replacement_message="Default block.",
-        enabled=True,
         is_custom=False,
         default_policy="default pii policy",
     )
@@ -468,7 +456,6 @@ async def test_set_guardrail_setting_persists_cadence_and_marks_custom(monkeypat
         model="openai/gpt-5.4-mini",
         config={},
         cadence="first_message",
-        enabled=True,
         updated_by="auth0|admin",
     )
 
@@ -491,7 +478,6 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
         default_policy="row default policy",
         default_model="openai/gpt-5.4-mini",
         default_replacement_message="Default block.",
-        default_enabled=True,
     )
     session = _RecordingSession(base_row=row)
     db = _FakeDB([row], session=session)
@@ -508,7 +494,6 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
         model="openai/gpt-5.4-mini",
         config={},
         cadence="every_turn",
-        enabled=True,
         updated_by="auth0|admin",
     )
 
@@ -529,12 +514,10 @@ async def test_set_guardrail_setting_idempotent_update_preserves_effective_value
         policy="Flag sensitive information.",
         model="openai/gpt-5.4-mini",
         replacement_message="Blocked PII.",
-        enabled=True,
         is_custom=False,
         default_policy="Flag sensitive information.",
         default_model="openai/gpt-5.4-mini",
         default_replacement_message="Blocked PII.",
-        default_enabled=True,
     )
     session = _RecordingSession(base_row=row)
     probe = AsyncMock()
@@ -550,7 +533,6 @@ async def test_set_guardrail_setting_idempotent_update_preserves_effective_value
         model="openai/gpt-5.4-mini",
         config={},
         cadence="every_turn",
-        enabled=True,
         updated_by="auth0|admin",
     )
 
@@ -558,7 +540,6 @@ async def test_set_guardrail_setting_idempotent_update_preserves_effective_value
     assert result["policy"] == "Flag sensitive information."
     assert result["replacement_message"] == "Blocked PII."
     assert result["model"] == "openai/gpt-5.4-mini"
-    assert result["enabled"] is True
     assert result["is_custom"] is False
     assert session.commits == 1
 
@@ -578,7 +559,6 @@ async def test_set_guardrail_setting_missing_row_raises(monkeypatch) -> None:
             model="openai/gpt-5.4-mini",
             config={},
             cadence="every_turn",
-            enabled=True,
             updated_by="auth0|admin",
         )
 
@@ -590,7 +570,6 @@ async def test_guardrail_setting_payload_exposes_available_in_catalog_and_cadenc
         policy="p",
         model="openai/gpt-5.4-mini",
         replacement_message="r",
-        enabled=True,
         is_custom=False,
         available_in_catalog=False,
     )
@@ -625,7 +604,6 @@ async def test_set_guardrail_available_in_catalog_flips_and_records_updater(monk
         policy="p",
         model="openai/gpt-5.4-mini",
         replacement_message="r",
-        enabled=True,
         is_custom=False,
         available_in_catalog=True,
     )

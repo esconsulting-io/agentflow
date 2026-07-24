@@ -30,12 +30,11 @@ async def seed_default_guardrails_for_agent(
 
     ``guardrail_ids`` selects which catalog guardrail UUIDs to bind:
 
-    - ``None`` (no selection) binds the shipped default set — every code-declared
-      built-in — as active. Tenant bootstrap and a create with no selection both
-      take this branch, so a freshly created agent carries the same bindings a
-      bootstrap-seeded agent has. All built-ins ship ``default_enabled=True`` and
-      default to ``available_in_catalog=True``, so this set is exactly what the
-      tenant guardrail picker shows pre-checked. This branch never writes an
+    - ``None`` (no selection) binds the shipped default set — code-declared
+      built-ins with ``assigned_by_default=True`` — as active. Tenant bootstrap and
+      a create with no selection both take this branch, so a freshly created
+      agent carries the same bindings a bootstrap-seeded agent has. This branch
+      never writes an
       inactive row, so it leaves any existing opt-out untouched.
     - A provided list binds EXACTLY those catalog UUIDs as active (already
       validated as real, available catalog guardrails at the request boundary).
@@ -59,9 +58,12 @@ async def seed_default_guardrails_for_agent(
     seeded.
     """
     if guardrail_ids is None:
-        for definition in load_guardrail_definitions():
+        default_definitions = tuple(
+            definition for definition in load_guardrail_definitions() if definition.assigned_by_default
+        )
+        for definition in default_definitions:
             await db.assign_guardrail_if_absent_in_session(session, agent_id, definition.id)
-        return len(load_guardrail_definitions())
+        return len(default_definitions)
 
     selected = set(guardrail_ids)
     for guardrail_id in guardrail_ids:

@@ -607,7 +607,6 @@ async def _sync_guardrail_catalog(db: Any) -> int:
             default_config=definition.default_config,
             default_replacement_message=definition.default_replacement_message,
             cadence=definition.cadence,
-            default_enabled=definition.default_enabled,
         )
 
     # Seed all agents in one transaction and commit at this boundary; the

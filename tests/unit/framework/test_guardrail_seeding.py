@@ -25,6 +25,7 @@ _ALL_BUILTINS = {
         MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     )
 }
+_DEFAULT_BUILTINS = _ALL_BUILTINS - {guardrail_id_for(MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)}
 
 
 class _FakeSession:
@@ -55,16 +56,16 @@ class _SeedDB:
 
 
 @pytest.mark.asyncio
-async def test_seed_default_guardrails_binds_every_builtin_as_system_default() -> None:
+async def test_seed_default_guardrails_binds_assigned_by_default_builtins_as_system_default() -> None:
     db = _SeedDB()
     session = _FakeSession()
 
     count = await seed_default_guardrails_for_agent(db, "agent-x", session=session)
 
-    assert count == 4
-    # The default (bootstrap) path writes every built-in as active and writes NO
+    assert count == 3
+    # The default (bootstrap) path writes each default-assigned built-in as active and writes NO
     # inactive row — so it never disturbs an existing opt-out on reseed.
-    assert db.active_ids() == _ALL_BUILTINS
+    assert db.active_ids() == _DEFAULT_BUILTINS
     assert db.inactive_ids() == set()
     assert all(agent_id == "agent-x" for _s, agent_id, _g, _active, _src in db.assignments)
     assert all(used_session is session for used_session, _a, _g, _active, _src in db.assignments)

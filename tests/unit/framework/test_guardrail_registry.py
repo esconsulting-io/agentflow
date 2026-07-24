@@ -35,7 +35,7 @@ def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
         "allowed_models": _ALLOWED,
         "default_replacement_message": "Blocked by the test guardrail.",
         "cadence": "every_turn",
-        "default_enabled": True,
+        "assigned_by_default": True,
     }
     kwargs.update(overrides)
     return GuardrailDefinition(**kwargs)
@@ -62,7 +62,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         by_slug[ADHERENCE_GUARDRAIL_ID],
         by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
     ):
-        assert definition.default_enabled is True
+        assert definition.assigned_by_default is True
         assert definition.stage == "prompt"
         assert definition.execution_mode == "background"
         assert definition.evaluator_type == "llm"
@@ -95,7 +95,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         "required": ["max_characters"],
         "additionalProperties": False,
     }
-    assert maximum_length.default_enabled is False
+    assert maximum_length.assigned_by_default is False
 
 
 def test_pii_policy_distinguishes_authorized_retrieval_from_supplied_sensitive_material() -> None:

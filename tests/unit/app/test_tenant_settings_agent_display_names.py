@@ -231,7 +231,7 @@ async def test_get_tenant_guardrails_returns_catalog_settings(monkeypatch) -> No
 
     assert len(response.guardrails) == 3
     assert response.guardrails[0].policy == "Flag sensitive information."
-    assert response.guardrails[1].enabled is False
+    assert response.guardrails[1].cadence == "first_message"
     assert response.guardrails[2].id == "roost_open_safety"
 
 
@@ -291,7 +291,6 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
     assert response.model_dump()["policy"] == "  Custom policy  "
     assert response.model_dump()["model"] == "openai/gpt-5.4-mini"
     assert response.model_dump()["cadence"] == "first_message"
-    assert response.model_dump()["enabled"] is False
     assert response.model_dump()["is_custom"] is True
 
 
@@ -303,7 +302,6 @@ def test_tenant_guardrail_update_rejects_padded_model_id() -> None:
             model=" openai/gpt-5.4-mini ",
             config={},
             cadence="every_turn",
-            enabled=True,
         )
 
 
@@ -315,7 +313,6 @@ def test_tenant_guardrail_update_rejects_unknown_cadence() -> None:
             model="openai/gpt-5.4-mini",
             config={},
             cadence="hourly",
-            enabled=True,
         )
 
 
@@ -368,7 +365,6 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             model="openai/gpt-5.4-mini",
             config={},
             cadence="first_message",
-            enabled=True,
         ),
         guardrail_id="adherence_detection",
         current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
@@ -381,7 +377,7 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
         model="openai/gpt-5.4-mini",
         config={},
         cadence="first_message",
-        enabled=True,
+        enabled=None,
         updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump()["is_custom"] is False
@@ -398,7 +394,6 @@ async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
                 model="openai/gpt-5.4-mini",
                 config={},
                 cadence="every_turn",
-                enabled=True,
             ),
             guardrail_id="unknown",
             current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
