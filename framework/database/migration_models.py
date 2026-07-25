@@ -46,6 +46,7 @@ from framework.goals.models import (
     GOAL_OPEN_STATUS_VALUES,
     GOAL_STATUS_VALUES,
 )
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import get_default_enabled_model_ids
 
 Base = declarative_base()
@@ -1630,6 +1631,11 @@ class TenantConfigModel(Base):
         postgresql.JSONB,
         nullable=False,
         server_default=sa.text(f"'{json.dumps(get_default_enabled_model_ids())}'::jsonb"),
+    )
+    llm_helper_models = Column(
+        postgresql.JSONB,
+        nullable=False,
+        server_default=sa.text(f"'{json.dumps(default_agentflow_helper_models())}'::jsonb"),
     )
     service_tier = Column(String(32), nullable=True)
     website_url = Column(String(2048), nullable=True)

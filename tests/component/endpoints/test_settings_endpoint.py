@@ -337,7 +337,6 @@ def test_update_settings_rejects_legacy_personalization_keys():
                 "model": {
                     "selectedModel": "openai/gpt-5.4",
                     "pinnedDefaultModel": None,
-                    "backgroundModel": "openai/gpt-5.4-mini",
                     "subAgentModel": None,
                     "subAgentReasoningEffort": "high",
                     "selectedChatAgentId": SELECTED_CHAT_AGENT_ID,
@@ -347,7 +346,6 @@ def test_update_settings_rejects_legacy_personalization_keys():
                 "model": {
                     "selectedModel": "openai/gpt-5.4",
                     "pinnedDefaultModel": None,
-                    "backgroundModel": "openai/gpt-5.4-mini",
                     "subAgentModel": None,
                     "subAgentReasoningEffort": "high",
                     "selectedChatAgentId": SELECTED_CHAT_AGENT_ID,
@@ -431,7 +429,6 @@ def test_update_settings_rejects_non_object_section_without_calling_service(sect
         {"generation": {"frequencyPenaltyOverride": -2.1}},
         {"generation": {"presencePenaltyOverride": 2.1}},
         {"model": {"selectedModel": None}},
-        {"model": {"backgroundModel": "gpt-4.1"}},
         {"model": {"subAgentReasoningEffort": "extreme"}},
         {"model": {"selectedChatAgentId": ""}},
         {"model": {"selectedChatAgentId": " padded-agent-id "}},
@@ -516,7 +513,6 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
         "model": {
             "selectedModel",
             "pinnedDefaultModel",
-            "backgroundModel",
             "subAgentModel",
             "subAgentReasoningEffort",
             "selectedChatAgentId",

@@ -48,8 +48,16 @@ class _StubRegistry:
 class _StubTenantLLMService:
     policy = TenantModelPolicy("platform", frozenset(), frozenset())
 
-    async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
-        return self.policy
+    async def get_model_policy_with_helpers(  # noqa: ARG002
+        self,
+        tenant_id: str,
+    ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
+        return self.policy, {
+            "autocomplete": "openai/gpt-5.4-mini",
+            "conversation_title": "openai/gpt-5.4-mini",
+            "follow_up_suggestions": "openai/gpt-5.4-mini",
+            "welcome_intro": "openai/gpt-5.4-mini",
+        }
 
     async def resolve_model(
         self,
@@ -264,6 +272,12 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 frozenset(),
                 frozenset({"openai/gpt-5.4-mini"}),
                 frozenset(),
+                {
+                    "autocomplete": None,
+                    "conversation_title": None,
+                    "follow_up_suggestions": None,
+                    "welcome_intro": None,
+                },
             ),
             (
                 "platform",
@@ -271,6 +285,12 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 frozenset(),
                 frozenset({"xai/grok-4.3"}),
                 frozenset(),
+                {
+                    "autocomplete": None,
+                    "conversation_title": None,
+                    "follow_up_suggestions": None,
+                    "welcome_intro": None,
+                },
             ),
         ]
     )
@@ -312,6 +332,12 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
     assert response.status_code == 200
     body = response.json()
     assert [item["id"] for item in body] == ["openai/gpt-5.4-mini"]
+    assert body[0]["assignedHelpers"] == [
+        "autocomplete",
+        "conversation_title",
+        "follow_up_suggestions",
+        "welcome_intro",
+    ]
 
 
 @pytest.mark.asyncio
@@ -435,13 +461,13 @@ async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(cl
 
 
 @pytest.mark.asyncio
-async def test_models_exposes_openrouter(client_with_stub_registry):
+async def test_models_exposes_default_openrouter_model(client_with_stub_registry):
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models")
 
     assert response.status_code == 200
     models = response.json()
-    assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in models)
+    assert any(item["id"] == "openrouter/meta-llama/llama-3.3-70b-instruct" for item in models)
     assert not any(item["id"] == "openai/chat-latest" for item in models)
     for model in models:
         supported_efforts = model["supportedReasoningEfforts"]

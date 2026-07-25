@@ -24,7 +24,14 @@ import types
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import clear_context, get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from framework.context.tool_context import (
+    clear_context,
+    get_agent_id,
+    get_agent_name,
+    set_agent_id,
+    set_agent_name,
+    set_tenant_context,
+)
 from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name
 from framework.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
@@ -32,6 +39,7 @@ from framework.observability.usage_context import (
     main_agent_usage_attribution,
     system_usage_attribution,
 )
+from framework.services import tenant_llm_service
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_service import ConversationTitleService
 
@@ -215,8 +223,21 @@ class _RecordingLLMService:
         )
 
 
+@pytest.fixture
+def _title_helper_enabled(monkeypatch):
+    class _TenantService:
+        async def resolve_helper_model(self, _tenant_id, _helper):
+            return types.SimpleNamespace(model="openai/gpt-5.4-mini")
+
+    set_tenant_context("tenant-a")
+    monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", _TenantService)
+
+
 @pytest.mark.asyncio
-async def test_title_generation_carries_conversation_id_and_call_id_into_usage_context(monkeypatch):
+async def test_title_generation_carries_conversation_id_and_call_id_into_usage_context(
+    monkeypatch,
+    _title_helper_enabled,
+):
     """Title generation must carry both rollup and trace join keys."""
 
     async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
@@ -254,7 +275,7 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
 
 
 @pytest.mark.asyncio
-async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch):
+async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch, _title_helper_enabled):
     """Re-titling the same conversation must NOT reuse one call_id: the snapshot
     read path returns the most recent snapshot for a call_id, so a
     per-conversation key would let each re-title shadow the earlier ones on the

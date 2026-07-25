@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.llm import ChatMessage, LLMChatRequest
+from app.endpoints.llm import AutocompleteRequest, ChatMessage, LLMChatRequest, LLMRecommendRequest
 
 
 @pytest.mark.parametrize(
@@ -78,24 +78,58 @@ def test_chat_message_rejects_provider_invalid_shapes(payload: dict[str, object]
         ChatMessage.model_validate(payload)
 
 
-def test_llm_chat_request_accepts_known_observability_source() -> None:
+@pytest.mark.parametrize("helper", ["follow_up_suggestions", "welcome_intro"])
+def test_llm_chat_request_accepts_agentflow_chat_helper(helper: str) -> None:
     request = LLMChatRequest.model_validate(
         {
             "messages": [{"role": "user", "content": "hello"}],
             "stream": False,
-            "source": "welcome_intro",
+            "helper": helper,
         }
     )
 
-    assert request.source == "welcome_intro"
+    assert request.helper == helper
 
 
-def test_llm_chat_request_rejects_unknown_observability_source() -> None:
-    with pytest.raises(ValidationError, match="Input should be 'welcome_intro'"):
+def test_llm_chat_request_rejects_syncly_specific_helper() -> None:
+    with pytest.raises(ValidationError, match="Input should be"):
         LLMChatRequest.model_validate(
             {
                 "messages": [{"role": "user", "content": "hello"}],
+                "helper": "daily_overview",
                 "stream": False,
-                "source": "chat_input",
+            }
+        )
+
+
+def test_llm_chat_request_rejects_model_override_for_helper() -> None:
+    with pytest.raises(ValidationError, match="model must be omitted"):
+        LLMChatRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hello"}],
+                "model": "openai/gpt-5.4",
+                "helper": "welcome_intro",
+                "stream": False,
+            }
+        )
+
+
+def test_autocomplete_request_rejects_caller_model() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        AutocompleteRequest.model_validate(
+            {
+                "partial_prompt": "Draft the follow-up",
+                "model": "openai/gpt-5.4",
+            }
+        )
+
+
+def test_recommend_request_rejects_caller_model() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        LLMRecommendRequest.model_validate(
+            {
+                "user_input": "Pick one",
+                "candidates": ["A", "B"],
+                "model": "openai/gpt-5.4",
             }
         )

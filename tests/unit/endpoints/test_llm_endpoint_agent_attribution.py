@@ -92,6 +92,14 @@ class _RecordingLLMService:
         )
 
 
+def _stub_helper_model_resolver(monkeypatch) -> None:
+    async def _resolve_helper_model(*_args, **_kwargs):
+        return types.SimpleNamespace(model="gpt-test")
+
+    tenant_service = types.SimpleNamespace(resolve_helper_model=_resolve_helper_model)
+    monkeypatch.setattr(llm_endpoint, "get_tenant_llm_service", lambda: tenant_service)
+
+
 @pytest.fixture
 def llm_service(monkeypatch) -> _RecordingLLMService:
     service = _RecordingLLMService()
@@ -102,6 +110,7 @@ def llm_service(monkeypatch) -> _RecordingLLMService:
         return model
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    _stub_helper_model_resolver(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -117,6 +126,7 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
         return model
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    _stub_helper_model_resolver(monkeypatch)
     yield service
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(snapshot)
@@ -275,8 +285,7 @@ async def test_chat_source_emits_welcome_intro_observability(
             "/llm/chat",
             json={
                 **CHAT_PAYLOAD,
-                "model": "gpt-test",
-                "source": "welcome_intro",
+                "helper": "welcome_intro",
                 "agent_id": AGENT_ID,
             },
         )
@@ -331,8 +340,7 @@ async def test_chat_failure_emits_welcome_intro_observability(
             "/llm/chat",
             json={
                 **CHAT_PAYLOAD,
-                "model": "gpt-test",
-                "source": "welcome_intro",
+                "helper": "welcome_intro",
                 "agent_id": AGENT_ID,
             },
         )

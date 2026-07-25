@@ -24,6 +24,12 @@ _MACHINE_USER_ID = PrincipalRef(
     subject="syncly-api-client@clients",
     kind="service",
 ).user_id
+_HELPER_MODELS = {
+    "autocomplete": "openai/gpt-5.4-mini",
+    "conversation_title": "openai/gpt-5.4-mini",
+    "follow_up_suggestions": "openai/gpt-5.4-mini",
+    "welcome_intro": "openai/gpt-5.4-mini",
+}
 
 
 def _build_test_app() -> FastAPI:
@@ -184,14 +190,17 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(
-            mode="platform",
-            allowed_models=frozenset(),
-            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-            disabled_providers=frozenset(),
-            disabled_models=frozenset(),
-            is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+            ),
+            _HELPER_MODELS,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -209,6 +218,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "allowed_models": [],
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
+        "helper_models": _HELPER_MODELS,
         "disabled_providers": [],
         "disabled_models": disabled_models,
         "provider_options": expected_provider_options,
@@ -623,14 +633,17 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
     tenant_service = AsyncMock()
     tenant_service.set_model_availability = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(
-            mode="platform",
-            allowed_models=frozenset(),
-            enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
-            disabled_providers=frozenset({"xai"}),
-            disabled_models=frozenset(),
-            is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+                disabled_providers=frozenset({"xai"}),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
+            ),
+            _HELPER_MODELS,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -664,14 +677,17 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
     tenant_service = AsyncMock()
     tenant_service.set_model_availability = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(
-            mode="platform",
-            allowed_models=frozenset(),
-            enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
-            disabled_providers=frozenset({"openrouter"}),
-            disabled_models=frozenset(),
-            is_model_enabled=lambda _model_id: False,
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
+                disabled_providers=frozenset({"openrouter"}),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda _model_id: False,
+            ),
+            _HELPER_MODELS,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -712,14 +728,17 @@ def test_set_llm_model_availability_accepts_legacy_disabled_model_payload(monkey
     tenant_service = AsyncMock()
     tenant_service.set_model_availability = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(
-            mode="platform",
-            allowed_models=frozenset(),
-            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-            disabled_providers=frozenset(),
-            disabled_models=frozenset(),
-            is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+            ),
+            _HELPER_MODELS,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -754,6 +773,42 @@ def test_set_llm_model_availability_returns_validation_error(monkeypatch):
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Unsupported disabled provider id: 'bad'"}
+
+
+def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    tenant_service = AsyncMock()
+    tenant_service.set_helper_models = AsyncMock(return_value=_HELPER_MODELS)
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
+    tenant_service.get_model_policy_with_helpers = AsyncMock(
+        return_value=(
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
+            ),
+            _HELPER_MODELS,
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/helper-models",
+        json={"helper_models": _HELPER_MODELS},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["helper_models"] == _HELPER_MODELS
+    tenant_service.set_helper_models.assert_awaited_once_with(
+        "tenant-a",
+        _HELPER_MODELS,
+        updated_by=_MACHINE_USER_ID,
+    )
 
 
 def test_delete_llm_configuration_returns_validation_error(monkeypatch):

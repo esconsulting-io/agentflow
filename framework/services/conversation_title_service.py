@@ -9,6 +9,7 @@ import time
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
@@ -107,13 +108,28 @@ class ConversationTitleService:
         cache_tenant: str | None = None,
     ) -> str | None:
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
+        tenant_id = cache_tenant or self._current_cache_tenant()
+        from framework.services.tenant_llm_service import get_tenant_llm_service
+
+        resolved_model = (
+            await get_tenant_llm_service().resolve_helper_model(
+                tenant_id,
+                AgentFlowLLMHelper.CONVERSATION_TITLE,
+            )
+            if tenant_id
+            else None
+        )
+        if resolved_model is None:
+            fallback_title = self.get_fallback_title(message, max_length)
+            await self._persist_title_to_database(conversation_id, fallback_title, tenant=cache_tenant)
+            return fallback_title
 
         try:
             if not self.llm_service:
                 try:
                     self.llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
                 except ValueError:
-                    self.llm_service = self._auto_initialize_llm_service()
+                    self.llm_service = self._auto_initialize_llm_service(resolved_model.model)
 
             # Create a simple prompt for the LLM to generate a title
             messages = [
@@ -141,13 +157,12 @@ class ConversationTitleService:
 
             # Use title-specific configuration for optimal cost/performance
             from config.settings import (
-                DEFAULT_TITLE_LLM_MODEL,
                 DEFAULT_TITLE_LLM_TEMPERATURE,
                 DEFAULT_TITLE_MAX_TOKENS,
             )
 
             logger.debug(
-                f"Using title service config: model={DEFAULT_TITLE_LLM_MODEL}, "
+                f"Using title service config: model={resolved_model.model}, "
                 f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
             )
 
@@ -157,7 +172,7 @@ class ConversationTitleService:
 
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
-                model=DEFAULT_TITLE_LLM_MODEL,
+                model=resolved_model.model,
                 temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
                 max_tokens=DEFAULT_TITLE_MAX_TOKENS,
                 stream=False,
@@ -168,7 +183,7 @@ class ConversationTitleService:
                 # pinning here protects against future global-default
                 # changes bleeding into the title latency budget.
                 reasoning_effort="low",
-                tenant_id=get_tenant_id(),
+                tenant_id=tenant_id,
                 service_tier=get_background_service_tier(),
                 # The conversation owns by-agent rollup; the synthetic call id
                 # gives title generation a request-snapshot join key. It must be
@@ -220,17 +235,14 @@ class ConversationTitleService:
             logger.info(f"Using fallback title for conversation {conversation_id}: {fallback_title}")
             return fallback_title
 
-    def _auto_initialize_llm_service(self) -> LiteLLMService:
+    def _auto_initialize_llm_service(self, model: str) -> LiteLLMService:
         """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
-        # Use title-specific model configuration (lightweight model for simple title generation)
-        from config.settings import DEFAULT_TITLE_LLM_MODEL
-
         # Create LiteLLM service with title-specific defaults
-        llm_service = LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL)
+        llm_service = LiteLLMService(default_model=model)
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)
-        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {DEFAULT_TITLE_LLM_MODEL}")
+        logger.info(f"Auto-initialized LiteLLM service for title generation with model: {model}")
 
         return llm_service
 

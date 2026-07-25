@@ -29,15 +29,14 @@ from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_AUTOCOMPLETE_LLM_MODEL,
     DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
     DEFAULT_CHAT_REASONING_EFFORT,
-    DEFAULT_RECOMMENDER_LLM_MODEL,
     DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
     DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.pricing import has_model_pricing
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
@@ -80,6 +79,7 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
+    get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
@@ -101,7 +101,10 @@ internal_router = APIRouter(
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
-LLMChatSource: TypeAlias = Literal["welcome_intro"]
+LLMChatHelper: TypeAlias = Literal[
+    AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,
+    AgentFlowLLMHelper.WELCOME_INTRO,
+]
 LLMChatOutcome: TypeAlias = Literal["success", "failure"]
 _LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
 _LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
@@ -218,13 +221,13 @@ def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
     return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
 
 
-def _llm_chat_source_tag(source: LLMChatSource | None) -> str:
+def _llm_chat_source_tag(source: str | None) -> str:
     return source or _LLM_CHAT_SOURCE_UNSPECIFIED
 
 
 def _llm_chat_observability_tags(
     *,
-    source: LLMChatSource | None,
+    source: str | None,
     model: str,
     outcome: LLMChatOutcome,
 ) -> list[str]:
@@ -233,7 +236,7 @@ def _llm_chat_observability_tags(
 
 def _emit_llm_chat_completion_observability(
     *,
-    source: LLMChatSource | None,
+    source: str | None,
     model: str,
     agent_id: str | None,
     tenant_id: str,
@@ -280,8 +283,8 @@ class LLMChatRequest(BaseModel):
 
     # Agent whose chat surface issued this request; recorded on the usage row.
     agent_id: str | None = None
-    # Bounded caller source for request-specific observability.
-    source: LLMChatSource | None = None
+    # AgentFlow-owned helper whose tenant-admin model assignment should be used.
+    helper: LLMChatHelper | None = None
 
     # Core generation params
     model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
@@ -308,19 +311,24 @@ class LLMChatRequest(BaseModel):
     def validate_verbosity_setting(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
 
+    @model_validator(mode="after")
+    def validate_helper_model_contract(self) -> "LLMChatRequest":
+        if self.helper is not None and self.model is not None:
+            raise ValueError("model must be omitted when helper is set")
+        return self
+
 
 class AutocompleteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     partial_prompt: str = Field(..., description="Current input text to complete")
-    model: str | None = Field(default=None, description="Model to use (defaults to user's selected model)")
     max_tokens: int = Field(default=20, ge=1, le=100, description="Max tokens for completion")
     agent_id: str | None = None
 
 
 class AutocompleteResponse(BaseModel):
     completion: str = Field(..., description="The suggested completion text")
-    model: str = Field(..., description="Model used for completion")
+    model: str | None = Field(..., description="Model used for completion, or null when autocomplete is unavailable")
 
 
 def _extract_chunk_content(chunk: Any) -> str | None:
@@ -352,13 +360,8 @@ async def llm_chat(
     )
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
 
     # Defaults
-    model = request.model or DEFAULT_AGENT_LLM_MODEL
     temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
@@ -368,11 +371,27 @@ async def llm_chat(
 
     # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
-    model = await _resolve_request_model(
-        tenant_id=tenant_id,
-        model=model,
-        requested_model=request.model,
-    )
+    observability_source = request.helper
+    if request.helper is not None:
+        resolved = await get_tenant_llm_service().resolve_helper_model(
+            tenant_id,
+            request.helper,
+        )
+        if resolved is None:
+            return JSONResponse(content={"content": None, "model": None, "usage": None})
+        model = resolved.model
+    else:
+        model = request.model or DEFAULT_AGENT_LLM_MODEL
+        model = await _resolve_request_model(
+            tenant_id=tenant_id,
+            model=model,
+            requested_model=request.model,
+        )
+
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
     usage_context = _utility_usage_context(agent_id)
 
     # Non-streaming path
@@ -407,7 +426,7 @@ async def llm_chat(
                 data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
             )
             _emit_llm_chat_completion_observability(
-                source=request.source,
+                source=observability_source,
                 model=model,
                 agent_id=agent_id,
                 tenant_id=tenant_id,
@@ -434,7 +453,7 @@ async def llm_chat(
             }
         total_ms = (time.perf_counter() - handler_start) * 1000.0
         _emit_llm_chat_completion_observability(
-            source=request.source,
+            source=observability_source,
             model=model,
             agent_id=agent_id,
             tenant_id=tenant_id,
@@ -602,7 +621,6 @@ class LLMRecommendRequest(BaseModel):
     user_input: str
     candidates: list[str]
     system_prompt: str | None = None
-    model: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
     agent_id: str | None = None
@@ -614,8 +632,11 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
-    # Defaults
-    model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
+    model = await _resolve_request_model(
+        tenant_id=current_user.tenant_name,
+        model=DEFAULT_AGENT_LLM_MODEL,
+        requested_model=None,
+    )
     temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
@@ -667,11 +688,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
         required=["index", "reason"],
     )
 
-    model = await _resolve_request_model(
-        tenant_id=current_user.tenant_name,
-        model=model,
-        requested_model=request.model,
-    )
     try:
         result = await llm_service.create_chat_completion(
             messages=messages,
@@ -724,32 +740,9 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Authenticate
 async def autocomplete_prompt(
     request: AutocompleteRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
 ):
-    """
-    Generate AI-powered autocomplete suggestions for chat input.
-
-    Provides inline completion suggestions as users type, optimized for low latency
-    and concise responses. Uses a fast model (gpt-5.4-nano by default) with short
-    max_tokens for quick suggestions.
-
-    Args:
-        request: Autocomplete request with partial prompt text
-
-    Returns:
-        AutocompleteResponse with completion suggestion
-
-    Raises:
-        HTTPException: If LLM service is unavailable or request fails
-    """
+    """Generate a short inline completion when an autocomplete model is available."""
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
-
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
-
-    # Use requested model, fallback to default autocomplete model
-    model = request.model or DEFAULT_AUTOCOMPLETE_LLM_MODEL
 
     # Cap max_tokens at 100 for performance, but ensure at least 50 for quality
     max_tokens = min(max(request.max_tokens, 50), 100)
@@ -770,11 +763,18 @@ Rules:
 
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": request.partial_prompt}]
 
-    model = await _resolve_request_model(
-        tenant_id=current_user.tenant_name,
-        model=model,
-        requested_model=request.model,
+    resolved = await get_tenant_llm_service().resolve_helper_model(
+        current_user.tenant_name,
+        AgentFlowLLMHelper.AUTOCOMPLETE,
     )
+    if resolved is None:
+        return AutocompleteResponse(completion="", model=None)
+    model = resolved.model
+
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
     llm_start = time.perf_counter()
     try:
         result = await llm_service.create_chat_completion(
@@ -873,6 +873,7 @@ class LLMConfigListResponse(BaseModel):
     allowed_models: list[str]
     enabled_models: list[str]
     available_chat_models: list[str]
+    helper_models: dict[str, str | None]
     disabled_providers: list[str]
     disabled_models: list[str]
     provider_options: list[APIKeyProviderOption]
@@ -898,6 +899,12 @@ class LLMModelAvailabilityRequest(BaseModel):
         if (self.enabled_models is None) == (self.disabled_models is None):
             raise ValueError("Provide exactly one of enabled_models or disabled_models.")
         return self
+
+
+class LLMHelperModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    helper_models: dict[str, str | None]
 
 
 class LLMModelOption(BaseModel):
@@ -1006,24 +1013,21 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
 async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     tenant_service = get_tenant_llm_service()
     configs = await tenant_service.get_tenant_configurations(tenant_id)
-    policy = await tenant_service.get_model_policy(tenant_id)
+    policy, helper_models = await tenant_service.get_model_policy_with_helpers(tenant_id)
     # External providers are managed via /api/v1/integrations and live in
     # ``tenant_integrations``. Keep only LLM-provider rows so stale external
     # rows left in ``llm_configurations`` never surface here.
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
-    available_chat_model_ids = {
-        model_id
-        for model_id in catalog_model_ids
-        if get_model_category(model_id) == "chat" and policy.is_model_enabled(model_id)
-    }
+    available_chat_model_ids = get_available_chat_model_ids(policy)
     return LLMConfigListResponse(
         mode=policy.mode,
         configurations=[_configuration_response(config) for config in llm_configs],
         allowed_models=sort_model_ids_for_display(policy.allowed_models),
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
+        helper_models=helper_models,
         disabled_providers=sorted(policy.disabled_providers),
         disabled_models=sort_model_ids_for_display(
             (catalog_model_ids - enabled_model_ids) | set(policy.disabled_models)
@@ -1420,6 +1424,24 @@ async def set_llm_model_availability(
             disabled_providers=request.disabled_providers,
             enabled_models=request.enabled_models,
             disabled_models=request.disabled_models,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put("/config/helper-models", response_model=LLMConfigListResponse)
+async def set_llm_helper_models(
+    request: LLMHelperModelsRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set exact tenant-wide model assignments for AgentFlow-owned helpers."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_helper_models(
+            current_user.tenant_name,
+            request.helper_models,
             updated_by=current_user.user_id,
         )
     except ValueError as e:

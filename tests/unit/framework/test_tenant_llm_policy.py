@@ -5,11 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.llm.helper_models import AGENTFLOW_LLM_HELPERS
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
     get_default_enabled_model_ids,
     get_model_provider,
+    get_model_spec,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
     set_catalog_model_specs,
@@ -24,6 +26,29 @@ from framework.services.tenant_llm_service import (
 )
 
 _CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"
+_DEFAULT_OPENROUTER_MODEL_IDS = {
+    "openrouter/cohere/north-mini-code:free",
+    "openrouter/deepseek/deepseek-v4-flash",
+    "openrouter/deepseek/deepseek-v4-pro",
+    "openrouter/google/gemma-3-27b-it",
+    "openrouter/meta-llama/llama-3.3-70b-instruct",
+    "openrouter/meta/muse-spark-1.1",
+    "openrouter/minimax/minimax-m3",
+    "openrouter/mistralai/codestral-2508",
+    "openrouter/mistralai/mistral-large-2512",
+    "openrouter/moonshotai/kimi-k3",
+    "openrouter/nvidia/nemotron-3-nano-30b-a3b:free",
+    "openrouter/openai/gpt-oss-safeguard-20b",
+    "openrouter/poolside/laguna-s-2.1",
+    "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
+    "openrouter/qwen/qwen3.7-max",
+    "openrouter/thinkingmachines/inkling",
+    "openrouter/z-ai/glm-5.2",
+}
+
+
+def test_agentflow_helper_defaults_are_catalog_models() -> None:
+    assert all(get_model_spec(config.default_model) is not None for config in AGENTFLOW_LLM_HELPERS.values())
 
 
 def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -> TenantModelPolicy:
@@ -74,6 +99,14 @@ def _install_non_json_openai_model() -> str:
         snapshot_id="test:non-json-discovered",
     )
     return model_id
+
+
+def test_default_openrouter_selection_matches_the_curated_seed() -> None:
+    default_openrouter_models = {
+        model_id for model_id in get_default_enabled_model_ids() if model_id.startswith("openrouter/")
+    }
+
+    assert default_openrouter_models == _DEFAULT_OPENROUTER_MODEL_IDS
 
 
 @pytest.mark.asyncio
@@ -865,6 +898,12 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
             frozenset(),
             frozenset(),
             frozenset(),
+            {
+                "autocomplete": None,
+                "conversation_title": None,
+                "follow_up_suggestions": None,
+                "welcome_intro": None,
+            },
         )
     )
 
@@ -885,6 +924,12 @@ async def test_get_model_policy_preserves_legacy_non_chat_restrictions() -> None
             frozenset(),
             frozenset(get_default_enabled_model_ids()),
             frozenset({embedding_model}),
+            {
+                "autocomplete": None,
+                "conversation_title": None,
+                "follow_up_suggestions": None,
+                "welcome_intro": None,
+            },
         )
     )
 

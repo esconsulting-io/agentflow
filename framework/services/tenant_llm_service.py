@@ -1,6 +1,7 @@
 """Tenant-aware LLM configuration and API key management"""
 
 from collections import OrderedDict
+from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
 from functools import cache
@@ -19,6 +20,7 @@ from framework.billing.pricing import has_model_pricing
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
+from framework.llm.helper_models import AGENTFLOW_LLM_HELPERS, AgentFlowLLMHelper
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
@@ -163,6 +165,11 @@ class TenantModelPolicyError(RuntimeError):
     """Raised when a tenant BYO model policy blocks an LLM call."""
 
 
+def get_available_chat_model_ids(policy: TenantModelPolicy) -> set[str]:
+    """Return catalog chat models currently allowed by a tenant policy."""
+    return {model_id for model_id in get_agentflow_model_catalog_ids() if policy.is_model_enabled(model_id)}
+
+
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     """Return model IDs accepted in persisted BYO policy allowlists."""
     model_ids = set(get_known_model_ids())
@@ -279,7 +286,7 @@ class TenantLLMService:
         return cast(Literal["platform", "byo"], mode)
 
     @classmethod
-    def _model_policy_state_from_row(cls, row: tuple[object, object, object, object]) -> _TenantModelPolicyState:
+    def _model_policy_state_from_row(cls, row: Sequence[object]) -> _TenantModelPolicyState:
         return _TenantModelPolicyState(
             mode=cls._validate_llm_key_mode(row[0]),
             disabled_providers=frozenset(cls._validate_disabled_provider_ids(row[1])),
@@ -373,6 +380,26 @@ class TenantLLMService:
             item_label="enabled model",
             supported_ids=None,
         )
+
+    @staticmethod
+    def _validate_helper_models(value: object) -> dict[str, str | None]:
+        if not isinstance(value, dict):
+            raise ValueError("helper_models must be an object.")
+
+        expected_keys = {helper.value for helper in AgentFlowLLMHelper}
+        if set(value) != expected_keys:
+            raise ValueError(f"helper_models must contain exactly: {', '.join(sorted(expected_keys))}.")
+
+        helper_models: dict[str, str | None] = {}
+        for helper in AgentFlowLLMHelper:
+            model = value[helper.value]
+            if model is None:
+                helper_models[helper.value] = None
+                continue
+            if not isinstance(model, str) or not is_agentflow_model_catalog_id(model):
+                raise ValueError(f"Unsupported AgentFlow chat model for {helper.value!r}: {model!r}.")
+            helper_models[helper.value] = model
+        return helper_models
 
     @staticmethod
     def _enabled_models_from_legacy_disabled_models(
@@ -622,6 +649,7 @@ class TenantLLMService:
         frozenset[str],
         frozenset[str],
         frozenset[str],
+        dict[str, str | None],
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
@@ -631,6 +659,7 @@ class TenantLLMService:
                     TenantConfigModel.llm_disabled_providers,
                     TenantConfigModel.llm_enabled_models,
                     TenantConfigModel.llm_disabled_models,
+                    TenantConfigModel.llm_helper_models,
                     LLMConfigurationModel,
                 )
                 .select_from(TenantConfigModel)
@@ -649,13 +678,14 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:4])
-        configs = [row[4] for row in rows if row[4] is not None]
+        configs = [row[5] for row in rows if row[5] is not None]
         return (
             state.mode,
             configs,
             state.disabled_providers,
             state.enabled_models,
             state.disabled_models,
+            self._validate_helper_models(rows[0][4]),
         )
 
     async def set_model_availability(
@@ -903,9 +933,21 @@ class TenantLLMService:
         on every call so a write handled by another worker is immediately
         visible here.
         """
-        mode, configs, disabled_providers, enabled_models, disabled_models = await self._load_model_policy_inputs(
-            tenant_id
-        )
+        policy, _ = await self.get_model_policy_with_helpers(tenant_id)
+        return policy
+
+    async def get_model_policy_with_helpers(
+        self,
+        tenant_id: str,
+    ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
+        (
+            mode,
+            configs,
+            disabled_providers,
+            enabled_models,
+            disabled_models,
+            helper_models,
+        ) = await self._load_model_policy_inputs(tenant_id)
         policy = self._build_model_policy_from_configs(mode, configs)
         policy = self._with_model_availability(
             policy,
@@ -913,7 +955,59 @@ class TenantLLMService:
             enabled_models=enabled_models,
             disabled_models=disabled_models,
         )
-        return policy
+        return policy, helper_models
+
+    async def set_helper_models(
+        self,
+        tenant_id: str,
+        helper_models: object,
+        *,
+        updated_by: str,
+    ) -> dict[str, str | None]:
+        validated = self._validate_helper_models(helper_models)
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            result = await session.execute(
+                sa.select(LLMConfigurationModel).where(
+                    sa.and_(
+                        LLMConfigurationModel.is_active,
+                        LLMConfigurationModel.deleted_at.is_(None),
+                    )
+                )
+            )
+            policy = self._with_model_availability(
+                self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                disabled_providers=policy_state.disabled_providers,
+                enabled_models=policy_state.enabled_models,
+                disabled_models=policy_state.disabled_models,
+            )
+            for helper, config in AGENTFLOW_LLM_HELPERS.items():
+                model = validated[helper.value]
+                if model is None:
+                    continue
+                if not policy.is_model_enabled(model):
+                    raise ValueError(f"Model {model!r} is not available for {helper.value!r}.")
+                if config.requires_json_schema and not supports_json_schema_response_format(model):
+                    raise ValueError(f"Model {model!r} does not support strict JSON-schema responses.")
+
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE tenant_config
+                    SET llm_helper_models = CAST(:helper_models AS jsonb),
+                        updated_by_user_id = :updated_by,
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {
+                    "id": _TENANT_CONFIG_SINGLETON_ID,
+                    "helper_models": json.dumps(validated),
+                    "updated_by": updated_by,
+                },
+            )
+            await session.commit()
+        return validated
 
     async def resolve_model(
         self,
@@ -1034,6 +1128,30 @@ class TenantLLMService:
             f"Tenant '{tenant_id}' is configured for BYO LLMs but has no allowed {requested_category} model"
             f"{capability_hint}."
         )
+
+    async def resolve_helper_model(
+        self,
+        tenant_id: str,
+        helper: AgentFlowLLMHelper,
+    ) -> ResolvedTenantModel | None:
+        policy, helper_models = await self.get_model_policy_with_helpers(tenant_id)
+        return self.helper_model_for_policy(policy, helper_models, helper)
+
+    @staticmethod
+    def helper_model_for_policy(
+        policy: TenantModelPolicy,
+        helper_models: dict[str, str | None],
+        helper: AgentFlowLLMHelper,
+    ) -> ResolvedTenantModel | None:
+        model = helper_models[helper.value]
+        config = AGENTFLOW_LLM_HELPERS[helper]
+        if (
+            model is None
+            or not policy.is_model_enabled(model)
+            or (config.requires_json_schema and not supports_json_schema_response_format(model))
+        ):
+            return None
+        return ResolvedTenantModel(model=model, policy=policy)
 
     async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
         """

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.endpoints import meta
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -42,8 +43,11 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     )
 
     class _TenantService:
-        async def get_model_policy(self, _tenant_name: str) -> TenantModelPolicy:
-            return policy
+        async def get_model_policy_with_helpers(
+            self,
+            _tenant_name: str,
+        ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
+            return policy, default_agentflow_helper_models()
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
 

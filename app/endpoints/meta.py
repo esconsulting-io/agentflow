@@ -23,8 +23,8 @@ from framework.agents.sub_agent import SubAgent
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
-    get_agentflow_model_catalog_ids,
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
@@ -34,7 +34,11 @@ from framework.llm.model_registry import (
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.tenant_config_service import get_agent_display_name_overrides
-from framework.services.tenant_llm_service import get_tenant_llm_service
+from framework.services.tenant_llm_service import (
+    TenantLLMService,
+    get_available_chat_model_ids,
+    get_tenant_llm_service,
+)
 from framework.skills import count_skills_by_agent_ids
 
 logger = get_logger()
@@ -158,11 +162,14 @@ async def list_agents() -> list[dict]:
 async def list_available_models(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[dict]:
     available_models: list[dict] = []
     tenant_service = get_tenant_llm_service()
-    tenant_policy = await tenant_service.get_model_policy(current_user.tenant_name)
+    tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(current_user.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
-    model_ids = set(get_agentflow_model_catalog_ids()) & set(policy.enabled_models)
-    if policy.uses_byo:
-        model_ids &= set(policy.allowed_models)
+    model_ids = get_available_chat_model_ids(policy)
+    helpers_by_model: dict[str, list[str]] = {}
+    for helper in AgentFlowLLMHelper:
+        resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
+        if resolved is not None:
+            helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
     for model_str in sort_model_ids_for_display(model_ids):
         spec = get_model_spec(model_str)
@@ -192,6 +199,7 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
             "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
             "available": True,
             "byoAllowed": True,
+            "assignedHelpers": helpers_by_model.get(model_str, []),
         }
         if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens

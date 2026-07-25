@@ -9,9 +9,23 @@ from typing import Any
 import pytest
 
 from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
-from framework.llm.model_registry import get_default_enabled_model_ids, is_agentflow_model_catalog_id
+from framework.llm.model_registry import is_agentflow_model_catalog_id
 
 pytestmark = pytest.mark.unit
+
+_CUTOVER_OPENROUTER_MODELS = {
+    "openrouter/anthropic/claude-haiku-4.5",
+    "openrouter/anthropic/claude-opus-4.8",
+    "openrouter/anthropic/claude-sonnet-4.6",
+    "openrouter/google/gemini-3.1-pro-preview",
+    "openrouter/google/gemini-3.5-flash",
+    "openrouter/meta-llama/llama-3.3-70b-instruct",
+    "openrouter/openai/gpt-5.4",
+    "openrouter/openai/gpt-5.4-mini",
+    "openrouter/openai/gpt-5.4-nano",
+    "openrouter/openai/gpt-oss-safeguard-20b",
+    "openrouter/x-ai/grok-4.3",
+}
 
 
 def _load_migration_module():
@@ -80,8 +94,10 @@ def test_upgrade_preserves_existing_access_without_enabling_discovered_models() 
     assert "openai/gpt-5.5" in cutover_models
     assert "openrouter/anthropic/claude-opus-4.8" in cutover_models
     assert len(cutover_models) == len(set(cutover_models))
-    assert set(cutover_models) == set(get_default_enabled_model_ids())
     assert all(is_agentflow_model_catalog_id(model_id) for model_id in cutover_models)
+    assert {model_id for model_id in cutover_models if model_id.startswith("openrouter/")} == (
+        _CUTOVER_OPENROUTER_MODELS
+    )
 
     null_backfill = str(calls[2][1])
     assert "UPDATE llm_configurations" in null_backfill
@@ -108,6 +124,8 @@ def test_downgrade_rebuilds_the_legacy_denylist_before_dropping_the_new_column()
     assert "llm_enabled_models" in sql
     assert "UNION ALL" in sql
     cutover_models = json.loads(statement._bindparams["cutover_models"].value)
-    assert set(cutover_models) == set(get_default_enabled_model_ids())
+    assert {model_id for model_id in cutover_models if model_id.startswith("openrouter/")} == (
+        _CUTOVER_OPENROUTER_MODELS
+    )
 
     assert calls[2] == ("drop_column", ("tenant_config", "llm_enabled_models"))

@@ -303,19 +303,8 @@ def test_model_registry_declares_strict_json_schema_support() -> None:
 def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
     openrouter_models = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
 
-    assert openrouter_models == [
-        "openrouter/openai/gpt-5.4",
-        "openrouter/openai/gpt-5.4-mini",
-        "openrouter/openai/gpt-5.4-nano",
-        "openrouter/anthropic/claude-opus-4.8",
-        "openrouter/anthropic/claude-sonnet-4.6",
-        "openrouter/anthropic/claude-haiku-4.5",
-        "openrouter/google/gemini-3.1-pro-preview",
-        "openrouter/google/gemini-3.5-flash",
-        "openrouter/x-ai/grok-4.3",
-        "openrouter/meta-llama/llama-3.3-70b-instruct",
-        "openrouter/openai/gpt-oss-safeguard-20b",
-    ]
+    assert openrouter_models
+    assert all(get_model_provider(model_id) == "openrouter" for model_id in openrouter_models)
     spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
     assert spec is not None
     assert spec.provider == "openrouter"

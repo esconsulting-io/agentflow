@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import get_default_enabled_model_ids
 from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockDiscoveredModel
 from framework.services.tenant_llm_service import (
@@ -104,6 +105,36 @@ def _stub_policy_query(service: TenantLLMService, rows: list[tuple[object, ...]]
     return session
 
 
+def _stub_policy_write(
+    service: TenantLLMService,
+    *,
+    enabled_models: frozenset[str],
+) -> MagicMock:
+    configurations = MagicMock()
+    configurations.scalars.return_value.all.return_value = []
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=configurations)
+    session.commit = AsyncMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(
+        return_value=_TenantModelPolicyState(
+            mode="platform",
+            disabled_providers=frozenset(),
+            enabled_models=enabled_models,
+            disabled_models=frozenset(),
+        )
+    )
+    return session
+
+
 @pytest.mark.asyncio
 async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     service = TenantLLMService()
@@ -158,6 +189,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [],
                 [selected_model],
                 ["openai/gpt-5.4", non_chat_restriction],
+                default_agentflow_helper_models(),
                 config,
             )
             for config in platform_configs
@@ -174,7 +206,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
 @pytest.mark.asyncio
 async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> None:
     service = TenantLLMService()
-    _stub_policy_query(service, [("unexpected", [], [], [], None)])
+    _stub_policy_query(service, [("unexpected", [], [], [], default_agentflow_helper_models(), None)])
 
     with pytest.raises(ValueError, match="Invalid persisted LLM key mode"):
         await service.get_model_policy("tenant-a")
@@ -218,6 +250,68 @@ async def test_platform_availability_write_persists_only_non_chat_restrictions()
     persisted = session.execute.await_args.args[1]
     assert json.loads(persisted["enabled_models"]) == [selected_model]
     assert json.loads(persisted["disabled_models"]) == [non_chat_restriction]
+
+
+@pytest.mark.asyncio
+async def test_helper_assignment_write_persists_the_complete_map() -> None:
+    service = TenantLLMService()
+    session = _stub_policy_write(
+        service,
+        enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+    )
+    helper_models = default_agentflow_helper_models()
+    helper_models["welcome_intro"] = None
+
+    saved = await service.set_helper_models(
+        "tenant-a",
+        helper_models,
+        updated_by="auth0|user",
+    )
+
+    assert saved == helper_models
+    persisted = session.execute.await_args_list[1].args[1]
+    assert json.loads(persisted["helper_models"]) == helper_models
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("helper", "model", "enabled_models", "error"),
+    [
+        (
+            "welcome_intro",
+            "anthropic/claude-haiku-4-5-20251001",
+            frozenset({"openai/gpt-5.4-mini"}),
+            "is not available",
+        ),
+        (
+            "follow_up_suggestions",
+            "openrouter/poolside/laguna-s-2.1",
+            frozenset({"openrouter/poolside/laguna-s-2.1"}),
+            "does not support strict JSON-schema",
+        ),
+    ],
+)
+async def test_invalid_helper_assignment_does_not_write(
+    helper: str,
+    model: str,
+    enabled_models: frozenset[str],
+    error: str,
+) -> None:
+    service = TenantLLMService()
+    session = _stub_policy_write(service, enabled_models=enabled_models)
+    helper_models: dict[str, str | None] = dict.fromkeys(default_agentflow_helper_models())
+    helper_models[helper] = model
+
+    with pytest.raises(ValueError, match=error):
+        await service.set_helper_models(
+            "tenant-a",
+            helper_models,
+            updated_by="auth0|user",
+        )
+
+    session.execute.assert_awaited_once()
+    session.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

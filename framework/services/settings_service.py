@@ -83,10 +83,6 @@ class ModelSettingsPatch(_SettingsSectionPatch):
         default=None,
         alias="pinnedDefaultModel",
     )
-    background_model: SupportedModelId = Field(
-        default=DEFAULT_TOOL_LLM_MODEL,
-        alias="backgroundModel",
-    )
     sub_agent_model: SupportedModelId | None = Field(
         default=DEFAULT_TOOL_LLM_MODEL,
         alias="subAgentModel",
@@ -191,7 +187,6 @@ class GenerationSettings(_SettingsSectionPatch):
 class ModelSettings(_SettingsSectionPatch):
     selected_model: SupportedModelId = Field(alias="selectedModel")
     pinned_default_model: SupportedModelId | None = Field(alias="pinnedDefaultModel")
-    background_model: SupportedModelId = Field(alias="backgroundModel")
     sub_agent_model: SupportedModelId | None = Field(alias="subAgentModel")
     sub_agent_reasoning_effort: ReasoningEffortValue | None = Field(alias="subAgentReasoningEffort")
     selected_chat_agent_id: str | None = Field(
