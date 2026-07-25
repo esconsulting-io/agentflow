@@ -4,6 +4,7 @@ Use these exact fields:
 
 - `trigger_kind="RECURRING"`
 - five-field cron in `schedule`
+- numeric day-of-week values (`0` for Sunday through `6` for Saturday); use `1-5` for weekdays
 - exact IANA name in `timezone`
 - `run_immediately=true` only when the user explicitly wants a run as soon as the workflow launches
 
@@ -11,8 +12,8 @@ Do not send event fields. Set outer `object_type="schedule"` or omit it and let 
 
 | Intent | Cron |
 |---|---|
-| Weekdays at 09:00 | `0 9 * * MON-FRI` |
-| Mondays at 08:30 | `30 8 * * MON` |
+| Weekdays at 09:00 | `0 9 * * 1-5` |
+| Mondays at 08:30 | `30 8 * * 1` |
 | First day of each month at 07:00 | `0 7 1 * *` |
 | Every six hours | `0 */6 * * *` |
 

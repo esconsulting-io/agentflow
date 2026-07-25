@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import re
 
+from croniter import croniter
 import pytest
 
 
@@ -807,6 +808,20 @@ class TestShippedSkillsHaveTags:
             "references/recurring-triggers.md",
             "references/workflow-model.md",
         ]
+
+    def test_workflow_authoring_recurring_examples_are_canonical_cron(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
+        workflow_authoring = next(skill for skill in skills if skill.name == "workflow-authoring")
+        recurring_reference = workflow_authoring.files["references/recurring-triggers.md"]
+        examples = re.findall(r"^\|[^|]+\| `([^`]+)` \|$", recurring_reference, flags=re.MULTILINE)
+
+        assert examples, "Recurring trigger guidance must include executable cron examples."
+        for expression in examples:
+            assert len(expression.split()) == 5
+            assert croniter.is_valid(expression)
+            assert not re.search(r"[A-Za-z]", expression.split()[4])
 
     def test_redundant_tasks_playbook_is_not_shipped_as_on_demand_skill(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
