@@ -872,6 +872,7 @@ class LLMConfigListResponse(BaseModel):
     configurations: list[LLMConfigResponse]
     allowed_models: list[str]
     enabled_models: list[str]
+    available_chat_models: list[str]
     disabled_providers: list[str]
     disabled_models: list[str]
     provider_options: list[APIKeyProviderOption]
@@ -1012,11 +1013,17 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
+    available_chat_model_ids = {
+        model_id
+        for model_id in catalog_model_ids
+        if get_model_category(model_id) == "chat" and policy.is_model_enabled(model_id)
+    }
     return LLMConfigListResponse(
         mode=policy.mode,
         configurations=[_configuration_response(config) for config in llm_configs],
         allowed_models=sort_model_ids_for_display(policy.allowed_models),
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
+        available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
         disabled_providers=sorted(policy.disabled_providers),
         disabled_models=sort_model_ids_for_display(
             (catalog_model_ids - enabled_model_ids) | set(policy.disabled_models)

@@ -1,11 +1,7 @@
 """Unit tests for the TenantLLMService cache-hit observability.
 
-This PR confirmed that tenant API key resolution is already cached across
-every layer (``_custom_keys_cache`` 60s, ``_key_cache`` 30s,
-``SecretsManagerService`` process-permanent). These tests guard the new
-per-cache hit/miss counters so we can verify the caches are still earning
-their TTLs in production and pin down the current behavior in unit tests
-so future refactors don't silently regress it.
+Tenant key decryption is cached for 30 seconds. These tests guard the
+cache hit/miss counters so we can verify that TTL is earning its keep.
 """
 
 from __future__ import annotations
@@ -35,10 +31,10 @@ def _mock_metrics_client():
 
 
 def test_emit_cache_metric_hit(_mock_metrics_client):
-    _emit_cache_metric("custom_keys", hit=True)
+    _emit_cache_metric("tenant_key", hit=True)
     _mock_metrics_client.increment.assert_called_once_with(
         "tenant_llm.cache",
-        tags=["cache:custom_keys", "outcome:hit"],
+        tags=["cache:tenant_key", "outcome:hit"],
     )
 
 
@@ -56,59 +52,8 @@ def test_emit_cache_metric_swallows_metrics_client_errors():
         "framework.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
-        _emit_cache_metric("custom_keys", hit=True)
+        _emit_cache_metric("tenant_key", hit=True)
         _emit_cache_metric("tenant_key", hit=False)
-
-
-# ---------------------------------------------------------------------------
-# _custom_keys_cache hit/miss path
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_custom_keys_cache_hit_emits_hit_metric(_mock_metrics_client):
-    svc = TenantLLMService()
-    # Seed the cache with a fresh entry so the next read is a hit.
-    svc._custom_keys_cache["tenant-a"] = (True, time.monotonic() + 30)
-
-    result = await svc._tenant_uses_custom_keys("tenant-a")
-    assert result is True
-
-    # Exactly one cache hit counter.
-    hit_calls = [
-        call
-        for call in _mock_metrics_client.increment.call_args_list
-        if call.args[0] == "tenant_llm.cache"
-        and "cache:custom_keys" in call.kwargs["tags"]
-        and "outcome:hit" in call.kwargs["tags"]
-    ]
-    assert len(hit_calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_custom_keys_cache_expired_entry_counts_as_miss(_mock_metrics_client):
-    """An expired cache entry must trigger the miss path (and its metric)
-    even though the dict has a key. DB errors propagate to the caller —
-    a transient DB hiccup must NOT silently downgrade a BYO tenant to
-    platform keys.
-    """
-    svc = TenantLLMService()
-    svc._custom_keys_cache["tenant-a"] = (True, time.monotonic() - 1)  # already expired
-
-    with patch("framework.services.tenant_llm_service.get_database") as mock_db:
-        mock_db.side_effect = RuntimeError("stop here")
-        with pytest.raises(RuntimeError, match="stop here"):
-            await svc._tenant_uses_custom_keys("tenant-a")
-
-    # A miss was recorded for the expired entry.
-    miss_calls = [
-        call
-        for call in _mock_metrics_client.increment.call_args_list
-        if call.args[0] == "tenant_llm.cache"
-        and "cache:custom_keys" in call.kwargs["tags"]
-        and "outcome:miss" in call.kwargs["tags"]
-    ]
-    assert len(miss_calls) == 1
 
 
 # ---------------------------------------------------------------------------

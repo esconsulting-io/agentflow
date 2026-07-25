@@ -87,6 +87,23 @@ def _platform_policy_state() -> _TenantModelPolicyState:
     )
 
 
+def _stub_policy_query(service: TenantLLMService, rows: list[tuple[object, ...]]) -> MagicMock:
+    result = MagicMock()
+    result.all.return_value = rows
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    return session
+
+
 @pytest.mark.asyncio
 async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     service = TenantLLMService()
@@ -117,35 +134,50 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
 
 
 @pytest.mark.asyncio
-async def test_model_availability_read_uses_exact_persisted_selection() -> None:
+async def test_model_policy_rejects_missing_tenant_config_row() -> None:
+    service = TenantLLMService()
+    session = _stub_policy_query(service, [])
+
+    with pytest.raises(ValueError, match="Tenant LLM policy row is missing"):
+        await service.get_model_policy("tenant-a")
+
+    session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query() -> None:
     service = TenantLLMService()
     selected_model = "openrouter/example/new-model"
     non_chat_restriction = "openai/text-embedding-3-large"
-    result = MagicMock()
-    result.first.return_value = (
-        [],
-        [selected_model],
-        ["openai/gpt-5.4", non_chat_restriction],
+    platform_configs = [SimpleNamespace(key_source="platform"), SimpleNamespace(key_source="platform")]
+    session = _stub_policy_query(
+        service,
+        [
+            (
+                "platform",
+                [],
+                [selected_model],
+                ["openai/gpt-5.4", non_chat_restriction],
+                config,
+            )
+            for config in platform_configs
+        ],
     )
-    session = MagicMock()
-    session.execute = AsyncMock(return_value=result)
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
 
-    @contextlib.asynccontextmanager
-    async def database_for_tenant(_tenant_id: str):
-        yield database
+    policy = await service.get_model_policy("tenant-a")
 
-    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    assert policy.enabled_models == frozenset({selected_model})
+    assert policy.disabled_models == frozenset({non_chat_restriction})
+    session.execute.assert_awaited_once()
 
-    availability = await service._get_model_availability("tenant-a")
 
-    assert availability == (
-        frozenset(),
-        frozenset({selected_model}),
-        frozenset({non_chat_restriction}),
-    )
+@pytest.mark.asyncio
+async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> None:
+    service = TenantLLMService()
+    _stub_policy_query(service, [("unexpected", [], [], [], None)])
+
+    with pytest.raises(ValueError, match="Invalid persisted LLM key mode"):
+        await service.get_model_policy("tenant-a")
 
 
 @pytest.mark.asyncio

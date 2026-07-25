@@ -191,6 +191,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
             enabled_models=frozenset({"openai/gpt-5.4-mini"}),
             disabled_providers=frozenset(),
             disabled_models=frozenset(),
+            is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -207,6 +208,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "configurations": [],
         "allowed_models": [],
         "enabled_models": ["openai/gpt-5.4-mini"],
+        "available_chat_models": ["openai/gpt-5.4-mini"],
         "disabled_providers": [],
         "disabled_models": disabled_models,
         "provider_options": expected_provider_options,
@@ -628,6 +630,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
             enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
             disabled_providers=frozenset({"xai"}),
             disabled_models=frozenset(),
+            is_model_enabled=lambda model_id: model_id == "anthropic/claude-haiku-4-5-20251001",
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -668,6 +671,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
             enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
             disabled_providers=frozenset({"openrouter"}),
             disabled_models=frozenset(),
+            is_model_enabled=lambda _model_id: False,
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
@@ -715,6 +719,7 @@ def test_set_llm_model_availability_accepts_legacy_disabled_model_payload(monkey
             enabled_models=frozenset({"openai/gpt-5.4-mini"}),
             disabled_providers=frozenset(),
             disabled_models=frozenset(),
+            is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)

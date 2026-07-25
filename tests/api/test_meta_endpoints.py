@@ -20,8 +20,12 @@ from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
-from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from framework.llm.model_registry import (
+    ModelSpec,
+    clear_spec_overrides,
+    set_catalog_model_specs,
+)
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api]
@@ -244,6 +248,43 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
         # Model registry is populated via settings; list shape is stable
         # even if the actual entries vary across environments.
         assert isinstance(r.json(), list)
+
+
+@pytest.mark.asyncio
+async def test_models_reflects_external_availability_write_without_policy_cache_delay(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    service = TenantLLMService()
+    service._load_model_policy_inputs = AsyncMock(
+        side_effect=[
+            (
+                "platform",
+                [],
+                frozenset(),
+                frozenset({"openai/gpt-5.4-mini"}),
+                frozenset(),
+            ),
+            (
+                "platform",
+                [],
+                frozenset(),
+                frozenset({"xai/grok-4.3"}),
+                frozenset(),
+            ),
+        ]
+    )
+    monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: service)
+
+    async with client_with_stub_registry as client:
+        before_write = await client.get("/api/v1/models")
+        after_write = await client.get("/api/v1/models")
+
+    assert before_write.status_code == 200
+    assert [item["id"] for item in before_write.json()] == ["openai/gpt-5.4-mini"]
+    assert after_write.status_code == 200
+    assert [item["id"] for item in after_write.json()] == ["xai/grok-4.3"]
+    assert service._load_model_policy_inputs.await_count == 2
 
 
 @pytest.mark.asyncio

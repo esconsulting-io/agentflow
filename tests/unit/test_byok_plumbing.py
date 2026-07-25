@@ -518,7 +518,6 @@ class TestKeyCaching:
         """save_tenant_key pops the cached entry for (tenant_id, provider)."""
         # Pre-populate the cache
         service._key_cache[("t1", "openai")] = ("sk-old", time.monotonic() + 999)
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
 
         # Build an async context manager that yields mock_session
         mock_session = MagicMock()
@@ -550,9 +549,8 @@ class TestKeyCaching:
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
 
-        # Both caches should be invalidated
+        # The decrypted key cache should be invalidated.
         assert ("t1", "openai") not in service._key_cache
-        assert "t1" not in service._custom_keys_cache
 
     async def test_save_tenant_key_integrity_retry_uses_byo_policy_gate(self, service):
         """Concurrent insert recovery must not bypass BYO readiness validation."""
@@ -594,7 +592,6 @@ class TestKeyCaching:
     async def test_delete_tenant_key_invalidates_cache(self, service):
         """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""
         service._key_cache[("t1", "openai")] = ("sk-cached", time.monotonic() + 999)
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
 
         mock_config = MagicMock()
         mock_config.provider = "openai"
@@ -625,7 +622,6 @@ class TestKeyCaching:
         assert deleted is True
         service._lock_model_policy_state_in_session.assert_awaited_once_with(mock_session)
         assert ("t1", "openai") not in service._key_cache
-        assert "t1" not in service._custom_keys_cache
 
     async def test_none_result_is_cached(self, service):
         """Unconfigured providers (None) are also cached to avoid repeated DB hits."""
@@ -1198,48 +1194,3 @@ class TestSingleton:
             assert first is second
         finally:
             mod.get_tenant_llm_service.cache_clear()
-
-
-# ============================================================================
-# I. _tenant_uses_custom_keys caching
-# ============================================================================
-
-
-class TestCustomKeysFlagCaching:
-    """Verify _tenant_uses_custom_keys caches results per tenant."""
-
-    @pytest.fixture
-    def service(self):
-        from framework.services.tenant_llm_service import TenantLLMService
-
-        return TenantLLMService()
-
-    async def test_cached_result_avoids_db_call(self, service):
-        """Pre-populated cache hit prevents any DB interaction."""
-        service._custom_keys_cache["t1"] = (True, time.monotonic() + 999)
-
-        # No DB mock needed -- if it tried to access DB it would fail
-        result = await service._tenant_uses_custom_keys("t1")
-        assert result is True
-
-    async def test_expired_cache_triggers_db_call(self, service):
-        """Expired cache causes a fresh DB lookup."""
-        service._custom_keys_cache["t1"] = (True, time.monotonic() - 1)
-
-        mock_session = MagicMock()
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = None  # No BYOK configs
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        mock_db = MagicMock()
-        ctx = MagicMock()
-        ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_db.async_session_factory.return_value = ctx
-
-        with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
-            result = await service._tenant_uses_custom_keys("t1")
-
-        assert result is False
-        # Cache should be refreshed
-        assert service._custom_keys_cache["t1"][0] is False

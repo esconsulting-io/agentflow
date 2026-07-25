@@ -850,18 +850,22 @@ async def test_resolve_model_accepts_supported_bedrock_vision_model_for_vision_r
 @pytest.mark.asyncio
 async def test_get_model_policy_ignores_external_api_key_configs() -> None:
     service = TenantLLMService()
-    service.get_llm_key_mode = AsyncMock(return_value="platform")
-    service._get_model_availability = AsyncMock(return_value=(frozenset(), frozenset(), frozenset()))
-    service.get_tenant_configurations = AsyncMock(
-        return_value=[
-            SimpleNamespace(
-                key_source="tenant",
-                provider="perplexity",
-                encrypted_api_key="encrypted-perplexity",
-                allowed_models=[],
-                model_preferences=None,
-            )
-        ]
+    service._load_model_policy_inputs = AsyncMock(
+        return_value=(
+            "platform",
+            [
+                SimpleNamespace(
+                    key_source="tenant",
+                    provider="perplexity",
+                    encrypted_api_key="encrypted-perplexity",
+                    allowed_models=[],
+                    model_preferences=None,
+                )
+            ],
+            frozenset(),
+            frozenset(),
+            frozenset(),
+        )
     )
 
     policy = await service.get_model_policy("tenant-a")
@@ -874,17 +878,27 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
 async def test_get_model_policy_preserves_legacy_non_chat_restrictions() -> None:
     embedding_model = "openai/text-embedding-3-large"
     service = TenantLLMService()
-    service.get_llm_key_mode = AsyncMock(return_value="platform")
-    service._get_model_availability = AsyncMock(
+    service._load_model_policy_inputs = AsyncMock(
         return_value=(
+            "platform",
+            [],
             frozenset(),
             frozenset(get_default_enabled_model_ids()),
             frozenset({embedding_model}),
         )
     )
-    service.get_tenant_configurations = AsyncMock(return_value=[])
 
     policy = await service.get_model_policy("tenant-a")
 
     assert policy.disabled_models == frozenset({embedding_model})
     assert policy.is_model_enabled(embedding_model) is False
+
+
+@pytest.mark.asyncio
+async def test_tenant_uses_custom_keys_reads_current_mode() -> None:
+    service = TenantLLMService()
+    service.get_llm_key_mode = AsyncMock(side_effect=["platform", "byo"])
+
+    assert await service._tenant_uses_custom_keys("tenant-a") is False
+    assert await service._tenant_uses_custom_keys("tenant-a") is True
+    assert service.get_llm_key_mode.await_count == 2
