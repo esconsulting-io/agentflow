@@ -275,6 +275,21 @@ class _PromptGuardrailError(RuntimeError):
         super().__init__(message)
 
 
+def _group_prompt_guardrails_by_input(
+    guardrails: tuple[GuardrailRuntime, ...],
+    *,
+    agent_input: str,
+    user_prompt: str | None,
+    is_delegated: bool,
+) -> tuple[tuple[str, tuple[GuardrailRuntime, ...]], ...]:
+    groups: list[tuple[str, tuple[GuardrailRuntime, ...]]] = [
+        (agent_input, tuple(item for item in guardrails if not item.user_prompt_only))
+    ]
+    if user_prompt is not None and not is_delegated:
+        groups.append((user_prompt, tuple(item for item in guardrails if item.user_prompt_only)))
+    return tuple(group for group in groups if group[1])
+
+
 class _ResponseGuardrailEvaluationError(RuntimeError):
     """A blocking response guardrail could not produce a verdict."""
 
@@ -2601,6 +2616,7 @@ class Agent(PromptMixin, Executable):
         guardrail_execution_plan: GuardrailExecutionPlan | None = None,
         prompt_background_job_scheduled: bool = False,
         guardrail_run_id: str | None = None,
+        guardrail_user_prompt: str | None = None,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: thin wrapper that wires together the
@@ -2675,6 +2691,7 @@ class Agent(PromptMixin, Executable):
                 guardrail_execution_plan=guardrail_execution_plan,
                 prompt_background_job_scheduled=prompt_background_job_scheduled,
                 guardrail_run_id=guardrail_run_id,
+                guardrail_user_prompt=guardrail_user_prompt,
             )
         except _PromptGuardrailError as exc:
             yield Event.error(
@@ -2776,6 +2793,7 @@ class Agent(PromptMixin, Executable):
         self,
         *,
         content: str,
+        user_prompt: str | None = None,
         context: ExecutionContext,
         execution_plan: GuardrailExecutionPlan | None,
         prompt_background_job_scheduled: bool,
@@ -2786,15 +2804,29 @@ class Agent(PromptMixin, Executable):
             self._db_agent_id,
             is_first_message=is_first_message,
         )
-        if plan.prompt_blocking:
+        prompt_blocking_groups = _group_prompt_guardrails_by_input(
+            plan.prompt_blocking,
+            agent_input=content,
+            user_prompt=user_prompt,
+            is_delegated=context.parent_call_id is not None,
+        )
+        prompt_blocking = tuple(
+            guardrail for _evaluation_content, guardrails in prompt_blocking_groups for guardrail in guardrails
+        )
+        if prompt_blocking:
             try:
-                evaluation = await evaluate_guardrails(
-                    content,
-                    plan.prompt_blocking,
-                    stage="prompt",
-                    tenant=get_tenant_id(),
-                    conversation_id=context.conversation_id or context.call_id,
-                    root_call_id=context.root_call_id or context.call_id,
+                evaluations = await asyncio.gather(
+                    *(
+                        evaluate_guardrails(
+                            evaluation_content,
+                            guardrails,
+                            stage="prompt",
+                            tenant=get_tenant_id(),
+                            conversation_id=context.conversation_id or context.call_id,
+                            root_call_id=context.root_call_id or context.call_id,
+                        )
+                        for evaluation_content, guardrails in prompt_blocking_groups
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
                 logger.exception("Blocking prompt guardrail evaluation failed")
@@ -2802,41 +2834,53 @@ class Agent(PromptMixin, Executable):
                     "prompt_blocking_guardrails",
                     {
                         "status": "failed_closed",
-                        "guardrail_ids": [item.slug for item in plan.prompt_blocking],
+                        "guardrail_ids": [item.slug for item in prompt_blocking],
                     },
                 )
                 raise _PromptGuardrailError(
                     "PromptGuardrailEvaluationError",
                     "The prompt could not be checked against its assigned guardrails.",
                 ) from exc
+            failed = [evaluation for evaluation in evaluations if not evaluation.passed]
+            blocked = failed[0] if failed else None
+            allowed_state = next((evaluation.state for evaluation in evaluations if evaluation.state != 0), 0)
             context.add_custom_metric(
                 "prompt_blocking_guardrails",
                 {
-                    "status": "allowed" if evaluation.passed else "blocked",
-                    "state": evaluation.state,
-                    "guardrail_ids": [item.slug for item in plan.prompt_blocking],
-                    "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
+                    "status": "blocked" if blocked is not None else "allowed",
+                    "state": blocked.state if blocked is not None else allowed_state,
+                    "guardrail_ids": [item.slug for item in prompt_blocking],
+                    "triggered_guardrail_ids": [
+                        guardrail_id for evaluation in failed for guardrail_id in evaluation.triggered_guardrail_ids
+                    ],
                 },
             )
-            if not evaluation.passed:
+            if blocked is not None:
                 raise _PromptGuardrailError(
                     "PromptGuardrailBlockedError",
-                    evaluation.replacement_message or "The prompt was blocked by a guardrail.",
+                    blocked.replacement_message or "The prompt was blocked by a guardrail.",
                 )
 
         # Persisted chat schedules the cancel/replace job before dispatch. Other
         # agent surfaces evaluate the same background rules as audit metadata.
-        if not prompt_background_job_scheduled and plan.prompt_background:
-            fire_and_forget(
-                self._evaluate_background_guardrails(
-                    content=content,
-                    guardrails=plan.prompt_background,
-                    stage="prompt",
-                    context=context,
-                    run_id=run_id,
-                ),
-                description=f"prompt-guardrails:{context.call_id}",
+        if not prompt_background_job_scheduled:
+            background_groups = _group_prompt_guardrails_by_input(
+                plan.prompt_background,
+                agent_input=content,
+                user_prompt=user_prompt,
+                is_delegated=context.parent_call_id is not None,
             )
+            for background_content, guardrails in background_groups:
+                fire_and_forget(
+                    self._evaluate_background_guardrails(
+                        content=background_content,
+                        guardrails=guardrails,
+                        stage="prompt",
+                        context=context,
+                        run_id=run_id,
+                    ),
+                    description=f"prompt-guardrails:{context.call_id}",
+                )
         return plan
 
     async def _prepare_run(
@@ -2871,6 +2915,7 @@ class Agent(PromptMixin, Executable):
         guardrail_execution_plan: GuardrailExecutionPlan | None = None,
         prompt_background_job_scheduled: bool = False,
         guardrail_run_id: str | None = None,
+        guardrail_user_prompt: str | None = None,
     ) -> _RunState:
         """Assemble request context, history, ResponseChain, memory, and
         per-_do() caches into a single ``_RunState`` value.
@@ -2935,6 +2980,7 @@ class Agent(PromptMixin, Executable):
         )
         guardrail_execution_plan = await self._resolve_and_enforce_prompt_guardrails(
             content=input,
+            user_prompt=guardrail_user_prompt,
             context=context,
             execution_plan=guardrail_execution_plan,
             prompt_background_job_scheduled=prompt_background_job_scheduled,

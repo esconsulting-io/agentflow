@@ -956,6 +956,7 @@ async def run_sub_agent_directly(
                 guardrail_execution_plan=guardrail_execution_plan,
                 prompt_background_job_scheduled=True,
                 guardrail_run_id=lifecycle.run_id,
+                guardrail_user_prompt=request.message,
                 **kwargs,
             ):
                 yield event

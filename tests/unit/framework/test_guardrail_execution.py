@@ -66,7 +66,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
 
     plan = await execution.resolve_guardrail_execution_plan("agent-1", is_first_message=False)
 
-    assert plan.prompt_blocking == ()
+    assert [item.slug for item in plan.prompt_blocking] == ["prompt_injection_detection"]
     assert [item.slug for item in plan.prompt_background] == ["pii_detection"]
     assert [item.slug for item in plan.response_blocking] == ["maximum_response_length"]
     assert plan.response_background == ()

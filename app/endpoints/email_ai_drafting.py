@@ -941,6 +941,7 @@ async def _run_draft_agent(
     request_context: RuntimeContext,
     *,
     user_id: str,
+    user_prompt: str | None,
     max_turns: int = 8,
 ) -> str:
     """Run MainAgent for drafting and return the root final text result."""
@@ -962,6 +963,7 @@ async def _run_draft_agent(
         max_turns=max_turns,
         enable_reflection=False,
         request_context=request_context,
+        guardrail_user_prompt=user_prompt,
     ):
         if event.type == EventType.ERROR:
             logger.error(f"Agent error during draft: {redact_text(str(event.content))}")
@@ -1094,6 +1096,7 @@ async def draft_reply_with_ai(
         agent_input,
         request_context,
         user_id=user.user_id,
+        user_prompt=request.instructions,
     )
     reply_body = _parse_reply_draft(draft_text)
     return DraftReplyResponse(
@@ -1267,6 +1270,7 @@ async def draft_email_with_ai(
         agent_input,
         request_context,
         user_id=user.user_id,
+        user_prompt=request.instructions,
     )
 
     parsed = _parse_structured_draft(draft_text)

@@ -2365,6 +2365,7 @@ async def _chat_with_agent_impl(
                         guardrail_execution_plan=guardrail_execution_plan,
                         prompt_background_job_scheduled=True,
                         guardrail_run_id=conversation_run_id,
+                        guardrail_user_prompt=request.message,
                         **kwargs,
                     )
                     consume_started = True
@@ -2618,6 +2619,7 @@ async def _chat_with_agent_impl(
             guardrail_execution_plan=guardrail_execution_plan,
             prompt_background_job_scheduled=True,
             guardrail_run_id=lifecycle.run_id,
+            guardrail_user_prompt=request.message,
             **kwargs,
         )
 

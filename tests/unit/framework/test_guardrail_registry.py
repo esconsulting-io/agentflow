@@ -11,6 +11,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
+    PROMPT_INJECTION_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition, guardrail_id_for
@@ -49,6 +50,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         ADHERENCE_GUARDRAIL_ID,
         ROOST_OPEN_SAFETY_GUARDRAIL_ID,
         MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+        PROMPT_INJECTION_GUARDRAIL_ID,
     }
 
     # Cadence must reproduce the position-based enforcement selection:
@@ -96,6 +98,17 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         "additionalProperties": False,
     }
     assert maximum_length.assigned_by_default is False
+
+    prompt_injection = by_slug[PROMPT_INJECTION_GUARDRAIL_ID]
+    assert prompt_injection.stage == "prompt"
+    assert prompt_injection.execution_mode == "blocking"
+    assert prompt_injection.evaluator_type == "deterministic"
+    assert prompt_injection.default_policy is None
+    assert prompt_injection.default_model is None
+    assert prompt_injection.allowed_models == ()
+    assert prompt_injection.default_config == {}
+    assert prompt_injection.assigned_by_default is False
+    assert prompt_injection.user_prompt_only is True
 
 
 def test_pii_policy_distinguishes_authorized_retrieval_from_supplied_sensitive_material() -> None:

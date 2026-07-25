@@ -8,13 +8,8 @@ from typing import Any
 import pytest
 
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
-from framework.guardrails.constants import (
-    ADHERENCE_GUARDRAIL_ID,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-    PII_GUARDRAIL_ID,
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-)
 from framework.guardrails.definition import guardrail_id_for
+from framework.guardrails.definitions import load_guardrail_definitions
 
 pytestmark = pytest.mark.unit
 
@@ -72,14 +67,10 @@ async def test_sync_guardrail_catalog_upserts_all_and_seeds_every_agent(monkeypa
 
     synced = await _sync_guardrail_catalog(db)
 
-    assert synced == 4
+    definitions = load_guardrail_definitions()
+    assert synced == len(definitions)
     upserted_slugs = {u["slug"] for u in db.upserts}
-    expected_slugs = {
-        PII_GUARDRAIL_ID,
-        ADHERENCE_GUARDRAIL_ID,
-        ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-    }
+    expected_slugs = {definition.slug for definition in definitions}
     assert upserted_slugs == expected_slugs
     # Each upsert carries deterministic id + defaults copied from the registry.
     for upsert in db.upserts:
@@ -90,9 +81,9 @@ async def test_sync_guardrail_catalog_upserts_all_and_seeds_every_agent(monkeypa
             assert upsert["default_model"] is None
             assert upsert["allowed_models"] == ()
 
-    default_slugs = expected_slugs - {MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}
-    # agent=None binds the three default-enabled guardrails to each active agent.
-    assert len(db.assignments) == 6
+    default_slugs = {definition.slug for definition in definitions if definition.assigned_by_default}
+    # agent=None binds every default-enabled guardrail to each active agent.
+    assert len(db.assignments) == len(agent_rows) * len(default_slugs)
     assert set(db.assignments) == {
         (agent_id, guardrail_id_for(slug)) for agent_id in ("agent-main", "agent-research") for slug in default_slugs
     }

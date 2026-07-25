@@ -43,6 +43,7 @@ class GuardrailRuntime:
     config: dict[str, object]
     replacement_message: str
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
+    user_prompt_only: bool = False
 
     def __post_init__(self) -> None:
         if self.evaluator_type == "llm":
@@ -115,6 +116,7 @@ def _runtime_from_row(
         config=config,
         replacement_message=replacement_message,
         deterministic_evaluator=definition.deterministic_evaluator,
+        user_prompt_only=definition.user_prompt_only,
     )
 
 

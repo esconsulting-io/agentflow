@@ -734,6 +734,7 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
             assert kwargs["user_id"] == "user-1"
             assert kwargs["max_turns"] == 8
             assert kwargs["stream"] is False
+            assert kwargs["guardrail_user_prompt"] == "Draft a concise reply."
             yield Event.end(call_id="call", result="Draft")
 
     class FakeRegistry:
@@ -743,7 +744,12 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
 
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
-    result = await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
+    result = await email_ai_drafting._run_draft_agent(
+        "input",
+        {},
+        user_id="user-1",
+        user_prompt="Draft a concise reply.",
+    )
 
     assert result == "Draft"
 
@@ -768,7 +774,12 @@ async def test_run_draft_agent_uses_final_result_instead_of_reasoning_deltas(mon
 
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
-    result = await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
+    result = await email_ai_drafting._run_draft_agent(
+        "input",
+        {},
+        user_id="user-1",
+        user_prompt="Draft a concise reply.",
+    )
 
     assert result == "Hello there"
 
@@ -791,7 +802,12 @@ async def test_run_draft_agent_rejects_missing_final_result(monkeypatch):
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
     with pytest.raises(HTTPException) as exc_info:
-        await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
+        await email_ai_drafting._run_draft_agent(
+            "input",
+            {},
+            user_id="user-1",
+            user_prompt="Draft a concise reply.",
+        )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Agent did not produce a final draft"
@@ -811,7 +827,12 @@ async def test_run_draft_agent_rejects_nested_final_result_without_root_result(m
     monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
 
     with pytest.raises(HTTPException) as exc_info:
-        await email_ai_drafting._run_draft_agent("input", {}, user_id="user-1")
+        await email_ai_drafting._run_draft_agent(
+            "input",
+            {},
+            user_id="user-1",
+            user_prompt="Draft a concise reply.",
+        )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Agent did not produce a final draft"

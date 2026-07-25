@@ -4,28 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-from framework.guardrails.constants import (
-    ADHERENCE_GUARDRAIL_ID,
-    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-    PII_GUARDRAIL_ID,
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-)
+from framework.guardrails.constants import PII_GUARDRAIL_ID
 from framework.guardrails.definition import guardrail_id_for
+from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-_ALL_BUILTINS = {
-    guardrail_id_for(slug)
-    for slug in (
-        PII_GUARDRAIL_ID,
-        ADHERENCE_GUARDRAIL_ID,
-        ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-        MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
-    )
-}
-_DEFAULT_BUILTINS = _ALL_BUILTINS - {guardrail_id_for(MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID)}
+_ALL_BUILTINS = {definition.id for definition in load_guardrail_definitions()}
+_DEFAULT_BUILTINS = {definition.id for definition in load_guardrail_definitions() if definition.assigned_by_default}
 
 
 class _FakeSession:
@@ -62,7 +50,7 @@ async def test_seed_default_guardrails_binds_assigned_by_default_builtins_as_sys
 
     count = await seed_default_guardrails_for_agent(db, "agent-x", session=session)
 
-    assert count == 3
+    assert count == len(_DEFAULT_BUILTINS)
     # The default (bootstrap) path writes each default-assigned built-in as active and writes NO
     # inactive row — so it never disturbs an existing opt-out on reseed.
     assert db.active_ids() == _DEFAULT_BUILTINS

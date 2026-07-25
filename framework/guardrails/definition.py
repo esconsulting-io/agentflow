@@ -114,6 +114,7 @@ class GuardrailDefinition:
     default_config: dict[str, object] = field(default_factory=dict)
     config_schema: dict[str, object] = field(default_factory=_empty_config_schema)
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
+    user_prompt_only: bool = False
 
     def __post_init__(self) -> None:
         if not self.slug or not self.slug.strip():

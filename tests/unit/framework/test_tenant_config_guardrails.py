@@ -232,6 +232,7 @@ async def test_get_guardrail_settings_orders_by_definition_and_maps_row(monkeypa
         "pii_detection",
         "adherence_detection",
         "roost_open_safety",
+        "prompt_injection_detection",
         "maximum_response_length",
     ]
     assert settings[0]["policy"] == "Custom PII policy"

@@ -773,6 +773,24 @@ async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_passes_raw_user_prompt_to_guardrail_enforcement(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, message="Summarize my tasks."),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert fake_agent.run_kwargs[0]["guardrail_user_prompt"] == "Summarize my tasks."
+
+
+@pytest.mark.asyncio
 async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.context.tool_context import clear_context, get_tool_approval_policy
@@ -4543,6 +4561,7 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
     assert execute_kwargs["guardrail_execution_plan"] is _patch_direct_subagent_execution_deps.guardrail_execution_plan
     assert execute_kwargs["prompt_background_job_scheduled"] is True
     assert execute_kwargs["guardrail_run_id"] == "run-subagent"
+    assert execute_kwargs["guardrail_user_prompt"] == "hi"
 
 
 @pytest.mark.asyncio

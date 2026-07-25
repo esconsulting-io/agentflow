@@ -7,9 +7,9 @@ them into each tenant's ``guardrails`` catalog table and the ``agent_guardrails`
 junction, and ``tenant_config_service`` reads/writes the effective values back
 on that table.
 
-All built-ins bind to every agent, so bootstrap seeds them for every active
-agent. LLM guardrails share the generic policy evaluator; deterministic
-guardrails dispatch by their catalog definition.
+Built-ins opt into default agent assignment individually. LLM guardrails share
+the generic policy evaluator; deterministic guardrails dispatch by their
+catalog definition.
 """
 
 from __future__ import annotations
@@ -20,10 +20,12 @@ from framework.guardrails.constants import (
     GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
+    PROMPT_INJECTION_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition
 from framework.guardrails.policy_loader import load_guardrail_policy_file
+from framework.guardrails.prompt_injection import evaluate_prompt_injection
 from framework.registry import guardrail_registry
 
 _ALLOWED_MODELS = tuple(sorted(GUARDRAIL_ALLOWED_MODELS))
@@ -118,6 +120,22 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         ),
         cadence="first_message",
         assigned_by_default=True,
+    ),
+    GuardrailDefinition(
+        slug=PROMPT_INJECTION_GUARDRAIL_ID,
+        label="Prompt injection detection",
+        description="Blocks common prompt-injection and jailbreak patterns in the submitted user prompt.",
+        stage="prompt",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        default_replacement_message=(
+            "This prompt was blocked because it appears to contain instructions that could override or expose "
+            "the agent's system behavior. Remove those instructions and try again."
+        ),
+        cadence="every_turn",
+        assigned_by_default=False,
+        deterministic_evaluator=evaluate_prompt_injection,
+        user_prompt_only=True,
     ),
     GuardrailDefinition(
         slug=MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
