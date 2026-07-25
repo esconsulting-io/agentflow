@@ -237,6 +237,8 @@ def _category_from_error(
         return "provider_unavailable"
     if error_type in _PROVIDER_AUTH_TYPES:
         return "provider_auth"
+    if error_type == "APIError" and status_code == 402:
+        return "provider_payment_required"
     if error_type in _PROVIDER_SAFETY_TYPES or (
         error_type in _PROVIDER_ERROR_TYPES
         and (
@@ -293,11 +295,12 @@ def classify_agent_chat_error(
     else:
         effective_error_type = "ExecutionError"
     effective_error_message = error_message if error_message is not None else (str(exc) if exc is not None else "")
+    effective_status_code = status_code if status_code is not None else getattr(exc, "status_code", None)
     structured_tool_error = isinstance(exc, ToolError)
     category = _category_from_error(
         effective_error_type,
         effective_error_message,
-        status_code,
+        effective_status_code,
         structured_tool_error=structured_tool_error,
         transported_error_type=transported_error_type,
         prefer_status_code=prefer_status_code,

@@ -6,10 +6,12 @@ from pathlib import Path
 import re
 from unittest.mock import AsyncMock
 
+from litellm.exceptions import APIError
 import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
+from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.models import executable as executable_module
 from framework.models.core_models import RetryStrategy
@@ -23,6 +25,7 @@ from framework.models.executable import (
     ExecutionContext,
     ExecutionMetrics,
 )
+from framework.services.timeline_service import TimelineBuilder
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils import sse as sse_utils
@@ -301,6 +304,76 @@ class _NonRetryableFailingTool(Executable):
             error_type="APPROVAL_TIMEOUT",
         )
         yield  # pragma: no cover
+
+
+class _OpenRouterPaymentFailingAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise APIError(
+            status_code=402,
+            message="OpenRouter account or API key has insufficient credits",
+            llm_provider="openrouter",
+            model="openrouter/moonshotai/kimi-k3",
+        )
+        yield  # pragma: no cover
+
+
+@pytest.mark.asyncio
+async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(monkeypatch):
+    record_agent_text_segment = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+        record_agent_text_segment,
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        AsyncMock(),
+    )
+
+    events = [
+        event
+        async for event in _OpenRouterPaymentFailingAgent(name="payment_failure").run(
+            "hello",
+            call_id="root_call_402",
+            conversation_id="conv_402",
+        )
+    ]
+
+    expected_classification = {
+        "error_source": "provider",
+        "error_category": "provider_payment_required",
+        "retryable": False,
+        "provider": "openrouter",
+        "model": "openrouter/moonshotai/kimi-k3",
+        "request_id": "root_call_402",
+    }
+    error_content = next(event.content for event in events if event.type == EventType.ERROR)
+    assert expected_classification.items() <= error_content.items()
+
+    record_agent_text_segment.assert_awaited_once()
+    persisted = record_agent_text_segment.await_args.kwargs
+    assistant = TimelineBuilder(
+        [
+            ConversationPartData(
+                id="agent_error_402",
+                conversation_id=persisted["conversation_id"],
+                part_type="agent_text",
+                seq=persisted["seq"],
+                content=persisted["content"],
+                call_id=persisted["call_id"],
+                root_call_id=persisted["root_call_id"],
+                started_at=datetime.now(timezone.utc),
+                extra_metadata=persisted["extra_metadata"],
+            )
+        ],
+        metrics=[],
+    ).build()[0]
+    assert expected_classification.items() <= assistant["metadata"].items()
 
 
 @pytest.mark.asyncio
