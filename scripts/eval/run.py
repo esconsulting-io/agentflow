@@ -57,6 +57,7 @@ DEFAULT_AGENT_SELECTION = os.environ.get("EVAL_AGENT_SELECTION", "single")
 DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 DEFAULT_CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "1"))
+DEFAULT_TURN_TIMEOUT_S = float(os.environ.get("EVAL_TURN_TIMEOUT_S", "600"))
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
@@ -924,6 +925,7 @@ async def _replay_turn(
     tag: str,
     model: str | None,
     temperature: float | None,
+    timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
     message_id = f"eval_msg_{uuid.uuid4().hex[:12]}"
@@ -959,8 +961,9 @@ async def _replay_turn(
     events: list[dict] = []
     returned_conversation_id = conversation_id
 
+    timeout_label = f"{timeout_s:g}s"
     try:
-        async with asyncio.timeout(300.0):
+        async with asyncio.timeout(timeout_s):
             async with client.stream(
                 "POST",
                 replay_url,
@@ -1033,11 +1036,11 @@ async def _replay_turn(
                             else:
                                 error_msg = str(content)
     except httpx.TimeoutException:
-        error_msg = "Request timed out (300s)"
+        error_msg = f"Request timed out ({timeout_label})"
     except httpx.HTTPError as exc:
         error_msg = f"HTTP stream error: {exc}"
     except TimeoutError:
-        error_msg = "Request timed out (300s)"
+        error_msg = f"Request timed out ({timeout_label})"
     except (OSError, ValueError, RuntimeError) as exc:
         error_msg = str(exc)
 
@@ -1443,6 +1446,7 @@ async def _replay_work_item(
                 tag=args.tag,
                 model=args.model,
                 temperature=args.temperature,
+                timeout_s=args.timeout,
             )
             can_continue_conversation = _enforce_conversation_continuity(
                 result,
@@ -1604,6 +1608,12 @@ def _build_parser() -> argparse.ArgumentParser:
             "Maximum number of scenario/root/repeat units to replay concurrently "
             "(default: EVAL_CONCURRENCY env or 1). Turns within a unit stay sequential."
         ),
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TURN_TIMEOUT_S,
+        help=(f"Per-turn SSE timeout in seconds (default: EVAL_TURN_TIMEOUT_S env or {DEFAULT_TURN_TIMEOUT_S:g})"),
     )
     return parser
 
