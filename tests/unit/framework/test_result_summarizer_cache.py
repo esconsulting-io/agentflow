@@ -523,8 +523,93 @@ def test_account_information_summary_includes_drill_in_usage_hint() -> None:
     )
 
     assert summary["account_name"] == "Acme"
+    assert summary["account_id"] == "acct-1"
+    assert summary["contact_preview"] == [{"name": "Ada Lovelace", "title": "CTO"}]
+    assert summary["opp_preview"] == [{"name": "Renewal", "stage": "Proposal", "amount": 1000}]
     assert "get_cached_result" in summary["usage"]
     assert "cache_id" in summary["usage"]
+
+
+def test_account_information_summary_reads_live_compact_fields() -> None:
+    summary = result_summarizers._summarize_account_info(
+        {
+            "account": {
+                "id": "acct-1",
+                "name": "Acme",
+                "health_flag": "Green",
+                "renewal_date": "2026-09-30",
+            },
+            "key_contacts": [
+                {
+                    "display_name": "Ada Lovelace",
+                    "first_name": "Ada",
+                    "last_name": "Lovelace",
+                    "title": "CTO",
+                }
+            ],
+            "open_opportunities": [{"name": "Renewal", "stage_name": "Proposal", "amount": 1000}],
+        }
+    )
+
+    assert summary["account_name"] == "Acme"
+    assert summary["account_id"] == "acct-1"
+    assert summary["health_flag"] == "Green"
+    assert summary["renewal_date"] == "2026-09-30"
+    assert summary["contact_preview"] == [{"name": "Ada Lovelace", "title": "CTO"}]
+    assert summary["opp_preview"] == [{"name": "Renewal", "stage": "Proposal", "amount": 1000}]
+
+
+def test_account_information_summary_reads_eval_fixture_fields() -> None:
+    summary = result_summarizers._summarize_account_info(
+        {
+            "account": {
+                "id": "acc-meridian-001",
+                "name": "Meridian Labs",
+                "healthFlag": "Green",
+                "renewalDate": "2026-11-15",
+            },
+            "key_contacts": [
+                {
+                    "id": "con-elena-001",
+                    "name": "Elena Torres",
+                    "title": "Director of Product",
+                }
+            ],
+        }
+    )
+
+    assert summary["account_name"] == "Meridian Labs"
+    assert summary["account_id"] == "acc-meridian-001"
+    assert summary["health_flag"] == "Green"
+    assert summary["renewal_date"] == "2026-11-15"
+    assert summary["contact_preview"] == [{"name": "Elena Torres", "title": "Director of Product"}]
+
+
+def test_contact_information_summary_reads_live_and_fixture_name_shapes() -> None:
+    live_summary = result_summarizers._summarize_contact_info(
+        {
+            "contact": {
+                "id": "contact-1",
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "title": "CTO",
+                "email": "ada@example.com",
+            },
+            "account": {"id": "acct-1", "name": "Acme"},
+        }
+    )
+    fixture_summary = result_summarizers._summarize_contact_info(
+        {
+            "contact": {"id": "con-elena-001", "name": "Elena Torres", "title": "Director of Product"},
+            "account": {"id": "acc-meridian-001", "name": "Meridian Labs"},
+        }
+    )
+
+    assert live_summary["contact_name"] == "Ada Lovelace"
+    assert live_summary["account_name"] == "Acme"
+    assert live_summary["account_id"] == "acct-1"
+    assert fixture_summary["contact_name"] == "Elena Torres"
+    assert fixture_summary["account_name"] == "Meridian Labs"
 
 
 def test_record_fields_summary_preserves_canonical_names_and_write_guidance() -> None:

@@ -416,26 +416,77 @@ def _summarize_views(result: dict) -> dict:
     }
 
 
+def _first_non_empty_str(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _joined_name(*parts: Any) -> str | None:
+    cleaned = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+    return " ".join(cleaned) if cleaned else None
+
+
+def _contact_display_name(contact: dict[str, Any]) -> str:
+    """Resolve a contact label across live compact and eval fixture shapes."""
+    return (
+        _first_non_empty_str(
+            contact.get("display_name"),
+            contact.get("name"),
+            _joined_name(contact.get("first_name"), contact.get("last_name")),
+            _joined_name(contact.get("firstName"), contact.get("lastName")),
+        )
+        or ""
+    )
+
+
+def _account_display_name(account: dict[str, Any]) -> str | None:
+    return _first_non_empty_str(
+        account.get("name"),
+        account.get("accountName"),
+        account.get("display_name"),
+    )
+
+
+def _account_id(account: dict[str, Any]) -> Any:
+    if account.get("id") is not None:
+        return account.get("id")
+    return account.get("accountId")
+
+
+def _coalesce_field(record: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in record and record[key] is not None:
+            return record[key]
+    return None
+
+
 def _summarize_account_info(result: dict) -> dict:
     account = result.get("account") or {}
     contacts = result.get("key_contacts") or []
     opps = result.get("open_opportunities") or []
     eng = result.get("engagement") or {}
     return {
-        "account_name": account.get("accountName"),
-        "account_id": account.get("accountId"),
+        "account_name": _account_display_name(account),
+        "account_id": _account_id(account),
         "revenue": account.get("revenue"),
-        "health_flag": account.get("healthFlag"),
-        "renewal_date": account.get("renewalDate"),
+        "health_flag": _coalesce_field(account, "health_flag", "healthFlag"),
+        "renewal_date": _coalesce_field(account, "renewal_date", "renewalDate"),
         "has_initiatives": bool(account.get("initiatives")),
         "contact_count": len(contacts),
         "contact_preview": [
-            {"name": f"{c.get('firstName', '')} {c.get('lastName', '')}".strip(), "title": c.get("title")}
-            for c in contacts[:5]
+            {"name": _contact_display_name(c), "title": c.get("title")} for c in contacts[:5] if isinstance(c, dict)
         ],
         "open_opp_count": len(opps),
         "opp_preview": [
-            {"name": o.get("name"), "stage": o.get("stageName"), "amount": o.get("amount")} for o in opps[:3]
+            {
+                "name": o.get("name") or o.get("display_name"),
+                "stage": _coalesce_field(o, "stage_name", "stageName"),
+                "amount": o.get("amount"),
+            }
+            for o in opps[:3]
+            if isinstance(o, dict)
         ],
         "meeting_total_30d": eng.get("meeting_total_last_30d"),
         "email_total_30d": eng.get("email_total_last_30d"),
@@ -448,12 +499,12 @@ def _summarize_contact_info(result: dict) -> dict:
     account = result.get("account") or {}
     eng = result.get("engagement") or {}
     return {
-        "contact_name": f"{contact.get('firstName', '')} {contact.get('lastName', '')}".strip(),
+        "contact_name": _contact_display_name(contact),
         "contact_id": contact.get("id"),
         "title": contact.get("title"),
         "email": contact.get("email"),
-        "account_name": account.get("accountName"),
-        "account_id": account.get("accountId"),
+        "account_name": _account_display_name(account),
+        "account_id": _account_id(account),
         "meeting_total_30d": eng.get("meeting_total_last_30d"),
         "email_total_30d": eng.get("email_total_last_30d"),
     }
@@ -464,14 +515,14 @@ def _summarize_opportunity_info(result: dict) -> dict:
     account = result.get("account") or {}
     contacts = result.get("contacts") or []
     return {
-        "opportunity_name": opp.get("name"),
+        "opportunity_name": opp.get("name") or opp.get("display_name"),
         "opportunity_id": opp.get("id"),
-        "stage": opp.get("stageName"),
+        "stage": _coalesce_field(opp, "stage_name", "stageName"),
         "amount": opp.get("amount"),
-        "close_date": opp.get("closeDate"),
-        "is_closed": opp.get("isClosed"),
-        "is_won": opp.get("isWon"),
-        "account_name": account.get("accountName"),
+        "close_date": _coalesce_field(opp, "close_date", "closeDate"),
+        "is_closed": _coalesce_field(opp, "is_closed", "isClosed"),
+        "is_won": _coalesce_field(opp, "is_won", "isWon"),
+        "account_name": _account_display_name(account),
         "contact_count": len(contacts),
     }
 
