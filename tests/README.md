@@ -66,6 +66,13 @@ source-inspection meta-tests, and skips that hide missing setup. Once blocking C
 failure. Integration and system tests should create realistic data, validate state changes, and clean up after
 themselves. Retry, polling, and timeout tests should control time rather than sleep for production-scale durations.
 
+When a tool's argument schema, runtime validation, or event envelope is part of the contract, invoke the decorated
+tool through `Tool.run(...)` with an explicit `ToolRuntimeContext`; calling the wrapped Python function directly does
+not exercise that boundary. For LLM workflows, keep the real operation and batch path, fake only the provider
+transport, and assert semantic prompt content, strict response schema, generation configuration, effective model, and
+terminal result propagation. Cross-service GraphQL compatibility is executable in the repository that owns the
+schema and resolver; permissive dictionary fakes in AgentFlow must not stand in for that contract.
+
 ## Local Artifact Hygiene
 
 Bytecode and pytest caches are ignored by `.gitignore`; remove local leftovers

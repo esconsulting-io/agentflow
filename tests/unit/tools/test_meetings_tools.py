@@ -1,19 +1,24 @@
-"""Unit coverage for tools.meetings.meetings_tools.create_meeting.
+"""Unit coverage for public meeting-tool contracts."""
 
-Covers the attachment passthrough that bridges
-``draft_meeting_invite.content.attachments`` (materialized to ``file_id``
-by the streaming middleware) into the GraphQL ``NewMeetingInput.attachments``
-field. The tool's snake_case ``file_id`` keys map to the GraphQL schema's
-camelCase ``fileId`` keys; entries without a ``file_id`` are rejected at
-validation time.
-"""
+import json
 
 import pytest
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from framework.llm.batch_service import BatchLLMService
+from framework.llm.litellm_service import LiteLLMService
+from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
 from tools.meetings import meetings_tools, transcript_summary
+
+_EFFECTIVE_MODEL = "openai/gpt-5.4-mini-effective"
+_CONFIGURED_OUTPUT = {
+    "summary": "Acme approved the renewal.",
+    "risks": [{"description": "Legal review remains open.", "severity": "medium"}],
+}
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +38,86 @@ def _set_calendar_user(user_id: str = canonical_test_user_id("auth0|calendar-use
 
 def _empty_meeting_search_response() -> dict:
     return {"searchSynclyMeetings": {"data": [], "pagination": {"total": 0}}}
+
+
+def _register_transcript_summary_provider(
+    monkeypatch,
+    service_registry,
+    content: object = _CONFIGURED_OUTPUT,
+) -> list[dict]:
+    service = LiteLLMService.__new__(LiteLLMService)
+    service.default_model = "openai/gpt-5.4-mini"
+    service.enable_cost_tracking = False
+    calls: list[dict] = []
+
+    async def fake_create_chat_completion(**kwargs):
+        calls.append(kwargs)
+        response_content = content if isinstance(content, str) else json.dumps(content)
+        return {"choices": [{"message": {"content": response_content}}], "model": _EFFECTIVE_MODEL}
+
+    monkeypatch.setattr(service, "create_chat_completion", fake_create_chat_completion)
+    service_registry.register("batch_service", BatchLLMService(service))
+    return calls
+
+
+def _meeting_with_transcripts(meeting_uuid: str, transcripts: list[dict], **details) -> dict:
+    return {"uuid": meeting_uuid, "transcripts": transcripts, **details}
+
+
+def _record_transcript_graphql(
+    monkeypatch,
+    meeting: dict,
+    *,
+    save: bool = False,
+    save_error: Exception | None = None,
+) -> tuple[list[str], list[dict]]:
+    operations: list[str] = []
+    saved_inputs: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, _query, variables, **_kwargs):
+        operations.append(operation_name)
+        if operation_name == "MeetingWithTranscript":
+            return {"meeting": meeting}
+        if operation_name == "SaveTranscriptSummary":
+            saved_inputs.append(variables["input"])
+            if save_error is not None:
+                raise save_error
+            if save:
+                return {"saveTranscriptSummary": {"success": True, "meetingUuid": variables["input"]["meetingUuid"]}}
+        raise AssertionError(f"Unexpected GraphQL operation: {operation_name}")
+
+    monkeypatch.setattr(transcript_summary, "execute_graphql", fake_execute_graphql)
+    return operations, saved_inputs
+
+
+async def _run_transcript_summary_tool(arguments: dict) -> list:
+    return [
+        event
+        async for event in meetings_tools.get_transcript_summary.get().run(
+            input=arguments,
+            runtime=build_tool_runtime_context(
+                call_id=RealTestDataFactory.create_unique_id("transcript_summary_call"),
+                tenant_id="tenant-a",
+                user_id=canonical_test_user_id("auth0|transcript-summary-user"),
+            ),
+            stream=False,
+            verbose=False,
+        )
+    ]
+
+
+def _terminal_result(events: list) -> dict:
+    end_events = [event for event in events if event.type == EventType.END]
+    assert len(end_events) == 1
+    assert not any(event.type == EventType.ERROR for event in events)
+    return end_events[0].content["result"]
+
+
+def _terminal_error(events: list) -> dict:
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert not any(event.type == EventType.END for event in events)
+    return error_events[0].content
 
 
 def test_format_meeting_includes_all_attendees_and_statuses():
@@ -202,58 +287,445 @@ def test_restore_search_context_preserves_existing_non_list_detail_accounts():
     assert meetings[0]["accounts"] == detail_accounts
 
 
+@pytest.mark.parametrize("persist", [False, True])
+@pytest.mark.asyncio
+async def test_configured_transcript_summary_runs_public_provider_path(
+    monkeypatch,
+    isolated_service_registry,
+    persist,
+):
+    meeting_uuid = RealTestDataFactory.create_unique_id("meeting")
+    first_transcript_uuid = RealTestDataFactory.create_unique_id("transcript")
+    selected_transcript_uuid = RealTestDataFactory.create_unique_id("transcript")
+    provider_calls = _register_transcript_summary_provider(monkeypatch, isolated_service_registry)
+    meeting = _meeting_with_transcripts(
+        meeting_uuid,
+        [
+            {
+                "uuid": first_transcript_uuid,
+                "meetingId": meeting_uuid,
+                "raw": "First transcript: the renewal was rejected.",
+            },
+            {
+                "uuid": selected_transcript_uuid,
+                "meetingId": meeting_uuid,
+                "botId": "recall-bot-selected",
+                "raw": "Selected transcript: Acme approved the renewal.",
+            },
+        ],
+        name="Acme renewal",
+    )
+    graphql_operations, saved_inputs = _record_transcript_graphql(
+        monkeypatch,
+        meeting,
+        save=persist,
+    )
+    generation_config = {
+        "model": "openai/gpt-5.4-mini",
+        "temperature": 1.0,
+        "max_tokens": 2048,
+        "reasoning_effort": "high",
+        "top_p": 0.9,
+        "frequency_penalty": -0.25,
+        "presence_penalty": 1.0,
+    }
+
+    events = await _run_transcript_summary_tool(
+        {
+            "meeting_uuid": meeting_uuid,
+            "mode": "configured",
+            "transcript_uuid": selected_transcript_uuid,
+            "requested_sections": ["summary", "risks"],
+            "additional_instructions": "Use Acme's corrected legal name.",
+            "llm_config": generation_config,
+            "meeting_context": {
+                "provider_transcript_id": "provider-transcript-selected",
+                "linked_accounts": [
+                    {
+                        "account_id": "acct-acme",
+                        "account_name": "Acme Corporation",
+                        "contacts": [{"full_name": "Lisa Patel", "email": "lisa@example.com"}],
+                    }
+                ],
+            },
+            "persist": persist,
+        }
+    )
+
+    assert set(graphql_operations) == {
+        "MeetingWithTranscript",
+        *(["SaveTranscriptSummary"] if persist else []),
+    }
+    assert len(provider_calls) == 1
+    provider_request = provider_calls[0]
+    messages = provider_request["messages"]
+    user_content = next(message["content"] for message in messages if message["role"] == "user")
+    assert "Selected transcript: Acme approved the renewal." in user_content
+    assert "First transcript: the renewal was rejected." not in user_content
+    assert "acct-acme" in user_content
+    assert "Acme Corporation" in user_content
+    assert "Lisa Patel" in user_content
+    assert "provider-transcript-selected" in user_content
+    assert "Use Acme's corrected legal name." in user_content
+
+    response_schema = provider_request["response_format"]["json_schema"]["schema"]
+    assert set(response_schema["properties"]) == {"summary", "risks"}
+    assert set(response_schema["required"]) == {"summary", "risks"}
+    assert response_schema["additionalProperties"] is False
+    assert {key: provider_request[key] for key in generation_config} == generation_config
+    if persist:
+        assert saved_inputs == [
+            {
+                "meetingUuid": meeting_uuid,
+                "transcriptUuid": selected_transcript_uuid,
+                "requestedSections": ["summary", "risks"],
+                **_CONFIGURED_OUTPUT,
+                "model": _EFFECTIVE_MODEL,
+            }
+        ]
+    else:
+        assert saved_inputs == []
+    assert _terminal_result(events) == {
+        "meeting_uuid": meeting_uuid,
+        "transcript_uuid": selected_transcript_uuid,
+        "action_items": [],
+        **_CONFIGURED_OUTPUT,
+        "has_transcript": True,
+        "model": _EFFECTIVE_MODEL,
+        "persisted": persist,
+    }
+
+
+@pytest.mark.asyncio
+async def test_configured_transcript_summary_accepts_model_without_temperature(
+    monkeypatch,
+    isolated_service_registry,
+):
+    provider_calls = _register_transcript_summary_provider(
+        monkeypatch,
+        isolated_service_registry,
+        {"summary": "Approved."},
+    )
+    _record_transcript_graphql(
+        monkeypatch,
+        _meeting_with_transcripts(
+            "meeting-1",
+            [
+                {
+                    "uuid": "transcript-1",
+                    "meetingId": "meeting-1",
+                    "raw": "The renewal was approved.",
+                }
+            ],
+        ),
+    )
+
+    result = _terminal_result(
+        await _run_transcript_summary_tool(
+            {
+                "meeting_uuid": "meeting-1",
+                "mode": "configured",
+                "transcript_uuid": "transcript-1",
+                "requested_sections": ["summary"],
+                "llm_config": {"model": "anthropic/claude-sonnet-4-20250514"},
+                "persist": False,
+            }
+        )
+    )
+
+    assert result["summary"] == "Approved."
+    assert provider_calls[0]["model"] == "anthropic/claude-sonnet-4-20250514"
+
+
 @pytest.mark.parametrize(
-    "exception_name",
-    ["TranscriptSummaryExecutionError", "TranscriptSummaryValidationError"],
+    ("overrides", "message"),
+    [
+        ({}, "transcript_uuid is required"),
+        (
+            {"transcript_uuid": "transcript-1", "llm_config": {}},
+            "llm_config.model is required",
+        ),
+        ({"transcript_uuid": "transcript-1", "requested_sections": []}, "at least one"),
+        ({"transcript_uuid": "transcript-1", "requested_sections": ["summary", "summary"]}, "duplicate"),
+        (
+            {"transcript_uuid": "transcript-1", "requested_sections": ["review_text"]},
+            "requested_sections",
+        ),
+        (
+            {
+                "transcript_uuid": "transcript-1",
+                "llm_config": {
+                    "model": "openai/gpt-5.4-mini",
+                    "response_format": {"type": "json_object"},
+                },
+            },
+            "response_format",
+        ),
+    ],
 )
 @pytest.mark.asyncio
-async def test_summarize_transcript_reason_includes_generation_error_message(monkeypatch, exception_name):
-    exception_by_name = {
-        "TranscriptSummaryExecutionError": transcript_summary.TranscriptSummaryExecutionError,
-        "TranscriptSummaryValidationError": transcript_summary.TranscriptSummaryValidationError,
+async def test_configured_transcript_summary_rejects_invalid_public_inputs(
+    monkeypatch,
+    isolated_service_registry,
+    overrides,
+    message,
+):
+    provider_calls = _register_transcript_summary_provider(monkeypatch, isolated_service_registry)
+    graphql_operations, _saved_inputs = _record_transcript_graphql(
+        monkeypatch,
+        _meeting_with_transcripts("meeting-1", []),
+    )
+    arguments = {
+        "meeting_uuid": RealTestDataFactory.create_unique_id("meeting"),
+        "mode": "configured",
+        "requested_sections": ["summary"],
+        "llm_config": {"model": "openai/gpt-5.4-mini"},
+        "persist": False,
+        **overrides,
     }
-    monkeypatch.setattr(meetings_tools, "redact_text", lambda value: value.replace("secret", "[REDACTED]"))
 
-    async def fake_summarize_transcript(meeting_id: str, *, force: bool):
-        assert meeting_id == "meeting-1"
-        assert force is True
-        raise exception_by_name[exception_name]("secret Monthly LLM budget reached for this user.")
+    error = _terminal_error(await _run_transcript_summary_tool(arguments))
 
-    monkeypatch.setattr(transcript_summary, "summarize_transcript", fake_summarize_transcript)
+    assert message in error["error_message"]
+    assert graphql_operations == []
+    assert provider_calls == []
 
-    result = await meetings_tools._summarize_transcript_result_or_reason("meeting-1", force=True)
 
-    assert result == {
-        "meeting_id": "meeting-1",
-        "has_transcript": True,
-        "reason": "generation_failed",
-        "error_message": "[REDACTED] Monthly LLM budget reached for this user.",
-        "summary": None,
-        "action_items": [],
-        "risks": [],
-    }
+@pytest.mark.parametrize(
+    ("transcript_rows", "expected_message"),
+    [
+        (
+            [{"uuid": "other-transcript", "meetingId": "meeting-1", "raw": "Other transcript"}],
+            "was not found",
+        ),
+        (
+            [{"uuid": "selected-transcript", "meetingId": "meeting-2", "raw": "Wrong meeting"}],
+            "belongs to meeting meeting-2",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_configured_transcript_summary_rejects_invalid_transcript_identity(
+    monkeypatch,
+    isolated_service_registry,
+    transcript_rows,
+    expected_message,
+):
+    provider_calls = _register_transcript_summary_provider(monkeypatch, isolated_service_registry)
+    _operations, saved_inputs = _record_transcript_graphql(
+        monkeypatch,
+        _meeting_with_transcripts("meeting-1", transcript_rows),
+    )
+
+    error = _terminal_error(
+        await _run_transcript_summary_tool(
+            {
+                "meeting_uuid": "meeting-1",
+                "mode": "configured",
+                "transcript_uuid": "selected-transcript",
+                "requested_sections": ["summary"],
+                "llm_config": {"model": "openai/gpt-5.4-mini"},
+                "persist": True,
+            }
+        )
+    )
+
+    assert expected_message in error["error_message"]
+    assert saved_inputs == []
+    assert provider_calls == []
+
+
+@pytest.mark.parametrize(
+    ("transcripts", "expected_message"),
+    [
+        ("not-a-list", "malformed transcripts"),
+        ([{"uuid": "transcript-1"}, "not-an-object"], "malformed transcript entry"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_configured_transcript_summary_rejects_malformed_transcript_payloads(
+    monkeypatch,
+    isolated_service_registry,
+    transcripts,
+    expected_message,
+):
+    provider_calls = _register_transcript_summary_provider(
+        monkeypatch,
+        isolated_service_registry,
+    )
+    _record_transcript_graphql(
+        monkeypatch,
+        {"uuid": "meeting-1", "transcripts": transcripts},
+    )
+
+    error = _terminal_error(
+        await _run_transcript_summary_tool(
+            {
+                "meeting_uuid": "meeting-1",
+                "mode": "configured",
+                "transcript_uuid": "transcript-1",
+                "requested_sections": ["summary"],
+                "llm_config": {"model": "openai/gpt-5.4-mini"},
+                "persist": False,
+            }
+        )
+    )
+
+    assert expected_message in error["error_message"]
+    assert provider_calls == []
+
+
+@pytest.mark.parametrize(
+    ("requested_sections", "meeting_context", "provider_content", "expected_message"),
+    [
+        (
+            ["summary"],
+            None,
+            {"summary": "Approved.", "risks": []},
+            "JSON schema",
+        ),
+        (
+            ["action_items"],
+            {"linked_accounts": [{"account_id": "acct-1", "account_name": "Acme"}]},
+            {
+                "action_items": [
+                    {
+                        "title": "Send plan",
+                        "owner": "Sam",
+                        "description": "Send the plan.",
+                        "due": None,
+                        "priority": "high",
+                        "linked_account_id": "acct-unknown",
+                        "linked_account_name": "Unknown",
+                    }
+                ]
+            },
+            "unknown or mismatched linked account",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_configured_transcript_summary_rejects_invalid_provider_output(
+    monkeypatch,
+    isolated_service_registry,
+    requested_sections,
+    meeting_context,
+    provider_content,
+    expected_message,
+):
+    provider_calls = _register_transcript_summary_provider(
+        monkeypatch,
+        isolated_service_registry,
+        provider_content,
+    )
+    meeting = _meeting_with_transcripts(
+        "meeting-1",
+        [{"uuid": "transcript-1", "meetingId": "meeting-1", "raw": "Sam discussed the renewal."}],
+    )
+    _operations, saved_inputs = _record_transcript_graphql(monkeypatch, meeting)
+
+    error = _terminal_error(
+        await _run_transcript_summary_tool(
+            {
+                "meeting_uuid": "meeting-1",
+                "mode": "configured",
+                "transcript_uuid": "transcript-1",
+                "requested_sections": requested_sections,
+                "meeting_context": meeting_context,
+                "llm_config": {"model": "openai/gpt-5.4-mini"},
+                "persist": True,
+            }
+        )
+    )
+
+    assert expected_message in error["error_message"]
+    assert saved_inputs == []
+    assert len(provider_calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_summarize_transcript_reason_falls_back_for_empty_generation_error(monkeypatch):
-    async def fake_summarize_transcript(meeting_id: str, *, force: bool):
-        assert meeting_id == "meeting-1"
-        assert force is True
-        raise transcript_summary.TranscriptSummaryExecutionError("")
+async def test_legacy_transcript_summary_cache_hit_preserves_public_result(
+    monkeypatch,
+    isolated_service_registry,
+):
+    provider_calls = _register_transcript_summary_provider(monkeypatch, isolated_service_registry)
+    graphql_operations: list[str] = []
 
-    monkeypatch.setattr(transcript_summary, "summarize_transcript", fake_summarize_transcript)
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        graphql_operations.append(operation_name)
+        if operation_name == "MeetingTranscriptSummary":
+            return {
+                "meeting": {
+                    "uuid": "meeting-cached",
+                    "transcriptSummary": "Cached renewal summary.",
+                    "transcriptActionItems": [],
+                    "transcriptRisks": [],
+                    "transcriptSummaryModel": "openai/gpt-5.4-mini-effective",
+                }
+            }
+        raise AssertionError("Legacy cache hit must not fetch transcript or persist")
 
-    result = await meetings_tools._summarize_transcript_result_or_reason("meeting-1", force=True)
+    monkeypatch.setattr(transcript_summary, "execute_graphql", fake_execute_graphql)
+
+    result = _terminal_result(await _run_transcript_summary_tool({"meeting_uuid": "meeting-cached"}))
 
     assert result == {
-        "meeting_id": "meeting-1",
-        "has_transcript": True,
-        "reason": "generation_failed",
-        "error_message": "Transcript summary generation failed.",
-        "summary": None,
+        "meeting_uuid": "meeting-cached",
+        "transcript_uuid": None,
+        "summary": "Cached renewal summary.",
         "action_items": [],
         "risks": [],
+        "has_transcript": True,
+        "model": "openai/gpt-5.4-mini-effective",
+        "persisted": True,
     }
+    assert graphql_operations == ["MeetingTranscriptSummary"]
+    assert provider_calls == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_transcript_summary_returns_unpersisted_result_when_writeback_fails(
+    monkeypatch,
+    isolated_service_registry,
+):
+    _provider_calls = _register_transcript_summary_provider(
+        monkeypatch,
+        isolated_service_registry,
+        {
+            "summary": "Generated renewal summary.",
+            "action_items": [],
+            "risks": [],
+        },
+    )
+    meeting = _meeting_with_transcripts(
+        "meeting-writeback-failure",
+        [
+            {
+                "uuid": "transcript-writeback-failure",
+                "meetingId": "meeting-writeback-failure",
+                "raw": "Sam approved the renewal.",
+            }
+        ],
+    )
+    _operations, saved_inputs = _record_transcript_graphql(
+        monkeypatch,
+        meeting,
+        save_error=ToolError("Core writeback unavailable", tool_name="get_transcript_summary"),
+    )
+
+    result = _terminal_result(
+        await _run_transcript_summary_tool(
+            {
+                "meeting_uuid": "meeting-writeback-failure",
+                "force": True,
+            }
+        )
+    )
+
+    assert result["summary"] == "Generated renewal summary."
+    assert result["model"] == "openai/gpt-5.4-mini-effective"
+    assert result["persisted"] is False
+    assert len(saved_inputs) == 1
 
 
 @pytest.mark.asyncio

@@ -65,6 +65,10 @@ class BatchLLMService:
         temperature: float = 0.7,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        reasoning_effort: str | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
         max_concurrent: int = 10,
         tenant_id: str | None = None,
         cancellation_token: asyncio.Event | None = None,
@@ -128,6 +132,10 @@ class BatchLLMService:
                 stream=False,
                 response_format=response_format,
                 max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
                 tenant_id=tenant_id,
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
@@ -182,7 +190,10 @@ class BatchLLMService:
                     results.append({"success": False, "result": None, "error": f"Invalid JSON response: {e}"})
                     continue
 
-            results.append({"success": True, "result": content, "error": None})
+            result = {"success": True, "result": content, "error": None}
+            if "model" in llm_result:
+                result["model"] = llm_result["model"]
+            results.append(result)
 
         return results
 

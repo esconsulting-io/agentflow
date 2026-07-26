@@ -39,6 +39,10 @@ class OperationConfig:
     temperature: float | None
     max_tokens: int | None
     items: list[OperationItem]
+    reasoning_effort: str | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
 
 
 def _build_message_builder(config: OperationConfig) -> Callable[[OperationItem], list[dict]]:
@@ -117,6 +121,10 @@ async def execute_operation(
         temperature=config.temperature if config.temperature is not None else 0.7,
         max_tokens=config.max_tokens,
         response_format=resolved_response_format,
+        reasoning_effort=config.reasoning_effort,
+        top_p=config.top_p,
+        frequency_penalty=config.frequency_penalty,
+        presence_penalty=config.presence_penalty,
         max_concurrent=max_concurrent,
         tenant_id=tenant_id,
         cancellation_token=cancellation_token,
@@ -125,14 +133,15 @@ async def execute_operation(
 
     normalized: list[dict[str, Any]] = []
     for idx, (item, result) in enumerate(zip(config.items, results, strict=False)):
-        normalized.append(
-            {
-                "index": idx,
-                "id": item.id or idx,
-                "success": result["success"],
-                "result": result["result"],
-                "error": result["error"],
-            }
-        )
+        normalized_result = {
+            "index": idx,
+            "id": item.id or idx,
+            "success": result["success"],
+            "result": result["result"],
+            "error": result["error"],
+        }
+        if "model" in result:
+            normalized_result["model"] = result["model"]
+        normalized.append(normalized_result)
 
     return normalized

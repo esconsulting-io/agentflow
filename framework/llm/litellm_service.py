@@ -7253,6 +7253,9 @@ class LiteLLMService:
                     content: str | None = None
                     usage: dict | None = None
                     cost: float | None = None
+                    effective_model = (
+                        result.get("model", model) if isinstance(result, dict) else getattr(result, "model", model)
+                    ) or model
 
                     try:
                         if hasattr(result, "choices") and result.choices:
@@ -7291,21 +7294,20 @@ class LiteLLMService:
                                 completion_tokens_val = usage["completion_tokens"] or 0
                                 cache_read, cache_creation = _extract_cache_tokens(usage_obj)
                                 non_cached_input = max(0, prompt_tokens_val - cache_read - cache_creation)
-                                used_model = getattr(result, "model", model) or model
                                 try:
                                     cost = compute_cost(
-                                        model_name=used_model,
+                                        model_name=effective_model,
                                         input_tokens=non_cached_input,
                                         output_tokens=completion_tokens_val,
                                         cached_tokens=cache_read,
                                         cache_write_tokens=cache_creation,
-                                        cache_write_ttl=_cache_write_ttl_for_pricing(used_model, cache_creation),
+                                        cache_write_ttl=_cache_write_ttl_for_pricing(effective_model, cache_creation),
                                     )["total_cost_usd"]
                                 except KeyError:
-                                    if get_model_provider(used_model, default="") != BEDROCK_PROVIDER_ID:
+                                    if get_model_provider(effective_model, default="") != BEDROCK_PROVIDER_ID:
                                         logger.warning(
                                             "Batch completion priced provider response under "
-                                            f"unrecognized model name {used_model!r} (requested {model!r}); "
+                                            f"unrecognized model name {effective_model!r} (requested {model!r}); "
                                             "returning result with cost=None"
                                         )
                                     cost = None
@@ -7319,7 +7321,7 @@ class LiteLLMService:
                         "content": content,
                         "usage": usage,
                         "cost": cost,
-                        "model": getattr(result, "model", model) or model,
+                        "model": effective_model,
                         "error": None,
                     }
 

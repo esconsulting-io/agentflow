@@ -9,6 +9,7 @@ from framework.base_client import depends_on_client
 from framework.context.tool_context import get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.llm.model_registry import LLMGenerationConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
@@ -22,7 +23,12 @@ from framework.utils.validation import (
     validate_non_empty_string,
 )
 from tools._record_metadata import load_field_mappings
-from tools.meetings.transcript_summary import extract_transcript_text
+from tools.meetings.transcript_summary import (
+    ConfiguredMeetingContext,
+    SummarySection,
+    TranscriptSummaryMode,
+    extract_transcript_text,
+)
 from tools.records.queries import UPSERT_FIELD_OBJECT_VALUE_MUTATION
 from tools.users.user_tools import fetch_users, match_users_by_name
 
@@ -876,7 +882,30 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
 """
 
 
-async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool) -> dict[str, Any]:
+def _transcript_summary_error_result(
+    meeting_id: str,
+    *,
+    reason: str,
+    error_message: str | None = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"meeting_uuid": meeting_id, "reason": reason}
+    if error_message is not None:
+        result["error_message"] = error_message
+    return result
+
+
+async def _summarize_transcript_result_or_reason(
+    meeting_id: str,
+    *,
+    mode: TranscriptSummaryMode = "legacy",
+    force: bool,
+    transcript_uuid: str | None = None,
+    requested_sections: list[SummarySection] | None = None,
+    additional_instructions: str | None = None,
+    llm_config: LLMGenerationConfig | None = None,
+    meeting_context: ConfiguredMeetingContext | None = None,
+    persist: bool = True,
+) -> dict[str, Any]:
     """Run transcript summarization and map its failures to reason-shaped dicts.
 
     Backs ``get_transcript_summary`` with a stable reason contract
@@ -892,47 +921,54 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
         summarize_transcript,
     )
 
+    options = {
+        "mode": mode,
+        "force": force,
+        "transcript_uuid": transcript_uuid,
+        "requested_sections": requested_sections,
+        "additional_instructions": additional_instructions,
+        "llm_config": llm_config,
+        "meeting_context": meeting_context,
+        "persist": persist,
+    }
+    if mode == "configured":
+        return await summarize_transcript(meeting_id, **options)
+    if mode != "legacy":
+        raise ValueError("mode must be 'legacy' or 'configured'")
+    if (
+        any(
+            value is not None
+            for value in (transcript_uuid, requested_sections, additional_instructions, llm_config, meeting_context)
+        )
+        or not persist
+    ):
+        raise ValueError("configured transcript-summary arguments require mode='configured'")
+
     try:
         return await summarize_transcript(meeting_id, force=force)
     except TranscriptNotFoundError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "meeting_not_found",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
+        return _transcript_summary_error_result(
+            meeting_id,
+            reason="meeting_not_found",
+        )
     except NoTranscriptError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "no_transcript",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
+        return _transcript_summary_error_result(
+            meeting_id,
+            reason="no_transcript",
+        )
     except TranscriptPendingError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "transcript_pending",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
+        return _transcript_summary_error_result(
+            meeting_id,
+            reason="transcript_pending",
+        )
     except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
         error_message = redact_text(str(exc)).strip() or "Transcript summary generation failed."
         logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {error_message}")
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": True,
-            "reason": "generation_failed",
-            "error_message": error_message,
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
+        return _transcript_summary_error_result(
+            meeting_id,
+            reason="generation_failed",
+            error_message=error_message,
+        )
 
 
 # ---------- Tools ----------
@@ -1811,8 +1847,9 @@ async def get_meeting_note(meeting_uuid: str) -> dict[str, Any]:
     label="Get Transcript Summary",
     description=(
         "Get an LLM-generated summary of a meeting's transcript with action items and risks. "
-        "Generates and caches the summary on first call; subsequent calls return the cached "
-        "version instantly. Set force=true to regenerate from the transcript. "
+        "Legacy mode generates and caches the summary on first call; subsequent calls return the cached "
+        "version instantly. Configured mode requires an exact transcript UUID and bypasses the cache. "
+        "Set force=true only in legacy mode to regenerate from the transcript. "
         "Returns a reason field when the summary cannot be produced: meeting_not_found, "
         "no_transcript (no recording bot), transcript_pending (still processing), "
         "or generation_failed."
@@ -1822,7 +1859,17 @@ async def get_meeting_note(meeting_uuid: str) -> dict[str, Any]:
     icon="calendar_days",
     timeline_source="meetings",
 )
-async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict[str, Any]:
+async def get_transcript_summary(
+    meeting_uuid: str,
+    force: bool = False,
+    mode: TranscriptSummaryMode = "legacy",
+    transcript_uuid: str | None = None,
+    requested_sections: list[SummarySection] | None = None,
+    additional_instructions: str | None = None,
+    llm_config: LLMGenerationConfig | None = None,
+    meeting_context: ConfiguredMeetingContext | None = None,
+    persist: bool = True,
+) -> dict[str, Any]:
     """
     Get a structured summary of a meeting transcript.
 
@@ -1832,10 +1879,27 @@ async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict
     Args:
         meeting_uuid: UUID of the meeting to summarize.
         force: Regenerate the summary from the transcript even if a cached summary exists.
+        mode: Legacy cache-aware behavior or configured exact-transcript generation.
+        transcript_uuid: Exact internal Core transcript-row UUID for configured workflows.
+        requested_sections: Any non-empty combination of summary, action_items, and risks.
+        additional_instructions: User guidance applied to every requested section.
+        llm_config: Optional validated generation overrides. response_format is tool-owned.
+        meeting_context: Exact linked account/contact and provider transcript context supplied by Core.
+        persist: Save requested sections to Core when true.
     """
     tool_name = "get_transcript_summary"
     meeting_id = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
-    return await _summarize_transcript_result_or_reason(meeting_id, force=force)
+    return await _summarize_transcript_result_or_reason(
+        meeting_id,
+        mode=mode,
+        force=force,
+        transcript_uuid=transcript_uuid,
+        requested_sections=requested_sections,
+        additional_instructions=additional_instructions,
+        llm_config=llm_config,
+        meeting_context=meeting_context,
+        persist=persist,
+    )
 
 
 @depends_on_client("graphql")

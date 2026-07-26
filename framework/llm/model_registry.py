@@ -4,9 +4,9 @@ Centralized registry of model specifications including context lengths and reaso
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, Mapping, TypeAlias, get_args
+from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
-from pydantic import BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_strict_json_schema_response_format
@@ -92,6 +92,7 @@ ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhig
 ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
+_REASONING_BUDGET_TOKENS = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
 ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
@@ -1715,6 +1716,73 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     # Known spec without reasoning support (e.g. Bedrock Claude 3.5), or an
     # unknown model — don't send reasoning_effort to avoid provider errors.
     return None
+
+
+class LLMGenerationConfig(BaseModel):
+    """Validated generation knobs for framework-owned LLM operations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    model: SupportedModelId | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    reasoning_effort: ReasoningEffortValue | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_generation_config(cls, value: Any) -> Any:
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict) and "response_format" in value:
+            raise ValueError("llm_config.response_format is owned by the operation and cannot be overridden")
+        return build_llm_config(value)
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self) -> Self:
+        if self.model is None:
+            return self
+
+        spec = get_model_spec(self.model)
+        if spec is None:
+            raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
+        if self.reasoning_effort is not None:
+            mapped_effort = map_reasoning_effort_for_model(self.reasoning_effort, self.model)
+            if mapped_effort is None:
+                raise ValueError(f"llm_config.model '{self.model}' does not support reasoning_effort")
+        if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
+            raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
+        if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
+            raise ValueError(
+                f"llm_config.temperature must be between {spec.min_temperature:g} and "
+                f"{spec.max_temperature:g} for model '{self.model}'"
+            )
+        sampling_values = {
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "frequency_penalty": self.frequency_penalty,
+            "presence_penalty": self.presence_penalty,
+        }
+        unsupported_sampling = [name for name, value in sampling_values.items() if value is not None]
+        if unsupported_sampling and not spec.supports_sampling_params:
+            raise ValueError(
+                f"llm_config.model '{self.model}' does not support sampling parameters: "
+                f"{', '.join(unsupported_sampling)}"
+            )
+        thinking_enabled = self.reasoning_effort not in (None, "none") and spec.thinking_mechanism is not None
+        if thinking_enabled and unsupported_sampling:
+            raise ValueError(
+                f"llm_config.model '{self.model}' does not support sampling parameters with reasoning_effort"
+            )
+        if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
+            budget_tokens = _REASONING_BUDGET_TOKENS[self.reasoning_effort]
+            if self.max_tokens <= budget_tokens:
+                raise ValueError(
+                    f"llm_config.max_tokens must exceed reasoning budget {budget_tokens} for model '{self.model}'"
+                )
+        return self
 
 
 def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | None:
