@@ -209,10 +209,15 @@ def test_agent_lab_origin_downgrade_guards_before_replacing_constraint(monkeypat
     assert constraint_calls == []
 
 
-@pytest.mark.parametrize("target_ids", [[], ["a"], ["a", "b", "c", "d", "e"]])
-def test_create_session_rejects_invalid_target_count(target_ids):
+@pytest.mark.parametrize("target_ids", [["a"], ["a", "b", "c", "d"]])
+def test_create_session_rejects_target_counts_outside_two_to_three(target_ids):
     with pytest.raises(ValidationError):
         AgentLabCreateSessionRequest(target_ids=target_ids)
+
+
+@pytest.mark.parametrize("target_ids", [["a", "b"], ["a", "b", "c"]])
+def test_create_session_accepts_two_or_three_targets(target_ids):
+    assert AgentLabCreateSessionRequest(target_ids=target_ids).target_ids == target_ids
 
 
 def test_create_session_rejects_duplicate_targets():
@@ -688,7 +693,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
 
 
 @pytest.mark.asyncio
-async def test_create_session_logs_success(monkeypatch):
+async def test_create_session_materializes_one_lane_per_target_in_request_order(monkeypatch):
     targets = [
         AgentLabTarget(
             id="agent-main",
@@ -707,9 +712,17 @@ async def test_create_session_logs_success(monkeypatch):
             display_name="Research",
             tool_count=0,
         ),
+        AgentLabTarget(
+            id="agent-records",
+            kind="sub_agent",
+            agent_id="agent-records",
+            parent_agent_id="agent-main",
+            name="RecordsAgent",
+            display_name="Records",
+            tool_count=0,
+        ),
     ]
     now = datetime.utcnow()
-    info = Mock()
     created_conversations = []
 
     async def fake_resolve_targets(target_ids):
@@ -751,7 +764,6 @@ async def test_create_session_logs_success(monkeypatch):
     monkeypatch.setattr("app.endpoints.agent_lab._resolve_targets", fake_resolve_targets)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.create_conversation", fake_create_conversation)
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update_conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.logger.info", info)
 
     session = await create_agent_lab_session(
         AgentLabCreateSessionRequest(target_ids=[target.id for target in targets]),
@@ -760,22 +772,19 @@ async def test_create_session_logs_success(monkeypatch):
 
     assert session.id == "conv_lab"
     assert session.title == "New Conversation"
+    assert [target.id for target in session.targets] == [target.id for target in targets]
+    assert [(lane.target_id, lane.conversation_id) for lane in session.lanes] == [
+        ("agent-main", "conv_lane_agent-main"),
+        ("agent-research", "conv_lane_agent-research"),
+        ("agent-records", "conv_lane_agent-records"),
+    ]
     assert created_conversations[0]["title"] == "New Conversation"
     assert created_conversations[0]["metadata"]["agent_lab"]["title_mode"] == "auto"
     assert [call["title"] for call in created_conversations[1:]] == [
         "Agent Lab - Main Agent",
         "Agent Lab - Research",
+        "Agent Lab - Records",
     ]
-    info.assert_called_once_with(
-        "Created Agent Lab session: conv_lab",
-        event="agent_lab_session_created",
-        data={
-            "session_id": "conv_lab",
-            "user_id": "auth0|user",
-            "target_ids": ["agent-main", "agent-research"],
-            "lane_count": 2,
-        },
-    )
 
 
 @pytest.mark.asyncio

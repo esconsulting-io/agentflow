@@ -19,15 +19,12 @@ def test_agent_config_owns_generation_and_memory_defaults() -> None:
         "model": "openai/gpt-5.4",
         "temperature": 1.0,
         "max_tokens": 16384,
-        "top_p": 1.0,
-        "frequency_penalty": 0.0,
-        "presence_penalty": 0.0,
     }
 
     config = AgentConfig(
         name="ResearchAgent",
         llm_config={
-            "model": "openai/gpt-5.4-mini",
+            "model": "xai/grok-4",
             "max_tokens": 2400,
             "top_p": 0.8,
             "frequency_penalty": 0.2,

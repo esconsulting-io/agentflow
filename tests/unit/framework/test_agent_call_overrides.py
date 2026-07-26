@@ -249,13 +249,26 @@ async def test_sub_agent_as_conversation_root_gets_agent_execution_role():
 
 
 @pytest.mark.asyncio
+async def test_default_agent_request_omits_optional_sampling_overrides():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(name="DefaultAgent", llm_service=service)
+
+    await _run_chat(agent)
+
+    call = service.create_response_calls[0]
+    assert call["top_p"] is None
+    assert call["frequency_penalty"] is None
+    assert call["presence_penalty"] is None
+
+
+@pytest.mark.asyncio
 async def test_agent_llm_config_generation_knobs_reach_request():
     service = _RecordingLLMService(responses=["ok"])
     agent = Agent(
         name="TunedAgent",
         llm_service=service,
         llm_config={
-            "model": "openai/gpt-5.4-mini",
+            "model": "xai/grok-4",
             "temperature": 0.2,
             "reasoning_effort": "high",
             "top_p": 0.8,
@@ -280,7 +293,7 @@ async def test_per_call_generation_knobs_override_agent_config():
         name="TunedAgent",
         llm_service=service,
         llm_config={
-            "model": "openai/gpt-5.4-mini",
+            "model": "xai/grok-4",
             "temperature": 0.2,
             "reasoning_effort": "low",
             "top_p": 0.8,

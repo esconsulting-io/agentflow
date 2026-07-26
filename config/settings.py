@@ -65,9 +65,6 @@ _AGENT_LLM = LLMConfig(
     "openai/gpt-5.4",
     1.0,
     DEFAULT_AGENT_MAX_TOKENS,
-    1.0,
-    0.0,
-    0.0,
 )
 _TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)

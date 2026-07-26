@@ -48,3 +48,15 @@ Attachment access requires tenant scope plus one of:
 - explicit tenant-admin scope
 
 Tenant match alone is not an authorization grant.
+
+## Provider Request Assembly
+
+Shared LLM defaults must be valid for their model and default reasoning effort.
+GPT-5.4 only accepts `temperature` and `top_p` with reasoning effort `none`.
+AgentFlow's fixed temperature field is omitted by Responses request assembly,
+and the default agent configuration does not add `top_p` or penalty overrides.
+
+Provider adapters must not silently repair invalid persisted or per-call
+settings. Agent Lab, main chat, and sub-agent execution share the same defaults,
+and regression coverage must follow those defaults through agent request
+assembly rather than assert a provider mock in isolation.
