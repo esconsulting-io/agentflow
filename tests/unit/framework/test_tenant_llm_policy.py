@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.llm.helper_models import AGENTFLOW_LLM_HELPERS
+from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
@@ -48,7 +48,8 @@ _DEFAULT_OPENROUTER_MODEL_IDS = {
 
 
 def test_agentflow_helper_defaults_are_catalog_models() -> None:
-    assert all(get_model_spec(config.default_model) is not None for config in AGENTFLOW_LLM_HELPERS.values())
+    assert set(default_agentflow_helper_models()) == {helper.value for helper in AgentFlowLLMHelper}
+    assert all(get_model_spec(model) is not None for model in default_agentflow_helper_models().values())
 
 
 def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -> TenantModelPolicy:
@@ -499,28 +500,6 @@ def test_byo_chat_model_requires_tenant_catalog_approval() -> None:
     assert policy.is_model_enabled(model) is False
 
 
-def test_legacy_write_conversion_preserves_restrictions_and_explicit_discovery() -> None:
-    selected = TenantLLMService._enabled_models_from_legacy_disabled_models(
-        ["openrouter/example/new-model"],
-        ["openai/gpt-5.4"],
-    )
-
-    assert "openai/gpt-5.4" not in selected
-    assert "openai/gpt-5.4-mini" in selected
-    assert "openrouter/example/new-model" in selected
-
-
-def test_legacy_request_rejects_unknown_model_ids() -> None:
-    with pytest.raises(ValueError, match="Unsupported disabled model id"):
-        TenantLLMService._validate_legacy_disabled_model_ids(["openrouter/example/unknown-model"])
-
-
-def test_legacy_request_accepts_non_default_embedding_restrictions() -> None:
-    disabled = TenantLLMService._validate_legacy_disabled_model_ids(["openai/text-embedding-3-large"])
-
-    assert disabled == ["openai/text-embedding-3-large"]
-
-
 def test_validate_byo_policy_ready_rejects_no_configured_providers() -> None:
     service = TenantLLMService()
     policy = TenantModelPolicy(
@@ -885,7 +864,12 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
     service = TenantLLMService()
     service._load_model_policy_inputs = AsyncMock(
         return_value=(
-            "platform",
+            SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset(),
+                disabled_models=frozenset(),
+            ),
             [
                 SimpleNamespace(
                     key_source="tenant",
@@ -895,15 +879,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
                     model_preferences=None,
                 )
             ],
-            frozenset(),
-            frozenset(),
-            frozenset(),
-            {
-                "autocomplete": None,
-                "conversation_title": None,
-                "follow_up_suggestions": None,
-                "welcome_intro": None,
-            },
+            dict.fromkeys(default_agentflow_helper_models()),
         )
     )
 
@@ -914,22 +890,19 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_model_policy_preserves_legacy_non_chat_restrictions() -> None:
+async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
     embedding_model = "openai/text-embedding-3-large"
     service = TenantLLMService()
     service._load_model_policy_inputs = AsyncMock(
         return_value=(
-            "platform",
+            SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                enabled_models=frozenset(get_default_enabled_model_ids()),
+                disabled_models=frozenset({embedding_model}),
+            ),
             [],
-            frozenset(),
-            frozenset(get_default_enabled_model_ids()),
-            frozenset({embedding_model}),
-            {
-                "autocomplete": None,
-                "conversation_title": None,
-                "follow_up_suggestions": None,
-                "welcome_intro": None,
-            },
+            dict.fromkeys(default_agentflow_helper_models()),
         )
     )
 

@@ -20,6 +20,7 @@ from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
@@ -52,12 +53,7 @@ class _StubTenantLLMService:
         self,
         tenant_id: str,
     ) -> tuple[TenantModelPolicy, dict[str, str | None]]:
-        return self.policy, {
-            "autocomplete": "openai/gpt-5.4-mini",
-            "conversation_title": "openai/gpt-5.4-mini",
-            "follow_up_suggestions": "openai/gpt-5.4-mini",
-            "welcome_intro": "openai/gpt-5.4-mini",
-        }
+        return self.policy, default_agentflow_helper_models()
 
     async def resolve_model(
         self,
@@ -267,30 +263,24 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
     service._load_model_policy_inputs = AsyncMock(
         side_effect=[
             (
-                "platform",
+                SimpleNamespace(
+                    mode="platform",
+                    disabled_providers=frozenset(),
+                    enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+                    disabled_models=frozenset(),
+                ),
                 [],
-                frozenset(),
-                frozenset({"openai/gpt-5.4-mini"}),
-                frozenset(),
-                {
-                    "autocomplete": None,
-                    "conversation_title": None,
-                    "follow_up_suggestions": None,
-                    "welcome_intro": None,
-                },
+                dict.fromkeys(default_agentflow_helper_models()),
             ),
             (
-                "platform",
+                SimpleNamespace(
+                    mode="platform",
+                    disabled_providers=frozenset(),
+                    enabled_models=frozenset({"xai/grok-4.3"}),
+                    disabled_models=frozenset(),
+                ),
                 [],
-                frozenset(),
-                frozenset({"xai/grok-4.3"}),
-                frozenset(),
-                {
-                    "autocomplete": None,
-                    "conversation_title": None,
-                    "follow_up_suggestions": None,
-                    "welcome_intro": None,
-                },
+                dict.fromkeys(default_agentflow_helper_models()),
             ),
         ]
     )

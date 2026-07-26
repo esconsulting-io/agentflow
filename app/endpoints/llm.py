@@ -372,6 +372,7 @@ async def llm_chat(
     # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
     observability_source = request.helper
+    resolved = None
     if request.helper is not None:
         resolved = await get_tenant_llm_service().resolve_helper_model(
             tenant_id,
@@ -379,7 +380,6 @@ async def llm_chat(
         )
         if resolved is None:
             return JSONResponse(content={"content": None, "model": None, "usage": None})
-        model = resolved.model
     else:
         model = request.model or DEFAULT_AGENT_LLM_MODEL
         model = await _resolve_request_model(
@@ -387,6 +387,8 @@ async def llm_chat(
             model=model,
             requested_model=request.model,
         )
+    if resolved is not None:
+        model = resolved.model
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -417,6 +419,7 @@ async def llm_chat(
                 tenant_id=tenant_id,
                 allow_model_policy_fallback=False,
                 context=usage_context,
+                _resolved_model=resolved,
             )
         except _LLM_ENDPOINT_ERRORS as e:
             llm_ms = (time.perf_counter() - llm_start) * 1000.0
@@ -511,6 +514,7 @@ async def llm_chat(
                 tenant_id=tenant_id,
                 allow_model_policy_fallback=False,
                 context=usage_context,
+                _resolved_model=resolved,
             )
         except _LLM_ENDPOINT_ERRORS as e:
             logger.warning(
@@ -786,6 +790,7 @@ Rules:
             tenant_id=current_user.tenant_name,
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id),
+            _resolved_model=resolved,
         )
     except _LLM_ENDPOINT_ERRORS as e:
         logger.warning(
@@ -875,7 +880,6 @@ class LLMConfigListResponse(BaseModel):
     available_chat_models: list[str]
     helper_models: dict[str, str | None]
     disabled_providers: list[str]
-    disabled_models: list[str]
     provider_options: list[APIKeyProviderOption]
 
 
@@ -890,15 +894,8 @@ class LLMKeyModeResponse(BaseModel):
 class LLMModelAvailabilityRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    disabled_providers: list[str] = Field(...)
-    enabled_models: list[str] | None = None
-    disabled_models: list[str] | None = None
-
-    @model_validator(mode="after")
-    def validate_selection_contract(self) -> "LLMModelAvailabilityRequest":
-        if (self.enabled_models is None) == (self.disabled_models is None):
-            raise ValueError("Provide exactly one of enabled_models or disabled_models.")
-        return self
+    disabled_providers: list[str]
+    enabled_models: list[str]
 
 
 class LLMHelperModelsRequest(BaseModel):
@@ -924,8 +921,6 @@ class LLMModelOption(BaseModel):
 
 
 class LLMModelOptionsResponse(BaseModel):
-    # Rollout-only compatibility for deployed SPAs that still consume `models`.
-    models: list[LLMModelOption]
     agentflow_catalog_models: list[LLMModelOption]
     byo_credential_models: list[LLMModelOption]
 
@@ -1012,8 +1007,7 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
 
 async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     tenant_service = get_tenant_llm_service()
-    configs = await tenant_service.get_tenant_configurations(tenant_id)
-    policy, helper_models = await tenant_service.get_model_policy_with_helpers(tenant_id)
+    configs, policy, helper_models = await tenant_service.get_model_configuration_snapshot(tenant_id)
     # External providers are managed via /api/v1/integrations and live in
     # ``tenant_integrations``. Keep only LLM-provider rows so stale external
     # rows left in ``llm_configurations`` never surface here.
@@ -1029,9 +1023,6 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
         helper_models=helper_models,
         disabled_providers=sorted(policy.disabled_providers),
-        disabled_models=sort_model_ids_for_display(
-            (catalog_model_ids - enabled_model_ids) | set(policy.disabled_models)
-        ),
         provider_options=_api_key_provider_options(),
     )
 
@@ -1065,7 +1056,7 @@ async def _model_options_for_tenant(
     tenant_id: str,
     *,
     refresh_bedrock: bool = False,
-) -> tuple[list[LLMModelOption], list[LLMModelOption], list[LLMModelOption]]:
+) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
     service = get_tenant_llm_service()
     supported_model_ids = get_supported_byo_model_ids()
     if refresh_bedrock:
@@ -1074,8 +1065,8 @@ async def _model_options_for_tenant(
         }
     else:
         discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
-    legacy_model_ids = set(supported_model_ids)
-    legacy_model_ids.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
+    credential_candidates = set(supported_model_ids)
+    credential_candidates.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
     supported_order = {model_id: index for index, model_id in enumerate(supported_model_ids)}
 
     def display_order(value: str) -> tuple[int, str]:
@@ -1086,29 +1077,26 @@ async def _model_options_for_tenant(
     # platform models from the admin catalog while /models can serve them.
     credential_model_ids = {
         model_id
-        for model_id in legacy_model_ids
+        for model_id in credential_candidates
         if get_model_category(model_id) != "chat"
         or (_is_priced_chat_model(model_id) and is_agentflow_model_catalog_id(model_id))
     }
     agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
-    legacy_models = [_model_option_from_id(model_id) for model_id in sorted(legacy_model_ids, key=display_order)]
     byo_credential_models = [
         _model_option_from_id(model_id) for model_id in sorted(credential_model_ids, key=display_order)
     ]
-    return agentflow_catalog_models, legacy_models, byo_credential_models
+    return agentflow_catalog_models, byo_credential_models
 
 
 async def _byo_model_options_for_bedrock_payload(
     payload: BedrockCredentialPayload,
-) -> tuple[list[LLMModelOption], list[LLMModelOption]]:
+) -> list[LLMModelOption]:
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
-    legacy_model_ids = {model.id for model in discovered if _is_priced_chat_model(model.id)}
-    credential_model_ids = {model_id for model_id in legacy_model_ids if is_agentflow_model_catalog_id(model_id)}
-    return (
-        [_model_option_from_id(model_id) for model_id in sorted(legacy_model_ids)],
-        [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)],
-    )
+    credential_model_ids = {
+        model.id for model in discovered if _is_priced_chat_model(model.id) and is_agentflow_model_catalog_id(model.id)
+    }
+    return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
 
 
 def _sanitize_provider_error(error: Exception) -> str:
@@ -1423,7 +1411,6 @@ async def set_llm_model_availability(
             current_user.tenant_name,
             disabled_providers=request.disabled_providers,
             enabled_models=request.enabled_models,
-            disabled_models=request.disabled_models,
             updated_by=current_user.user_id,
         )
     except ValueError as e:
@@ -1458,14 +1445,13 @@ async def get_llm_model_options(
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
 
     try:
-        catalog_options, legacy_options, credential_options = await _model_options_for_tenant(
+        catalog_options, credential_options = await _model_options_for_tenant(
             current_user.tenant_name,
             refresh_bedrock=refresh,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMModelOptionsResponse(
-        models=legacy_options,
         agentflow_catalog_models=catalog_options,
         byo_credential_models=credential_options,
     )
@@ -1484,11 +1470,10 @@ async def discover_llm_model_options(
         raise HTTPException(status_code=400, detail="Model discovery is only supported for provider 'bedrock'.")
     try:
         payload = _bedrock_payload_from_request(request)
-        legacy_options, credential_options = await _byo_model_options_for_bedrock_payload(payload)
+        credential_options = await _byo_model_options_for_bedrock_payload(payload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMModelOptionsResponse(
-        models=legacy_options,
         agentflow_catalog_models=[],
         byo_credential_models=credential_options,
     )

@@ -146,7 +146,7 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
         "byo",
         ["anthropic"],
         [selected_model],
-        ["openai/gpt-5.4", non_chat_restriction],
+        [non_chat_restriction],
     )
     session.execute.side_effect = [MagicMock(), locked_result]
 
@@ -188,7 +188,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 "platform",
                 [],
                 [selected_model],
-                ["openai/gpt-5.4", non_chat_restriction],
+                [non_chat_restriction],
                 default_agentflow_helper_models(),
                 config,
             )
@@ -201,6 +201,27 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
     assert policy.enabled_models == frozenset({selected_model})
     assert policy.disabled_models == frozenset({non_chat_restriction})
     session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
+    service = TenantLLMService()
+    _stub_policy_query(
+        service,
+        [
+            (
+                "platform",
+                [],
+                ["openai/gpt-5.4-mini"],
+                ["openai/gpt-5.4"],
+                default_agentflow_helper_models(),
+                None,
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="non-chat models only"):
+        await service.get_model_policy("tenant-a")
 
 
 @pytest.mark.asyncio
@@ -243,7 +264,6 @@ async def test_platform_availability_write_persists_only_non_chat_restrictions()
         "tenant-a",
         disabled_providers=[],
         enabled_models=[selected_model],
-        disabled_models=None,
         updated_by="auth0|user",
     )
 

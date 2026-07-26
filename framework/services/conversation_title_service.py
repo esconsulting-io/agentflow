@@ -199,6 +199,7 @@ class ConversationTitleService:
                     conversation_id=conversation_id,
                     call_id=f"title_{conversation_id}_{hashlib.sha256(message.encode()).hexdigest()[:12]}",
                 ),
+                _resolved_model=resolved_model,
             )
 
             # Extract title from response

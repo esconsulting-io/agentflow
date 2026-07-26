@@ -10,6 +10,7 @@ from app.endpoints import llm
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.principal import PrincipalRef
+from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
@@ -24,12 +25,7 @@ _MACHINE_USER_ID = PrincipalRef(
     subject="syncly-api-client@clients",
     kind="service",
 ).user_id
-_HELPER_MODELS = {
-    "autocomplete": "openai/gpt-5.4-mini",
-    "conversation_title": "openai/gpt-5.4-mini",
-    "follow_up_suggestions": "openai/gpt-5.4-mini",
-    "welcome_intro": "openai/gpt-5.4-mini",
-}
+_HELPER_MODELS = default_agentflow_helper_models()
 
 
 def _build_test_app() -> FastAPI:
@@ -189,9 +185,9 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     client = TestClient(app)
 
     tenant_service = AsyncMock()
-    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
         return_value=(
+            [],
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
@@ -209,9 +205,6 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
 
     assert response.status_code == 200
     expected_provider_options = [option.model_dump() for option in llm._api_key_provider_options()]
-    disabled_models = llm.sort_model_ids_for_display(
-        set(llm.get_agentflow_model_catalog_ids()) - {"openai/gpt-5.4-mini"}
-    )
     assert response.json() == {
         "mode": "platform",
         "configurations": [],
@@ -220,7 +213,6 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "available_chat_models": ["openai/gpt-5.4-mini"],
         "helper_models": _HELPER_MODELS,
         "disabled_providers": [],
-        "disabled_models": disabled_models,
         "provider_options": expected_provider_options,
     }
     # External providers are surfaced via /api/v1/integrations now, never here.
@@ -632,9 +624,9 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.set_model_availability = AsyncMock()
-    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
         return_value=(
+            [],
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
@@ -664,7 +656,6 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
         "tenant-a",
         disabled_providers=["xai"],
         enabled_models=["anthropic/claude-haiku-4-5-20251001"],
-        disabled_models=None,
         updated_by=_MACHINE_USER_ID,
     )
 
@@ -676,9 +667,9 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
 
     tenant_service = AsyncMock()
     tenant_service.set_model_availability = AsyncMock()
-    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
         return_value=(
+            [],
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
@@ -706,7 +697,6 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
         "tenant-a",
         disabled_providers=["openrouter"],
         enabled_models=["openrouter/openai/gpt-5.4-nano"],
-        disabled_models=None,
         updated_by=_MACHINE_USER_ID,
     )
 
@@ -721,42 +711,21 @@ def test_set_llm_model_availability_requires_full_policy_payload():
     assert response.status_code == 422
 
 
-def test_set_llm_model_availability_accepts_legacy_disabled_model_payload(monkeypatch):
+def test_set_llm_model_availability_rejects_disabled_model_payload():
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
-    tenant_service = AsyncMock()
-    tenant_service.set_model_availability = AsyncMock()
-    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
-        return_value=(
-            SimpleNamespace(
-                mode="platform",
-                allowed_models=frozenset(),
-                enabled_models=frozenset({"openai/gpt-5.4-mini"}),
-                disabled_providers=frozenset(),
-                disabled_models=frozenset(),
-                is_model_enabled=lambda model_id: model_id == "openai/gpt-5.4-mini",
-            ),
-            _HELPER_MODELS,
-        )
-    )
-    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    disabled_models = set(llm.get_agentflow_model_catalog_ids()) - {"openai/gpt-5.4-mini"}
 
     response = client.put(
         "/llm/config/availability",
-        json={"disabled_providers": [], "disabled_models": sorted(disabled_models)},
+        json={
+            "disabled_providers": [],
+            "enabled_models": ["openai/gpt-5.4-mini"],
+            "disabled_models": ["openai/gpt-5.4"],
+        },
     )
 
-    assert response.status_code == 200
-    tenant_service.set_model_availability.assert_awaited_once_with(
-        "tenant-a",
-        disabled_providers=[],
-        enabled_models=None,
-        disabled_models=sorted(disabled_models),
-        updated_by=_MACHINE_USER_ID,
-    )
+    assert response.status_code == 422
 
 
 def test_set_llm_model_availability_returns_validation_error(monkeypatch):
@@ -781,9 +750,9 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
     client = TestClient(app)
     tenant_service = AsyncMock()
     tenant_service.set_helper_models = AsyncMock(return_value=_HELPER_MODELS)
-    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
-    tenant_service.get_model_policy_with_helpers = AsyncMock(
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
         return_value=(
+            [],
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
@@ -902,6 +871,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
 
     assert response.status_code == 200
     body = response.json()
+    assert "models" not in body
     gpt_model = next(model for model in body["agentflow_catalog_models"] if model["id"] == "openai/gpt-5.4")
     openrouter_model = next(
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/openai/gpt-5.4-nano"
@@ -916,10 +886,9 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["agentflow_catalog_models"])
-    assert any(model["id"] == "openrouter/example/no-tools" for model in body["models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     assert any(model["provider"] == "bedrock" for model in body["agentflow_catalog_models"])
-    assert any(model["category"] == "embedding" for model in body["models"])
+    assert any(model["category"] == "embedding" for model in body["byo_credential_models"])
     assert "use_cases" not in body
     assert "use_case_options" not in body
     tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a")
@@ -955,7 +924,6 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
     assert bedrock_model["supports_vision"] is True
-    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     assert any(
         model["id"] == "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0" for model in body["agentflow_catalog_models"]
@@ -992,7 +960,6 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
     )
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
-    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     tenant_service.discover_tenant_bedrock_models.assert_awaited_once_with("tenant-a", refresh=True)
 
@@ -1050,7 +1017,6 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
     )
     assert bedrock_model["provider"] == "bedrock"
     assert bedrock_model["name"] == "Bedrock Claude 3.5 Haiku"
-    assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["models"])
     assert not any(model["id"] == "bedrock/amazon.nova-pro-v1:0" for model in body["byo_credential_models"])
     payload = tenant_service.discover_bedrock_models_from_payload.await_args.args[0]
     assert payload.auth_mode == "aws_credentials"

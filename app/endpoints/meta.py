@@ -176,8 +176,6 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
         provider = get_model_provider(model_str, default="unknown")
         if not spec or "/" not in model_str:
             continue
-        if not policy.is_model_enabled(model_str):
-            continue
 
         model_name = spec.name
         model_info: dict = {
