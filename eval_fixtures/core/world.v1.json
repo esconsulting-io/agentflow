@@ -4233,6 +4233,170 @@
       "arguments": {},
       "result": {
         "task": {
+          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
+          "name": "Follow up with Globex Industries about their contract",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
+            "name": "Follow up with Globex Industries about their contract",
+            "status": "open",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "globex industries contract"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
+          "name": "Follow up with Globex Industries about their contract",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
+            "name": "Follow up with Globex Industries about their contract",
+            "status": "open",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "globex contract"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
+          "name": "Follow up with Globex Industries about their contract",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
+            "name": "Follow up with Globex Industries about their contract",
+            "status": "open",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "follow up with globex"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
+          "name": "Follow up with Globex Industries about their contract",
+          "completedAt": null,
+          "priority": "medium",
+          "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823": {
+            "name": "Follow up with Globex Industries about their contract",
+            "status": "open",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "renewal terms"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
           "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
           "name": "Contact Adams Group if I don't hear from them in 3 days",
           "completedAt": null,
@@ -4267,7 +4431,230 @@
           }
         }
       },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
       "match_query_contains": "contact adams group"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "3 days"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "three days"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "do not respond"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "don't hear"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+          "name": "Contact Adams Group if I don't hear from them in 3 days",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z",
+          "description": "Contact Adams Group if no response is received within three days.",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-adams-001",
+            "type": "Account",
+            "name": "Adams Group"
+          }
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934": {
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z",
+            "priority": "medium",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-adams-001"
+          }
+        }
+      },
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains": "does not respond"
     },
     {
       "tool": "create_task",
@@ -4622,6 +5009,26 @@
       },
       "access": "read",
       "is_default": true
+    },
+    {
+      "tool": "list_tasks",
+      "arguments": {},
+      "result": {
+        "tasks": [
+          {
+            "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+            "name": "Follow up on Adams Group renewal",
+            "completedAt": null,
+            "priority": "medium",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_arguments": {
+        "completed": false
+      }
     },
     {
       "tool": "get_task",

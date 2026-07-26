@@ -1193,6 +1193,89 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_update_task_persists_on_get_task():
+    open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    updated_due = "2026-07-17T17:00:00Z"
+    conversation_id = "core-task-update-readback"
+
+    update = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="update_task",
+        arguments={"uuid": open_task_id, "due_at": updated_due},
+    )
+    assert update["task"]["dueAt"] == updated_due
+
+    fetched = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="get_task",
+        arguments={"uuid": open_task_id},
+    )
+    assert fetched["task"]["dueAt"] == updated_due
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_list_tasks_completed_false_returns_open_only():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-open-only",
+        tool_name="list_tasks",
+        arguments={"completed": False},
+    )
+    assert result["count"] == 1
+    assert result["tasks"][0]["uuid"] == "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    assert result["tasks"][0]["completedAt"] is None
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_delete_task_removes_task_from_list():
+    completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
+    conversation_id = "core-task-delete-readback"
+
+    deleted = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="delete_task",
+        arguments={"uuid": completed_task_id},
+    )
+    assert deleted["success"] is True
+
+    listed = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="list_tasks",
+        arguments={},
+    )
+    assert all(task["uuid"] != completed_task_id for task in listed["tasks"])
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_create_task_persists_on_list_tasks():
+    conversation_id = "core-task-create-readback"
+    created = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="create_task",
+        arguments={
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
+            "due_at": "2026-07-18T17:00:00Z",
+            "record_uuid": "acc-adams-001",
+            "record_type": "Account",
+        },
+    )
+    task_id = created["task"]["uuid"]
+
+    listed = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id=conversation_id,
+        tool_name="list_tasks",
+        arguments={"completed": False},
+    )
+    assert any(task["uuid"] == task_id for task in listed["tasks"])
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_world_loads_from_disk():
     result = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

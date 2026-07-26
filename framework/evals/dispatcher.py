@@ -372,7 +372,180 @@ def _deep_merge_state(target: dict[str, Any], updates: dict[str, Any]) -> None:
             target[key] = copy.deepcopy(value)
 
 
-def _apply_interaction(session: _FixtureSession, expected: FixtureInteraction, tool_name: str) -> Any:
+def _deleted_task_ids(session_state: dict[str, Any]) -> set[str]:
+    deleted = session_state.get("_deleted_tasks")
+    if not isinstance(deleted, list):
+        return set()
+    return {item for item in deleted if isinstance(item, str) and item}
+
+
+def _effective_task_entries(
+    session: _FixtureSession,
+    world: FixtureWorld,
+) -> dict[str, dict[str, Any]]:
+    """Merge initial fixture tasks with session writes and deletions."""
+    base = copy.deepcopy(world.initial_state.get("tasks") or {})
+    if not isinstance(base, dict):
+        base = {}
+    updates = session.state.get("tasks")
+    if isinstance(updates, dict):
+        for task_id, patch in updates.items():
+            if not isinstance(task_id, str) or not isinstance(patch, dict):
+                continue
+            existing = base.get(task_id)
+            if isinstance(existing, dict):
+                merged = copy.deepcopy(existing)
+                merged.update(copy.deepcopy(patch))
+                base[task_id] = merged
+            else:
+                base[task_id] = copy.deepcopy(patch)
+    for task_id in _deleted_task_ids(session.state):
+        base.pop(task_id, None)
+    return base
+
+
+def _task_is_completed(entry: dict[str, Any]) -> bool:
+    if entry.get("status") == "completed":
+        return True
+    return entry.get("completedAt") is not None
+
+
+def _assignees_from_entry(entry: dict[str, Any]) -> list[dict[str, str]]:
+    assignee_ids = entry.get("assignee_user_ids")
+    if not isinstance(assignee_ids, list):
+        return []
+    assignees: list[dict[str, str]] = []
+    for user_id in assignee_ids:
+        if not isinstance(user_id, str):
+            continue
+        name = "Alex Morgan" if user_id == "user-alex-001" else user_id
+        assignees.append({"id": user_id, "name": name})
+    return assignees
+
+
+def _record_from_entry(entry: dict[str, Any]) -> dict[str, str] | None:
+    record_uuid = entry.get("record_uuid")
+    if not isinstance(record_uuid, str):
+        return None
+    record_type = entry.get("record_type")
+    name = "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group"
+    payload: dict[str, str] = {"uuid": record_uuid, "name": name}
+    if isinstance(record_type, str):
+        payload["type"] = record_type
+    return payload
+
+
+def _task_payload_from_entry(task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "uuid": task_id,
+        "name": entry.get("name", "Task"),
+        "completedAt": entry.get("completedAt"),
+        "priority": entry.get("priority", "medium"),
+    }
+    if due_at := entry.get("dueAt"):
+        payload["dueAt"] = due_at
+    if description := entry.get("description"):
+        payload["description"] = description
+    assignees = _assignees_from_entry(entry)
+    if assignees:
+        payload["assignees"] = assignees
+    if record := _record_from_entry(entry):
+        payload["record"] = record
+    if meeting_uuid := entry.get("meeting_uuid"):
+        payload["meetingUuid"] = meeting_uuid
+    return payload
+
+
+def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
+    if name := entry.get("name"):
+        task["name"] = name
+    if "dueAt" in entry:
+        task["dueAt"] = entry["dueAt"]
+    if entry.get("status") == "completed" or entry.get("completedAt"):
+        task["completedAt"] = entry.get("completedAt") or task.get("completedAt")
+    elif entry.get("status") == "open":
+        task["completedAt"] = None
+    if priority := entry.get("priority"):
+        task["priority"] = priority
+    assignees = _assignees_from_entry(entry)
+    if assignees:
+        task["assignees"] = assignees
+    if record := _record_from_entry(entry):
+        task["record"] = record
+    if meeting_uuid := entry.get("meeting_uuid"):
+        task["meetingUuid"] = meeting_uuid
+
+
+def _apply_task_state_to_result(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    session: _FixtureSession,
+    world: FixtureWorld,
+) -> Any:
+    if tool_name not in {"get_task", "list_tasks"} or not isinstance(result, dict):
+        return result
+
+    entries = _effective_task_entries(session, world)
+
+    if tool_name == "get_task":
+        task_id = arguments.get("uuid")
+        if not isinstance(task_id, str):
+            return result
+        entry = entries.get(task_id)
+        if entry is None:
+            return result
+        merged = copy.deepcopy(result)
+        task = merged.get("task")
+        if isinstance(task, dict):
+            _overlay_task_fields(task, entry)
+        return merged
+
+    tasks = result.get("tasks")
+    if not isinstance(tasks, list):
+        return result
+
+    merged = copy.deepcopy(result)
+    merged_tasks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        task_id = task.get("uuid")
+        if not isinstance(task_id, str):
+            continue
+        entry = entries.get(task_id)
+        if entry is None:
+            continue
+        _overlay_task_fields(task, entry)
+        seen.add(task_id)
+        merged_tasks.append(task)
+
+    for task_id, entry in entries.items():
+        if task_id in seen:
+            continue
+        merged_tasks.append(_task_payload_from_entry(task_id, entry))
+
+    completed_filter = arguments.get("completed")
+    if completed_filter is False:
+        merged_tasks = [task for task in merged_tasks if not task.get("completedAt")]
+    elif completed_filter is True:
+        merged_tasks = [task for task in merged_tasks if task.get("completedAt")]
+
+    merged["tasks"] = merged_tasks
+    merged["count"] = len(merged_tasks)
+    return merged
+
+
+def _apply_interaction(
+    session: _FixtureSession,
+    expected: FixtureInteraction,
+    tool_name: str,
+    *,
+    world: FixtureWorld,
+    arguments: dict[str, Any],
+) -> Any:
     if expected.access == "write" and not expected.state_updates:
         raise FixtureDispatchError(
             f"Write tool {tool_name!r} has no fixture state transition.",
@@ -381,7 +554,14 @@ def _apply_interaction(session: _FixtureSession, expected: FixtureInteraction, t
         )
     if expected.access == "write":
         _deep_merge_state(session.state, expected.state_updates)
-    return copy.deepcopy(expected.result)
+    result = copy.deepcopy(expected.result)
+    return _apply_task_state_to_result(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        session=session,
+        world=world,
+    )
 
 
 async def dispatch_fixture_tool(
@@ -442,7 +622,7 @@ async def dispatch_fixture_tool(
                     },
                 )
             session.next_interaction += 1
-            return _apply_interaction(session, expected, tool_name)
+            return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
 
         expected = _lookup_interaction(world, tool_name, arguments)
         if expected is None:
@@ -452,7 +632,7 @@ async def dispatch_fixture_tool(
                 error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
                 details={"actual_arguments": arguments},
             )
-        return _apply_interaction(session, expected, tool_name)
+        return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
 
 
 async def fixture_state_snapshot(fixture_set: str, conversation_id: str) -> dict[str, Any]:

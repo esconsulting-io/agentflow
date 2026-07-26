@@ -27,7 +27,13 @@
       "record_type": "Account",
       "record_uuid": "acc-globex-001",
       "meeting_uuid": "mtg-globex-call-001",
-      "match_query_contains": "globex industries about their contract"
+      "match_query_contains_any": [
+        "globex industries about their contract",
+        "globex industries contract",
+        "globex contract",
+        "follow up with globex",
+        "renewal terms"
+      ]
     },
     {
       "eval_description": "Adams Group 3-day no-contact follow-up",
@@ -39,7 +45,17 @@
       "assignee_user_ids": ["user-alex-001"],
       "record_type": "Account",
       "record_uuid": "acc-adams-001",
-      "match_query_contains": "contact adams group"
+      "match_arguments": {
+        "record_uuid": "acc-adams-001"
+      },
+      "match_query_contains_any": [
+        "contact adams group",
+        "3 days",
+        "three days",
+        "do not respond",
+        "don't hear",
+        "does not respond"
+      ]
     },
     {
       "eval_description": "Globex 3-day no-response follow-up assigned to account owner",

@@ -1635,6 +1635,12 @@ async def _prepare_agent_chat_run(
     request_context.simulate = simulated_workflow_turn
     request_context.origin_type = conversation_origin_type
     request_context.eval_fixture_set = eval_fixture_set
+    if eval_fixture_set is not None:
+        from framework.evals.reference import eval_fixture_operation_reminder
+
+        reminder = eval_fixture_operation_reminder(eval_fixture_set)
+        if reminder is not None:
+            request_context.add_user_prompt_blocks(reminders=[reminder])
     if simulated_workflow_turn:
         request_context.add_user_prompt_blocks(
             reminders=[

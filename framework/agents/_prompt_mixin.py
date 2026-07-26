@@ -894,7 +894,13 @@ class PromptMixin:
 
     def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
         """Datetime block resolved once at the start of an agent run."""
+        from framework.evals.reference import fixture_reference_datetime
+
         user_tz = None
         if request_context is not None and request_context.user_timezone:
             user_tz = request_context.user_timezone.strip()
-        return format_datetime_block(datetime.now(timezone.utc), user_tz=user_tz)
+        reference_moment = (
+            fixture_reference_datetime(request_context.eval_fixture_set) if request_context is not None else None
+        )
+        moment = reference_moment or datetime.now(timezone.utc)
+        return format_datetime_block(moment, user_tz=user_tz)

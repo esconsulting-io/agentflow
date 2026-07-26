@@ -859,6 +859,16 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
             is_default=True,
         )
     )
+    interactions.append(
+        read_interaction(
+            "list_tasks",
+            {
+                "tasks": [_task_snapshot(open_task_id, open_task)["task"]],
+                "count": 1,
+            },
+            match_arguments={"completed": False},
+        )
+    )
 
     for task_id, task in tasks.items():
         interactions.append(
