@@ -27,11 +27,13 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.services.conversation_info_service import get_conversation_info
 from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
     _record_llm_usage,
 )
 from framework.services.outbox_service import enqueue_outbox
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -181,6 +183,50 @@ class TestRecordLlmUsageHandler:
         rows = await _fetch_all_rows()
         assert len(rows) == 1
         assert rows[0]["call_id"] == "call_123"
+
+    @pytest.mark.asyncio
+    async def test_conversation_total_is_exact_and_idempotent(self):
+        conversation_id = "conv_usage_rolling_deploy_test"
+        payload = _minimal_payload(
+            conversation_id=conversation_id,
+            usage_event_key="usage_conversation_rolling_deploy_test",
+            total_cost_usd=0.123456789,
+        )
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text(
+                        "INSERT INTO conversations (id, title, owner_user_id) VALUES (:id, :title, :owner_user_id)"
+                    ),
+                    {
+                        "id": conversation_id,
+                        "title": "Rolling deploy usage total test",
+                        "owner_user_id": canonical_test_user_id("auth0|user-1"),
+                    },
+                )
+                await session.commit()
+
+            await _record_llm_usage(payload)
+            await _record_llm_usage(payload)
+            await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload, apply_inline=False)
+
+            async with db.async_session_factory() as session:
+                total = await session.scalar(
+                    sa.text("SELECT total_cost_usd FROM conversations WHERE id = :id"),
+                    {"id": conversation_id},
+                )
+            assert total == Decimal("0.12345679")
+            info = await get_conversation_info(conversation_id)
+            assert info is not None
+            assert info.total_cost_usd == Decimal("0.12345679")
+        finally:
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.text("DELETE FROM conversations WHERE id = :id"),
+                    {"id": conversation_id},
+                )
+                await session.commit()
 
     @pytest.mark.asyncio
     async def test_null_optional_attribution_columns(self):

@@ -163,6 +163,7 @@ class Conversation(Base):
     append_seq = Column(BigInteger, nullable=False, server_default="0")
     structural_version = Column(BigInteger, nullable=False, server_default="0")
     next_conversation_part_seq = Column(BigInteger, nullable=False, server_default="0")
+    total_cost_usd = Column(sa.Numeric(20, 8), nullable=False, server_default=sa.text("0"))
 
     # Relationships
     agent = orm_relationship("Agent", back_populates="conversations")
@@ -207,6 +208,7 @@ class Conversation(Base):
     # Indexes
     __table_args__ = (
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_conversations_extra_metadata_object"),
+        CheckConstraint("total_cost_usd >= 0", name="check_conversations_total_cost_non_negative"),
         CheckConstraint(
             "origin_type IS NULL OR origin_type IN ("
             "'user_chat', "
@@ -2614,6 +2616,10 @@ class LLMUsageEvent(Base):
     pricing_basis = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
 
     __table_args__ = (
+        CheckConstraint(
+            "conversation_id IS NULL OR (conversation_id <> '' AND conversation_id = btrim(conversation_id))",
+            name="check_llm_usage_events_conversation_id",
+        ),
         Index("llm_usage_events_tenant_created_idx", "tenant_name", created_at.desc()),
         Index(
             "llm_usage_events_user_created_idx",

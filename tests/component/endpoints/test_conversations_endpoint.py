@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
@@ -40,6 +41,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
 )
+from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -3614,6 +3616,57 @@ def test_get_conversation_llm_format_returns_messages_and_raw_parts():
     assert len(body["final_state"]["messages"]) == 2
     assert len(body["raw_parts"]) == 2
     assert body["raw_parts"][0]["part_type"] == "user"
+
+
+def test_get_conversation_info_returns_admin_summary():
+    app = _build_test_app(_test_admin_user)
+    client = TestClient(app)
+    info = ConversationInfo(
+        conversation_id="conv_info",
+        owner_user_id=canonical_test_user_id("auth0|owner"),
+        total_cost_usd=Decimal("12.34567890"),
+        message_count=14,
+        tool_call_count=9,
+        artifact_count=3,
+        duration_seconds=1122,
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(conversations, "get_conversation_info", new=AsyncMock(return_value=info)) as info_mock,
+    ):
+        response = client.get("/conversations/conv_info/info")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "conversation_id": "conv_info",
+        "owner_user_id": canonical_test_user_id("auth0|owner"),
+        "total_cost_usd": "12.34567890",
+        "message_count": 14,
+        "tool_call_count": 9,
+        "artifact_count": 3,
+        "duration_seconds": 1122,
+    }
+    access_mock.assert_awaited_once_with("conv_info", _test_admin_user().user_id)
+    info_mock.assert_awaited_once_with("conv_info")
+
+
+def test_get_conversation_info_requires_tenant_admin():
+    app = _build_test_app(_test_plain_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(
+            conversations,
+            "require_tenant_admin_principal",
+            new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Tenant admin permission required")),
+        ),
+        patch.object(conversations, "get_conversation_info", new=AsyncMock()) as info_mock,
+    ):
+        response = client.get("/conversations/conv_info/info")
+
+    assert response.status_code == 403
+    info_mock.assert_not_awaited()
 
 
 def test_get_conversation_llm_format_requires_debug_scope_before_loading_parts():

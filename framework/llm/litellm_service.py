@@ -82,6 +82,7 @@ from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
+    get_conversation_id,
     get_tenant_id,
 )
 from framework.llm._prompt_cache import (
@@ -2483,6 +2484,13 @@ async def record_llm_usage_event(
         raise ValueError("LLM usage metadata must be a dict when provided")
     if not isinstance(success, bool):
         raise ValueError("LLM usage success must be a bool")
+    conversation_id = getattr(context, "conversation_id", None)
+    if conversation_id is None:
+        conversation_id = get_conversation_id()
+    if conversation_id is not None and (
+        not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip()
+    ):
+        raise ValueError("LLM usage conversation_id must be null or a non-empty, unpadded string")
     if total_cost_usd <= 0 and budget_reservations and budget_reservations.has_reservations:
         await _release_budget_reservation_bundle(
             budget_reservations,
@@ -2503,7 +2511,7 @@ async def record_llm_usage_event(
         "principal_type": get_usage_principal_type(),
         "agent_id": _resolve_usage_agent_id(context),
         "agent_name": _resolve_usage_agent_name(context),
-        "conversation_id": getattr(context, "conversation_id", None),
+        "conversation_id": conversation_id,
         "call_id": getattr(context, "call_id", None),
         "provider": get_model_provider(canonical_model),
         "model_name": canonical_model,

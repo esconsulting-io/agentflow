@@ -30,6 +30,7 @@ from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     is_tenant_admin_principal,
     principal_has_scope,
+    require_tenant_admin_principal,
     require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import (
@@ -114,6 +115,7 @@ from framework.scheduling.store import (
 )
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
+from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
@@ -443,6 +445,18 @@ class ConversationMetadataResponse(BaseModel):
     active_goal_status: GoalRunStatus | None = None
     active_goal_version: int | None = None
     access_level: Literal["owner", "editor", "viewer"] | None = None
+
+
+class ConversationInfoResponse(BaseModel):
+    """Admin-only conversation-level diagnostics shown in the chat header."""
+
+    conversation_id: str
+    owner_user_id: str | None = None
+    total_cost_usd: str
+    message_count: int
+    tool_call_count: int
+    artifact_count: int
+    duration_seconds: int
 
 
 class ConversationCreateResponse(BaseModel):
@@ -2341,6 +2355,31 @@ async def get_conversation(
         current_user.user_id,
     )
     return payload
+
+
+@router.get("/{conversation_id}/info", response_model=ConversationInfoResponse)
+async def get_conversation_info_view(
+    conversation_id: Annotated[str, Path(description="The conversation ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+) -> ConversationInfoResponse:
+    """Return compact admin-only conversation diagnostics."""
+    await require_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required for conversation info.",
+    )
+    await require_conversation_access(conversation_id, current_user.user_id)
+    info = await get_conversation_info(conversation_id)
+    if info is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return ConversationInfoResponse(
+        conversation_id=info.conversation_id,
+        owner_user_id=info.owner_user_id,
+        total_cost_usd=f"{info.total_cost_usd:.8f}",
+        message_count=info.message_count,
+        tool_call_count=info.tool_call_count,
+        artifact_count=info.artifact_count,
+        duration_seconds=info.duration_seconds,
+    )
 
 
 async def _run_conversation_goal_action(

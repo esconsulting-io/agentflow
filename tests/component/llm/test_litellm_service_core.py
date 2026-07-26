@@ -1708,6 +1708,7 @@ async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
+    from framework.context.tool_context import set_conversation_id
     from framework.llm.litellm_service import record_llm_usage_event
 
     scoped_tenants: list[str] = []
@@ -1717,25 +1718,30 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
         scoped_tenants.append(tenant_id)
         yield
 
-    with (
-        patch("framework.database.connection.tenant_context", fake_tenant_context),
-        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
-    ):
-        recorded = await record_llm_usage_event(
-            tenant_id="tenant-a",
-            context=SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
-            model="openai/gpt-5.4",
-            input_tokens=10,
-            output_tokens=5,
-            cached_tokens=0,
-            cache_write_tokens=0,
-            success=True,
-        )
+    set_conversation_id("conv_1")
+    try:
+        with (
+            patch("framework.database.connection.tenant_context", fake_tenant_context),
+            patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
+        ):
+            recorded = await record_llm_usage_event(
+                tenant_id="tenant-a",
+                context=None,
+                model="openai/gpt-5.4",
+                input_tokens=10,
+                output_tokens=5,
+                cached_tokens=0,
+                cache_write_tokens=0,
+                success=True,
+            )
+    finally:
+        set_conversation_id(None)
 
     assert recorded is True
     assert scoped_tenants == ["tenant-a"]
     enqueue.assert_awaited_once()
     assert enqueue.await_args.args[1]["tenant_name"] == "tenant-a"
+    assert enqueue.await_args.args[1]["conversation_id"] == "conv_1"
     assert enqueue.await_args.args[1]["usage_event_key"].startswith("llm_usage_")
     datetime.fromisoformat(enqueue.await_args.args[1]["created_at"])
 
@@ -1796,6 +1802,8 @@ async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
         await record_llm_usage_event(**{**common, "metadata": []})
     with pytest.raises(ValueError, match="success"):
         await record_llm_usage_event(**{**common, "success": 1})
+    with pytest.raises(ValueError, match="conversation_id"):
+        await record_llm_usage_event(**{**common, "context": SimpleNamespace(conversation_id=" conv_1")})
 
 
 @pytest.mark.asyncio

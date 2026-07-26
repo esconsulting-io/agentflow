@@ -1425,7 +1425,7 @@ async def get_usage_summary(
     by_agent_sql = _usage_query(
         _usage_rows_by_agent_select(
             """
-            COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
+            COALESCE(SUM(usage_rows.total_cost_usd), 0) AS cost_usd,
             COUNT(*) AS requests
             """,
             "cost_usd DESC",
