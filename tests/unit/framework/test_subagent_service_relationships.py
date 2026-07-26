@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections import namedtuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
 import uuid
 
 import pytest
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG
+from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
@@ -64,6 +64,7 @@ class _DbAgent:
     is_system_agent: bool = True
     sub_agent_count: int = 0
     llm_config: dict[str, Any] | None = None
+    memory_policy: dict[str, Any] = field(default_factory=dict)
     system_prompt: str | None = None
     custom_instructions: str | None = None
     prompt_chips: list[dict[str, str]] | None = None
@@ -94,6 +95,7 @@ class _DbAgent:
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
+            memory_policy=agent.memory_policy.model_dump(),
             prompt_chips=(
                 [prompt_chip.model_dump() for prompt_chip in agent.prompt_chips]
                 if agent.prompt_chips is not None
@@ -832,7 +834,7 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        llm_config={**DEFAULT_TOOL_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2, "max_tokens": 9000},
+        llm_config={**DEFAULT_AGENT_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2, "max_tokens": 8000},
     )
 
     await SubAgentService.update_sub_agent("user_child", {"llm_config": {"temperature": 0.8}})
@@ -840,7 +842,7 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
     _, updates = fake_database.updates[0]
     assert updates["llm_config"]["model"] == "xai/grok-4"
     assert updates["llm_config"]["temperature"] == 0.8
-    assert updates["llm_config"]["max_tokens"] == 9000
+    assert updates["llm_config"]["max_tokens"] == 8000
 
 
 async def test_update_sub_agent_can_remove_only_response_format(fake_database):
@@ -853,7 +855,7 @@ async def test_update_sub_agent_can_remove_only_response_format(fake_database):
         name="UserChild",
         is_system_agent=False,
         llm_config={
-            **DEFAULT_TOOL_LLM_CONFIG,
+            **DEFAULT_AGENT_LLM_CONFIG,
             "max_tokens": 9000,
             "response_format": response_format,
         },
@@ -1045,6 +1047,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert "tool_assignments" not in created.metadata
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
+    assert created.llm_config == DEFAULT_AGENT_LLM_CONFIG
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
     assert fake_database.tool_approval_overrides == {kept_tool_id: True}
     assert "parent_agent_id" not in created.metadata

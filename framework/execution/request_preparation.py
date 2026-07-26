@@ -4,7 +4,6 @@ from html import escape
 from typing import Any
 
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.services.core_user_profile import fetch_core_user_profile
@@ -77,6 +76,7 @@ def _build_request_context(
     request_context = RuntimeContext(
         user_company=current_user.tenant_name,
         user_timezone=client_timezone,
+        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
     )
     if current_user.name:
         request_context.user_name = current_user.name
@@ -96,17 +96,6 @@ def _build_request_context(
     personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
         request_context.personalization = personalization_data
-
-    model_settings = user_settings.get("model", {})
-    sub_agent_model = model_settings.get("subAgentModel")
-    if sub_agent_model is not None:
-        request_context.sub_agent_model = normalize_supported_model_id(
-            sub_agent_model,
-            field_name="settings.model.subAgentModel",
-        )
-    sub_agent_reasoning_effort = model_settings.get("subAgentReasoningEffort")
-    if sub_agent_reasoning_effort is not None:
-        request_context.sub_agent_reasoning_effort = sub_agent_reasoning_effort
 
     if prompt_configs:
         request_context.prompt_configs = prompt_configs

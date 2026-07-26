@@ -74,7 +74,6 @@ from app.endpoints.shared import (
     logger,
     require_conversation_agent_scope,
     require_main_agent,
-    resolve_memory_policy,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import (
@@ -126,6 +125,7 @@ from framework.execution.scoped_runtime import (
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.memory_policy import resolve_memory_policy
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
@@ -269,38 +269,17 @@ async def _init_authenticated_request(
     return user_settings, agent
 
 
-def _apply_user_setting_defaults(
+def _apply_agent_defaults(
     request: Any,
     user_settings: dict[str, Any],
-    *,
-    include_model: bool,
-    include_reasoning_defaults: bool = True,
+    agent: Any,
 ) -> None:
-    """Apply persisted per-user chat defaults unless the request overrides them."""
-    if include_model and not request.model:
-        request.model = user_settings["model"]["selectedModel"]
-
-    if include_reasoning_defaults:
-        general_settings = user_settings["general"]
-        if request.reasoning_effort is None:
-            request.reasoning_effort = general_settings["reasoningEffort"]
-        if request.reasoning_summary is None:
-            request.reasoning_summary = general_settings["reasoningSummary"]
-
-    request.memory_policy = resolve_memory_policy(request.memory_policy, user_settings)
-
-
-def _apply_direct_sub_agent_setting_defaults(
-    request: Any,
-    user_settings: dict[str, Any],
-) -> None:
-    """Apply defaults for direct sub-agent chat without inheriting main-chat reasoning."""
-    _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
-
-    if request.reasoning_effort is None:
-        sub_agent_reasoning_effort = user_settings["model"]["subAgentReasoningEffort"]
-        if sub_agent_reasoning_effort is not None:
-            request.reasoning_effort = sub_agent_reasoning_effort
+    """Apply the executing agent's defaults, bounded by user privacy settings."""
+    request.memory_policy = resolve_memory_policy(
+        request.memory_policy,
+        agent.config.memory_policy,
+        memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+    )
 
 
 def _build_runtime_kwargs(
@@ -1843,7 +1822,7 @@ async def prewarm_agent_cache(
     # Resolve the model from the same validated user-settings contract used by
     # a real first turn. The SPA must warm with — and then send — the same model
     # for the prefixes to match.
-    requested_model = user_settings["model"]["selectedModel"]
+    requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
     target_model = resolved.model
@@ -1976,9 +1955,7 @@ async def _chat_with_agent_impl(
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
-        # Apply DB-stored user defaults; validate model against the registry
-        # so a stale persisted value doesn't produce opaque LLM errors.
-        _apply_user_setting_defaults(request, user_settings, include_model=True)
+        _apply_agent_defaults(request, user_settings, agent)
 
         # User identity context must be set before the parallel gather below
         # — the about_user block reads it during prompt assembly. It is always

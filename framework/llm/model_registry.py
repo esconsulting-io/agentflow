@@ -72,8 +72,8 @@ class ModelSpec:
     # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
     thinking_mechanism: Literal["budget", "adaptive"] | None = None
-    # Whether the provider accepts sampling overrides (temperature/top_p) at
-    # all. Claude Opus 4.7+ removed sampling parameters from the API (any
+    # Whether the provider accepts sampling overrides. Claude Opus 4.7+
+    # removed temperature, top_p, and penalty parameters from the API (any
     # request carrying them is rejected; LiteLLM's model map records this as
     # supports_sampling_params=false but forwards the values verbatim), so
     # the chat path must omit them for these models even without thinking.
@@ -1524,6 +1524,10 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
             raise ValueError(f"{field_name}.max_tokens must be an integer")
         if max_tokens < 1:
             raise ValueError(f"{field_name}.max_tokens must be a positive integer")
+        model = config.get("model")
+        model_spec = get_model_spec(model) if isinstance(model, str) else None
+        if model_spec is not None and model_spec.max_tokens is not None and max_tokens > model_spec.max_tokens:
+            raise ValueError(f"{field_name}.max_tokens cannot exceed {model_spec.max_tokens} for model '{model}'")
     if "reasoning_effort" in config:
         effort = config["reasoning_effort"]
         if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:

@@ -19,6 +19,7 @@ from config.settings import (
 )
 from framework.llm.model_registry import build_llm_config
 from framework.models.core_models import BaseAgentInfo
+from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import (
     DEFAULT_STYLE,
@@ -95,18 +96,13 @@ class AgentConfig(BaseAgentInfo):
     # Agent configuration fields
     llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_VOICE
     style: str = DEFAULT_STYLE
     verbosity: str = DEFAULT_VERBOSITY
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
-
-    # LLM generation parameters (agent-specific defaults)
-    reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh, max)
-    top_p: float | None = None  # Nucleus sampling parameter (0.0 to 1.0)
-    frequency_penalty: float | None = None  # Repetition penalty (-2.0 to 2.0)
-    presence_penalty: float | None = None  # Topic diversity penalty (-2.0 to 2.0)
 
     # Capability toggles
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION

@@ -22,6 +22,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
+from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -78,6 +79,7 @@ class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
+        self.config = SimpleNamespace(memory_policy=MemoryPolicy())
         self.config_as_json = None
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
@@ -473,6 +475,7 @@ def _patch_direct_subagent_lock_dependencies(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
@@ -1073,6 +1076,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -1183,6 +1187,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -4290,6 +4295,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -4352,6 +4358,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
@@ -4388,7 +4395,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     # Stop the winner right after the guard so the test only exercises serialization.
     stop = RuntimeError("stop after guard")
-    monkeypatch.setattr(exec_mod, "_apply_user_setting_defaults", Mock(side_effect=stop))
+    monkeypatch.setattr(exec_mod, "_apply_agent_defaults", Mock(side_effect=stop))
 
     base_kwargs = {
         "id": "ParentAgent",
@@ -4438,6 +4445,7 @@ def _patch_direct_subagent_execution_deps(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+        config = SimpleNamespace(memory_policy=MemoryPolicy())
 
         def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])

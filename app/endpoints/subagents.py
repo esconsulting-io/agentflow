@@ -41,6 +41,7 @@ from framework.llm.model_registry import build_llm_config, validate_llm_config_u
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
     PROMPT_CHIP_MAX_ITEMS,
@@ -207,6 +208,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
@@ -317,6 +319,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     )
     description: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
+    memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
     icon: str | SkipJsonSchema[None] = None
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
@@ -420,6 +423,7 @@ class SubAgentConfigResponse(BaseModel):
     description: str | None
     icon: str | None
     llm_config: dict[str, Any]
+    memory_policy: MemoryPolicy
     max_turns: int
     voice: str
     style: str
@@ -666,6 +670,7 @@ async def create_sub_agent(
             description=request.description,
             label=request.label,
             llm_config=request.llm_config,
+            memory_policy=request.memory_policy,
             icon=request.icon,
             icon_type=request.icon_type,
             icon_color=request.icon_color,
@@ -812,6 +817,7 @@ async def get_sub_agent_config(
         description=agent.description,
         icon=agent.icon,
         llm_config=config_to_dict(sub_config.llm_config),
+        memory_policy=sub_config.memory_policy,
         max_turns=sub_config.max_turns,
         voice=sub_config.voice,
         style=sub_config.style,

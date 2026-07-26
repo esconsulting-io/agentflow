@@ -147,10 +147,7 @@ class _FakeAgent:
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
     async def _init(*, current_user, credentials, agent_id):
-        return (
-            user_settings_fixture({"model": {"selectedModel": agent.config.llm_config["model"]}}),
-            agent,
-        )
+        return user_settings_fixture(), agent
 
     async def _load_prompt_configs(_user_id):
         return {}

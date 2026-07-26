@@ -20,6 +20,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import MAIN_AGENT_NAME
 from framework.execution.runtime_context import RuntimeContext
 from framework.memory.recall import ArchivalRecallMatch
+from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 import framework.prompts.catalog_projection as catalog_projection
@@ -77,7 +78,7 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
-        self.config = SimpleNamespace()
+        self.config = SimpleNamespace(memory_policy=MemoryPolicy())
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -1328,13 +1329,14 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
 async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_harness):
     agent_id = prompt_api_harness["agent_id"]
     user_id = canonical_test_user_id("auth0|prompt-test-user")
+    prompt_api_harness["primary_agent"].config.memory_policy = MemoryPolicy(
+        archival_auto_recall=True,
+    )
     await prompt_api_harness["settings_service"].update_user_settings(
         user_id,
         {
             "capabilities": {
                 "memoryEnabled": True,
-                "archivalAutoRecall": True,
-                "conversationAutoRecall": False,
             }
         },
     )

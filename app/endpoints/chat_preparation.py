@@ -17,10 +17,7 @@ from app.endpoints.shared import (
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     BaseAgentRequest,
-    MemoryPolicy,
     _add_memory_recall_to_turn,
-    auto_recall_archival_memory,
-    auto_recall_conversations,
     conflict_error,
     logger,
     prompt_block_payloads_for_principal,
@@ -66,7 +63,12 @@ from framework.goals.turn_context import (
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
+from framework.memory.auto_recall import (
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+)
 from framework.memory.recall import build_archival_recall_items
+from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact

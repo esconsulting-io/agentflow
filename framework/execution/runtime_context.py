@@ -25,6 +25,7 @@ class RuntimeContext:
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
+    memory_enabled: bool = True
     archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
@@ -36,8 +37,6 @@ class RuntimeContext:
     simulate: bool = False
     origin_type: str | None = None
     eval_fixture_set: str | None = None
-    sub_agent_model: str | None = None
-    sub_agent_reasoning_effort: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
@@ -64,6 +63,7 @@ class RuntimeContext:
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        self.memory_enabled = _bool_or_default(self.memory_enabled, "memory_enabled", default=True)
         self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
@@ -75,11 +75,6 @@ class RuntimeContext:
         self.simulate = _bool_or_default(self.simulate, "simulate", default=False)
         self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.eval_fixture_set = _optional_string(self.eval_fixture_set, "eval_fixture_set")
-        self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
-        self.sub_agent_reasoning_effort = _optional_string(
-            self.sub_agent_reasoning_effort,
-            "sub_agent_reasoning_effort",
-        )
         self.set_prompt_block_overrides(self.prompt_block_overrides)
         self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
@@ -148,8 +143,6 @@ class RuntimeContext:
             "memory_policy",
             "archival_recall_items",
             "browser_location",
-            "sub_agent_model",
-            "sub_agent_reasoning_effort",
             "prompt_block_overrides",
             "db_prompt_block_rows",
             "context_snapshots",
@@ -164,6 +157,8 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
+        if not context.memory_enabled:
+            payload["memory_enabled"] = False
         if context.automated:
             payload["automated"] = True
         if not context.interactive_client:

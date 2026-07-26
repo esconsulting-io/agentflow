@@ -28,31 +28,6 @@ def _user():
     )
 
 
-def test_build_request_context_rejects_unsupported_sub_agent_model():
-    with pytest.raises(ValueError, match="Unsupported settings.model.subAgentModel 'gpt-4.1'"):
-        _build_request_context(
-            current_user=_user(),
-            user_settings={
-                "model": {
-                    "subAgentModel": "gpt-4.1",
-                    "subAgentReasoningEffort": "low",
-                }
-            },
-            client_timezone="America/New_York",
-        )
-
-
-def test_build_request_context_keeps_supported_sub_agent_model():
-    context = _build_request_context(
-        current_user=_user(),
-        user_settings={"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
-        client_timezone="America/New_York",
-    )
-
-    assert isinstance(context, RuntimeContext)
-    assert context.sub_agent_model == "openai/gpt-5.4-mini"
-
-
 class _ProfileGraphQLClient:
     def __init__(self, response: dict[str, Any], *, delay_sec: float = 0.0) -> None:
         self.response = response
@@ -318,15 +293,6 @@ def test_fetch_user_profile_cleanup_scheduler_closes_unscheduled_coroutine() -> 
     task = SimpleNamespace(get_loop=lambda: _RejectingLoop())
 
     core_user_profile._schedule_core_user_profile_fetch_cleanup("tenant-a:user-a", task)  # type: ignore[arg-type]
-
-
-def test_build_request_context_rejects_whitespace_repaired_sub_agent_model():
-    with pytest.raises(ValueError, match="leading or trailing whitespace"):
-        _build_request_context(
-            current_user=_user(),
-            user_settings={"model": {"subAgentModel": " openai/gpt-5.4-mini "}},
-            client_timezone="America/New_York",
-        )
 
 
 def test_runtime_context_helpers_centralize_private_prompt_state():
@@ -611,7 +577,7 @@ def test_browser_location_surfaced_and_whitelisted():
     # arbitrary client blob. Pre-fix there was no browser_location key at all.
     context = _build_request_context(
         current_user=_user(),
-        user_settings={},
+        user_settings={"capabilities": {"memoryEnabled": True}},
         client_timezone="America/New_York",
         session_context={
             "browser_location": {
@@ -638,7 +604,7 @@ def test_browser_location_surfaced_and_whitelisted():
 def test_browser_location_absent_when_not_provided():
     context = _build_request_context(
         current_user=_user(),
-        user_settings={},
+        user_settings={"capabilities": {"memoryEnabled": True}},
         client_timezone="America/New_York",
         session_context={"page": {"page_id": "x"}},
     )

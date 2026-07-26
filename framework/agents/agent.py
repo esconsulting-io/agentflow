@@ -752,10 +752,6 @@ class Agent(PromptMixin, Executable):
             icon: Optional icon for UI
             llm_service: LLM service for conversation
             llm_config: LLM configuration (model, temperature, max_tokens, etc.)
-            reasoning_effort: Default reasoning effort for this agent (none, low, medium, high, xhigh, max)
-            top_p: Nucleus sampling parameter (0.0 to 1.0)
-            frequency_penalty: Repetition penalty (-2.0 to 2.0)
-            presence_penalty: Topic diversity penalty (-2.0 to 2.0)
             voice: Default response voice for this agent
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
@@ -5662,4 +5658,5 @@ class Agent(PromptMixin, Executable):
             "capabilities": self.get_capabilities(),
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
+            "memory_policy": self.config.memory_policy.model_dump(),
         }

@@ -1644,28 +1644,16 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         pass
 
     assert sub_agent.run_count == 1
-    # Nested agents reuse the root request's archival recall items. They do
-    # not perform another embedding/search/database recall of their own.
+    # The child owns its recall policy. With auto-recall disabled it receives
+    # no parent recall and performs no recall query.
     recall_archival.assert_not_awaited()
     assert sub_agent.run_kwargs is not None
     child_context = sub_agent.run_kwargs["request_context"]
-    assert child_context.archival_recall_items == [request_context.archival_recall_items[0]]
+    assert child_context.archival_recall_items == []
     assert len(request_context.archival_recall_items) == 2
     assert sub_agent.run_kwargs["conversation_history"] == []
     get_history.assert_not_awaited()
-    assert record_delegated_query.await_args.kwargs["user_turn_metadata"] == {
-        "archival_recall": {
-            "owner_user_id": "auth0|memory-owner",
-            "count": 1,
-            "memories": [
-                {
-                    "id": "memory-1",
-                    "content": "The project codename is Indigo Lantern.",
-                    "source_conversation_id": "conv-source",
-                }
-            ],
-        }
-    }
+    assert record_delegated_query.await_args.kwargs["user_turn_metadata"] is None
     assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
 
 

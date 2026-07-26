@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -92,7 +92,22 @@ class Agent(Base):
     # System agents are code-defined; non-system agents are UI/API-created.
     is_system_agent = Column(Boolean, default=True, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
-    llm_config = Column(JSON)
+    llm_config = Column(
+        JSON,
+        nullable=False,
+        default=lambda: DEFAULT_AGENT_LLM_CONFIG.copy(),
+        server_default=sa.text(f"'{json.dumps(DEFAULT_AGENT_LLM_CONFIG)}'::json"),
+    )
+    memory_policy = Column(
+        JSONB(none_as_null=True),
+        nullable=False,
+        server_default=sa.text(
+            """'{"archival_auto_recall": false, "conversation_auto_recall": false, """
+            """"min_score": 0.25, "archival_limit": 10, "conversation_limit": 1, """
+            """"conversation_max_chars": 3000, "include_user_core": true, """
+            """"include_agent_core": true}'::jsonb"""
+        ),
+    )
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     voice = Column(String(50), default="default", nullable=False)

@@ -648,7 +648,6 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             context=context,
             content="",
             params=LLMCallOverrides(reasoning_effort="low"),
-            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
         )
     ]
 
@@ -708,22 +707,10 @@ async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_uses_sub_agent_reasoning_effort_setting_when_present():
-    master = Agent(name="SubAgentReasoningMaster", description="t")
-    sub = _CaptureRunKwargsSubAgent(name="ConfiguredReasoningSub")
+async def test_dispatch_propagates_explicit_generation_overrides():
+    master = Agent(name="ParentGenerationMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="ConfiguredGenerationSub")
     master.register_sub_agent(sub)
-
-    tool_calls = [
-        {
-            "id": "tc_configured_reasoning_1",
-            "type": "function",
-            "function": {
-                "name": "ConfiguredReasoningSub",
-                "arguments": json.dumps({"message": "go"}),
-            },
-        }
-    ]
-
     context = ExecutionContext(
         call_id=build_call_id("dispatch_parent"),
         stream=True,
@@ -736,19 +723,32 @@ async def test_dispatch_uses_sub_agent_reasoning_effort_setting_when_present():
         agent_name=master.name,
     )
 
-    events = [
-        event
-        async for event in executor.execute(
-            tool_calls=tool_calls,
-            context=context,
-            content="",
-            params=LLMCallOverrides(reasoning_effort="low"),
-            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
-        )
-    ]
+    async for _event in executor.execute(
+        tool_calls=[
+            {
+                "id": "tc_generation_override_1",
+                "type": "function",
+                "function": {
+                    "name": "ConfiguredGenerationSub",
+                    "arguments": json.dumps({"message": "go"}),
+                },
+            }
+        ],
+        context=context,
+        content="",
+        params=LLMCallOverrides(
+            max_tokens=2400,
+            top_p=0.8,
+            frequency_penalty=0.2,
+            presence_penalty=-0.1,
+        ),
+    ):
+        pass
 
-    assert any(event.type == EventType.END and event.call_id == "tc_configured_reasoning_1" for event in events)
-    assert sub.run_kwargs["reasoning_effort"] == "medium"
+    assert sub.run_kwargs["max_tokens"] == 2400
+    assert sub.run_kwargs["top_p"] == 0.8
+    assert sub.run_kwargs["frequency_penalty"] == 0.2
+    assert sub.run_kwargs["presence_penalty"] == -0.1
 
 
 @pytest.mark.asyncio
@@ -954,16 +954,6 @@ async def test_dispatch_ignores_llm_supplied_sub_agent_model_override(llm_suppli
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
     assert sub.run_kwargs["model"] == "openai/gpt-5.4"
-
-
-@pytest.mark.asyncio
-async def test_dispatch_rejects_invalid_request_context_sub_agent_model_override():
-    events, sub = await _execute_model_override_capture(request_context=RuntimeContext(sub_agent_model="null"))
-
-    error = next(event for event in events if event.type == EventType.ERROR)
-    assert "Invalid sub-agent model override" in error.content["error_message"]
-    assert "'null'" in error.content["error_message"]
-    assert sub.run_kwargs == {}
 
 
 @pytest.mark.asyncio

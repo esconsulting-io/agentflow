@@ -61,8 +61,9 @@ def _patch(settings: dict[str, Any]) -> SettingsPatch:
 def test_defaults_include_portable_client_and_memory_preferences():
     assert DEFAULT_SETTINGS["general"]["showReasoning"] is True
     assert DEFAULT_SETTINGS["capabilities"]["memoryEnabled"] is True
-    assert DEFAULT_SETTINGS["capabilities"]["archivalAutoRecall"] is False
-    assert DEFAULT_SETTINGS["capabilities"]["conversationAutoRecall"] is False
+    assert "archivalAutoRecall" not in DEFAULT_SETTINGS["capabilities"]
+    assert "generation" not in DEFAULT_SETTINGS
+    assert set(DEFAULT_SETTINGS["model"]) == {"selectedChatAgentId"}
     assert DEFAULT_SETTINGS["model"]["selectedChatAgentId"] is None
 
 
@@ -75,7 +76,6 @@ async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
         override={
             "personalization": {"aboutUser": "Justin"},
             "general": {"showReasoning": False},
-            "capabilities": {"archivalAutoRecall": True, "conversationAutoRecall": True},
             "model": {"selectedChatAgentId": selected_chat_agent_id},
         },
     )
@@ -83,8 +83,6 @@ async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
     first = await service.get_settings("user-1")
     assert first["personalization"]["aboutUser"] == "Justin"
     assert first["general"]["showReasoning"] is False
-    assert first["capabilities"]["archivalAutoRecall"] is True
-    assert first["capabilities"]["conversationAutoRecall"] is True
     assert first["model"]["selectedChatAgentId"] == selected_chat_agent_id
 
     first["general"]["showReasoning"] = True
@@ -127,7 +125,6 @@ async def test_update_user_settings_writes_typed_patch(monkeypatch):
         {
             "personalization": {"aboutUser": "new"},
             "general": {"showReasoning": False},
-            "capabilities": {"archivalAutoRecall": True},
             "model": {"selectedChatAgentId": selected_chat_agent_id},
         }
     )
@@ -175,10 +172,10 @@ async def test_update_user_settings_dev_fallback_handles_database_errors(monkeyp
 
     current = await SettingsService().update_user_settings(
         "user-1",
-        _patch({"model": {"subAgentModel": "openai/gpt-5.4-mini"}}),
+        _patch({"appearance": {"chatBackgroundCss": "solid"}}),
     )
 
-    assert current["model"]["subAgentModel"] == "openai/gpt-5.4-mini"
+    assert current["appearance"]["chatBackgroundCss"] == "solid"
 
 
 @pytest.mark.asyncio

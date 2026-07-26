@@ -16,7 +16,7 @@ from app.endpoints.chat_preparation import (
 )
 from app.endpoints.execution import (
     _acquire_request_lock_and_slot,
-    _apply_direct_sub_agent_setting_defaults,
+    _apply_agent_defaults,
     _build_runtime_kwargs,
     _complete_tool_preflight_and_origin_sync,
     _conversation_creation_payload_from_request,
@@ -826,7 +826,7 @@ async def run_sub_agent_directly(
             managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
         )
 
-        _apply_direct_sub_agent_setting_defaults(request, user_settings)
+        _apply_agent_defaults(request, user_settings, sub_agent)
 
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(

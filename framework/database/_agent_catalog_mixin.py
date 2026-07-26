@@ -9,7 +9,7 @@ from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_CONFIG_KEY
@@ -59,6 +59,7 @@ class _AgentCatalogMixin:
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
+            memory_policy=agent.memory_policy.model_dump(),
             additional_context=agent.additional_context,
             max_turns=agent.max_turns,
             voice=agent.voice,
@@ -477,7 +478,7 @@ class _AgentCatalogMixin:
                         created_by_user_id=agent_data.get("created_by_user_id"),  # Auth0 user ID string
                         is_system_agent=agent_data.get("is_system_agent", True),
                         sub_agent_count=agent_data.get("sub_agent_count", 0),
-                        llm_config=agent_data.get("llm_config"),
+                        llm_config=agent_data.get("llm_config", DEFAULT_AGENT_LLM_CONFIG.copy()),
                         additional_context=agent_data.get("additional_context"),
                         max_turns=agent_data.get("max_turns", 10),
                         voice=agent_data.get("voice", "default"),

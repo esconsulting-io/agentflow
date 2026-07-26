@@ -26,13 +26,10 @@ from app.endpoints.shared import (
     SystemPromptPreviewResponse,
     _add_memory_recall_to_turn,
     _resolve_agent_db_id,
-    auto_recall_archival_memory,
-    auto_recall_conversations,
     get_agent_by_id,
     logger,
     prompt_block_payloads_for_principal,
     require_sub_agent,
-    resolve_memory_policy,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import (
@@ -65,8 +62,13 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
+from framework.memory.auto_recall import (
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+)
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import resolve_memory_policy
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
@@ -656,7 +658,11 @@ async def _preview_system_prompt_for_agent(
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         user_settings = await _load_user_settings(current_user.user_id)
-        request.memory_policy = resolve_memory_policy(request.memory_policy, user_settings)
+        request.memory_policy = resolve_memory_policy(
+            request.memory_policy,
+            agent.config.memory_policy,
+            memory_enabled=user_settings["capabilities"]["memoryEnabled"],
+        )
 
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:

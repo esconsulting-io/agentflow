@@ -2,16 +2,12 @@
 Settings service for application and user settings.
 """
 
-from typing import Annotated, Any, Final, Literal
+from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL, settings as app_settings
+from config.settings import settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
-from framework.llm.model_registry import (
-    ReasoningEffortValue,
-    SupportedModelId,
-)
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
     DEFAULT_PERSONALIZATION,
@@ -34,8 +30,6 @@ class _SettingsSectionPatch(BaseModel):
 class GeneralSettingsPatch(_SettingsSectionPatch):
     streaming_enabled: bool = Field(default=True, alias="streamingEnabled")
     verbose_enabled: bool = Field(default=True, alias="verboseEnabled")
-    reasoning_effort: ReasoningEffortValue = Field(default="low", alias="reasoningEffort")
-    reasoning_summary: Literal["auto", "concise", "detailed"] = Field(default="auto", alias="reasoningSummary")
     follow_up_enabled: bool = Field(default=True, alias="followUpEnabled")
     title_regeneration_interval: int = Field(default=10, alias="titleRegenerationInterval", ge=1)
     show_reasoning: bool = Field(default=True, alias="showReasoning")
@@ -56,41 +50,9 @@ class AppearanceSettingsPatch(_SettingsSectionPatch):
 
 class CapabilitiesSettingsPatch(_SettingsSectionPatch):
     memory_enabled: bool = Field(default=True, alias="memoryEnabled")
-    enable_reflection: bool = Field(default=False, alias="enableReflection")
-    archival_auto_recall: bool = Field(default=False, alias="archivalAutoRecall")
-    conversation_auto_recall: bool = Field(default=False, alias="conversationAutoRecall")
-
-
-class GenerationSettingsPatch(_SettingsSectionPatch):
-    max_tokens_override: int | None = Field(default=None, alias="maxTokensOverride", ge=1)
-    top_p_override: Annotated[float, Field(ge=0.0, le=1.0)] | None = Field(default=None, alias="topPOverride")
-    frequency_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(
-        default=None,
-        alias="frequencyPenaltyOverride",
-    )
-    presence_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(
-        default=None,
-        alias="presencePenaltyOverride",
-    )
 
 
 class ModelSettingsPatch(_SettingsSectionPatch):
-    selected_model: SupportedModelId = Field(
-        default=DEFAULT_AGENT_LLM_MODEL,
-        alias="selectedModel",
-    )
-    pinned_default_model: SupportedModelId | None = Field(
-        default=None,
-        alias="pinnedDefaultModel",
-    )
-    sub_agent_model: SupportedModelId | None = Field(
-        default=DEFAULT_TOOL_LLM_MODEL,
-        alias="subAgentModel",
-    )
-    sub_agent_reasoning_effort: ReasoningEffortValue | None = Field(
-        default=None,
-        alias="subAgentReasoningEffort",
-    )
     selected_chat_agent_id: str | None = Field(
         default=None,
         alias="selectedChatAgentId",
@@ -111,7 +73,6 @@ SETTINGS_SECTION_MODELS: Final[dict[str, type[_SettingsSectionPatch]]] = {
     "personalization": PersonalizationSettingsPatch,
     "appearance": AppearanceSettingsPatch,
     "capabilities": CapabilitiesSettingsPatch,
-    "generation": GenerationSettingsPatch,
     "model": ModelSettingsPatch,
     "autocomplete": AutocompleteSettingsPatch,
 }
@@ -124,7 +85,6 @@ class SettingsPatch(_SettingsSectionPatch):
     personalization: PersonalizationSettingsPatch = Field(default_factory=PersonalizationSettingsPatch)
     appearance: AppearanceSettingsPatch = Field(default_factory=AppearanceSettingsPatch)
     capabilities: CapabilitiesSettingsPatch = Field(default_factory=CapabilitiesSettingsPatch)
-    generation: GenerationSettingsPatch = Field(default_factory=GenerationSettingsPatch)
     model: ModelSettingsPatch = Field(default_factory=ModelSettingsPatch)
     autocomplete: AutocompleteSettingsPatch = Field(default_factory=AutocompleteSettingsPatch)
 
@@ -148,8 +108,6 @@ class SettingsPatch(_SettingsSectionPatch):
 class GeneralSettings(_SettingsSectionPatch):
     streaming_enabled: bool = Field(alias="streamingEnabled")
     verbose_enabled: bool = Field(alias="verboseEnabled")
-    reasoning_effort: ReasoningEffortValue = Field(alias="reasoningEffort")
-    reasoning_summary: Literal["auto", "concise", "detailed"] = Field(alias="reasoningSummary")
     follow_up_enabled: bool = Field(alias="followUpEnabled")
     title_regeneration_interval: int = Field(alias="titleRegenerationInterval", ge=1)
     show_reasoning: bool = Field(alias="showReasoning")
@@ -170,25 +128,9 @@ class AppearanceSettings(_SettingsSectionPatch):
 
 class CapabilitiesSettings(_SettingsSectionPatch):
     memory_enabled: bool = Field(alias="memoryEnabled")
-    enable_reflection: bool = Field(alias="enableReflection")
-    archival_auto_recall: bool = Field(alias="archivalAutoRecall")
-    conversation_auto_recall: bool = Field(alias="conversationAutoRecall")
-
-
-class GenerationSettings(_SettingsSectionPatch):
-    max_tokens_override: int | None = Field(alias="maxTokensOverride", ge=1)
-    top_p_override: Annotated[float, Field(ge=0.0, le=1.0)] | None = Field(alias="topPOverride")
-    frequency_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(
-        alias="frequencyPenaltyOverride"
-    )
-    presence_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(alias="presencePenaltyOverride")
 
 
 class ModelSettings(_SettingsSectionPatch):
-    selected_model: SupportedModelId = Field(alias="selectedModel")
-    pinned_default_model: SupportedModelId | None = Field(alias="pinnedDefaultModel")
-    sub_agent_model: SupportedModelId | None = Field(alias="subAgentModel")
-    sub_agent_reasoning_effort: ReasoningEffortValue | None = Field(alias="subAgentReasoningEffort")
     selected_chat_agent_id: str | None = Field(
         alias="selectedChatAgentId",
         min_length=1,
@@ -210,7 +152,6 @@ class SettingsDocument(_SettingsSectionPatch):
     personalization: PersonalizationSettings
     appearance: AppearanceSettings
     capabilities: CapabilitiesSettings
-    generation: GenerationSettings
     model: ModelSettings
     autocomplete: AutocompleteSettings
 

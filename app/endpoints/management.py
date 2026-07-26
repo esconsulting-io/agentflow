@@ -495,6 +495,7 @@ def _build_agent_config_response(
         icon=agent.icon,
         icon_color=icon_color,
         llm_config=config_to_dict(config.llm_config),
+        memory_policy=config.memory_policy,
         additional_context=config.additional_context,
         max_turns=config.max_turns,
         voice=config.voice,

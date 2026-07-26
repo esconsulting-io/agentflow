@@ -232,7 +232,7 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
 
 @pytest.mark.asyncio
 async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
-    effective_service = _FakeEffectiveConfigService({"settings": {"model": {"selectedModel": "unsupported/model"}}})
+    effective_service = _FakeEffectiveConfigService({"settings": {"general": {"showReasoning": "yes"}}})
     app = _test_app(effective_service)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

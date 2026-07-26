@@ -8,7 +8,7 @@ validation, and required field enforcement.
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 import uuid
 
 from fastapi import HTTPException
@@ -18,8 +18,7 @@ import pytest
 import app.endpoints.chat_preparation as chat_preparation_endpoint
 import app.endpoints.execution as execution_endpoint
 from app.endpoints.execution import (
-    _apply_direct_sub_agent_setting_defaults,
-    _apply_user_setting_defaults,
+    _apply_agent_defaults,
     _record_agent_run_dispatch_latency,
 )
 from app.endpoints.management import _build_tool_info
@@ -29,15 +28,11 @@ from app.endpoints.shared import (
     SESSION_CONTEXT_MAX_STRING_CHARS,
     AgentConfigUpdate,
     BaseAgentRequest,
-    MemoryPolicy,
     ReflectionCapabilityRequest,
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
     ToolGenerationRequest,
-    auto_recall_archival_memory,
-    auto_recall_conversations,
-    resolve_memory_policy,
 )
 from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.agent_request_options import (
@@ -46,7 +41,12 @@ from framework.agent_request_options import (
     AgentRequestOptions,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.memory.auto_recall import (
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+)
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from framework.tools.tool import Tool
 
@@ -219,91 +219,26 @@ class TestRemovedFieldsRejected:
         request = AgentConfigUpdate(enable_reflection=True)
         assert request.max_reflection_attempts is None
 
-    def test_chat_request_does_not_default_reflection_from_user_settings(self):
-        """Admin-controlled reflection must not be populated from user settings."""
+    def test_chat_request_uses_agent_memory_policy_without_model_defaults(self):
         request = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
             message_id="msg-456",
         )
+        agent_policy = MemoryPolicy(archival_auto_recall=True)
+        agent = SimpleNamespace(config=SimpleNamespace(memory_policy=agent_policy))
 
-        _apply_user_setting_defaults(
+        _apply_agent_defaults(
             request,
-            _user_settings({"capabilities": {"enableReflection": True}}),
-            include_model=False,
+            _user_settings({}),
+            agent,
         )
 
         assert request.enable_reflection is None
-        assert request.memory_policy is None
-
-    def test_chat_request_applies_reasoning_defaults_from_user_settings(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_user_setting_defaults(
-            request,
-            _user_settings({"general": {"reasoningEffort": "low", "reasoningSummary": "concise"}}),
-            include_model=False,
-        )
-
-        assert request.reasoning_effort == "low"
-        assert request.reasoning_summary == "concise"
-
-    def test_chat_request_applies_memory_recall_defaults_from_user_settings(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_user_setting_defaults(
-            request,
-            _user_settings(
-                {
-                    "capabilities": {
-                        "archivalAutoRecall": True,
-                        "conversationAutoRecall": False,
-                    }
-                }
-            ),
-            include_model=False,
-        )
-
-        assert request.memory_policy == MemoryPolicy(
-            archival_auto_recall=True,
-            conversation_auto_recall=False,
-        )
-
-    def test_chat_request_preserves_explicit_memory_policy(self):
-        explicit_policy = MemoryPolicy(
-            archival_auto_recall=False,
-            conversation_auto_recall=True,
-            min_score=0.4,
-        )
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-            memory_policy=explicit_policy,
-        )
-
-        _apply_user_setting_defaults(
-            request,
-            _user_settings(
-                {
-                    "capabilities": {
-                        "archivalAutoRecall": True,
-                        "conversationAutoRecall": False,
-                    }
-                }
-            ),
-            include_model=False,
-        )
-
-        assert request.memory_policy is explicit_policy
+        assert request.memory_policy is agent_policy
+        assert request.model is None
+        assert request.reasoning_effort is None
+        assert request.reasoning_summary is None
 
     def test_memory_master_switch_disables_explicit_request_policy(self):
         policy = resolve_memory_policy(
@@ -313,7 +248,8 @@ class TestRemovedFieldsRejected:
                 include_user_core=True,
                 include_agent_core=True,
             ),
-            _user_settings({"capabilities": {"memoryEnabled": False}}),
+            MemoryPolicy(archival_auto_recall=True),
+            memory_enabled=False,
         )
 
         assert policy == MemoryPolicy(
@@ -322,104 +258,6 @@ class TestRemovedFieldsRejected:
             include_user_core=False,
             include_agent_core=False,
         )
-
-    def test_direct_sub_agent_request_can_skip_reasoning_defaults_from_user_settings(self):
-        user_settings = _user_settings({"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}})
-        request_without_overrides = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_user_setting_defaults(
-            request_without_overrides,
-            user_settings,
-            include_model=False,
-            include_reasoning_defaults=False,
-        )
-
-        assert request_without_overrides.reasoning_effort is None
-        assert request_without_overrides.reasoning_summary is None
-
-        request_with_overrides = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-            reasoning_effort="medium",
-            reasoning_summary="auto",
-        )
-
-        _apply_user_setting_defaults(
-            request_with_overrides,
-            user_settings,
-            include_model=False,
-            include_reasoning_defaults=False,
-        )
-
-        assert request_with_overrides.reasoning_effort == "medium"
-        assert request_with_overrides.reasoning_summary == "auto"
-
-    def test_direct_sub_agent_request_defaults_reasoning_from_sub_agent_settings(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_direct_sub_agent_setting_defaults(
-            request,
-            _user_settings(
-                {
-                    "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
-                    "model": {"subAgentReasoningEffort": "none"},
-                }
-            ),
-        )
-
-        assert request.reasoning_effort == "none"
-        assert request.reasoning_summary is None
-
-    def test_direct_sub_agent_request_preserves_null_reasoning_without_sub_agent_setting(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_direct_sub_agent_setting_defaults(
-            request,
-            _user_settings({"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}}),
-        )
-
-        assert request.reasoning_effort is None
-        assert request.reasoning_summary is None
-
-    def test_sub_agent_reasoning_default_setting_is_nullable(self):
-        from framework.services.settings_service import DEFAULT_SETTINGS
-
-        assert DEFAULT_SETTINGS["model"]["subAgentReasoningEffort"] is None
-
-    def test_chat_request_user_model_default_applies_when_no_explicit_model(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        _apply_user_setting_defaults(
-            request,
-            _user_settings(
-                {
-                    "model": {"selectedModel": "openai/gpt-5.4"},
-                    "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
-                }
-            ),
-            include_model=True,
-        )
-
-        assert request.model == "openai/gpt-5.4"
-        assert request.reasoning_effort == "high"
-        assert request.reasoning_summary == "detailed"
 
     def test_chat_preparation_timing_emits_bounded_histogram(self, monkeypatch):
         histogram_calls: list[tuple[str, float, list[str] | None]] = []
@@ -644,7 +482,9 @@ class TestRemovedFieldsRejected:
         so the downstream renderer can still hit the requested section count
         when a few matches fail ``_rebuild_llm_history_from_parts``.
         """
-        from app.endpoints.shared import _CONVERSATION_RECALL_OVERFETCH_BUFFER
+        from framework.memory.auto_recall import (
+            CONVERSATION_RECALL_OVERFETCH_BUFFER,
+        )
 
         match_sentinel = object()
         search_mock = AsyncMock(return_value=[match_sentinel])
@@ -671,7 +511,7 @@ class TestRemovedFieldsRejected:
         _, kwargs = search_mock.call_args
         assert kwargs["user_id"] == "auth0|user"
         assert kwargs["agent_id"] == "agent-123"
-        assert kwargs["limit"] == 2 + _CONVERSATION_RECALL_OVERFETCH_BUFFER
+        assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
         assert kwargs["min_score"] == 0.20
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
@@ -752,11 +592,13 @@ class TestRemovedFieldsRejected:
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
         """Best-effort enrichment: any FTS failure logs + returns None, never raises."""
-        search_mock = AsyncMock(side_effect=RuntimeError("FTS backend offline"))
+        search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))
+        warning_mock = MagicMock()
         monkeypatch.setattr(
             "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
             search_mock,
         )
+        monkeypatch.setattr("framework.memory.auto_recall.logger.warning", warning_mock)
 
         result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
@@ -766,6 +608,25 @@ class TestRemovedFieldsRejected:
         )
 
         assert result is None
+        assert warning_mock.call_args.kwargs["data"]["error"] == "password=[REDACTED]"
+
+    @pytest.mark.asyncio
+    async def test_auto_recall_conversations_propagates_cancellation(self, monkeypatch):
+        from framework.cancellation import OperationCancelled
+
+        search_mock = AsyncMock(side_effect=OperationCancelled("call-1"))
+        monkeypatch.setattr(
+            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
+            search_mock,
+        )
+
+        with pytest.raises(OperationCancelled):
+            await auto_recall_conversations(
+                memory_policy=MemoryPolicy(conversation_auto_recall=True),
+                user_id="auth0|user",
+                agent_id="agent-123",
+                query="anything",
+            )
 
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_times_out(self, monkeypatch):

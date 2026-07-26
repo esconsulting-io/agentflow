@@ -8,6 +8,7 @@ import pytest
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.migration_models import Agent
 from framework.models.agent_models import AgentConfig
+from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
     PROMPT_CHIP_LABEL_MAX_LENGTH,
@@ -130,6 +131,7 @@ def test_agent_mapping_preserves_an_explicit_empty_override() -> None:
         is_system_agent=False,
         sub_agent_count=0,
         llm_config={},
+        memory_policy=MemoryPolicy(),
         additional_context=None,
         max_turns=10,
         voice="default",

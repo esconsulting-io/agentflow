@@ -132,7 +132,6 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             browser_location={"pathname": "/accounts/1"},
             tool_approval_policies={"always": ["search_records"]},
             user_email="must-not-be-queued@example.com",
-            sub_agent_model="must-not-be-inherited",
         ),
         mcp_use_user_credential=True,
     )
@@ -155,7 +154,6 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "mcp_use_user_credential",
     }
     assert "user_email" not in str(payload)
-    assert "sub_agent_model" not in str(payload)
 
 
 @pytest.mark.parametrize(

@@ -53,7 +53,6 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ConversationPartData,
-    ConversationRecallMatch,
     validate_conversation_grant_values,
 )
 from framework.llm.model_registry import (
@@ -72,6 +71,7 @@ from framework.memory.recall import (
 )
 from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
+from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
     PromptChip,
@@ -208,18 +208,6 @@ def extract_graphql_result(data: Any, key: str) -> Any:
     if not isinstance(data, dict):
         return None
     return data.get(key)
-
-
-# Conversation auto-recall overfetch buffer: ``render_conversation_recall``
-# silently drops matches whose ``_rebuild_llm_history_from_parts`` fails
-# (DB hiccup, pruned parts, empty window). With the default
-# ``conversation_limit=1`` and zero buffer, a single rebuild failure leaves
-# the user with no recall block at all. Request a few extra candidates from
-# FTS so the format step has headroom; the render layer caps the final
-# output at ``conversation_limit`` regardless. Mirrors the
-# ``_SEARCH_LIMIT`` / ``_MAX_MATCHES`` overfetch in
-# ``tools/conversations/search_past_conversations.py``.
-_CONVERSATION_RECALL_OVERFETCH_BUFFER = 3
 
 
 def _validate_session_context_value(value: Any, *, depth: int = 0, path: str = "session_context") -> None:
@@ -850,195 +838,6 @@ def _add_memory_recall_to_turn(
             user_turn_metadata = {}
         user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}
     return user_turn_metadata
-
-
-class MemoryPolicy(BaseModel):
-    """Per-request memory retrieval and injection controls.
-
-    ``min_score`` is the relevance floor applied to recall. Archival recall is
-    hybrid: ``min_score`` floors the *semantic* (cosine, 0..1) branch pre-fusion,
-    while the keyword branch is unfiltered. Conversation auto-recall applies
-    the same value as a PG FTS ``ts_rank`` floor. Auto-recall is opt-in
-    (off by default), so the default is tuned for the cosine-scale archival path.
-
-    The default ``0.25`` is a deliberate cosine-scale floor: a bare ``ts_rank``
-    value here would be near-inert against cosine similarities. Because both
-    auto-recall flags default to ``False``, no live recall path consumes this
-    default — callers that want the old behavior pass an explicit ``min_score``.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    archival_auto_recall: bool = False
-    conversation_auto_recall: bool = False
-    # Cosine-scale (0..1) floor for the semantic archival branch; conversation
-    # auto-recall reuses it as a ts_rank floor.
-    min_score: float = Field(default=0.25, ge=0.0)
-    archival_limit: int = Field(default=10, ge=1, le=50)
-    conversation_limit: int = Field(default=1, ge=1, le=5)
-    conversation_max_chars: int = Field(default=3000, ge=500, le=12000)
-    include_user_core: bool = True
-    include_agent_core: bool = True
-
-
-def resolve_memory_policy(
-    explicit_policy: MemoryPolicy | None,
-    user_settings: dict[str, Any],
-) -> MemoryPolicy | None:
-    """Resolve the request policy, falling back to the persisted user contract."""
-    capabilities = user_settings["capabilities"]
-    if not capabilities["memoryEnabled"]:
-        return MemoryPolicy(
-            archival_auto_recall=False,
-            conversation_auto_recall=False,
-            include_user_core=False,
-            include_agent_core=False,
-        )
-    if explicit_policy is not None:
-        return explicit_policy
-
-    archival_auto_recall = capabilities["archivalAutoRecall"]
-    conversation_auto_recall = capabilities["conversationAutoRecall"]
-    if not archival_auto_recall and not conversation_auto_recall:
-        return None
-
-    return MemoryPolicy(
-        archival_auto_recall=archival_auto_recall,
-        conversation_auto_recall=conversation_auto_recall,
-    )
-
-
-async def auto_recall_archival_memory(
-    *,
-    memory_policy: MemoryPolicy | None,
-    user_id: str,
-    message: str | None,
-    agent_id: str | None = None,
-    timeout_sec: float | None = None,
-    label: str = "archival_recall",
-) -> list[ArchivalRecallMatch] | None:
-    """Recall archival memory when the request policy opts into automatic recall.
-
-    Returns ``None`` when disabled, on empty/whitespace queries, on empty /
-    below-threshold matches, on timeout, or on any failure. The lower-level
-    recall service distinguishes "no archival memories stored" (None) from
-    "stored but no matches" ([]); neither case contributes prompt context.
-    """
-    if not memory_policy or not memory_policy.archival_auto_recall:
-        return None
-
-    normalized_query = (message or "").strip()
-    if not normalized_query:
-        return None
-
-    async def _recall() -> list[ArchivalRecallMatch] | None:
-        from framework.memory.memory_service import recall_archival_matches
-
-        matches = await recall_archival_matches(
-            user_id,
-            normalized_query,
-            agent_id=agent_id,
-            limit=memory_policy.archival_limit,
-            min_score=memory_policy.min_score,
-        )
-        return matches if matches else None
-
-    try:
-        if timeout_sec is None:
-            return await _recall()
-        return await asyncio.wait_for(_recall(), timeout=timeout_sec)
-    except asyncio.TimeoutError:
-        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
-        logger.warning(f"Archival memory recall timed out after {timeout_label}s (non-fatal): {label}")
-        return None
-    except Exception as exc:  # noqa: BLE001 — optional memory recall should not fail the request
-        logger.warning(
-            "memory recall failed (non-fatal)",
-            event="memory_recall_failure",
-            data={
-                "user_id": user_id,
-                "agent_id": agent_id,
-                "scope": "archival",
-                "query_len": len(normalized_query),
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-                "label": label,
-            },
-        )
-        return None
-
-
-async def auto_recall_conversations(
-    *,
-    memory_policy: MemoryPolicy | None,
-    user_id: str,
-    agent_id: str,
-    query: str,
-    exclude_conversation_id: str | None = None,
-    timeout_sec: float | None = None,
-    label: str = "conversation_recall",
-) -> list[ConversationRecallMatch] | None:
-    """Best-effort conversation recall for the per-turn gather.
-
-    Mirrors ``auto_recall_archival_memory``: returns ``None`` when the
-    policy disables auto-recall, when the query is empty/whitespace, when the
-    underlying FTS search returns no matches above ``min_score``, on timeout,
-    or on any internal failure. Never raises — failures are logged and
-    converted to ``None`` so the user turn proceeds without recalled context.
-
-    ``agent_id`` is required so a sub-agent can only surface conversations
-    whose ``conversations.agent_id`` matches.
-
-    FTS is asked for ``conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER``
-    candidates so the downstream render step (which silently drops matches
-    that fail ``_rebuild_llm_history_from_parts``) can still meet the
-    requested count when a few matches fail. The render layer caps the final
-    section count at ``conversation_limit`` regardless.
-    """
-    if not memory_policy or not memory_policy.conversation_auto_recall:
-        return None
-
-    normalized_query = query.strip()
-    if not normalized_query:
-        return None
-
-    async def _recall() -> list[ConversationRecallMatch] | None:
-        from framework.services.conversation_service import SYSTEM_CHAT_ORIGIN_TYPE, ConversationService
-
-        matches = await ConversationService.search_conversations_for_recall(
-            normalized_query,
-            user_id=user_id,
-            agent_id=agent_id,
-            limit=memory_policy.conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER,
-            min_score=memory_policy.min_score,
-            exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
-            exclude_conversation_id=exclude_conversation_id,
-        )
-        return matches if matches else None
-
-    try:
-        if timeout_sec is None:
-            return await _recall()
-        return await asyncio.wait_for(_recall(), timeout=timeout_sec)
-    except asyncio.TimeoutError:
-        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
-        logger.warning(f"Conversation memory recall timed out after {timeout_label}s (non-fatal): {label}")
-        return None
-    except Exception as exc:  # noqa: BLE001 — optional memory recall should not fail the request
-        logger.warning(
-            "memory recall failed (non-fatal)",
-            event="memory_recall_failure",
-            data={
-                "user_id": user_id,
-                "agent_id": agent_id,
-                "scope": "conversation",
-                "query_len": len(normalized_query),
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-                "label": label,
-            },
-        )
-        return None
 
 
 class InlinePromptBlock(BaseModel):
@@ -1826,6 +1625,7 @@ class AgentConfigResponse(BaseModel):
     icon: str | None
     icon_color: str | None = None
     llm_config: dict[str, Any]
+    memory_policy: MemoryPolicy
     additional_context: dict[str, Any] | None
     max_turns: int
     voice: str
@@ -1855,6 +1655,7 @@ class AgentConfigUpdate(BaseModel):
     icon_type: str | SkipJsonSchema[None] = None
     icon_color: str | SkipJsonSchema[None] = None
     llm_config: dict[str, Any] | SkipJsonSchema[None] = None
+    memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
     voice: str | SkipJsonSchema[None] = None

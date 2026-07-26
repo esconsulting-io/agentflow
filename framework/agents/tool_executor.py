@@ -52,7 +52,14 @@ from framework.execution.workflow_simulation import (
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import build_archival_recall_metadata
+from framework.memory.auto_recall import (
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+)
+from framework.memory.recall import (
+    build_archival_recall_items,
+    build_archival_recall_metadata,
+)
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -72,6 +79,7 @@ from framework.observability.llmobs import (
     sanitize_llmobs_value,
     start_llmobs_span,
 )
+from framework.prompts.system_context import named_context_block
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
 from framework.services.agent_tool_assignment_service import require_active_agent_tools, session_scope
@@ -118,6 +126,8 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
+_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC = 5.0
+
 MAX_SUB_AGENT_DEPTH = 4
 MAX_FAILED_TOOL_CALL_RESULTS = 1000
 
@@ -134,13 +144,74 @@ class SubAgentSetupPersistenceError(RuntimeError):
         )
 
 
-def _sub_agent_model_override(model: Any, *, source: str, tool_name: str) -> str | None:
-    if model is None:
-        return None
-    try:
-        return normalize_supported_model_id(model, field_name=f"sub-agent model override from {source}")
-    except ValueError as exc:
-        raise ValueError(f"Invalid sub-agent model override for '{tool_name}' from {source}: {exc}") from exc
+async def _apply_delegated_agent_memory(
+    child_context: RuntimeContext | None,
+    *,
+    sub_agent: Any,
+    query: str,
+    user_id: str,
+    conversation_id: str | None,
+) -> None:
+    if child_context is None:
+        return
+
+    # Parent recall belongs to the parent execution. A delegated agent starts
+    # from its own policy and query, just as it would in a direct chat.
+    child_context.set_archival_recall_items([])
+    if not child_context.memory_enabled:
+        return
+
+    memory_policy = sub_agent.config.memory_policy
+    child_context.set_memory_policy(memory_policy.model_dump())
+    if not (memory_policy.archival_auto_recall or memory_policy.conversation_auto_recall):
+        return
+    agent_id = sub_agent._db_agent_id
+    archival_task = asyncio.create_task(
+        auto_recall_archival_memory(
+            memory_policy=memory_policy,
+            user_id=user_id,
+            message=query,
+            agent_id=agent_id,
+            timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+            label=f"delegated {sub_agent.name} archival_recall",
+        )
+    )
+    conversation_task = (
+        asyncio.create_task(
+            auto_recall_conversations(
+                memory_policy=memory_policy,
+                user_id=user_id,
+                agent_id=agent_id,
+                query=query,
+                exclude_conversation_id=conversation_id,
+                timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+                label=f"delegated {sub_agent.name} conversation_recall",
+            )
+        )
+        if agent_id
+        else None
+    )
+    archival_matches, conversation_matches = await asyncio.gather(
+        archival_task,
+        conversation_task or asyncio.sleep(0, result=None),
+    )
+    if archival_matches:
+        child_context.set_archival_recall_items(build_archival_recall_items(archival_matches))
+    if conversation_matches:
+        # Local import avoids a framework/tools bootstrap cycle.
+        from tools.conversations._render import (
+            format_conversation_recall_best_effort,
+        )
+
+        body = await format_conversation_recall_best_effort(
+            conversation_matches,
+            max_total_chars=memory_policy.conversation_max_chars,
+            max_matches=memory_policy.conversation_limit,
+            timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+            label=f"delegated {sub_agent.name} format_conversation_recall",
+        )
+        if body:
+            child_context.user_prompt_reminder_blocks.append(named_context_block("past_conversations", body))
 
 
 def _is_live_stream_event(event: Event) -> bool:
@@ -2058,6 +2129,13 @@ class ToolExecutor:
         )
         delegated_query_seq, child_initial_seq = seq_block
         child_context = batch.request_context.for_child_agent() if batch.request_context is not None else None
+        await _apply_delegated_agent_memory(
+            child_context,
+            sub_agent=sub_agent,
+            query=delegated_query,
+            user_id=context.user_id,
+            conversation_id=context.conversation_id,
+        )
         archival_recall_metadata = build_archival_recall_metadata(
             child_context.archival_recall_items if child_context is not None else [],
             owner_user_id=context.user_id,
@@ -2072,24 +2150,12 @@ class ToolExecutor:
             execution_part_started=execution_part_started,
         )
 
-        # LLM-routing controls that are hidden from the LLM-facing sub-agent
-        # schema are honored only from user/request-level defaults or the
-        # parent run override here.
-        sa_model_override = (
-            _sub_agent_model_override(
-                batch.request_context.sub_agent_model if batch.request_context is not None else None,
-                source="request context",
-                tool_name=tool_name,
-            )
-            or batch.params.model
-        )
+        # A parent's explicit run overrides remain available to delegated agents.
+        # Otherwise Agent.execute_as_tool resolves defaults from the child's config.
+        sa_model_override = batch.params.model
         sa_reasoning_effort = (
             tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
         )
-        if sa_reasoning_effort is None:
-            sa_reasoning_effort = (
-                batch.request_context.sub_agent_reasoning_effort if batch.request_context is not None else None
-            )
         sa_temperature = tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
         sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
         sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
@@ -2137,6 +2203,10 @@ class ToolExecutor:
             "initial_seq": child_initial_seq,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
+            "max_tokens": batch.params.max_tokens,
+            "top_p": batch.params.top_p,
+            "frequency_penalty": batch.params.frequency_penalty,
+            "presence_penalty": batch.params.presence_penalty,
             "reasoning_effort": sa_reasoning_effort,
             "voice": sa_voice_override,
             "style": sa_style_override,

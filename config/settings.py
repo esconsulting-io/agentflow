@@ -37,24 +37,38 @@ def _model_env(name: str, default: str) -> str:
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
-    """Immutable LLM configuration. Single source of truth for model/temperature/max_tokens."""
+    """Immutable LLM configuration."""
 
     model: str
     temperature: float
     max_tokens: int | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         cfg: dict[str, Any] = {"model": self.model, "temperature": self.temperature}
         if self.max_tokens is not None:
             cfg["max_tokens"] = self.max_tokens
+        if self.top_p is not None:
+            cfg["top_p"] = self.top_p
+        if self.frequency_penalty is not None:
+            cfg["frequency_penalty"] = self.frequency_penalty
+        if self.presence_penalty is not None:
+            cfg["presence_penalty"] = self.presence_penalty
         return cfg
 
 
 # ============ LLM CONFIGURATIONS ============
-# Agent and sub-agent default configs carry no max_tokens: an output cap is a
-# per-agent-instance llm_config setting, and an unset cap means no cap param
-# is sent to the provider.
-_AGENT_LLM = LLMConfig("openai/gpt-5.4", 1.0)
+DEFAULT_AGENT_MAX_TOKENS = 16384
+_AGENT_LLM = LLMConfig(
+    "openai/gpt-5.4",
+    1.0,
+    DEFAULT_AGENT_MAX_TOKENS,
+    1.0,
+    0.0,
+    0.0,
+)
 _TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
 _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
@@ -70,9 +84,6 @@ _GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 1024)
 # Scalar exports for callers that need one field; dict exports below are the full config shape.
 DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
 DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
-# Output caps for direct LLM endpoints, batch jobs, and tools that call the
-# LLM service directly — NOT defaults for agent chat (see _AGENT_LLM/_TOOL_LLM).
-DEFAULT_AGENT_MAX_TOKENS = 16384
 DEFAULT_TOOL_LLM_MODEL = _TOOL_LLM.model
 DEFAULT_TOOL_LLM_TEMPERATURE = _TOOL_LLM.temperature
 DEFAULT_TOOL_MAX_TOKENS = 20480

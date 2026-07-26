@@ -4742,7 +4742,7 @@ class LiteLLMService:
             nonlocal sampling_params_omitted, sampling_params_omission_reason
             if sampling_params_omitted:
                 return
-            for param_name in ("temperature", "top_p"):
+            for param_name in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
                 if param_name in litellm_params:
                     omitted_sampling_params.append(param_name)
                 litellm_params.pop(param_name, None)

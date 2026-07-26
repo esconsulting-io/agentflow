@@ -1532,7 +1532,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
-            return user_settings_fixture({"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}})
+            return user_settings_fixture()
 
     async def _mock_get_settings_service():
         return _MockSettingsService()

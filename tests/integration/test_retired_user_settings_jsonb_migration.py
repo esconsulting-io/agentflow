@@ -10,7 +10,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import parse_database_url
-from framework.services.settings_service import SettingsService
 
 pytestmark = [
     pytest.mark.integration,
@@ -81,4 +80,3 @@ def test_remove_retired_user_settings_preserves_current_settings(monkeypatch: py
         "appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"},
     }
     assert migrated == {"current": current_settings, "legacy": expected_legacy}
-    assert SettingsService._validate_stored_settings(migrated["legacy"]) == expected_legacy

@@ -71,14 +71,14 @@ async def test_per_call_max_tokens_overrides_agent_config():
 
 
 @pytest.mark.asyncio
-async def test_no_max_tokens_anywhere_sends_no_cap():
+async def test_agent_without_llm_config_uses_default_max_tokens():
     service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="UncappedAgent", llm_service=service)
+    agent = Agent(name="DefaultAgent", llm_service=service)
 
-    assert "max_tokens" not in agent.config.llm_config
+    assert agent.config.llm_config["max_tokens"] == 16384
     await _run_chat(agent)
 
-    assert service.create_response_calls[0]["max_tokens"] is None
+    assert service.create_response_calls[0]["max_tokens"] == 16384
 
 
 @pytest.mark.asyncio

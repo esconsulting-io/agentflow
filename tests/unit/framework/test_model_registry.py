@@ -404,10 +404,29 @@ def test_build_llm_config_validates_model_ids() -> None:
 
 def test_build_llm_config_validates_max_tokens() -> None:
     assert build_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
+    assert (
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "temperature": 1,
+                "max_tokens": 128_000,
+            }
+        )["max_tokens"]
+        == 128_000
+    )
 
     for invalid in (0, -1, True, False, 2.5, "2048"):
         with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
             build_llm_config({"max_tokens": invalid})
+
+    with pytest.raises(ValueError, match="cannot exceed 128000"):
+        build_llm_config(
+            {
+                "model": "openai/gpt-5.4-mini",
+                "temperature": 1,
+                "max_tokens": 128_001,
+            }
+        )
 
     # max_tokens supplied via defaults is validated too.
     with pytest.raises(ValueError, match="llm_config.max_tokens must be"):

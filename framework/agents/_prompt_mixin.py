@@ -403,10 +403,10 @@ class PromptMixin:
         snapshot.
         """
         prepare_start = time.perf_counter()
-        if context.parent_call_id and request_context is not None:
-            ctx = request_context.for_child_agent()
-        else:
-            ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        # ToolExecutor scopes delegated contexts before dispatch so it can
+        # replace the parent's memory with the child's recall policy. Scoping
+        # it again here would discard that child memory.
+        ctx = request_context.copy() if request_context is not None else RuntimeContext()
         if context.parent_call_id:
             archival_memory_block = build_archival_memory_block(ctx.archival_recall_items)
             if archival_memory_block is not None:
@@ -431,9 +431,9 @@ class PromptMixin:
         # configured runtime groups before persisting the turn input. Keep
         # those groups as the single source for the ensuing LLM call; building
         # them again here would duplicate user prefixes/reminders and could
-        # reorder registered and DB-only blocks. A sub-agent strips the
-        # parent's prepared names above and therefore still builds its own
-        # scoped composition below.
+        # reorder registered and DB-only blocks. ToolExecutor strips a
+        # parent's prepared state before dispatching a sub-agent, which then
+        # builds its own scoped composition below.
         if self.role != ExecutionType.SUB_AGENT and ctx.prepared_runtime_prompt_block_names:
             ctx.set_context_blocks_injected(list(ctx.runtime_prompt_blocks.keys()))
             return ctx

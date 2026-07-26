@@ -354,43 +354,45 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_agent():
+async def test_prepare_request_context_uses_context_scoped_for_child_agent():
     host = _MixinHost()
     host.name = "TasksAgent"
     host.role = ExecutionType.SUB_AGENT
     host._db_agent_id = "TasksAgent"
 
+    child_context = RuntimeContext(
+        runtime_prompt_blocks={
+            "page": "<page_context>Tasks page</page_context>",
+            "available_knowledge_bases": "<available_knowledge_bases>MainAgent KBs</available_knowledge_bases>",
+            "background_delegation": "<background_delegation>MainAgent-only</background_delegation>",
+        },
+        prepared_runtime_prompt_block_names=[
+            "available_knowledge_bases",
+            "background_delegation",
+        ],
+        user_prompt_prefix_blocks=[
+            "<available_knowledge_bases>MainAgent-only prefix</available_knowledge_bases>",
+            "<request_hint>keep me</request_hint>",
+        ],
+        user_prompt_reminder_blocks=[
+            "<background_delegation>MainAgent-only reminder</background_delegation>",
+            "<archival_memory>stale rendered memory</archival_memory>",
+            "<goal_mode>keep me</goal_mode>",
+        ],
+        archival_recall_items=[
+            {
+                "id": "memory-1",
+                "content": "The project codename is Indigo Lantern.",
+                "source_conversation_id": "conv-source",
+                "scope": "user",
+                "agent_id": None,
+            }
+        ],
+        context_snapshots={"TasksAgent": {}},
+    ).for_child_agent()
+
     prepared = await host._prepare_request_context(
-        RuntimeContext(
-            runtime_prompt_blocks={
-                "page": "<page_context>Tasks page</page_context>",
-                "available_knowledge_bases": "<available_knowledge_bases>MainAgent KBs</available_knowledge_bases>",
-                "background_delegation": "<background_delegation>MainAgent-only</background_delegation>",
-            },
-            prepared_runtime_prompt_block_names=[
-                "available_knowledge_bases",
-                "background_delegation",
-            ],
-            user_prompt_prefix_blocks=[
-                "<available_knowledge_bases>MainAgent-only prefix</available_knowledge_bases>",
-                "<request_hint>keep me</request_hint>",
-            ],
-            user_prompt_reminder_blocks=[
-                "<background_delegation>MainAgent-only reminder</background_delegation>",
-                "<archival_memory>stale rendered memory</archival_memory>",
-                "<goal_mode>keep me</goal_mode>",
-            ],
-            archival_recall_items=[
-                {
-                    "id": "memory-1",
-                    "content": "The project codename is Indigo Lantern.",
-                    "source_conversation_id": "conv-source",
-                    "scope": "user",
-                    "agent_id": None,
-                }
-            ],
-            context_snapshots={"TasksAgent": {}},
-        ),
+        child_context,
         ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
     )
 
@@ -407,7 +409,7 @@ async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_a
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_removes_parent_memory_blocks_when_child_recall_is_empty():
+async def test_prepare_request_context_preserves_delegated_child_memory():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -416,18 +418,29 @@ async def test_prepare_request_context_removes_parent_memory_blocks_when_child_r
     prepared = await host._prepare_request_context(
         RuntimeContext(
             user_prompt_reminder_blocks=[
-                "<archival_memory>parent-agent-only memory</archival_memory>",
-                "<past_conversations>parent-agent-only conversation</past_conversations>",
+                "<past_conversations>child-agent conversation</past_conversations>",
                 "<goal_mode>keep me</goal_mode>",
             ],
-            archival_recall_items=[],
+            archival_recall_items=[
+                {
+                    "id": "memory-1",
+                    "content": "Child-agent archival memory.",
+                    "source_conversation_id": None,
+                    "scope": "agent",
+                    "agent_id": "ResearchAgent",
+                }
+            ],
             context_snapshots={"ResearchAgent": {}},
         ),
         ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
     )
 
-    assert prepared.archival_recall_items == []
-    assert prepared.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+    assert prepared.archival_recall_items[0]["content"] == "Child-agent archival memory."
+    assert prepared.user_prompt_reminder_blocks == [
+        "<past_conversations>child-agent conversation</past_conversations>",
+        "<goal_mode>keep me</goal_mode>",
+        "<archival_memory>\nChild-agent archival memory.\n</archival_memory>",
+    ]
 
 
 @pytest.mark.asyncio

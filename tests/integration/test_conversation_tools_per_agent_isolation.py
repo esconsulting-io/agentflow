@@ -198,7 +198,8 @@ async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_c
     a sub-agent's auto-recall can only see conversations it ran — even though
     both agents store conversations under the same user.
     """
-    from app.endpoints.shared import MemoryPolicy, auto_recall_conversations
+    from framework.memory.auto_recall import auto_recall_conversations
+    from framework.models.memory_policy import MemoryPolicy
 
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]

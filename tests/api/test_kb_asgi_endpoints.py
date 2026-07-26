@@ -25,6 +25,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
@@ -265,6 +266,7 @@ class FakeBrowsePgVectorDB:
 
 class FakeChatAgent:
     name = "ChatKBTestAgent"
+    config = SimpleNamespace(memory_policy=MemoryPolicy())
     config_as_json = None
     _db_agent_id = "agent-db-id"
 

@@ -15,6 +15,7 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase as _RealKB,  # noqa: F401
 )
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.settings import user_settings_fixture
 
@@ -263,6 +264,7 @@ class FakeAgent:
                 self.max_reflection_attempts = 0
                 self.max_conversation_messages = 50
                 self.keep_messages = 30
+                self.memory_policy = MemoryPolicy()
 
         self.config = Cfg(self._config_overrides)
         self.tool_manager = type("TM", (), {"list_tools": lambda _self, _format="openai": []})()

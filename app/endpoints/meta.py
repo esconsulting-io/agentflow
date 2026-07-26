@@ -191,6 +191,7 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
                 "supportsReasoning": spec.supported_reasoning_efforts is not None,
                 "supportsTextVerbosity": spec.supported_text_verbosity is not None,
                 "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
+                "supportsSamplingParameters": spec.supports_sampling_params,
             },
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
             "defaultReasoningEffort": get_default_reasoning_effort(model_str),

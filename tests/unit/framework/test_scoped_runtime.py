@@ -36,7 +36,7 @@ def _principal(
 def test_runtime_scoped_config_is_noop_without_scope_path() -> None:
     principal = _principal(
         effective_config={
-            "settings": {"model": {"selectedModel": "openai/gpt-5.4-mini"}},
+            "settings": {"general": {"showReasoning": False}},
             "resources": {"knowledge_bases": ["kb-scope"]},
         },
         resource_bindings=[
@@ -44,7 +44,7 @@ def test_runtime_scoped_config_is_noop_without_scope_path() -> None:
         ],
     )
     request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
-    user_settings = {"model": {"selectedModel": "openai/gpt-5.4"}}
+    user_settings = {"general": {"showReasoning": True}}
 
     merged = merge_runtime_effective_settings(user_settings, principal)
     resources = apply_runtime_effective_resources_to_request(request, principal)
@@ -61,8 +61,8 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
         scope_path=[{"provider": "external", "scopeType": "product", "scopeId": "product-1"}],
         effective_config={
             "settings": {
-                "model": {"selectedModel": "openai/gpt-5.4-mini"},
-                "general": {"reasoningEffort": "low"},
+                "appearance": {"chatBackgroundCss": "scoped"},
+                "general": {"showReasoning": False},
             },
             "resources": {
                 "knowledge_bases": ["kb-from-config"],
@@ -79,16 +79,16 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
     )
     request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=["explicit-artifact"])
     user_settings = {
-        "model": {"selectedModel": "openai/gpt-5.4", "subAgentModel": "openai/gpt-5.4"},
-        "general": {"reasoningSummary": "auto"},
+        "appearance": {"chatBackgroundCss": "base"},
+        "general": {"followUpEnabled": True},
     }
 
     merged = merge_runtime_effective_settings(user_settings, principal)
     resources = apply_runtime_effective_resources_to_request(request, principal)
 
     assert merged == {
-        "model": {"selectedModel": "openai/gpt-5.4-mini", "subAgentModel": "openai/gpt-5.4"},
-        "general": {"reasoningSummary": "auto", "reasoningEffort": "low"},
+        "appearance": {"chatBackgroundCss": "scoped"},
+        "general": {"followUpEnabled": True, "showReasoning": False},
     }
     assert resources.knowledge_bases == ["kb-bound"]
     assert resources.skills == ["skill-bound"]
@@ -101,9 +101,9 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
 @pytest.mark.parametrize(
     "settings",
     [
-        {"model": {"selectedModel": "unsupported/model"}},
-        {"general": {"reasoningEffort": "extreme"}},
-        {"general": {"reasoningSummary": "verbose"}},
+        {"model": {"selectedChatAgentId": " padded "}},
+        {"general": {"showReasoning": "yes"}},
+        {"general": {"titleRegenerationInterval": 0}},
     ],
 )
 def test_runtime_effective_config_rejects_invalid_settings(settings: dict) -> None:
@@ -113,7 +113,7 @@ def test_runtime_effective_config_rejects_invalid_settings(settings: dict) -> No
 
 def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
     with pytest.raises(ValueError, match="must be nested under settings: model"):
-        validate_runtime_effective_config({"model": {"selectedModel": "openai/gpt-5.4-mini"}})
+        validate_runtime_effective_config({"model": {"selectedChatAgentId": None}})
 
 
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:
@@ -189,13 +189,13 @@ def test_runtime_scoped_resources_fall_back_to_effective_config_resources() -> N
 def test_runtime_scoped_config_is_noop_for_default_provider() -> None:
     principal = _principal(
         scope_path=[{"provider": "default", "scopeType": "tenant", "scopeId": "tenant-a"}],
-        effective_config={"settings": {"model": {"selectedModel": "openai/gpt-5.4-mini"}}},
+        effective_config={"settings": {"general": {"showReasoning": False}}},
         resource_bindings=[{"resource_type": "knowledge_base", "resource_id": "kb-bound"}],
     )
     principal.runtime_provider = "default"
     principal.runtime_context["provider"] = "default"
     request = SimpleNamespace(knowledge_bases=None, skills=None, artifacts=None)
-    user_settings = {"model": {"selectedModel": "openai/gpt-5.4"}}
+    user_settings = {"general": {"showReasoning": True}}
 
     assert merge_runtime_effective_settings(user_settings, principal) is user_settings
     assert runtime_effective_resources(principal).knowledge_bases is None

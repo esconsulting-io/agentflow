@@ -52,7 +52,7 @@ def test_get_settings_returns_merged_settings():
     merged = _complete_settings(
         {
             "personalization": {"aboutUser": "Operations lead"},
-            "model": {"subAgentModel": "openai/gpt-5.4-mini"},
+            "model": {"selectedChatAgentId": SELECTED_CHAT_AGENT_ID},
         }
     )
     mock_svc = AsyncMock()
@@ -94,103 +94,22 @@ def test_get_settings_propagates_service_error_as_500():
     assert response.status_code == 500
 
 
-def test_update_settings_accepts_supported_model_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    merged = _complete_settings({"model": {"subAgentModel": "openai/gpt-5.4-mini"}})
-    mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch(
-            "/settings",
-            json={"settings": {"model": {"subAgentModel": "openai/gpt-5.4-mini"}}},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["settings"] == merged
-    mock_svc.update_user_settings.assert_awaited_once()
-    assert _settings_patch_passed_to_service(mock_svc) == {"model": {"subAgentModel": "openai/gpt-5.4-mini"}}
-
-
-def test_update_settings_rejects_whitespace_repaired_model_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch(
-            "/settings",
-            json={"settings": {"model": {"subAgentModel": " openai/gpt-5.4-mini "}}},
-        )
-
-    assert response.status_code == 422
-    assert "leading or trailing whitespace" in response.text
-    mock_svc.update_user_settings.assert_not_awaited()
-
-
-def test_update_settings_rejects_unsupported_model_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch("/settings", json={"settings": {"model": {"subAgentModel": "gpt-4.1"}}})
-
-    assert response.status_code == 422
-    [error] = response.json()["detail"]
-    assert error["loc"] == ["body", "settings", "model", "subAgentModel"]
-    assert "Unsupported model" in error["msg"]
-    mock_svc.update_user_settings.assert_not_called()
-
-
-def test_update_settings_rejects_null_required_model_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    mock_svc = AsyncMock()
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch("/settings", json={"settings": {"model": {"selectedModel": None}}})
-
-    assert response.status_code == 422
-    [error] = response.json()["detail"]
-    assert error["loc"] == ["body", "settings", "model", "selectedModel"]
-    assert error["msg"].startswith("Value error, model is required")
-    mock_svc.update_user_settings.assert_not_called()
-
-
 def test_update_settings_allows_null_nullable_model_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    merged = _complete_settings(
-        {"model": {"pinnedDefaultModel": None, "subAgentModel": None, "selectedChatAgentId": None}}
-    )
+    merged = _complete_settings({"model": {"selectedChatAgentId": None}})
     mock_svc = AsyncMock()
     mock_svc.update_user_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
             "/settings",
-            json={
-                "settings": {
-                    "model": {
-                        "pinnedDefaultModel": None,
-                        "subAgentModel": None,
-                        "selectedChatAgentId": None,
-                    }
-                }
-            },
+            json={"settings": {"model": {"selectedChatAgentId": None}}},
         )
 
     assert response.status_code == 200
-    assert _settings_patch_passed_to_service(mock_svc) == {
-        "model": {"pinnedDefaultModel": None, "subAgentModel": None, "selectedChatAgentId": None}
-    }
+    assert _settings_patch_passed_to_service(mock_svc) == {"model": {"selectedChatAgentId": None}}
 
 
 def test_update_settings_rejects_removed_tool_settings():
@@ -272,8 +191,6 @@ def test_update_settings_rejects_legacy_personalization_keys():
                     "streamingEnabled": False,
                     "verboseEnabled": False,
                     "showReasoning": False,
-                    "reasoningEffort": "medium",
-                    "reasoningSummary": "concise",
                     "followUpEnabled": False,
                     "titleRegenerationInterval": 1,
                 }
@@ -283,8 +200,6 @@ def test_update_settings_rejects_legacy_personalization_keys():
                     "streamingEnabled": False,
                     "verboseEnabled": False,
                     "showReasoning": False,
-                    "reasoningEffort": "medium",
-                    "reasoningSummary": "concise",
                     "followUpEnabled": False,
                     "titleRegenerationInterval": 1,
                 }
@@ -299,55 +214,17 @@ def test_update_settings_rejects_legacy_personalization_keys():
             {"appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"}},
         ),
         (
-            {
-                "capabilities": {
-                    "enableReflection": True,
-                    "archivalAutoRecall": True,
-                    "conversationAutoRecall": True,
-                }
-            },
-            {
-                "capabilities": {
-                    "enableReflection": True,
-                    "archivalAutoRecall": True,
-                    "conversationAutoRecall": True,
-                }
-            },
-        ),
-        (
-            {
-                "generation": {
-                    "maxTokensOverride": 4096,
-                    "topPOverride": 1,
-                    "frequencyPenaltyOverride": -2,
-                    "presencePenaltyOverride": 2,
-                }
-            },
-            {
-                "generation": {
-                    "maxTokensOverride": 4096,
-                    "topPOverride": 1.0,
-                    "frequencyPenaltyOverride": -2.0,
-                    "presencePenaltyOverride": 2.0,
-                }
-            },
+            {"capabilities": {"memoryEnabled": False}},
+            {"capabilities": {"memoryEnabled": False}},
         ),
         (
             {
                 "model": {
-                    "selectedModel": "openai/gpt-5.4",
-                    "pinnedDefaultModel": None,
-                    "subAgentModel": None,
-                    "subAgentReasoningEffort": "high",
                     "selectedChatAgentId": SELECTED_CHAT_AGENT_ID,
                 }
             },
             {
                 "model": {
-                    "selectedModel": "openai/gpt-5.4",
-                    "pinnedDefaultModel": None,
-                    "subAgentModel": None,
-                    "subAgentReasoningEffort": "high",
                     "selectedChatAgentId": SELECTED_CHAT_AGENT_ID,
                 }
             },
@@ -357,7 +234,7 @@ def test_update_settings_rejects_legacy_personalization_keys():
             {"autocomplete": {"enabled": True, "triggerThreshold": 1, "debounceDelay": 0}},
         ),
     ],
-    ids=["general", "personalization", "appearance", "capabilities", "generation", "model", "autocomplete"],
+    ids=["general", "personalization", "appearance", "capabilities", "model", "autocomplete"],
 )
 def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_patch, expected_patch):
     app = _build_test_app(_test_user)
@@ -379,7 +256,6 @@ def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_
         ("personalization", "baseStyleTone"),
         ("appearance", "backgroundImage"),
         ("capabilities", "archiveEverything"),
-        ("generation", "temperatureOverride"),
         ("model", "selected_model"),
         ("autocomplete", "maxSuggestions"),
     ],
@@ -398,8 +274,35 @@ def test_update_settings_rejects_unknown_field_in_every_section_without_calling_
 
 
 @pytest.mark.parametrize(
+    "settings_patch",
+    [
+        {"general": {"reasoningEffort": "medium"}},
+        {"general": {"reasoningSummary": "concise"}},
+        {"capabilities": {"archivalAutoRecall": True}},
+        {"capabilities": {"conversationAutoRecall": True}},
+        {"capabilities": {"enableReflection": True}},
+        {"generation": {"maxTokensOverride": 4096}},
+        {"model": {"selectedModel": "openai/gpt-5.4"}},
+        {"model": {"pinnedDefaultModel": None}},
+        {"model": {"subAgentModel": "openai/gpt-5.4-mini"}},
+        {"model": {"subAgentReasoningEffort": "high"}},
+    ],
+)
+def test_update_settings_rejects_agent_owned_defaults(settings_patch):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    get_service = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
+        response = client.patch("/settings", json={"settings": settings_patch})
+
+    assert response.status_code == 422
+    get_service.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     "section",
-    ["general", "personalization", "appearance", "capabilities", "generation", "model", "autocomplete"],
+    ["general", "personalization", "appearance", "capabilities", "model", "autocomplete"],
 )
 def test_update_settings_rejects_non_object_section_without_calling_service(section):
     app = _build_test_app(_test_user)
@@ -418,18 +321,10 @@ def test_update_settings_rejects_non_object_section_without_calling_service(sect
     "settings_patch",
     [
         {"general": {"streamingEnabled": 1}},
-        {"general": {"reasoningEffort": "extreme"}},
-        {"general": {"reasoningSummary": "full"}},
         {"general": {"titleRegenerationInterval": 0}},
         {"personalization": {"aboutUser": 42}},
         {"appearance": {"chatBackgroundCss": False}},
-        {"capabilities": {"enableReflection": "true"}},
-        {"generation": {"maxTokensOverride": 0}},
-        {"generation": {"topPOverride": 1.1}},
-        {"generation": {"frequencyPenaltyOverride": -2.1}},
-        {"generation": {"presencePenaltyOverride": 2.1}},
-        {"model": {"selectedModel": None}},
-        {"model": {"subAgentReasoningEffort": "extreme"}},
+        {"capabilities": {"memoryEnabled": "true"}},
         {"model": {"selectedChatAgentId": ""}},
         {"model": {"selectedChatAgentId": " padded-agent-id "}},
         {"model": {"selectedChatAgentId": "a" * 256}},
@@ -480,7 +375,6 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
         "personalization",
         "appearance",
         "capabilities",
-        "generation",
         "model",
         "autocomplete",
     }
@@ -491,30 +385,13 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
             "streamingEnabled",
             "verboseEnabled",
             "showReasoning",
-            "reasoningEffort",
-            "reasoningSummary",
             "followUpEnabled",
             "titleRegenerationInterval",
         },
         "personalization": {"aboutUser"},
         "appearance": {"chatBackgroundCss"},
-        "capabilities": {
-            "memoryEnabled",
-            "enableReflection",
-            "archivalAutoRecall",
-            "conversationAutoRecall",
-        },
-        "generation": {
-            "maxTokensOverride",
-            "topPOverride",
-            "frequencyPenaltyOverride",
-            "presencePenaltyOverride",
-        },
+        "capabilities": {"memoryEnabled"},
         "model": {
-            "selectedModel",
-            "pinnedDefaultModel",
-            "subAgentModel",
-            "subAgentReasoningEffort",
             "selectedChatAgentId",
         },
         "autocomplete": {"enabled", "triggerThreshold", "debounceDelay"},
@@ -527,7 +404,7 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
 
     model_ref = settings_schema["properties"]["model"]["$ref"]
     model_schema = schemas[model_ref.rsplit("/", 1)[-1]]
-    for field_name in ("pinnedDefaultModel", "subAgentModel", "selectedChatAgentId"):
+    for field_name in ("selectedChatAgentId",):
         field_schema = model_schema["properties"][field_name]
         assert "enum" not in field_schema
         assert {"type": "null"} in field_schema["anyOf"]

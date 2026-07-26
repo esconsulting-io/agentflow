@@ -30,6 +30,7 @@ from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
@@ -98,6 +99,7 @@ class _StubAgent(SimpleNamespace):
     config = SimpleNamespace(
         max_conversation_messages=50,
         keep_messages=5,
+        memory_policy=MemoryPolicy(),
     )
     _db_agent_id = "agent-db-id"
     config_as_json = {}

@@ -8,6 +8,7 @@ import pytest
 
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
+from framework.models.memory_policy import MemoryPolicy
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.registry import TenantToolState
 from framework.services import question_manager as question_manager_module
@@ -465,6 +466,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         system_prompt="Prompt",
         config=SimpleNamespace(
             llm_config={"model": "gpt-5.4", "temperature": 0.1},
+            memory_policy=MemoryPolicy(),
             custom_instructions=None,
             additional_context=None,
             max_turns=10,
