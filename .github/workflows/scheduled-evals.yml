@@ -33,7 +33,7 @@ env:
 jobs:
   run:
     name: Run Eval Pipeline
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     environment: dev
 
     steps:

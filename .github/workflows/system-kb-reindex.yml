@@ -39,7 +39,7 @@ concurrency:
 jobs:
   reindex:
     name: Reindex system KB sources
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
     timeout-minutes: 120
     env:

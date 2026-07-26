@@ -36,7 +36,7 @@ concurrency:
 jobs:
   publish:
     name: Publish ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }} image
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
     timeout-minutes: 120
     env:

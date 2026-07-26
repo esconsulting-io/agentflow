@@ -21,7 +21,7 @@ jobs:
   review:
     name: Review Pull Request
     if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - name: Check out repository
         uses: actions/checkout@v6

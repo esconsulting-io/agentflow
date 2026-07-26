@@ -26,7 +26,7 @@ concurrency:
 jobs:
   protected-deploy-files:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,7 +70,7 @@ jobs:
           echo "No protected deployment files changed."
 
   lockfiles:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -92,7 +92,7 @@ jobs:
 
   security:
     needs: lockfiles
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -149,7 +149,7 @@ jobs:
 
   lint:
     needs: lockfiles
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -223,7 +223,7 @@ jobs:
 
   typecheck:
     needs: lockfiles
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -277,7 +277,7 @@ jobs:
           echo "Type errors at or below baseline. Current: $ERROR_COUNT"
 
   docker-sandbox-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v6
         with:
@@ -307,7 +307,7 @@ jobs:
   test-unit:
     needs: lockfiles
     name: test / unit shard ${{ matrix.shard_number }}
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     permissions:
       contents: read
     strategy:
@@ -371,7 +371,7 @@ jobs:
   test-serial:
     needs: lockfiles
     name: test / database-security
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     permissions:
       contents: read
     env:
@@ -483,7 +483,7 @@ jobs:
     needs: [test-unit, test-serial]
     if: always()
     name: test
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     permissions:
       contents: read
     steps:
@@ -721,7 +721,7 @@ jobs:
   comment-test-report:
     needs: test
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     permissions:
       contents: read
       issues: write
