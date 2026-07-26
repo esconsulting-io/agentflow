@@ -165,6 +165,45 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
 
 
 @pytest.mark.asyncio
+async def test_replay_turn_preserves_duplicate_tool_calls(tmp_path: Path):
+    client = _RecordingStreamClient(
+        [
+            [
+                'data: {"type":"start","parent_call_id":"root","content":{"name":"create_task","role":"tool"}}',
+                'data: {"type":"start","parent_call_id":"root","content":{"name":"create_task","role":"tool"}}',
+                'data: {"type":"end","content":{"result":"done"}}',
+            ]
+        ]
+    )
+
+    result = await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=run_module.AuthContext(mode="user"),
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="create two tasks",
+        eval_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        model=None,
+        temperature=None,
+    )
+
+    assert result.direct_tool_calls == ["create_task", "create_task"]
+    assert result.tool_calls == ["create_task", "create_task"]
+
+    run_log_path = tmp_path / "run.log"
+    run_module._append_run_log(str(run_log_path), result)
+    run_log_text = run_log_path.read_text(encoding="utf-8")
+    assert "tools_called: create_task, create_task\n" in run_log_text
+    assert "direct_tool_calls: create_task, create_task\n" in run_log_text
+
+
+@pytest.mark.asyncio
 async def test_replay_turn_sends_configurable_client_timezone():
     client = _FakeClient()
     ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
