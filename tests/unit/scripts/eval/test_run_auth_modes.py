@@ -147,6 +147,7 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_stream["method"] == "POST"
     assert client.last_stream["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
     assert client.last_stream["json"]["stream"] is True
+    assert client.last_stream["json"]["client_timezone"] == "UTC"
     assert "debug" not in client.last_stream["json"]
     assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
     assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
@@ -161,6 +162,33 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert result.sub_agent_calls == ["RecordsAgent"]
     assert result.task_calls == ["agent.reflect"]
     assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
+
+
+@pytest.mark.asyncio
+async def test_replay_turn_sends_configurable_client_timezone():
+    client = _FakeClient()
+    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
+
+    await run_module._replay_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=ctx,
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="hello",
+        eval_id="eval-1",
+        turn_index=0,
+        run_index=0,
+        tag="scheduled",
+        model=None,
+        temperature=None,
+        client_timezone="America/New_York",
+    )
+
+    assert client.last_stream is not None
+    assert client.last_stream["json"]["client_timezone"] == "America/New_York"
 
 
 class _EventStreamResponse(_FakeStreamResponse):

@@ -23,6 +23,8 @@ def eval_fixture_operation_reminder(fixture_set: str | None) -> str | None:
         "Fixture evaluation mode is active for the core CRM world. The datetime block reflects "
         "the fixture reference date (2026-07-15 UTC). Resolve relative dates such as "
         "'next Friday' and 'in 3 days' from that reference date.\n"
+        "- Calendar and scheduling: fixture timestamps are UTC. Interpret morning, afternoon, "
+        "and evening in the user's timezone from `<current_user>`.\n"
         "- Task creation: when the user asks to create a task, call `create_task` promptly with a "
         "descriptive name, due date, assignees, and record linkage when known. Do not stall on "
         "optional record lookup when the account is already named.\n"

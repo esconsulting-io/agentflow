@@ -58,6 +58,7 @@ DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 DEFAULT_CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "1"))
 DEFAULT_TURN_TIMEOUT_S = float(os.environ.get("EVAL_TURN_TIMEOUT_S", "600"))
+DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
@@ -925,6 +926,7 @@ async def _replay_turn(
     tag: str,
     model: str | None,
     temperature: float | None,
+    client_timezone: str = DEFAULT_CLIENT_TIMEZONE,
     timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
 ) -> EvalRunResult:
     """POST to the real chat endpoint and parse the response."""
@@ -937,6 +939,9 @@ async def _replay_turn(
         "stream": True,
         "verbose": True,
     }
+    normalized_timezone = client_timezone.strip() if isinstance(client_timezone, str) else ""
+    if normalized_timezone:
+        body["client_timezone"] = normalized_timezone
     if conversation_id:
         body["conversation_id"] = conversation_id
     if model:
@@ -1446,6 +1451,7 @@ async def _replay_work_item(
                 tag=args.tag,
                 model=args.model,
                 temperature=args.temperature,
+                client_timezone=args.client_timezone,
                 timeout_s=args.timeout,
             )
             can_continue_conversation = _enforce_conversation_continuity(
@@ -1533,6 +1539,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Model override for replay (default: EVAL_MODEL env or agent config)",
     )
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
+    parser.add_argument(
+        "--client-timezone",
+        default=DEFAULT_CLIENT_TIMEZONE,
+        help=("IANA timezone sent as client_timezone on each replay (default: EVAL_CLIENT_TIMEZONE env or UTC)"),
+    )
     parser.add_argument(
         "--fixture-set",
         choices=["demo", "core"],
