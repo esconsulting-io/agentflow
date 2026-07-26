@@ -11,6 +11,10 @@ import uuid
 import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_CONFIG
+from framework.artifacts.defaults import (
+    artifact_id_for,
+    default_artifact_ids_for_ui_agents,
+)
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
@@ -321,6 +325,7 @@ class _FakeDB:
         self.active_artifact_ids: set[str] = set()
         self.active_skills: dict[str, set[str]] = {}
         self.active_artifacts: dict[str, set[str]] = {}
+        self.artifact_assignment_sources: dict[str, str] = {}
         self.assigned_knowledge_bases: list[tuple[str, str]] = []
         self.unassigned_knowledge_bases: list[tuple[str, str]] = []
         self.assigned_skills: list[tuple[str, str]] = []
@@ -332,6 +337,7 @@ class _FakeDB:
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
         self.get_agent_calls: list[str] = []
+        self.fail_guardrail_seed = False
 
     def async_session_factory(self):
         return _SessionContext(self.session)
@@ -421,6 +427,7 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        artifact_assignment_source: str = "user",
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ):
@@ -439,6 +446,8 @@ class _FakeDB:
             assigned.extend((agent_id, resource_id) for resource_id in desired_ids - current_ids)
             unassigned.extend((agent_id, resource_id) for resource_id in current_ids - desired_ids)
             active_by_agent[agent_id] = desired_ids
+        if artifact_ids is not None:
+            self.artifact_assignment_sources.update(dict.fromkeys(artifact_ids, artifact_assignment_source))
         if tool_approval_overrides is not None:
             missing_tool_id = next(
                 (
@@ -1038,6 +1047,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         label="Research Helper",
         require_approval=True,
         tool_ids=[kept_tool_id, new_tool_id],
+        artifact_ids=[],
         tool_approval_overrides={kept_tool_id: True},
         parent_ids=["parent", "a"],
     )
@@ -1064,7 +1074,11 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     )
 
 
-async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database):
+async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
 
@@ -1075,6 +1089,7 @@ async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fa
             name="Invalid Approval Child",
             description="Must fail before persistence.",
             tool_ids=[kept_tool_id],
+            artifact_ids=[],
             tool_approval_overrides={new_tool_id: True},
         )
 
@@ -1100,12 +1115,17 @@ async def test_create_sub_agent_rejects_noncanonical_tool_ids_without_writes(
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_with_omitted_tools_writes_empty_snapshot(fake_database):
+async def test_create_sub_agent_with_omitted_tools_writes_empty_snapshot(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
         name="Seeded Child",
         description="Created without a tool selection",
+        artifact_ids=[],
     )
 
     assert created.id in fake_database.agents
@@ -1113,7 +1133,53 @@ async def test_create_sub_agent_with_omitted_tools_writes_empty_snapshot(fake_da
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_with_explicit_empty_tools_writes_exact_empty_snapshot(fake_database):
+async def test_create_sub_agent_with_omitted_artifacts_seeds_universal_defaults(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+
+    expected = set(default_artifact_ids_for_ui_agents())
+    fake_database.active_artifact_ids.update(expected)
+
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Default Artifacts Child",
+        description="Created without an artifact selection",
+    )
+
+    assert expected
+    assert set(fake_database.active_artifacts.get(created.id, set())) == expected
+    assert {fake_database.artifact_assignment_sources[artifact_id] for artifact_id in expected} == {"system_default"}
+    assert artifact_id_for("python_execution_result") not in expected
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_with_explicit_empty_artifacts_opts_out_defaults(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Empty Artifacts Child",
+        description="Created with an explicit empty artifact selection",
+        artifact_ids=[],
+    )
+
+    assert fake_database.active_artifacts.get(created.id, set()) == set()
+    assert fake_database.artifact_assignment_sources == {}
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_with_explicit_empty_tools_writes_exact_empty_snapshot(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -1132,16 +1198,22 @@ async def test_create_sub_agent_with_explicit_empty_tools_writes_exact_empty_sna
     assert fake_database.assigned_knowledge_bases == []
     assert fake_database.assigned_skills == []
     assert fake_database.assigned_artifacts == []
+    assert fake_database.active_artifacts.get(created.id, set()) == set()
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database):
+async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
         name="No Suggestions Child",
         description="Created without welcome suggestions",
         prompt_chips=[],
+        artifact_ids=[],
     )
 
     assert created.prompt_chips == []
@@ -1171,7 +1243,8 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
     assert "skill_ids" not in created.metadata
     assert "artifact_ids" not in created.metadata
     assert fake_database.assigned_skills == [(created.id, skill_id)]
-    assert fake_database.assigned_artifacts == [(created.id, artifact_id)]
+    assert fake_database.active_artifacts.get(created.id, set()) == {artifact_id}
+    assert fake_database.artifact_assignment_sources[artifact_id] == "user"
     # A newly created agent is seeded with the tenant's default guardrail
     # bindings so enforcement resolves them from the first turn — without this a
     # new agent chats with zero guardrails until the next bootstrap.
@@ -1198,6 +1271,7 @@ async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_dat
             user_id="user-1",
             name="Rollback Child",
             description="Seeding fails, so this agent must not persist",
+            artifact_ids=[],
         )
 
     # No agent named "Rollback Child" survived — the transaction rolled back, so
@@ -1220,6 +1294,7 @@ async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_datab
             user_id="user-1",
             name="Rollback Prompt Child",
             description="Prompt snapshot failure must roll back the agent",
+            artifact_ids=[],
         )
 
     assert all(agent.name != "Rollback Prompt Child" for agent in fake_database.agents.values())

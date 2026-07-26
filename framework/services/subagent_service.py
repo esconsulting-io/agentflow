@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
+from framework.artifacts.defaults import default_artifact_ids_for_ui_agents
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -42,6 +43,7 @@ from framework.services.agent_resource_tool_requirements import (
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_state_caches
+from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -364,7 +366,14 @@ class SubAgentService:
         selected_tool_ids = await validate_tool_ids(db, tool_ids)
         validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
-        validated_artifact_ids = await validate_artifact_ids(db, artifact_ids)
+        artifact_assignment_source = (
+            USER_ASSIGNMENT_SOURCE if artifact_ids is not None else SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
+        )
+        requested_artifact_ids = artifact_ids if artifact_ids is not None else default_artifact_ids_for_ui_agents()
+        validated_artifact_ids = await validate_artifact_ids(
+            db,
+            requested_artifact_ids,
+        )
         validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
         selected_tool_ids = await expand_required_tool_ids(
             db,
@@ -445,6 +454,7 @@ class SubAgentService:
                 kb_ids=validated_kb_ids,
                 skill_ids=validated_skill_ids,
                 artifact_ids=validated_artifact_ids,
+                artifact_assignment_source=artifact_assignment_source,
                 tool_approval_overrides=validated_tool_approval_overrides,
             )
             # Seed the guardrail bindings on the SAME transaction (the flush above
@@ -557,7 +567,11 @@ class SubAgentService:
         artifact_update_requested = "artifact_ids" in updates
         new_artifact_ids: list[str] = []
         if artifact_update_requested:
-            new_artifact_ids = await validate_artifact_ids(db, updates.pop("artifact_ids"), agent_id=agent_id)
+            new_artifact_ids = await validate_artifact_ids(
+                db,
+                updates.pop("artifact_ids"),
+                agent_id=agent_id,
+            )
 
         tool_assignment_update_requested = "tool_ids" in updates
         new_tool_ids: list[str] = []

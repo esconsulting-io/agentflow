@@ -29,6 +29,7 @@ import sys
 from typing import Any, Literal
 import uuid
 
+from config.settings import MAIN_AGENT_NAME
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -216,6 +217,11 @@ def load_artifact_defaults(
     return list(_DEFAULTS.values())
 
 
+def default_artifact_ids_for_ui_agents() -> list[str]:
+    """Return the shipped artifact IDs granted to MainAgent by default."""
+    return [default.id for default in load_artifact_defaults() if MAIN_AGENT_NAME in default.default_agents]
+
+
 def get_artifact_default(name: str) -> ArtifactDefault | None:
     """Return the code-owned default for an artifact type, loading discoveries if needed."""
     if name not in _DEFAULTS:
@@ -311,6 +317,7 @@ __all__ = [
     "ArtifactDefault",
     "ProgressPhrase",
     "artifact_id_for",
+    "default_artifact_ids_for_ui_agents",
     "get_artifact_default",
     "get_artifact_runtime_config",
     "load_artifact_defaults",

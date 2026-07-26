@@ -966,15 +966,15 @@ async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignment
         return assignments
 
 
-def _runtime_tools_for_disabled_assignments(
-    disabled_assignments: dict[str, ToolAssignmentState],
+def _runtime_tools_for_unloaded_assignments(
+    unloaded_assignments: dict[str, ToolAssignmentState],
 ) -> list[Any]:
-    """Resolve disabled assignment names to live runtime tool objects."""
-    if not disabled_assignments:
+    """Resolve persisted assignments absent from the runtime tool manager."""
+    if not unloaded_assignments:
         return []
 
     resolved: dict[str, Any] = {}
-    for tool_name, assignment in sorted(disabled_assignments.items()):
+    for tool_name, assignment in sorted(unloaded_assignments.items()):
         tool = tool_registry.get_tool(tool_name)
         if tool is not None:
             resolved[tool_name] = tool
@@ -985,7 +985,7 @@ def _runtime_tools_for_disabled_assignments(
                 resolved[persisted.name] = tool_runtime_from_data(persisted)
             except ValueError as exc:
                 logger.warning(
-                    f"Skipping disabled tool '{persisted.name}' with invalid persisted runtime config: {exc}"
+                    f"Skipping unloaded tool '{persisted.name}' with invalid persisted runtime config: {exc}"
                 )
 
     return [resolved[name] for name in sorted(resolved)]
@@ -1523,14 +1523,14 @@ async def list_tools(
     active_assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, agent_id).tool_names)
     visible_runtime_tools = [tool for tool in runtime_tools if tool.name in active_assignment_names]
     enabled_names = {tool.name for tool in visible_runtime_tools}
-    disabled_assignments = {
+    unloaded_assignments = {
         name: assignment
         for name, assignment in assignment_statuses.items()
-        if include_disabled and not assignment.enabled and name not in enabled_names
+        if include_disabled and name not in enabled_names
     }
-    disabled_tools = _runtime_tools_for_disabled_assignments(disabled_assignments)
+    unloaded_tools = _runtime_tools_for_unloaded_assignments(unloaded_assignments)
 
-    all_tools = [*visible_runtime_tools, *disabled_tools]
+    all_tools = [*visible_runtime_tools, *unloaded_tools]
     mcp_server_names, integration_availability_by_tool_name = await asyncio.gather(
         _mcp_server_name_map(),
         _tool_integration_availability_map_for_response(all_tools),

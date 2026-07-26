@@ -18,7 +18,11 @@ from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.assignment import (
+    SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+    USER_ASSIGNMENT_SOURCE,
+    ToolAssignmentSource,
+)
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -186,8 +190,9 @@ class _AgentCatalogMixin:
         artifact_ids: list[str],
         *,
         additive: bool = False,
+        assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
     ) -> None:
-        """Persist an exact user selection or add explicit user assignments."""
+        """Persist an exact artifact selection or add assignments from one owner."""
         if additive:
             await session.execute(
                 text("""
@@ -205,7 +210,7 @@ class _AgentCatalogMixin:
                 {
                     "agent_id": agent_id,
                     "artifact_ids": artifact_ids,
-                    "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    "assignment_source": assignment_source,
                 },
             )
         else:
@@ -223,7 +228,7 @@ class _AgentCatalogMixin:
                     WHERE agent_id = :agent_id
                       AND assignment_source IS DISTINCT FROM :assignment_source
                 """),
-                {"agent_id": agent_id, "assignment_source": USER_ASSIGNMENT_SOURCE},
+                {"agent_id": agent_id, "assignment_source": assignment_source},
             )
 
     async def replace_agent_assignments_in_session(
@@ -235,6 +240,7 @@ class _AgentCatalogMixin:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        artifact_assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
         add_artifact_ids: bool = False,
@@ -254,6 +260,7 @@ class _AgentCatalogMixin:
                 agent_id,
                 artifact_ids,
                 additive=add_artifact_ids,
+                assignment_source=artifact_assignment_source,
             )
         if tool_ids is not None:
             skipped_unselected_tool_names: tuple[str, ...] = ()

@@ -705,6 +705,11 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
         id="global-disabled-tool",
         description="Globally disabled tool.",
     )
+    unloaded_active_tool = _runtime_tool(
+        "unloaded_active_tool",
+        id="unloaded-active-tool",
+        description="Assigned but absent from the runtime manager.",
+    )
 
     class FakeToolManager:
         @staticmethod
@@ -736,6 +741,11 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
                     tool_is_active=False,
                     config={"require_approval": False},
                 ),
+                _assignment_row(
+                    "unloaded_active_tool",
+                    tool_id="unloaded-active-tool-id",
+                    config={"require_approval": False},
+                ),
             ]
 
     class FakeSession:
@@ -760,6 +770,7 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
             return {
                 "disabled_tool": disabled_tool,
                 "global_disabled_tool": global_disabled_tool,
+                "unloaded_active_tool": unloaded_active_tool,
             }.get(name)
 
     agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
@@ -775,7 +786,7 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
 
     async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
         assert list(agent_ids or []) == ["MainAgent"]
-        return _assignment_snapshot("MainAgent", "active_tool")
+        return _assignment_snapshot("MainAgent", "active_tool", "unloaded_active_tool")
 
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
@@ -799,6 +810,9 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
     assert by_name["global_disabled_tool"].id == "global-disabled-tool-id"
     assert by_name["global_disabled_tool"].enabled is False
     assert by_name["global_disabled_tool"].agents == []
+    assert by_name["unloaded_active_tool"].id == "unloaded-active-tool-id"
+    assert by_name["unloaded_active_tool"].enabled is True
+    assert [(agent.id, agent.name) for agent in by_name["unloaded_active_tool"].agents] == [("MainAgent", "MainAgent")]
 
 
 @pytest.mark.asyncio
