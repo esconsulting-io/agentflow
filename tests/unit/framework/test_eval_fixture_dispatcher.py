@@ -1276,6 +1276,70 @@ async def test_core_fixture_create_task_persists_on_list_tasks():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_create_task_echoes_submitted_fields():
+    requested_name = "Follow up with Globex about contract renewal after our last call"
+    requested_due = "2026-07-20T17:00:00Z"
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-create-echo",
+        tool_name="create_task",
+        arguments={
+            "name": requested_name,
+            "description": "Check in on renewal terms discussed on the call.",
+            "due_at": requested_due,
+            "priority": "high",
+            "assignee_user_ids": ["user-alex-001"],
+            "record_uuid": "acc-globex-001",
+            "record_type": "Account",
+            "meeting_uuid": "mtg-globex-call-001",
+        },
+    )
+    task = result["task"]
+    assert task["uuid"] == "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
+    assert task["name"] == requested_name
+    assert task["description"] == "Check in on renewal terms discussed on the call."
+    assert task["dueAt"] == requested_due
+    assert task["priority"] == "high"
+    assert task["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
+
+    fetched = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-create-echo",
+        tool_name="get_task",
+        arguments={"uuid": task["uuid"]},
+    )
+    assert fetched["task"]["name"] == requested_name
+    assert fetched["task"]["dueAt"] == requested_due
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_create_task_default_echoes_requested_name():
+    requested_name = "Follow up with Adams Group on pricing"
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-default-echo",
+        tool_name="create_task",
+        arguments={"name": requested_name, "due_at": "2026-07-19T17:00:00Z"},
+    )
+    assert result["task"]["name"] == requested_name
+    assert result["task"]["dueAt"] == "2026-07-19T17:00:00Z"
+    assert result["task"]["uuid"] == "00000000-0000-4000-8000-000000000099"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_update_task_echoes_requested_due_at():
+    open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    requested_due = "2026-07-17T17:00:00Z"
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-update-echo",
+        tool_name="update_task",
+        arguments={"uuid": open_task_id, "due_at": requested_due},
+    )
+    assert result["task"]["dueAt"] == requested_due
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_world_loads_from_disk():
     result = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

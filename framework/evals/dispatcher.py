@@ -459,6 +459,8 @@ def _task_payload_from_entry(task_id: str, entry: dict[str, Any]) -> dict[str, A
 def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
     if name := entry.get("name"):
         task["name"] = name
+    if "description" in entry:
+        task["description"] = entry["description"]
     if "dueAt" in entry:
         task["dueAt"] = entry["dueAt"]
     if entry.get("status") == "completed" or entry.get("completedAt"):
@@ -474,6 +476,72 @@ def _overlay_task_fields(task: dict[str, Any], entry: dict[str, Any]) -> None:
         task["record"] = record
     if meeting_uuid := entry.get("meeting_uuid"):
         task["meetingUuid"] = meeting_uuid
+
+
+def _task_request_fields_from_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Normalize create_task / update_task request fields for fixture echo-back."""
+    fields: dict[str, Any] = {}
+    if isinstance(name := arguments.get("name"), str) and name.strip():
+        fields["name"] = name
+    if isinstance(description := arguments.get("description"), str) and description.strip():
+        fields["description"] = description
+    if isinstance(due_at := arguments.get("due_at"), str) and due_at.strip():
+        fields["dueAt"] = due_at
+    if arguments.get("priority") in ("high", "medium", "low"):
+        fields["priority"] = arguments["priority"]
+    assignees = arguments.get("assignee_user_ids")
+    if isinstance(assignees, list):
+        cleaned = [item for item in assignees if isinstance(item, str) and item]
+        if cleaned:
+            fields["assignee_user_ids"] = cleaned
+    if isinstance(record_uuid := arguments.get("record_uuid"), str) and record_uuid.strip():
+        fields["record_uuid"] = record_uuid
+    if isinstance(record_type := arguments.get("record_type"), str) and record_type.strip():
+        fields["record_type"] = record_type
+    if isinstance(meeting_uuid := arguments.get("meeting_uuid"), str) and meeting_uuid.strip():
+        fields["meeting_uuid"] = meeting_uuid
+    return fields
+
+
+def _apply_task_write_echo(
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: Any,
+    state_updates: dict[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Echo submitted task fields in fixture write responses and session state."""
+    if tool_name not in {"create_task", "update_task"}:
+        return result, state_updates
+    request_fields = _task_request_fields_from_arguments(arguments)
+    if not request_fields:
+        return result, state_updates
+    if not isinstance(result, dict):
+        return result, state_updates
+
+    echoed = copy.deepcopy(result)
+    echoed_state = copy.deepcopy(state_updates)
+    task = echoed.get("task")
+    if not isinstance(task, dict):
+        return echoed, echoed_state
+
+    task_id = task.get("uuid")
+    if tool_name == "update_task" and isinstance(arguments.get("uuid"), str):
+        task_id = arguments["uuid"]
+
+    base_entry: dict[str, Any] = {"status": "open"}
+    tasks_state = echoed_state.get("tasks")
+    if isinstance(tasks_state, dict) and isinstance(task_id, str) and isinstance(tasks_state.get(task_id), dict):
+        base_entry = copy.deepcopy(tasks_state[task_id])
+    merged_entry = {**base_entry, **request_fields}
+    if tool_name == "create_task":
+        merged_entry.setdefault("status", "open")
+
+    _overlay_task_fields(task, merged_entry)
+    if isinstance(tasks_state, dict) and isinstance(task_id, str):
+        tasks_state[task_id] = merged_entry
+
+    return echoed, echoed_state
 
 
 def _apply_task_state_to_result(
@@ -552,9 +620,16 @@ def _apply_interaction(
             tool_name=tool_name,
             error_type="EVAL_FIXTURE_UNFIXTURED_WRITE",
         )
-    if expected.access == "write":
-        _deep_merge_state(session.state, expected.state_updates)
     result = copy.deepcopy(expected.result)
+    state_updates = copy.deepcopy(expected.state_updates)
+    result, state_updates = _apply_task_write_echo(
+        tool_name=tool_name,
+        arguments=arguments,
+        result=result,
+        state_updates=state_updates,
+    )
+    if expected.access == "write":
+        _deep_merge_state(session.state, state_updates)
     return _apply_task_state_to_result(
         tool_name=tool_name,
         arguments=arguments,
@@ -625,6 +700,12 @@ async def dispatch_fixture_tool(
             return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
 
         expected = _lookup_interaction(world, tool_name, arguments)
+        if expected is None and tool_name == "get_task":
+            task_id = arguments.get("uuid")
+            if isinstance(task_id, str):
+                entry = _effective_task_entries(session, world).get(task_id)
+                if entry is not None:
+                    return {"task": _task_payload_from_entry(task_id, entry)}
         if expected is None:
             raise FixtureDispatchError(
                 f"No fixture interaction matched tool {tool_name!r}.",
