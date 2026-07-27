@@ -773,6 +773,70 @@ async def test_usage_metrics_treats_completed_tool_with_empty_error_info_as_succ
 
 
 @pytest.mark.asyncio
+async def test_usage_metrics_excludes_cancelled_tool_and_sub_agent_from_failed_counts(authed_client):
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    agent_id = "usage_metrics_agent_cancelled_not_failed"
+    conversation_id = "usage_metrics_conv_cancelled_not_failed"
+
+    await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics Cancel Agent")
+    await _insert_conversation(
+        conversation_id=conversation_id,
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id=agent_id,
+        created_at=now,
+    )
+    await _insert_part(
+        conversation_id=conversation_id,
+        part_type="tool_request",
+        seq=1,
+        tool_name="create_linear_issue",
+        status="cancelled",
+        duration_ms=300_000,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=conversation_id,
+        part_type="tool_request",
+        seq=2,
+        tool_name="create_linear_issue",
+        status="failed",
+        duration_ms=1_200,
+        started_at=now,
+    )
+    await _insert_part(
+        conversation_id=conversation_id,
+        part_type="sub_agent_request",
+        seq=3,
+        tool_name="ResearchAgent",
+        status="cancelled",
+        duration_ms=5_000,
+        started_at=now,
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["tool_calls"] == 2
+    assert body["totals"]["failed_tool_calls"] == 1
+    assert body["totals"]["tool_success_rate"] == pytest.approx(50.0)
+    assert body["totals"]["sub_agent_calls"] == 1
+    assert body["totals"]["failed_sub_agent_calls"] == 0
+    assert body["totals"]["sub_agent_success_rate"] == pytest.approx(100.0)
+
+    tool_row = next(row for row in body["by_tool"] if row["tool_name"] == "create_linear_issue")
+    assert tool_row["calls"] == 2
+    assert tool_row["failed_calls"] == 1
+    assert tool_row["success_rate"] == pytest.approx(50.0)
+
+    sub_agent_row = next(row for row in body["by_sub_agent"] if row["sub_agent_name"] == "ResearchAgent")
+    assert sub_agent_row["calls"] == 1
+    assert sub_agent_row["failed_calls"] == 0
+    assert sub_agent_row["success_rate"] == pytest.approx(100.0)
+
+
+@pytest.mark.asyncio
 async def test_usage_metrics_by_agent_preserves_explicit_request_agent_and_conversation_ownership(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     main_agent_id = "usage_metrics_agent_main"

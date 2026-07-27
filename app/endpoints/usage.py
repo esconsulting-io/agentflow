@@ -538,9 +538,15 @@ _DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 
 def _failed_execution_call_case(alias: str = "") -> str:
-    """SQL CASE for failed tool/sub-agent request rows."""
+    """SQL CASE for real tool/sub-agent execution failures.
+
+    Counts only ``status = 'failed'``. Cancellations, approval/question
+    timeouts, and other non-executed terminal outcomes must not inflate the
+    Usage Failed column or depress success rate — those persist as
+    ``cancelled`` or ``completed`` per ``execution_status_for_terminal_outcome``.
+    """
     prefix = f"{alias}." if alias else ""
-    return f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') THEN 1 ELSE 0 END"
+    return f"CASE WHEN COALESCE({prefix}status, '') = 'failed' THEN 1 ELSE 0 END"
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:

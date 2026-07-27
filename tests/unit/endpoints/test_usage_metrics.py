@@ -83,17 +83,19 @@ class _FakeMetricDb:
         return _FakeMetricSession(self)
 
 
-def test_failed_execution_call_case_uses_status_only() -> None:
+def test_failed_execution_call_case_counts_only_failed_status() -> None:
     sql = _failed_execution_call_case()
 
-    assert "COALESCE(status, '') IN ('failed', 'cancelled')" in sql
+    assert "COALESCE(status, '') = 'failed'" in sql
+    assert "cancelled" not in sql
     assert "error_info" not in sql
 
 
 def test_failed_execution_call_case_applies_table_alias() -> None:
     sql = _failed_execution_call_case("cp")
 
-    assert "COALESCE(cp.status, '') IN ('failed', 'cancelled')" in sql
+    assert "COALESCE(cp.status, '') = 'failed'" in sql
+    assert "cancelled" not in sql
     assert "error_info" not in sql
 
 
