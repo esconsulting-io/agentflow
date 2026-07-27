@@ -241,6 +241,29 @@ async def test_retry_exhaustion_raises_typed_error(_patch_sleep: list[float]):
 
 
 @pytest.mark.asyncio
+async def test_retry_exhausted_429_stays_retry_exhausted(_patch_sleep: list[float]):
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, request=request, json={"detail": "slow down"})
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError) as excinfo:
+            await client.execute("Op", "query { ok }", idempotent=True)
+    finally:
+        await client._http_client.aclose()
+
+    err = excinfo.value
+    assert err.last_status == 429
+    assert err.error_type == "GRAPHQL_RETRY_EXHAUSTED"
+    assert err.is_retryable is True
+    assert calls == _RETRY_MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
 async def test_max_attempts_one_disables_retry_for_retryable_status(_patch_sleep: list[float]):
     calls = 0
 

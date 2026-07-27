@@ -195,9 +195,10 @@ def _slack_action_payload(
     name="list_slack_channels",
     label="List Slack Channels",
     description=(
-        "List Slack destinations with compact output. Returns channels and group DMs by default. "
-        "Set include_direct_messages=true to also include 1:1 DMs. "
-        "For person-name requests, use find_slack_users + send_slack_message (with user id)."
+        "List Slack destinations. Returns {channels: [{id, name, conversation_type, ...}]}. "
+        "Includes channels and group DMs by default; set include_direct_messages=true for 1:1 DMs. "
+        "query filters channel/DM titles only (e.g. 'engineering', 'cs-kohler') — not people. "
+        "For person-name or email lookup, use find_slack_users, then send_slack_dm with the returned user ID."
     ),
     tags=["slack", "channels", "list", "graphql"],
     group="Slack",
@@ -210,14 +211,14 @@ async def list_slack_channels(
     include_group_direct_messages: bool = True,
     query: SlackQuery | None = None,
     limit: SlackChannelLimit = 50,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """
     List Slack destinations the user is a member of.
 
     Args:
         include_direct_messages: Include 1:1 DMs in results.
         include_group_direct_messages: Include group DMs in results.
-        query: Filter channels by name.
+        query: Filter destinations by channel/DM title (not person names).
         limit: Max channels to return. Must be a positive integer, max 200.
     """
     tool_name = "list_slack_channels"
@@ -275,15 +276,8 @@ async def list_slack_channels(
             "is_member": bool(raw_channel.get("is_member", True)),
         }
 
-        if query_filter_lower:
-            searchable_values = [
-                compact_channel["id"],
-                compact_channel["name"],
-                compact_channel["conversation_type"],
-                str(compact_channel.get("dm_user_id") or ""),
-            ]
-            if not any(query_filter_lower in str(value).lower() for value in searchable_values):
-                continue
+        if query_filter_lower and query_filter_lower not in channel_name.lower():
+            continue
 
         compact_channels.append(compact_channel)
 
@@ -300,7 +294,7 @@ async def list_slack_channels(
         )
     )
 
-    return compact_channels[:limit]
+    return {"channels": compact_channels[:limit]}
 
 
 @depends_on_client("graphql")

@@ -89,6 +89,15 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_split_reaction_tool
     assert search_schema["properties"]["sort"]["enum"] == ["timestamp", "score"]
 
 
+async def test_list_slack_channels_description_routes_user_ids_only_to_dm_tool() -> None:
+    description = slack_tools.list_slack_channels.get().description
+
+    assert "use find_slack_users, then send_slack_dm with the returned user ID" in description
+    assert "send_slack_message" not in description
+    assert _schema_for(slack_tools.send_slack_message)["properties"]["channel_id"]["pattern"] == "^[CDG]"
+    assert _schema_for(slack_tools.send_slack_dm)["properties"]["user_id"]["pattern"] == "^[UW]"
+
+
 async def test_slack_tools_require_user_auth_context_before_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_context()
 
@@ -159,16 +168,67 @@ async def test_list_slack_channels_uses_api_conversation_contract(monkeypatch: p
     assert "integrationUuid" not in captured["query"]
     assert "teamId" not in captured["query"]
     assert captured["variables"] == {"includeDirectMessages": True}
-    assert result == [
-        {
-            "id": "C123",
-            "name": "general",
-            "conversation_type": "public_channel",
-            "dm_user_id": None,
-            "is_private": False,
-            "is_member": True,
+    assert result == {
+        "channels": [
+            {
+                "id": "C123",
+                "name": "general",
+                "conversation_type": "public_channel",
+                "dm_user_id": None,
+                "is_private": False,
+                "is_member": True,
+            }
+        ],
+    }
+
+
+async def test_list_slack_channels_person_name_query_does_not_match_channel_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        return {
+            "slackConversations": [
+                {
+                    "id": "C123",
+                    "name": "engineering",
+                    "conversation_type": "public_channel",
+                    "is_private": False,
+                    "is_member": True,
+                }
+            ]
         }
-    ]
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.list_slack_channels(query="Shane")
+
+    assert result == {"channels": []}
+
+
+async def test_list_slack_channels_query_matches_title_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        return {
+            "slackConversations": [
+                {
+                    "id": "C123",
+                    "name": "engineering",
+                    "conversation_type": "public_channel",
+                    "dm_user_id": "U999",
+                    "is_private": False,
+                    "is_member": True,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    # id / conversation_type / dm_user_id must not count as query matches
+    for miss in ("C123", "public_channel", "U999"):
+        result = await slack_tools.list_slack_channels(query=miss)
+        assert result["channels"] == [], miss
+
+    hit = await slack_tools.list_slack_channels(query="engin")
+    assert [channel["name"] for channel in hit["channels"]] == ["engineering"]
 
 
 async def test_list_slack_channels_can_route_through_shared_action(
@@ -230,16 +290,18 @@ async def test_list_slack_channels_can_route_through_shared_action(
         "timeout": 30.0,
         "max_attempts": 1,
     }
-    assert result == [
-        {
-            "id": "C123",
-            "name": "general",
-            "conversation_type": "public_channel",
-            "dm_user_id": None,
-            "is_private": False,
-            "is_member": True,
-        }
-    ]
+    assert result == {
+        "channels": [
+            {
+                "id": "C123",
+                "name": "general",
+                "conversation_type": "public_channel",
+                "dm_user_id": None,
+                "is_private": False,
+                "is_member": True,
+            }
+        ],
+    }
 
 
 async def test_search_slack_messages_routes_shared_action_and_returns_result_count(
