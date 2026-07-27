@@ -96,6 +96,36 @@ async def test_load_wiki_rejects_cursor_for_non_list_actions() -> None:
         await wiki_tools.load_wiki(action="read", path="home.md", cursor="not-for-read")
 
 
+async def test_load_wiki_rejects_directory_path_on_read_before_lookup() -> None:
+    """Obs regression: action='read' with directory paths like 'automations'/'data'.
+
+    Deletion test: if the tool soft-redirects to list, or only surfaces the generic
+    service ValueError 'wiki page paths must end with .md' without the read/list
+    contract, this fails. Lookup must not run for a non-.md read path.
+    """
+    with (
+        patch.object(wiki_tools, "get_wiki_page", new=AsyncMock()) as mock_get,
+        pytest.raises(ToolError, match="action='list'") as exc_info,
+    ):
+        await wiki_tools.load_wiki(action="read", path="automations")
+
+    mock_get.assert_not_awaited()
+    assert exc_info.value.tool_name == "load_wiki"
+    assert "must end with .md" in str(exc_info.value)
+
+
+async def test_load_wiki_missing_page_raises_not_found() -> None:
+    """Missing pages must fail loudly — not soft-succeed as a plain string result."""
+    with (
+        patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=None)),
+        pytest.raises(ToolError, match="Wiki page not found: missing.md") as exc_info,
+    ):
+        await wiki_tools.load_wiki(action="read", path="missing.md")
+
+    assert exc_info.value.error_type == "WIKI_PAGE_NOT_FOUND"
+    assert exc_info.value.is_retryable is False
+
+
 async def test_load_wiki_reads_page() -> None:
     with patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=_page())):
         result = await wiki_tools.load_wiki(action="read", path="home.md")

@@ -140,6 +140,12 @@ async def load_wiki(
         _raise_tool_error("load_wiki", "query is required for action='search'.", inputs)
     if action == "read" and cursor is not None:
         _raise_tool_error("load_wiki", "cursor is only valid when action='list' or action='search'.", inputs)
+    if action == "read" and path is not None and not path.endswith(".md"):
+        _raise_tool_error(
+            "load_wiki",
+            "path for action='read' must end with .md; use action='list' to browse a directory.",
+            inputs,
+        )
     try:
         validated_limit = validate_wiki_search_limit(limit)
     except ValueError as e:
@@ -175,7 +181,13 @@ async def load_wiki(
             read_path = path or "home.md"
             page = await get_wiki_page(user_id, read_path)
             if page is None:
-                return f"Wiki page not found: {read_path}"
+                raise ToolError(
+                    message=f"Wiki page not found: {read_path}",
+                    tool_name="load_wiki",
+                    error_type="WIKI_PAGE_NOT_FOUND",
+                    is_retryable=False,
+                    inputs=_safe_tool_inputs(inputs),
+                )
             return _format_page(page.path, page.content, page.updated_at)
 
         assert query is not None
