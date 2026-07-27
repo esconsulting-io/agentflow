@@ -1,5 +1,7 @@
+import asyncio
 import json
 
+import httpx
 import pytest
 
 from framework.exceptions import ToolError
@@ -205,3 +207,46 @@ async def test_search_web_payload_dedupes_source_urls_and_counts_synthesis_slot(
         assert "word_count" not in metadata
         assert "is_ai_generated" not in metadata
         assert "result_rank" not in metadata
+
+
+async def test_search_web_timeout_aligns_executor_and_http_client():
+    assert search_web_mod.PERPLEXITY_REQUEST_TIMEOUT_SECONDS == 80.0
+    assert search_web_mod.PERPLEXITY_HTTP_TIMEOUT.read == 75.0
+    assert search_web_mod.PERPLEXITY_HTTP_TIMEOUT.connect == 10.0
+    assert search_web_mod.PERPLEXITY_REQUEST_TIMEOUT_SECONDS < search_web_mod.SEARCH_WEB_TIMEOUT_SECONDS
+    assert search_web_mod.search_web.get().timeout == search_web_mod.SEARCH_WEB_TIMEOUT_SECONDS
+
+
+async def test_search_web_total_request_timeout_is_retryable_provider_error(monkeypatch):
+    class _HangingClient:
+        async def post(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _HangingClient())
+    monkeypatch.setattr(search_web_mod, "PERPLEXITY_REQUEST_TIMEOUT_SECONDS", 0.001)
+
+    with pytest.raises(ToolError) as exc_info:
+        await search_web_mod.search_web_text("latest agent research")
+
+    error = exc_info.value
+    assert error.error_type == "PROVIDER_ERROR"
+    assert error.is_retryable is True
+    assert error.message == "Perplexity request timed out."
+
+
+async def test_search_web_http_timeout_is_retryable_provider_error(monkeypatch):
+    class _TimeoutClient:
+        async def post(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            raise httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _TimeoutClient())
+
+    with pytest.raises(ToolError) as exc_info:
+        await search_web_mod.search_web_text("latest agent research")
+
+    error = exc_info.value
+    assert error.error_type == "PROVIDER_ERROR"
+    assert error.is_retryable is True
+    assert "Perplexity request failed" in error.message

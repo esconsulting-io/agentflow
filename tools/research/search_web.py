@@ -24,6 +24,9 @@ logger = get_logger()
 MAX_SEARCH_WEB_RESULTS = 10
 MAX_PERPLEXITY_ERROR_CHARS = 500
 TOOL_NAME = "search_web"
+SEARCH_WEB_TIMEOUT_SECONDS = 100.0
+PERPLEXITY_REQUEST_TIMEOUT_SECONDS = 80.0
+PERPLEXITY_HTTP_TIMEOUT = httpx.Timeout(75.0, connect=10.0, write=10.0, pool=5.0)
 SearchWebResultCount = Annotated[int, Field(ge=1, le=MAX_SEARCH_WEB_RESULTS)]
 _http_clients_by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
 
@@ -33,7 +36,7 @@ def _get_perplexity_http_client() -> httpx.AsyncClient:
     client = _http_clients_by_loop.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(180.0, connect=10.0),
+            timeout=PERPLEXITY_HTTP_TIMEOUT,
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
             http2=True,
         )
@@ -112,6 +115,7 @@ def _raise_perplexity_status_error(status: int, raw: str) -> NoReturn:
     timeline_source="web",
     show_in_panel=False,
     evictable=True,
+    timeout=SEARCH_WEB_TIMEOUT_SECONDS,
     integration_dependencies=({"provider_id": "perplexity", "capability": "web_search"},),
 )
 async def search_web(
@@ -209,11 +213,12 @@ async def search_web_text(
             ],
         }
 
-        response = await _get_perplexity_http_client().post(
-            PERPLEXITY_SONAR_ENDPOINT,
-            headers=headers,
-            json=payload,
-        )
+        async with asyncio.timeout(PERPLEXITY_REQUEST_TIMEOUT_SECONDS):
+            response = await _get_perplexity_http_client().post(
+                PERPLEXITY_SONAR_ENDPOINT,
+                headers=headers,
+                json=payload,
+            )
 
         if response.status_code != 200:
             _raise_perplexity_status_error(response.status_code, response.text)
@@ -321,6 +326,14 @@ async def search_web_text(
             }
         return {"results": [item["content"] for item in result_items]}
 
+    except TimeoutError as e:
+        logger.error("Perplexity request exceeded its total timeout")
+        raise ToolError(
+            "Perplexity request timed out.",
+            tool_name=TOOL_NAME,
+            error_type="PROVIDER_ERROR",
+            is_retryable=True,
+        ) from e
     except httpx.HTTPError as e:
         logger.error(f"HTTP error occurred: {str(e)}")
         raise ToolError(
