@@ -8,6 +8,7 @@ every multi-KB search silently returned zero results.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -113,3 +114,19 @@ async def test_cold_search_with_query_capabilities_uses_runtime_only_initializat
 
     assert kb.initialization_modes == [False]
     assert len(kb.search_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_all_kb_timeouts_raise_instead_of_empty_success() -> None:
+    """Deletion test: soft-return empty when every KB times out → this fails."""
+
+    class _TimeoutKB(_FakeKB):
+        async def search(self, **_kwargs: Any) -> list[Any]:
+            raise asyncio.TimeoutError()
+
+    with pytest.raises(asyncio.TimeoutError, match="timed out"):
+        await search_multiple_kbs(
+            knowledge_bases=[_TimeoutKB("a"), _TimeoutKB("b")],
+            params=SearchParams(query="hello", top_k=5),
+            limit=5,
+        )

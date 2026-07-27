@@ -86,10 +86,9 @@ async def test_multi_kb_timeout_includes_initialization(monkeypatch):
 
     monkeypatch.setattr("framework.knowledge.multi_kb_search._get_kb_search_timeout", lambda: 0.001)
 
-    result = await search_multiple_kbs(knowledge_bases=[SlowInitKB()], params=SearchParams(query="q"), limit=1)
+    with pytest.raises(asyncio.TimeoutError, match="timed out"):
+        await search_multiple_kbs(knowledge_bases=[SlowInitKB()], params=SearchParams(query="q"), limit=1)
 
-    assert result["total_results"] == 0
-    assert result["search_metadata"]["errors"][0]["error"] == "timeout"
     assert initialization_modes == [False]
 
 

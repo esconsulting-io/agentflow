@@ -267,6 +267,15 @@ async def search_multiple_kbs(
     kb_names_searched = [kb.name for kb in knowledge_bases]
 
     if not fusion_input:
+        if per_kb_errors and len(per_kb_errors) >= len(knowledge_bases):
+            # Every selected KB failed — do not soft-succeed as "no evidence".
+            if all(error.get("error") == "timeout" for error in per_kb_errors):
+                raise asyncio.TimeoutError(f"All {len(per_kb_errors)} knowledge base searches timed out")
+            messages = "; ".join(
+                f"{error.get('kb_name', error.get('kb_id', 'kb'))}: {error.get('message', error.get('error'))}"
+                for error in per_kb_errors
+            )
+            raise RuntimeError(f"All {len(per_kb_errors)} knowledge base searches failed: {messages}")
         return {
             "results": [],
             "total_results": 0,

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,32 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 async def _collect(generator):
     return [item async for item in generator]
+
+
+async def test_retrieval_timeout_raises_tool_error_not_empty_success(monkeypatch):
+    """Obs regression: tool-level timeout must fail loudly, not soft-succeed empty results.
+
+    Deletion test: if the TimeoutError handler yields RetrievalResult(results=[]) again,
+    this test fails. Soft-success hides search failure from the agent as "no evidence".
+    """
+    monkeypatch.setattr(
+        retrieval_module,
+        "_get_available_kbs",
+        AsyncMock(return_value=[SimpleNamespace(id="kb-1", name="Docs")]),
+    )
+
+    async def _timeout_search(*_args, **_kwargs):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(retrieval_module.timeout_manager, "execute_with_timeout", _timeout_search)
+
+    with pytest.raises(ToolError, match="timed out") as exc_info:
+        await _collect(retrieval_module.retrieval(query="docs"))
+
+    err = exc_info.value
+    assert err.tool_name == "retrieval"
+    assert err.error_type == "RETRIEVAL_TIMEOUT"
+    assert err.is_retryable is True
 
 
 async def test_retrieval_validates_limit(monkeypatch):
@@ -30,13 +57,16 @@ async def test_retrieval_validates_limit(monkeypatch):
 
     monkeypatch.setattr(retrieval_module, "search_multiple_kbs", _fake_search_multiple_kbs)
 
-    await _collect(retrieval_module.retrieval(query=" docs ", limit=12))
+    await _collect(retrieval_module.retrieval(query="docs", limit=12))
 
     assert captured["limit"] == 12
     assert captured["params"].top_k == 12
 
     with pytest.raises(ToolError, match="limit must be between"):
         await _collect(retrieval_module.retrieval(query="docs", limit=10000))
+
+    with pytest.raises(ToolError, match="query cannot contain surrounding whitespace"):
+        await _collect(retrieval_module.retrieval(query=" docs "))
 
 
 async def test_retrieval_removes_selected_kb_title_from_content_query(monkeypatch):

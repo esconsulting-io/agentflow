@@ -49,7 +49,9 @@ logger = get_logger()
 def _require_query(query: str) -> str:
     if not isinstance(query, str) or not query.strip():
         raise ToolError("query is required.", tool_name="retrieval")
-    return query.strip()
+    if query != query.strip():
+        raise ToolError("query cannot contain surrounding whitespace.", tool_name="retrieval")
+    return query
 
 
 def _validate_limit(limit: int) -> int:
@@ -312,7 +314,7 @@ async def retrieval(
 
         yield RetrievalResult(**result)
 
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as e:
         execution_time = time.time() - start_time
         timeout_limit = timeout_manager.config.get_timeout(
             batch_size=len(available_kbs)
@@ -321,28 +323,20 @@ async def retrieval(
         )
 
         logger.error(f"[Retrieval] Timed out after {execution_time:.2f}s (limit: {timeout_limit}s)")
-
-        yield RetrievalResult(
-            results=[],
-            total_results=0,
-            search_metadata=build_search_contract_metadata(
-                query=query,
-                search_type=search_type,
-                limit=limit,
-                similarity_threshold=None,
-                multi_kb=True,
-                processing_time_ms=round(execution_time * 1000, 2),
-                knowledge_bases_searched=[],
-                qualified_result_count=0,
-                truncated=False,
-                error=f"Timeout after {timeout_limit} seconds",
-                error_type="TimeoutError",
-            ),
-        )
+        raise ToolError(
+            f"Retrieval timed out after {timeout_limit} seconds",
+            tool_name="retrieval",
+            error_type="RETRIEVAL_TIMEOUT",
+            is_retryable=True,
+            details={"timeout_seconds": timeout_limit, "elapsed_seconds": round(execution_time, 2)},
+        ) from e
 
     except GeneratorExit:
         logger.info("[Retrieval] Generator exit - consumer stopped consuming")
         return
+
+    except ToolError:
+        raise
 
     except Exception as e:
         execution_time = time.time() - start_time
