@@ -323,7 +323,7 @@ async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch,
         (
             "handle_account_summary_refresh",
             "tools.research.account_research.account_summary.account_summary",
-            {},
+            {"failed": 0},
         ),
         (
             "handle_account_news_refresh",

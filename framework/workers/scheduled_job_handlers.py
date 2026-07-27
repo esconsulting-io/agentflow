@@ -70,6 +70,31 @@ def _resolve_batch_size(config: dict[str, Any], default: int = ACCOUNT_BATCH_SIZ
     return batch_size
 
 
+def _resolve_account_ids(config: dict[str, Any]) -> list[str]:
+    """Validate an explicitly configured account batch without repairing it.
+
+    Missing, null, and empty lists preserve the existing enumerate-active-accounts
+    behavior. Any other shape is invalid; treating a falsey scalar as "not set"
+    can accidentally broaden one malformed job into a tenant-wide refresh.
+    """
+    account_ids = config.get("account_ids")
+    if account_ids is None:
+        return []
+    if not isinstance(account_ids, list):
+        raise ValueError("account_ids must be a list of exact non-empty strings")
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for index, account_id in enumerate(account_ids):
+        if not isinstance(account_id, str) or not account_id or account_id != account_id.strip():
+            raise ValueError(f"account_ids[{index}] must be an exact non-empty string")
+        if account_id in seen:
+            raise ValueError(f"account_ids must not contain duplicates: {account_id!r}")
+        seen.add(account_id)
+        resolved.append(account_id)
+    return resolved
+
+
 def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
     """Resolve the KB processing staleness threshold (seconds) from job config.
 
@@ -131,7 +156,7 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
 
     logger.info(f"Running account_summary_refresh for tenant {tenant_id}")
 
-    account_ids = config.get("account_ids") or []
+    account_ids = _resolve_account_ids(config)
     if not account_ids:
         account_ids = await _get_active_account_ids(_resolve_batch_size(config))
 
@@ -145,11 +170,15 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
             try:
                 await account_summary(account_id=account_id, force_refresh=True)
                 results.append({"account_id": account_id, "status": "ok"})
-            except (ValueError, TypeError, RuntimeError) as e:
+            except ToolError as e:
                 logger.warning(f"account_summary_refresh failed for {account_id}: {e}")
                 results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
-    return {"processed": len(results), "results": results}
+    failed = sum(1 for row in results if row.get("status") == "error")
+    if failed and failed == len(results):
+        raise RuntimeError(f"account_summary_refresh failed for all {failed} accounts (tenant {tenant_id})")
+
+    return {"processed": len(results), "failed": failed, "results": results}
 
 
 async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
@@ -157,7 +186,7 @@ async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) ->
 
     logger.info(f"Running account_news_refresh for tenant {tenant_id}")
 
-    account_ids = config.get("account_ids") or []
+    account_ids = _resolve_account_ids(config)
     if not account_ids:
         account_ids = await _get_active_account_ids(_resolve_batch_size(config))
 
@@ -183,7 +212,7 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
 
     logger.info(f"Running recommendation_generation for tenant {tenant_id}")
 
-    account_ids = config.get("account_ids") or []
+    account_ids = _resolve_account_ids(config)
     if not account_ids:
         account_ids = await _get_active_account_ids(_resolve_batch_size(config, default=RECOMMENDATION_BATCH_SIZE))
 

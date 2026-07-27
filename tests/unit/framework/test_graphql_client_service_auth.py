@@ -1,8 +1,9 @@
 """Auth-path tests for tenant-scoped service principals (background/scheduled jobs).
 
-A service principal has no delegated user, so it must authenticate to the API via
-internal-proxy service auth (``INTERNAL_API_TOKEN`` + ``snc-tenant``) and send NO
-``snc-userid`` header — while the existing user-delegated path is unchanged.
+Service principals authenticate via ``INTERNAL_API_TOKEN`` + ``snc-tenant`` and
+send ``snc-userid=system@syncly.us`` so Core API mutations that require an audit
+actor have an explicit subject. Human internal-proxy calls still send the
+delegated human id.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from framework.services.graphql_client import (
     _POOL_TIMEOUT,
     _READ_TIMEOUT,
     _WRITE_TIMEOUT,
+    SERVICE_PRINCIPAL_CORE_API_ACTOR_ID,
     GraphQLClient,
     GraphQLProfile,
 )
@@ -60,7 +62,10 @@ def _clean_context():
 
 
 @pytest.mark.asyncio
-async def test_service_principal_sends_tenant_header_without_userid(monkeypatch):
+async def test_service_principal_sends_system_actor_userid(monkeypatch):
+    """Prod (LLM Obs account_summary): omitting snc-userid made Core persist fail
+    after LLM with "User ID is required to persist generated account fields."
+    """
     monkeypatch.setenv("INTERNAL_API_TOKEN", "svc-internal-token")
     set_tenant_context("acme")
     set_auth_principal(build_service_principal(tenant_id="acme"))
@@ -72,13 +77,11 @@ async def test_service_principal_sends_tenant_header_without_userid(monkeypatch)
     headers = captured["headers"]
     assert headers["authorization"] == "Bearer svc-internal-token"
     assert headers["snc-tenant"] == "acme"
-    assert "snc-userid" not in headers
+    assert headers["snc-userid"] == SERVICE_PRINCIPAL_CORE_API_ACTOR_ID
 
 
 @pytest.mark.asyncio
 async def test_service_principal_works_with_prefer_internal_auth(monkeypatch):
-    """``account_recommendations`` passes ``prefer_internal_auth=True``; a service
-    principal must satisfy it (no user context) rather than raising."""
     monkeypatch.setenv("INTERNAL_API_TOKEN", "svc-internal-token")
     set_tenant_context("acme")
     set_auth_principal(build_service_principal(tenant_id="acme"))
@@ -90,12 +93,11 @@ async def test_service_principal_works_with_prefer_internal_auth(monkeypatch):
     headers = captured["headers"]
     assert headers["authorization"] == "Bearer svc-internal-token"
     assert headers["snc-tenant"] == "acme"
-    assert "snc-userid" not in headers
+    assert headers["snc-userid"] == SERVICE_PRINCIPAL_CORE_API_ACTOR_ID
 
 
 @pytest.mark.asyncio
-async def test_user_principal_still_sends_both_headers(monkeypatch):
-    """Regression: a real user internal-proxy call is unchanged — tenant AND userid."""
+async def test_user_principal_still_sends_delegated_human_userid(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "svc-internal-token")
     user_id = canonical_principal_id(provider="auth0", issuer="https://login.test", subject="u-1", kind="human")
     set_tenant_context("acme")
@@ -113,9 +115,10 @@ async def test_user_principal_still_sends_both_headers(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_service_principal_requires_internal_token(monkeypatch):
-    """With no INTERNAL_API_TOKEN, a service principal fails loudly rather than
-    silently falling back to the profile bearer token."""
-    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.setattr(
+        "framework.services.graphql_client.get_internal_api_token",
+        lambda: "",
+    )
     set_tenant_context("acme")
     set_auth_principal(build_service_principal(tenant_id="acme"))
 

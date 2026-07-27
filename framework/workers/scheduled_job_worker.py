@@ -334,10 +334,10 @@ async def poll_tenant(tenant_id: str) -> None:
             # Handlers that reach the warehouse (account research, recommendations)
             # go through the GraphQL client, which authenticates from the tool-context
             # principal — not the DB-routing ``tenant_context`` above. Scheduled jobs
-            # are tenant-wide with no user, so run each handler as a tenant-scoped
-            # service principal (internal-proxy auth: INTERNAL_API_TOKEN + snc-tenant,
-            # no snc-userid). ``service_principal_context`` restores the prior
-            # tool-context on exit and leaves the DB-routing tenant untouched.
+            # are tenant-wide with no delegated human, so run each handler as a
+            # tenant-scoped service principal (INTERNAL_API_TOKEN + snc-tenant +
+            # snc-userid=system@syncly.us). ``service_principal_context`` restores
+            # the prior tool-context on exit and leaves the DB-routing tenant untouched.
             try:
                 with service_principal_context(tenant_id):
                     handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)

@@ -28,6 +28,10 @@ from framework.security.redaction import redact_text, redact_value
 logger = logging.getLogger(__name__)
 telemetry_logger = logging.getLogger("agent_framework")
 
+# Core API audit subject for tenant-scoped service principals (raw id; not afp:).
+# Matches api SYSTEM_USER_EMAILS[0] used for automation writes.
+SERVICE_PRINCIPAL_CORE_API_ACTOR_ID = "system@syncly.us"
+
 # Connect/write/pool kept tight (5s) since GraphQL endpoints are inside the
 # tenant network. Read tolerates slow resolvers (30s) without freezing the
 # pool. Pool capacities sized for fan-out under load (100 total / 20 idle).
@@ -287,10 +291,10 @@ class GraphQLClient:
         )
         internal_api_token = get_internal_api_token()
         has_tenant = isinstance(tenant_id, str) and bool(tenant_id.strip())
-        # A service/system principal (e.g. a tenant-wide scheduled job) authenticates
-        # for the whole tenant with no delegated user. Its ``user_id`` is a canonical
-        # *service* id, not a person, so it must not populate the user internal-proxy
-        # path (which would send a bogus ``snc-userid``).
+        # A service/system principal authenticates for the whole tenant. Its
+        # canonical ``user_id`` is a service id, not a person — do not treat it as
+        # a delegated human internal-proxy actor. Service calls still send
+        # ``snc-userid=system@syncly.us`` for Core API audit fields.
         principal = get_auth_principal()
         is_service_principal = principal is not None and principal.principal_kind in ("service", "system")
         has_internal_context = (
@@ -385,10 +389,13 @@ class GraphQLClient:
             use_internal_proxy or (bool(internal_api_token) and token.strip() == internal_api_token)
         ):
             headers["snc-tenant"] = tenant_id.strip()  # type: ignore[union-attr]
-            # A tenant-scoped service principal carries no user, so it sends no
-            # ``snc-userid`` — the API resolves it as a tenant-wide internal caller.
             if has_internal_context:
                 headers["snc-userid"] = user_id.strip()  # type: ignore[union-attr]
+            else:
+                # Service principals have no delegated human. Core API mutations
+                # that audit createdByUserId still require snc-userid — send the
+                # platform system actor explicitly (no API-side fallback).
+                headers["snc-userid"] = SERVICE_PRINCIPAL_CORE_API_ACTOR_ID
 
         # Optional API key header support
         api_key = os.getenv("GRAPHQL_API_KEY")

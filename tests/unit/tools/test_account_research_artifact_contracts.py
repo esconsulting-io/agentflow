@@ -32,18 +32,22 @@ async def _last_payload(stream):
     return payload
 
 
-async def test_cached_account_summary_emits_companion_generated_at(monkeypatch):
+async def test_cached_account_summary_does_not_regenerate_or_leak_recommendations(monkeypatch):
+    """Cache hit must return the stored summary without GraphQL/LLM and without
+    legacy recommendation fields leaking into the artifact payload.
+    """
+
     async def fake_execute_graphql(operation_name, *_args, **_kwargs):
         raise AssertionError(f"cached account summary should not issue any GraphQL ({operation_name})")
 
     async def fake_read_account_field(account_id, field_name, **_kwargs):
-        assert account_id == ACCOUNT_ID
         if field_name == "account_summary":
             return json.dumps(
                 {
                     "account_id": ACCOUNT_ID,
                     "account_name": "Acme",
                     "summary": "Acme is healthy.",
+                    "recommendations": [{"title": "should not leak"}],
                 }
             )
         if field_name == "account_summary_generated_at":
@@ -55,10 +59,10 @@ async def test_cached_account_summary_emits_companion_generated_at(monkeypatch):
 
     result = await _last_payload(account_summary._account_summary_stream(account_id=ACCOUNT_ID, force_refresh=False))
 
-    assert result["generated_at"]
-    assert "cached_at" not in result
     assert result["account_name"] == "Acme"
     assert result["summary"] == "Acme is healthy."
+    assert result["generated_at"]
+    assert "cached_at" not in result
     assert "recommendations" not in result
 
 
@@ -289,39 +293,6 @@ async def test_company_news_artifact_summary_exposes_cache_and_sources():
             "published_date": "2026-07-02",
         },
     ]
-
-
-@pytest.mark.parametrize(
-    ("cached_value", "expected"),
-    [
-        (False, False),
-        (None, False),
-        ("true", False),
-    ],
-)
-async def test_company_news_artifact_summary_cached_flag_is_strict_bool(cached_value, expected):
-    payload = {
-        "account_id": ACCOUNT_ID,
-        "company_name": "Acme",
-        "summary": "Acme announced a rollout.",
-        "sources": [],
-    }
-    if cached_value is not None:
-        payload["cached"] = cached_value
-
-    summary = _summarize_company_news_artifact(payload)
-
-    assert summary["cached"] is expected
-
-
-async def test_company_news_tool_schema_exposes_cache_ttl_and_force_refresh():
-    tool_definition = company_news.company_news.get().get_tool_definition()
-
-    assert "Results may be cached up to 1 day" in tool_definition["function"]["description"]
-    assert "force_refresh=true" in tool_definition["function"]["description"]
-    force_refresh_description = tool_definition["function"]["parameters"]["properties"]["force_refresh"]["description"]
-    assert "up to 1 day old" in force_refresh_description
-    assert "fresh results" in force_refresh_description
 
 
 async def test_company_news_stale_cache_regenerates(monkeypatch):

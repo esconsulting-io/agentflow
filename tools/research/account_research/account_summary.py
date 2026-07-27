@@ -94,7 +94,7 @@ def account_summary(
     Returns cached results when available unless force_refresh is True.
 
     Args:
-        account_id: The Syncly account ID.
+        account_id: Canonical Syncly account UUID (not a display name).
         force_refresh: Skip cached results and regenerate.
 
     Returns:

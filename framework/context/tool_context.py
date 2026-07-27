@@ -624,14 +624,12 @@ def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> Authentic
 
 
 def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
-    """Build a tenant-scoped service principal for background jobs with no delegated user.
+    """Build a tenant-scoped service principal for background jobs with no delegated human.
 
-    Tenant-wide scheduled jobs (account research, recommendation refresh) act for
-    the whole tenant, not any one user. This principal carries a ``service``
-    identity and no delegated actor, so the GraphQL client authenticates it via
-    internal-proxy service auth (``INTERNAL_API_TOKEN`` + ``snc-tenant``) with no
-    ``snc-userid`` header — distinct from ``build_internal_proxy_principal``,
-    which acts on behalf of a specific human.
+    Tenant-wide scheduled jobs act for the whole tenant. GraphQL auth uses
+    ``INTERNAL_API_TOKEN`` + ``snc-tenant`` and sends ``snc-userid=system@syncly.us``
+    so Core API mutations that require an audit actor have an explicit subject —
+    distinct from ``build_internal_proxy_principal``, which delegates a human.
     """
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     service_identity = PrincipalRef(

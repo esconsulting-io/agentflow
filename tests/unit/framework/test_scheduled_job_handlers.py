@@ -86,15 +86,23 @@ async def test_processes_explicit_account_batch(patch_generator):
     }
 
 
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param({"batch_size": 25}, id="account-ids-absent"),
+        pytest.param({"batch_size": 25, "account_ids": None}, id="account-ids-null"),
+        pytest.param({"batch_size": 25, "account_ids": []}, id="account-ids-empty"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_falls_back_to_active_account_ids(monkeypatch, patch_generator):
+async def test_falls_back_to_active_account_ids(monkeypatch, patch_generator, config):
     async def fake_active_ids(limit: int) -> list[str]:
         assert limit == 25
         return ["b1", "b2"]
 
     monkeypatch.setattr(handlers, "_get_active_account_ids", fake_active_ids)
 
-    result = await handlers.handle_recommendation_generation(_TENANT_ID, {"batch_size": 25})
+    result = await handlers.handle_recommendation_generation(_TENANT_ID, config)
 
     assert len(patch_generator) == 2
     assert patch_generator == ["b1", "b2"]
@@ -106,6 +114,36 @@ async def test_falls_back_to_active_account_ids(monkeypatch, patch_generator):
             {"account_id": "b2", "status": "ok"},
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "account_ids",
+    [
+        "",
+        "account-1",
+        {},
+        [""],
+        [" account-1"],
+        ["account-1 "],
+        ["account-1", "account-1"],
+        [123],
+    ],
+)
+@pytest.mark.asyncio
+async def test_malformed_explicit_account_ids_do_not_broaden_to_tenant_enumeration(
+    monkeypatch,
+    patch_generator,
+    account_ids,
+):
+    async def unexpected_enumeration(_limit: int) -> list[str]:
+        raise AssertionError("malformed explicit account_ids must not enumerate tenant accounts")
+
+    monkeypatch.setattr(handlers, "_get_active_account_ids", unexpected_enumeration)
+
+    with pytest.raises(ValueError, match="account_ids"):
+        await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": account_ids})
+
+    assert patch_generator == []
 
 
 @pytest.mark.asyncio

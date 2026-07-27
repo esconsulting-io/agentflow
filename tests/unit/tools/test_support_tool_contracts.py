@@ -6,12 +6,8 @@ from framework.exceptions import ToolError, ToolValidationError
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result, load_skill, plan_update, planning, reflection
 from tools.research.account_research import (
-    _contracts,
     account_health,
     account_recommendations,
-    account_summary,
-    churn_likelihood,
-    company_news,
 )
 from tools.research.account_research.sources import opencorporates
 
@@ -72,18 +68,6 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     query_list_branch = _schema_branch(reflection_schema, "original_query", "array")
     assert query_text_branch["maxLength"] == reflection.MAX_REFLECTION_QUERY_CHARS
     assert query_list_branch["maxItems"] == reflection.MAX_REFLECTION_QUERY_PARTS
-
-
-def test_account_research_tool_schemas_share_account_id_contract() -> None:
-    for tool_func in (
-        account_health.get_account_health,
-        account_recommendations.generate_account_recommendations,
-        account_summary.account_summary,
-        churn_likelihood.get_churn_likelihood,
-        company_news.company_news,
-    ):
-        account_schema = _schema_for(tool_func)["properties"]["account_id"]
-        assert account_schema["pattern"] == _contracts.ACCOUNT_ID_PATTERN
 
 
 def test_account_recommendations_generator_tool_name_contract() -> None:

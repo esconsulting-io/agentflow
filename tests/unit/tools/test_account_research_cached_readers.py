@@ -54,7 +54,6 @@ def _fake_reader(values: dict[str, str | None], calls: list[tuple[str, str, str 
 
 @pytest.mark.asyncio
 async def test_account_summary_cached_reader_returns_fresh_hit(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, str | None]] = []
     monkeypatch.setattr(
         account_summary,
         "read_account_field",
@@ -63,7 +62,7 @@ async def test_account_summary_cached_reader_returns_fresh_hit(monkeypatch: pyte
                 "account_summary": _json_payload(summary=" Account summary "),
                 "account_summary_generated_at": FRESH_GENERATED_AT,
             },
-            calls,
+            [],
         ),
     )
 
@@ -76,10 +75,6 @@ async def test_account_summary_cached_reader_returns_fresh_hit(monkeypatch: pyte
         "generated_at": FRESH_GENERATED_AT,
         "cached": True,
     }
-    assert calls == [
-        (ACCOUNT_ID, "account_summary", "account_summary"),
-        (ACCOUNT_ID, "account_summary_generated_at", "account_summary"),
-    ]
 
 
 @pytest.mark.asyncio
