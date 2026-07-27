@@ -361,10 +361,7 @@ async def _fetch_raw_meetings_by_uuid(
     meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
     valid_meetings = [meeting for meeting in meetings if isinstance(meeting, dict)]
     meetings_by_uuid = {meeting.get("uuid"): meeting for meeting in valid_meetings}
-    ordered = [meetings_by_uuid[uuid] for uuid in uuids if uuid in meetings_by_uuid]
-    requested = set(uuids)
-    ordered.extend(meeting for meeting in valid_meetings if meeting.get("uuid") not in requested)
-    return ordered
+    return [meetings_by_uuid[uuid] for uuid in uuids if uuid in meetings_by_uuid]
 
 
 async def _fetch_meetings_by_uuid(
@@ -377,6 +374,15 @@ async def _fetch_meetings_by_uuid(
 ) -> dict[str, Any]:
     """Batch-fetch and format full meeting details."""
     meetings = await _fetch_raw_meetings_by_uuid(uuids, include_custom_fields=True)
+    found = {meeting.get("uuid") for meeting in meetings}
+    missing = [uuid for uuid in uuids if uuid not in found]
+    if missing:
+        raise ToolError(
+            f"meeting_uuids not found: {', '.join(missing)}",
+            tool_name="search_meetings",
+            is_retryable=False,
+            error_type="MEETING_NOT_FOUND",
+        )
     if any(v is not None for v in (attendee_email, external_only, internal_only, response_status)):
         meetings = _apply_client_side_filters(
             meetings,
@@ -1042,12 +1048,12 @@ async def search_meetings(
     )
 
     if name is not None:
-        name = validate_non_empty_string(name, field_name="name", tool_name=tool_name)
+        name = validate_exact_string(name, field_name="name", tool_name=tool_name)
     if record_id is not None:
         record_id = validate_exact_string(record_id, field_name="record_id", tool_name=tool_name)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
-    if meeting_uuids:
+    if meeting_uuids is not None:
         return await _fetch_meetings_by_uuid(
             _validate_meeting_uuid_list(meeting_uuids, tool_name=tool_name),
             attendee_email=attendee_email,
