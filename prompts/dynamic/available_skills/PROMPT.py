@@ -19,13 +19,27 @@ _skills_resource_scope_key = make_scope_key(get_skills, get_tools)
 # The skill catalog is only actionable through ``load_skill``.
 _load_skill_scope_key = make_tool_scope_key("load_skill")
 
+# Closed-set discipline: without this, models invent skill_name from agent
+# titles, account names, topics, or tool names. Mirror available_artifacts'
+# <instructions> pattern.
+_CATALOG_INSTRUCTION = (
+    "This is a closed catalog of playbooks you may load with load_skill. "
+    "Copy skill_name exactly from a <name> below; each name is a kebab-case identifier. "
+    "Do not invent skill names from the agent title, company/account names, "
+    "user topics, or tool names. If nothing below matches the task, skip "
+    "load_skill and use tools or knowledge bases instead."
+)
+
 
 def _skills_scope_key() -> str:
     return f"{_skills_resource_scope_key()}|{_load_skill_scope_key()}"
 
 
 def _render_xml(skills: Sequence[Skill]) -> str:
-    lines = ["<available_skills>"]
+    lines = [
+        "<available_skills>",
+        f"  <instructions>{escape(_CATALOG_INSTRUCTION)}</instructions>",
+    ]
     for skill in skills:
         lines.append("  <skill>")
         lines.append(f"    <name>{escape(skill.name)}</name>")

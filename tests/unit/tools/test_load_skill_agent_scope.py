@@ -170,7 +170,9 @@ async def test_load_skill_respects_empty_run_scope():
         await load_skill_module.load_skill("account-magazine")
 
     assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
-    assert "not found in this agent's catalog" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "This agent has no skills in its catalog." in message
 
 
 async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
@@ -190,7 +192,96 @@ async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
         await load_skill_module.load_skill("brand")
 
     assert exc_info.value.error_type == "SKILL_LOAD_ERROR"
-    assert "not found in this agent's catalog" in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+    assert "exact <name> from <available_skills>" in message
+
+
+async def test_load_skill_not_found_lists_bound_catalog_for_spaced_title():
+    """Spaced titles used to die at schema validation; surface the catalog instead."""
+    from jsonschema import validate
+
+    schema = load_skill_module.load_skill.get().input_schema_openai
+    # Schema must accept the spaced title so the tool body can return the catalog.
+    validate({"skill_name": "Keystone Ridge Insurance", "action": "read"}, schema)
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [
+            _skill(id="a", name="email-drafting"),
+            _skill(id="b", name="account-magazine"),
+        ]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("Keystone Ridge Insurance")
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine, email-drafting" in message
+
+
+async def test_load_skill_not_found_lists_only_runtime_available_skills():
+    unavailable = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    available = _skill(id="account-skill", name="account-magazine")
+
+    with (
+        patch.object(
+            load_skill_module,
+            "list_skills",
+            new=AsyncMock(return_value=[unavailable, available]),
+        ),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("missing-skill")
+
+    message = str(exc_info.value)
+    assert "Available skills: account-magazine" in message
+    assert "podcast-production" not in message
+
+
+async def test_load_skill_rejects_underscore_or_case_variants_with_catalog():
+    """No aliasing: Account_Magazine must fail loudly and list exact catalog names."""
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [_skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("Account_Magazine")
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: account-magazine" in message
+
+
+async def test_load_skill_miss_does_not_fuzzy_match_substring_catalog_names():
+    """Prod hallucination: skill_name='claims' must not soft-match a claims playbook id."""
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [_skill(id="claims-skill", name="querying-lumon-claims-tables")]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_skill_module.load_skill("claims")
+
+    message = str(exc_info.value)
+    assert "not found in this agent's catalog" in message
+    assert "Available skills: querying-lumon-claims-tables" in message
 
 
 async def test_load_skill_resolves_by_uuid_against_bound_catalog():
@@ -284,6 +375,8 @@ async def test_load_skill_rejects_padded_structured_inputs_before_catalog_lookup
             await load_skill_module.load_skill("account-magazine", file_path=" references/guide.md ")
         with pytest.raises(ToolError, match="query is only valid"):
             await load_skill_module.load_skill("account-magazine", query="guide")
+        with pytest.raises(ToolError, match="query is required"):
+            await load_skill_module.load_skill("account-magazine", action="search", query=" guide ")
 
 
 async def test_load_skill_rejects_unknown_action_before_catalog_lookup():

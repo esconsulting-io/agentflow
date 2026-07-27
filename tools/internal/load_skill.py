@@ -10,18 +10,32 @@ from framework import tool
 from framework.context.tool_context import get_agent_id, get_skills, get_tools
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.skills import get_skill, list_skills
+from framework.skills import Skill, filter_skills_for_available_tools, get_skill, list_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
 MAX_SKILL_NAME_CHARS = 128
 MAX_SKILL_FILE_PATH_CHARS = 512
 MAX_SKILL_SEARCH_QUERY_CHARS = 200
-SKILL_NAME_PATTERN = r"^\S+$"
+MAX_AVAILABLE_SKILLS_IN_ERROR = 40
 
-SkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_CHARS, pattern=SKILL_NAME_PATTERN)]
+# No schema pattern on skill_name: invalid guesses must reach the tool body so
+# the not-found error can list the bound catalog. Exact match only — no aliasing.
+SkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_CHARS)]
 SkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PATH_CHARS)]
 SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
+
+
+def _format_available_skills(skills: list[Skill]) -> str:
+    names = sorted({skill.name for skill in skills})
+    if not names:
+        return " This agent has no skills in its catalog."
+    shown = names[:MAX_AVAILABLE_SKILLS_IN_ERROR]
+    suffix = f" Available skills: {', '.join(shown)}"
+    remaining = len(names) - len(shown)
+    if remaining > 0:
+        suffix += f" (+{remaining} more)"
+    return suffix + "."
 
 
 @tool(
@@ -30,8 +44,8 @@ SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARC
     group="Agent Capabilities",
     icon="book",
     description=(
-        "Load skill content, list files, or search within a skill directory. "
-        "Use when a task matches a skill listed in the available skills catalog."
+        "Load content or support files for a skill in the current catalog. "
+        "Pass skill_name as the exact <name> from <available_skills>."
     ),
     timeline_source="skill",
     show_in_timeline=False,
@@ -44,10 +58,10 @@ async def load_skill(
     query: SkillSearchQuery | None = None,
 ) -> str:
     """
-    Load skill content by name or id with filesystem-like access.
+    Load skill content by catalog name with filesystem-like access.
 
     Args:
-        skill_name: Skill id (UUID) or name from the available skills catalog.
+        skill_name: Exact <name> from the current <available_skills> catalog.
         file_path: File path relative to the skill root. If omitted with
             action="read", loads the main body.
         action: One of "read" (default), "list", or "search".
@@ -61,12 +75,12 @@ async def load_skill(
     if (
         not isinstance(skill_name, str)
         or not skill_name
+        or skill_name != skill_name.strip()
         or len(skill_name) > MAX_SKILL_NAME_CHARS
-        or any(char.isspace() for char in skill_name)
     ):
         raise ToolError(
             message=(
-                "skill_name must be a non-empty name or ID without whitespace "
+                "skill_name must be a non-empty name or ID without leading/trailing whitespace "
                 f"and no longer than {MAX_SKILL_NAME_CHARS} characters."
             ),
             tool_name="load_skill",
@@ -99,17 +113,22 @@ async def load_skill(
             inputs=inputs,
         )
     if action == "search":
-        if not isinstance(query, str) or not query.strip() or len(query.strip()) > MAX_SKILL_SEARCH_QUERY_CHARS:
+        if (
+            not isinstance(query, str)
+            or not query
+            or query != query.strip()
+            or len(query) > MAX_SKILL_SEARCH_QUERY_CHARS
+        ):
             raise ToolError(
                 message=(
-                    f"query is required for action='search' and cannot exceed {MAX_SKILL_SEARCH_QUERY_CHARS} characters"
+                    "query is required for action='search', must have no leading/trailing whitespace, "
+                    f"and cannot exceed {MAX_SKILL_SEARCH_QUERY_CHARS} characters"
                 ),
                 tool_name="load_skill",
                 error_type="SKILL_LOAD_ERROR",
                 is_retryable=False,
                 inputs=inputs,
             )
-        query = query.strip()
     elif query is not None:
         raise ToolError(
             message="query is only valid when action='search'.",
@@ -134,26 +153,8 @@ async def load_skill(
         )
 
     db = await get_database()
-    # Intersect by name OR id against the agent's bound catalog so the LLM
-    # can't probe other agents' skills by guessing kebab-case names like
-    # "brand" or "email-drafting".
-    skill = next(
-        (
-            s
-            for s in await list_skills(db=db, agent_id=agent_id, scope=get_skills())
-            if s.name == skill_name or s.id == skill_name
-        ),
-        None,
-    )
-    if skill is None:
-        raise ToolError(
-            message=f"Skill '{skill_name}' not found in this agent's catalog.",
-            tool_name="load_skill",
-            error_type="SKILL_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-
+    # Exact name/id match against the agent's bound catalog only — no aliases.
+    bound_skills = await list_skills(db=db, agent_id=agent_id, scope=get_skills())
     available_tool_names = get_tools()
     if available_tool_names is None:
         raise ToolError(
@@ -163,6 +164,21 @@ async def load_skill(
             is_retryable=False,
             inputs=inputs,
         )
+    available_skills = filter_skills_for_available_tools(bound_skills, available_tool_names)
+    skill = next((s for s in bound_skills if s.name == skill_name or s.id == skill_name), None)
+    if skill is None:
+        raise ToolError(
+            message=(
+                f"Skill '{skill_name}' not found in this agent's catalog."
+                f"{_format_available_skills(available_skills)} "
+                "Use an exact <name> from <available_skills>."
+            ),
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+
     if "load_skill" not in available_tool_names or not skill.is_available_for_tools(available_tool_names):
         raise ToolError(
             message=f"Skill '{skill_name}' is unavailable because its required tools are not enabled.",

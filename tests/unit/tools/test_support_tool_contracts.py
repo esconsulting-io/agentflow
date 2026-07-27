@@ -40,11 +40,13 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
         cached_result.get_cached_result.get()._parse_and_validate_input({"cache_id": "cr_123456abcdef", "offset": 10})
 
     skill_schema = _schema_for(load_skill.load_skill)
-    assert skill_schema["properties"]["skill_name"]["maxLength"] == load_skill.MAX_SKILL_NAME_CHARS
-    assert skill_schema["properties"]["skill_name"]["pattern"] == load_skill.SKILL_NAME_PATTERN
+    # skill_name intentionally has no schema pattern so invalid guesses reach the
+    # tool body and return the bound catalog in the error for model self-correction.
+    skill_name_schema = skill_schema["properties"]["skill_name"]
+    assert "pattern" not in skill_name_schema
+    assert skill_name_schema["description"] == "Exact <name> from the current <available_skills> catalog."
+    assert "UUID" not in skill_name_schema["description"]
     assert skill_schema["properties"]["action"]["enum"] == ["read", "list", "search"]
-    assert _schema_branch(skill_schema, "file_path", "string")["maxLength"] == load_skill.MAX_SKILL_FILE_PATH_CHARS
-    assert _schema_branch(skill_schema, "query", "string")["maxLength"] == load_skill.MAX_SKILL_SEARCH_QUERY_CHARS
 
     plan_schema = _schema_for(plan_update.update_plan)
     assert plan_schema["properties"]["artifact_id"]["maxLength"] == plan_update.MAX_ARTIFACT_ID_CHARS

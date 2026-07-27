@@ -140,7 +140,10 @@ class TestBuildPrompt:
         assert tool_guidance is not None
         assert "follow the ask-vs-proceed policy" in tool_guidance.content
         assert "Follow the current tool schema exactly" in tool_guidance.content
-        assert "Load only skills listed in the current `<available_skills>` catalog" in tool_guidance.content
+        assert (
+            "pass its exact `<name>` from the current `<available_skills>` catalog to `load_skill`"
+            in tool_guidance.content
+        )
         assert "playbooks, policies, procedures, or published organizational documentation" in tool_guidance.content
         assert "When multiple listed KBs are plausibly relevant, search those KBs in parallel" in tool_guidance.content
         assert "available knowledge-base catalog" in tool_guidance.content
