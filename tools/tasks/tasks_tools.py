@@ -653,6 +653,37 @@ mutation CreateLinearIssue($input: CreateLinearIssueInput!) {
 }
 """
 
+LINEAR_ISSUE_CREATE_OPTIONS_QUERY = """
+query LinearIssueCreateOptions($teamId: ID) {
+  linearIssueCreateOptions(teamId: $teamId) {
+    defaultTeamId
+  }
+}
+"""
+
+
+async def _preflight_linear_issue_create(
+    validated_args: dict[str, Any],
+    _runtime: ToolRuntimeContext,
+) -> None:
+    """Fail fast when Linear OAuth is missing — before the approval wait."""
+    tool_name = _CREATE_LINEAR_ISSUE_TOOL_NAME
+    variables: dict[str, Any] = {}
+    team_id = validated_args.get("team_id")
+    if team_id is not None:
+        variables["teamId"] = _optional_id(team_id, field_name="team_id", tool_name=tool_name)
+    try:
+        await execute_graphql(
+            "LinearIssueCreateOptions",
+            LINEAR_ISSUE_CREATE_OPTIONS_QUERY,
+            variables or None,
+            tool_name=tool_name,
+        )
+    except ToolError as error:
+        _raise_linear_issue_graphql_error(error)
+    except Exception as error:  # noqa: BLE001 - rewrap boundary failures with tool/stage context.
+        _raise_linear_issue_unexpected_error(error)
+
 
 # ---------- Tools ----------
 
@@ -882,8 +913,9 @@ async def create_task(
     name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
     label="Create Linear Issue",
     description=(
-        "Create an issue directly in Linear using the user's connected Syncly Linear OAuth integration. "
-        "Supports an optional team, assignee, priority, project, status, labels, cycle, due date, and estimate."
+        "Create an issue in Linear via the user's connected Syncly Linear OAuth integration. "
+        "Requires a connected Linear account. Pass Linear IDs only when known from prior context; "
+        "omit unknown IDs so the server applies defaults (team/status/etc.)."
     ),
     tags=["tasks", "linear", "create", "graphql"],
     group="Tasks",
@@ -917,13 +949,13 @@ async def create_linear_issue(
         source_url: Optional URL that explains where the issue came from.
         related_entity_type: Optional related Syncly entity type. Use together with related_entity_id.
         related_entity_id: Optional related entity identifier. Use together with related_entity_type.
-        team_id: Optional Linear team ID; the server picks the default team when unset.
-        assignee_id: Optional Linear user ID to assign.
+        team_id: Optional Linear team ID from known Linear context. Omit to use the account default team.
+        assignee_id: Optional Linear user ID from known Linear context. Omit to leave unassigned.
         priority: Linear priority; defaults to none.
-        project_id: Optional Linear project ID.
-        status_id: Optional Linear workflow state ID.
-        label_ids: Optional Linear label IDs (max 50).
-        cycle_id: Optional Linear cycle ID.
+        project_id: Optional Linear project ID from known Linear context. Omit when unknown.
+        status_id: Optional Linear workflow state ID from known Linear context. Omit when unknown.
+        label_ids: Optional Linear label IDs from known Linear context (max 50). Omit when unknown.
+        cycle_id: Optional Linear cycle ID from known Linear context. Omit when unknown.
         due_date: Optional due date in YYYY-MM-DD format.
         estimate: Optional non-negative point estimate.
 
@@ -979,6 +1011,8 @@ async def create_linear_issue(
             CREATE_LINEAR_ISSUE_MUTATION,
             {"input": input_payload},
             tool_name=tool_name,
+            # requestKey makes CreateLinearIssue safe to retry on 429/5xx.
+            idempotent=True,
         )
     except ToolError as error:
         _raise_linear_issue_graphql_error(error)
@@ -1008,6 +1042,9 @@ async def create_linear_issue(
         },
     )
     return result
+
+
+create_linear_issue.get().pre_approval_check = _preflight_linear_issue_create
 
 
 @depends_on_client("graphql")

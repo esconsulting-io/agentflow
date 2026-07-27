@@ -93,6 +93,26 @@ async def test_execute_graphql_passes_derived_idempotency_to_client(monkeypatch:
 
 
 @pytest.mark.asyncio
+async def test_execute_graphql_honors_explicit_idempotent_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Client:
+        def __init__(self) -> None:
+            self.execute = AsyncMock(return_value={"ok": True})
+
+    client = _Client()
+    monkeypatch.setattr(graphql_helper, "get_graphql_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(graphql_helper, "get_bearer_token", lambda: "token")
+
+    await execute_graphql(
+        "CreateLinearIssue",
+        "mutation CreateLinearIssue { createLinearIssue(input: {}) { id } }",
+        tool_name="create_linear_issue",
+        idempotent=True,
+    )
+
+    assert client.execute.await_args.kwargs["idempotent"] is True
+
+
+@pytest.mark.asyncio
 async def test_execute_graphql_forwards_internal_auth_preference(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Client:
         def __init__(self) -> None:

@@ -512,3 +512,39 @@ async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_
     assert error.error_type == "HEADLESS_USER_INTERACTION_REQUIRED"
     assert error.is_retryable is False
     assert error.details == {"show_prompt_to_user": True}
+
+
+@pytest.mark.asyncio
+async def test_approval_workflow_trusts_caller_resolved_config_despite_ambient_never(
+    monkeypatch,
+):
+    """Ambient never must not flip a caller-resolved enabled approval_config."""
+    from framework.context.tool_context import clear_context, ensure_request_cache, set_tool_approval_policies
+
+    clear_context()
+    ensure_request_cache()
+    set_tool_approval_policies({"never": ["approval_tool"]})
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _SimultaneousEscalationApprovalManager(),
+    )
+
+    try:
+        workflow = handle_executable_approval_workflow(
+            tool_id="tool_1",
+            tool_name="approval_tool",
+            arguments={"path": "/tmp/example"},
+            description="Approval tool",
+            approval_config=ApprovalConfig(enabled=True, timeout_seconds=30, escalate_on_timeout=True),
+            context=ExecutionContext(call_id="call_1"),
+            agent_name="TestAgent",
+        )
+        events = [event async for event in workflow]
+    finally:
+        clear_context()
+
+    assert [event.type for event in events] == [
+        EventType.APPROVAL_REQUIRED,
+        EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_APPROVED,
+    ]

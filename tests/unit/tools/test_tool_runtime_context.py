@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import json
 
 import pytest
 
 from framework import ToolRuntimeContext, tool
-from framework.context.tool_context import clear_context, ensure_request_cache
+from framework.context.tool_context import (
+    clear_context,
+    ensure_request_cache,
+    get_agent_id,
+    get_conversation_id,
+    is_interactive_client,
+)
 from framework.exceptions import MalformedSchemaError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
@@ -190,6 +197,64 @@ def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mut
         assert request_cache["scoped_skills"] == ["outer"]
         assert request_cache["service_result"] == "preserved"
     finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
+async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteration(isolated_service_registry) -> None:  # noqa: ARG001
+    clear_context()
+    request_cache = ensure_request_cache()
+    request_cache["scoped_skills"] = ["outer"]
+
+    @tool(name="cross_task_runtime_scope_fixture")
+    async def cross_task_runtime_scope_fixture() -> AsyncIterator[dict[str, object]]:
+        yield {
+            "agent_id": get_agent_id(),
+            "conversation_id": get_conversation_id(),
+            "interactive": is_interactive_client(),
+            "scoped_skills": ensure_request_cache()["scoped_skills"],
+        }
+
+    runtime = build_tool_runtime_context(
+        call_id="cross_task_runtime_scope",
+        conversation_id="conv_inner",
+        agent_id="agent_inner",
+        request_context=RuntimeContext(skills=["inner"], interactive_client=False),
+    )
+    stream = cross_task_runtime_scope_fixture.get().run(
+        input="{}",
+        runtime=runtime,
+        stream=True,
+        verbose=False,
+    )
+    events = []
+
+    try:
+        while True:
+            try:
+                events.append(await asyncio.create_task(anext(stream)))
+            except StopAsyncIteration:
+                break
+
+        assert EventType.ERROR not in {event.type for event in events}
+        assert any(
+            event.type == EventType.DELTA
+            and event.content
+            == {
+                "agent_id": "agent_inner",
+                "conversation_id": "conv_inner",
+                "interactive": False,
+                "scoped_skills": ["inner"],
+            }
+            for event in events
+        )
+        assert get_agent_id() is None
+        assert get_conversation_id() is None
+        assert is_interactive_client() is True
+        assert ensure_request_cache() is request_cache
+        assert request_cache["scoped_skills"] == ["outer"]
+    finally:
+        await stream.aclose()
         clear_context()
 
 

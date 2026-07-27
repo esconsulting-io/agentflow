@@ -16,6 +16,7 @@ from app.endpoints.usage import (
     _failed_execution_call_case,
     _history_since,
     _sub_agent_calls_cte,
+    _successful_execution_flag_expr,
     _tool_call_rows_cte,
     _usage_rows_by_agent_select,
     _usage_user_id,
@@ -24,6 +25,10 @@ from app.endpoints.usage import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import DatabaseInterface
 from framework.database.migration_models import ConversationPart
+from framework.services.execution_contract import (
+    EXECUTION_RESPONSE_PART_ID_SUFFIX,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -99,6 +104,29 @@ def test_failed_execution_call_case_applies_table_alias() -> None:
     assert "error_info" not in sql
 
 
+def test_successful_execution_flag_excludes_approval_timeout_and_unexecuted() -> None:
+    sql = _successful_execution_flag_expr(request_alias="req", response_alias="resp")
+
+    assert "COALESCE(req.status, '') = 'completed'" in sql
+    assert TERMINAL_OUTCOME_APPROVAL_TIMEOUT in sql
+    assert "resp.output_data->>'executed'" in sql
+    assert "IS DISTINCT FROM 'false'" in sql
+
+
+def test_execution_success_rate_uses_only_classified_success_and_failure_counts() -> None:
+    assert usage_endpoint._execution_success_rate(successful_calls=1, failed_calls=1) == 50.0
+    assert usage_endpoint._execution_success_rate(successful_calls=1, failed_calls=0) == 100.0
+    assert usage_endpoint._execution_success_rate(successful_calls=0, failed_calls=0) is None
+
+
+def test_tool_call_rows_cte_joins_response_parts_for_success_classification() -> None:
+    sql = _tool_call_rows_cte()
+
+    assert "AS is_successful" in sql
+    assert f"req.id || '{EXECUTION_RESPONSE_PART_ID_SUFFIX}'" in sql
+    assert TERMINAL_OUTCOME_APPROVAL_TIMEOUT in sql
+
+
 def test_conversation_part_error_info_persists_none_as_sql_null() -> None:
     assert ConversationPart.error_info.type.none_as_null is True
 
@@ -118,7 +146,7 @@ def test_tool_call_rows_cte_uses_duration_fallback() -> None:
     sql = _tool_call_rows_cte()
 
     assert "duration_ms::double precision" in sql
-    assert "completed_at - started_at" in sql
+    assert "req.completed_at - req.started_at" in sql
 
 
 @pytest.mark.asyncio

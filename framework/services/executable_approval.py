@@ -15,7 +15,6 @@ from typing import Any
 
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
-    apply_tool_approval_policy,
     get_agent_name,
     get_user_id,
 )
@@ -242,16 +241,18 @@ async def handle_executable_approval_workflow(
     changed during the approval wait. Raising from it
     aborts dispatch through the standard tool-error path.
 
+    ``approval_config`` must already be policy-resolved by the caller. This helper
+    does not re-read ambient ``tool_approval_policies`` ContextVars — those must
+    not be consulted across an approval wait after ``tool_runtime_scope`` exits.
     """
-    effective_config = apply_tool_approval_policy(tool_name, approval_config)
-    if not (effective_config and effective_config.enabled):
+    if not (approval_config and approval_config.enabled):
         return
 
     event_call_id = call_id or context.call_id
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
     event_root_call_id = root_call_id if root_call_id is not None else context.root_call_id
     mgr = get_approval_manager()
-    timeout = effective_config.timeout_seconds
+    timeout = approval_config.timeout_seconds
     requested_arguments = dict(arguments)
     approval_request = ApprovalRequest(
         tool_id=tool_id,
@@ -267,7 +268,7 @@ async def handle_executable_approval_workflow(
     try:
         future = await mgr.register_pending_request(
             approval_request,
-            escalate_on_timeout=effective_config.escalate_on_timeout,
+            escalate_on_timeout=approval_config.escalate_on_timeout,
         )
     except ApprovalOrphanedError as exc:
         raise _approval_orphaned_tool_error(
@@ -300,7 +301,7 @@ async def handle_executable_approval_workflow(
             metadata=_approval_metadata(display_metadata, description="Waiting for approval..."),
             seq=context.next_seq(),
         )
-        if effective_config.escalate_on_timeout:
+        if approval_config.escalate_on_timeout:
             escalation_task = asyncio.create_task(mgr.wait_for_escalation(approval_request.id, future))
         response_task = asyncio.create_task(_await_approval_response(future, context))
         heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))

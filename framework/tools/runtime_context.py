@@ -10,12 +10,17 @@ from types import MappingProxyType
 from typing import Any, Iterator, Mapping
 
 from framework.context.tool_context import (
+    current_agent_id,
+    current_conversation_id,
+    current_interactive_client,
+    current_request_cache,
     get_agent_id,
     get_auth_principal,
     get_tenant_id,
     get_user_id,
     resolve_interactive_client,
 )
+from framework.evals.context import fixture_scope
 from framework.execution.runtime_context import RuntimeContext
 
 
@@ -288,14 +293,6 @@ def build_tool_runtime_context(
 @contextmanager
 def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     """Bind and reliably restore the ContextVars used by lower-level services."""
-
-    from framework.context.tool_context import (
-        current_agent_id,
-        current_conversation_id,
-        current_interactive_client,
-        current_request_cache,
-    )
-    from framework.evals.context import fixture_scope
 
     original_request_cache = current_request_cache.get()
     request_cache = original_request_cache if original_request_cache is not None else {}

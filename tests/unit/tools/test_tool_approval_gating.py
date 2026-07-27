@@ -601,3 +601,47 @@ async def test_human_response_rejects_backend_owned_status():
     with contextlib.suppress(Exception):
         async for _event in agen:
             pass
+
+
+@pytest.mark.asyncio
+async def test_tool_runtime_scope_is_released_while_waiting_for_approval(monkeypatch):
+    """ContextVar tokens must not span the approval wait (cross-Context reset bug)."""
+    import framework.tools.tool as tool_mod
+
+    depth = {"n": 0}
+    real_scope = tool_mod.tool_runtime_scope
+
+    @contextlib.contextmanager
+    def tracking_scope(runtime):
+        depth["n"] += 1
+        try:
+            with real_scope(runtime):
+                yield
+        finally:
+            depth["n"] -= 1
+
+    monkeypatch.setattr(tool_mod, "tool_runtime_scope", tracking_scope)
+
+    t = _approval_calc_tool()
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_scope"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
+
+    approval_event = None
+    async for ev in agen:
+        if ev.type == EventType.APPROVAL_REQUIRED:
+            approval_event = ev
+            break
+
+    assert approval_event is not None
+    assert depth["n"] == 0
+
+    mgr = get_approval_manager()
+    req_id = approval_event.content.get("id") or approval_event.content.get("request_id")
+    await mgr.cancel_approval(req_id, reason="cleanup", canceller_id=canonical_test_user_id("tester"))
+    with contextlib.suppress(Exception):
+        async for _event in agen:
+            pass

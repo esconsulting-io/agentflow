@@ -43,6 +43,7 @@ async def execute_graphql(
     prefer_internal_auth: bool = False,
     timeout: float = 30.0,
     max_attempts: int | None = None,
+    idempotent: bool | None = None,
 ) -> dict[str, Any]:
     """
     Execute a GraphQL query/mutation with standard client setup.
@@ -53,6 +54,8 @@ async def execute_graphql(
         variables: Optional variables dict for the query
         tool_name: Tool name for error reporting
         profile: Optional GraphQL profile to use (defaults to "default")
+        idempotent: When set, overrides document-derived idempotency. Use for
+            mutations that are safe to retry (e.g. requestKey-backed creates).
 
     Returns:
         The GraphQL response data
@@ -75,6 +78,7 @@ async def execute_graphql(
         raise ToolError("GraphQL client not available", tool_name=tool_name)
 
     bearer_token = get_bearer_token()
+    resolved_idempotent = _is_idempotent_graphql_document(query) if idempotent is None else bool(idempotent)
     return await client.execute(
         operation_name,
         query,
@@ -84,7 +88,7 @@ async def execute_graphql(
         prefer_internal_auth=prefer_internal_auth,
         timeout=timeout,
         max_attempts=max_attempts,
-        idempotent=_is_idempotent_graphql_document(query),
+        idempotent=resolved_idempotent,
     )
 
 

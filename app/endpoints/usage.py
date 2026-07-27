@@ -48,6 +48,12 @@ from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_contract import (
+    EXECUTION_RESPONSE_PART_ID_SUFFIX,
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_QUESTION_TIMEOUT,
+)
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
@@ -540,13 +546,39 @@ _DAY_LABELS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 def _failed_execution_call_case(alias: str = "") -> str:
     """SQL CASE for real tool/sub-agent execution failures.
 
-    Counts only ``status = 'failed'``. Cancellations, approval/question
-    timeouts, and other non-executed terminal outcomes must not inflate the
-    Usage Failed column or depress success rate — those persist as
-    ``cancelled`` or ``completed`` per ``execution_status_for_terminal_outcome``.
+    Counts only ``status = 'failed'``. Cancellations remain excluded from Failed.
     """
     prefix = f"{alias}." if alias else ""
     return f"CASE WHEN COALESCE({prefix}status, '') = 'failed' THEN 1 ELSE 0 END"
+
+
+def _non_success_completed_outcomes_sql() -> str:
+    outcomes = (
+        TERMINAL_OUTCOME_APPROVAL_DENIED,
+        TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+        TERMINAL_OUTCOME_QUESTION_TIMEOUT,
+    )
+    return ", ".join(f"'{outcome}'" for outcome in outcomes)
+
+
+def _successful_execution_flag_expr(
+    *,
+    request_alias: str,
+    response_alias: str,
+) -> str:
+    """Mark completed executions that actually ran (not approval/question timeouts)."""
+    req = f"{request_alias}."
+    resp = f"{response_alias}."
+    outcomes = _non_success_completed_outcomes_sql()
+    return f"""CASE
+            WHEN COALESCE({req}status, '') = 'completed'
+             AND COALESCE(
+                    {resp}extra_metadata->>'terminal_outcome',
+                    {req}extra_metadata->>'terminal_outcome',
+                    ''
+                 ) NOT IN ({outcomes})
+             AND ({resp}output_data->>'executed') IS DISTINCT FROM 'false'
+            THEN 1 ELSE 0 END"""
 
 
 def _part_duration_ms_expr(alias: str = "") -> str:
@@ -572,13 +604,18 @@ def _tool_call_rows_cte() -> str:
     return f"""
         tool_call_rows AS (
             SELECT
-                COALESCE(NULLIF(tool_name, ''), 'Unknown') AS tool_name,
-                status,
-                {_part_duration_ms_expr()} AS duration_ms,
-                started_at
-            FROM conversation_parts
-            WHERE part_type = 'tool_request'
-              AND started_at >= :history_since
+                COALESCE(NULLIF(req.tool_name, ''), 'Unknown') AS tool_name,
+                req.status,
+                {_part_duration_ms_expr("req")} AS duration_ms,
+                req.started_at,
+                CASE WHEN COALESCE(req.status, '') = 'failed' THEN 1 ELSE 0 END AS is_failed,
+                {_successful_execution_flag_expr(request_alias="req", response_alias="resp")} AS is_successful
+            FROM conversation_parts req
+            LEFT JOIN conversation_parts resp
+              ON resp.id = req.id || '{EXECUTION_RESPONSE_PART_ID_SUFFIX}'
+             AND resp.conversation_id = req.conversation_id
+            WHERE req.part_type = 'tool_request'
+              AND req.started_at >= :history_since
         )"""
 
 
@@ -592,8 +629,13 @@ def _sub_agent_calls_cte() -> str:
                 cp.tool_name,
                 cp.status,
                 {_part_duration_ms_expr("cp")} AS duration_ms,
-                cp.started_at
+                cp.started_at,
+                CASE WHEN COALESCE(cp.status, '') = 'failed' THEN 1 ELSE 0 END AS is_failed,
+                {_successful_execution_flag_expr(request_alias="cp", response_alias="resp")} AS is_successful
             FROM conversation_parts cp
+            LEFT JOIN conversation_parts resp
+              ON resp.id = cp.id || '{EXECUTION_RESPONSE_PART_ID_SUFFIX}'
+             AND resp.conversation_id = cp.conversation_id
             WHERE cp.part_type = 'sub_agent_request'
               AND cp.started_at >= :history_since
         )"""
@@ -732,6 +774,11 @@ def _safe_percent(numerator: int | float, denominator: int | float) -> float | N
     if denominator <= 0:
         return None
     return float(numerator) / float(denominator) * 100.0
+
+
+def _execution_success_rate(successful_calls: int, failed_calls: int) -> float | None:
+    """Return success among executions that actually completed as success/failure."""
+    return _safe_percent(successful_calls, successful_calls + failed_calls)
 
 
 def _safe_ratio(numerator: int | float, denominator: int | float) -> float | None:
@@ -1713,10 +1760,8 @@ async def get_usage_metrics(
         WITH {_tool_call_rows_cte()}
         SELECT
             COUNT(*) AS tool_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case()}),
-                0
-            ) AS failed_tool_calls,
+            COALESCE(SUM(is_failed), 0) AS failed_tool_calls,
+            COALESCE(SUM(is_successful), 0) AS successful_tool_calls,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_tool_duration_ms,
             percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p50_tool_duration_ms,
@@ -1767,10 +1812,8 @@ async def get_usage_metrics(
         sub_agent_totals AS (
             SELECT
                 COUNT(*) AS sub_agent_calls,
-                COALESCE(
-                    SUM({_failed_execution_call_case("sa")}),
-                    0
-                ) AS failed_sub_agent_calls,
+                COALESCE(SUM(sa.is_failed), 0) AS failed_sub_agent_calls,
+                COALESCE(SUM(sa.is_successful), 0) AS successful_sub_agent_calls,
                 AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
                 percentile_cont(0.50) WITHIN GROUP (ORDER BY sa.duration_ms)
                     FILTER (WHERE sa.duration_ms IS NOT NULL) AS p50_sub_agent_duration_ms,
@@ -1956,10 +1999,7 @@ async def get_usage_metrics(
         SELECT
             to_char(date_trunc('day', sa.started_at), 'YYYY-MM-DD') AS day,
             COUNT(*) AS sub_agent_calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("sa")}),
-                0
-            ) AS failed_sub_agent_calls,
+            COALESCE(SUM(sa.is_failed), 0) AS failed_sub_agent_calls,
             AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
             AVG(stc.tool_calls::float) AS avg_tool_calls_per_sub_agent_call
         FROM sub_agent_calls sa
@@ -2014,10 +2054,8 @@ async def get_usage_metrics(
         SELECT
             tool_name,
             COUNT(*) AS calls,
-            COALESCE(
-                SUM({_failed_execution_call_case()}),
-                0
-            ) AS failed_calls,
+            COALESCE(SUM(is_failed), 0) AS failed_calls,
+            COALESCE(SUM(is_successful), 0) AS successful_calls,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms,
@@ -2036,10 +2074,8 @@ async def get_usage_metrics(
         SELECT
             COALESCE(NULLIF(sa.tool_name, ''), 'Unknown') AS sub_agent_name,
             COUNT(*) AS calls,
-            COALESCE(
-                SUM({_failed_execution_call_case("sa")}),
-                0
-            ) AS failed_calls,
+            COALESCE(SUM(sa.is_failed), 0) AS failed_calls,
+            COALESCE(SUM(sa.is_successful), 0) AS successful_calls,
             AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_duration_ms,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY sa.duration_ms)
                 FILTER (WHERE sa.duration_ms IS NOT NULL) AS p95_duration_ms,
@@ -2340,8 +2376,10 @@ async def get_usage_metrics(
     active_users = int(active_users_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
+    successful_tool_calls = int(tool_totals_row["successful_tool_calls"])
     sub_agent_calls = int(latency_totals_row["sub_agent_calls"])
     failed_sub_agent_calls = int(latency_totals_row["failed_sub_agent_calls"])
+    successful_sub_agent_calls = int(latency_totals_row["successful_sub_agent_calls"])
     feedback_total = int(feedback_totals_row["feedback_total"])
     feedback_thumbs_up = int(feedback_totals_row["feedback_thumbs_up"])
     feedback_thumbs_down = int(feedback_totals_row["feedback_thumbs_down"])
@@ -2361,10 +2399,10 @@ async def get_usage_metrics(
         conversations=int(conversations_total_row["conversations"]),
         tool_calls=tool_calls,
         failed_tool_calls=failed_tool_calls,
-        tool_success_rate=_safe_percent(tool_calls - failed_tool_calls, tool_calls),
+        tool_success_rate=_execution_success_rate(successful_tool_calls, failed_tool_calls),
         sub_agent_calls=sub_agent_calls,
         failed_sub_agent_calls=failed_sub_agent_calls,
-        sub_agent_success_rate=_safe_percent(sub_agent_calls - failed_sub_agent_calls, sub_agent_calls),
+        sub_agent_success_rate=_execution_success_rate(successful_sub_agent_calls, failed_sub_agent_calls),
         feedback_total=feedback_total,
         feedback_thumbs_up=feedback_thumbs_up,
         feedback_thumbs_down=feedback_thumbs_down,
@@ -2479,7 +2517,10 @@ async def get_usage_metrics(
             tool_name=row["tool_name"],
             calls=int(row["calls"]),
             failed_calls=int(row["failed_calls"]),
-            success_rate=_safe_percent(int(row["calls"]) - int(row["failed_calls"]), int(row["calls"])),
+            success_rate=_execution_success_rate(
+                int(row["successful_calls"]),
+                int(row["failed_calls"]),
+            ),
             avg_duration_ms=_optional_float(row["avg_duration_ms"]),
             p95_duration_ms=_optional_float(row["p95_duration_ms"]),
             last_called_at=_iso_z(row["last_called_at"]),
@@ -2491,7 +2532,10 @@ async def get_usage_metrics(
             sub_agent_name=row["sub_agent_name"],
             calls=int(row["calls"]),
             failed_calls=int(row["failed_calls"]),
-            success_rate=_safe_percent(int(row["calls"]) - int(row["failed_calls"]), int(row["calls"])),
+            success_rate=_execution_success_rate(
+                int(row["successful_calls"]),
+                int(row["failed_calls"]),
+            ),
             avg_duration_ms=_optional_float(row["avg_duration_ms"]),
             p95_duration_ms=_optional_float(row["p95_duration_ms"]),
             avg_reasoning_duration_ms=_optional_float(row["avg_reasoning_duration_ms"]),

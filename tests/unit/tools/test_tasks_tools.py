@@ -92,6 +92,7 @@ def test_task_tool_schemas_expose_bounds() -> None:
     assert "project_id" in linear_schema["properties"]
     assert "status_id" in linear_schema["properties"]
     assert "label_ids" in linear_schema["properties"]
+    assert tasks_tools.create_linear_issue.get().pre_approval_check is tasks_tools._preflight_linear_issue_create
     assert "originating_agent" not in linear_schema["properties"]
     assert "originating_session" not in linear_schema["properties"]
     assert "root_call_id" not in linear_schema["properties"]
@@ -474,6 +475,7 @@ async def test_create_linear_issue_calls_linear_directly_with_optional_fields(mo
 
     assert result["linear_issue_key"] == "SYNC-123"
     assert [call["operation_name"] for call in calls] == ["CreateLinearIssue"]
+    assert calls[0]["kwargs"]["idempotent"] is True
     assert calls[0]["variables"]["input"] == {
         "requestKey": "agentflow:call-1",
         "title": "Investigate risk",
@@ -488,6 +490,46 @@ async def test_create_linear_issue_calls_linear_directly_with_optional_fields(mo
         "dueDate": "2026-07-31",
         "estimate": 3,
     }
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_preflight_checks_oauth_before_create(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append({"operation_name": operation_name, "variables": variables, "kwargs": kwargs})
+        if operation_name == "LinearIssueCreateOptions":
+            return {"linearIssueCreateOptions": {"defaultTeamId": "team-1"}}
+        raise AssertionError("create mutation must not run during preflight")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    await tasks_tools._preflight_linear_issue_create(
+        {"title": "T", "description": "D", "team_id": "team-1"}, _runtime()
+    )
+
+    assert [call["operation_name"] for call in calls] == ["LinearIssueCreateOptions"]
+    assert calls[0]["variables"] == {"teamId": "team-1"}
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_preflight_fails_when_linear_not_connected(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        raise ToolError(
+            "GraphQL responded with errors: Linear is not connected. Please connect Linear first.",
+            tool_name="graphql_client",
+            details={"errors": [{"message": "Linear is not connected. Please connect Linear first."}]},
+            is_retryable=False,
+            error_type="GRAPHQL_ERRORS",
+        )
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools._preflight_linear_issue_create({"title": "T", "description": "D"}, _runtime())
+
+    assert exc_info.value.tool_name == "create_linear_issue"
+    assert "Unable to create the Linear issue" in exc_info.value.message
 
 
 @pytest.mark.asyncio

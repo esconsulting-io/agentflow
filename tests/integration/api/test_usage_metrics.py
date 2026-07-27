@@ -773,7 +773,7 @@ async def test_usage_metrics_treats_completed_tool_with_empty_error_info_as_succ
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_excludes_cancelled_tool_and_sub_agent_from_failed_counts(authed_client):
+async def test_usage_metrics_excludes_cancelled_calls_from_failure_and_success_rates(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     agent_id = "usage_metrics_agent_cancelled_not_failed"
     conversation_id = "usage_metrics_conv_cancelled_not_failed"
@@ -820,20 +820,20 @@ async def test_usage_metrics_excludes_cancelled_tool_and_sub_agent_from_failed_c
     body = resp.json()
     assert body["totals"]["tool_calls"] == 2
     assert body["totals"]["failed_tool_calls"] == 1
-    assert body["totals"]["tool_success_rate"] == pytest.approx(50.0)
+    assert body["totals"]["tool_success_rate"] == pytest.approx(0.0)
     assert body["totals"]["sub_agent_calls"] == 1
     assert body["totals"]["failed_sub_agent_calls"] == 0
-    assert body["totals"]["sub_agent_success_rate"] == pytest.approx(100.0)
+    assert body["totals"]["sub_agent_success_rate"] is None
 
     tool_row = next(row for row in body["by_tool"] if row["tool_name"] == "create_linear_issue")
     assert tool_row["calls"] == 2
     assert tool_row["failed_calls"] == 1
-    assert tool_row["success_rate"] == pytest.approx(50.0)
+    assert tool_row["success_rate"] == pytest.approx(0.0)
 
     sub_agent_row = next(row for row in body["by_sub_agent"] if row["sub_agent_name"] == "ResearchAgent")
     assert sub_agent_row["calls"] == 1
     assert sub_agent_row["failed_calls"] == 0
-    assert sub_agent_row["success_rate"] == pytest.approx(100.0)
+    assert sub_agent_row["success_rate"] is None
 
 
 @pytest.mark.asyncio

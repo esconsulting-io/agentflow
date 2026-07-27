@@ -515,6 +515,7 @@ class Tool(Executable):
 
         # Approval configuration
         self.approval_config = approval_config
+        self.pre_approval_check: Callable[[dict[str, Any], ToolRuntimeContext], Awaitable[None]] | None = None
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
         self.timeline_source = timeline_source
@@ -1030,10 +1031,14 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} received conflicting cancellation_token values")
         if runtime.cancellation_token is not None:
             kwargs["cancellation_token"] = runtime.cancellation_token
+
+        # Bind ContextVars only for sync prep. Do not hold tokens across the
+        # async generator / approval wait — that surfaces
+        # "Token was created in a different Context" on cleanup.
+        override = kwargs.get("approval_config_override", _UNSET)
+        configured_config = self.approval_config if isinstance(override, _Sentinel) else override
+        configured_requires_approval = bool(configured_config and configured_config.enabled)
         with tool_runtime_scope(runtime):
-            override = kwargs.get("approval_config_override", _UNSET)
-            configured_config = self.approval_config if isinstance(override, _Sentinel) else override
-            configured_requires_approval = bool(configured_config and configured_config.enabled)
             effective_config = self._effective_approval_config(override)
             needs_approval = bool(effective_config and effective_config.enabled)
             if (
@@ -1074,21 +1079,21 @@ class Tool(Executable):
                     additional_data=additional,
                 )
 
-            async for event in super().run(
-                input=cast(str, input),
-                stream=stream,
-                verbose=verbose,
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                metadata=metadata,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                runtime=runtime,
-                **kwargs,
-            ):
-                yield event
+        async for event in super().run(
+            input=cast(str, input),
+            stream=stream,
+            verbose=verbose,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            metadata=metadata,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=conversation_history,
+            runtime=runtime,
+            **kwargs,
+        ):
+            yield event
 
     def register_with_agents(self, agents: list) -> None:
         """Register this tool with multiple agents."""
@@ -1735,10 +1740,15 @@ class Tool(Executable):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
+        runtime: ToolRuntimeContext,
         approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
         on_approved: "Callable[[], Awaitable[None]] | None" = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
+
+        Approval waiting runs outside ``tool_runtime_scope``. ContextVar tokens
+        must not span suspend/resume across approval waits. Approval identity
+        comes from ``runtime`` / ``context``.
 
         Args:
             approval_config_override: Per-agent approval config from the
@@ -1747,7 +1757,9 @@ class Tool(Executable):
             on_approved: Optional post-approval execution-permission recheck; raising from
                 it aborts execution through the standard tool-error path.
         """
-        effective_config = self._effective_approval_config(approval_config_override)
+        # Resolve policy under a short same-Context bind (request-cache policies).
+        with tool_runtime_scope(runtime):
+            effective_config = self._effective_approval_config(approval_config_override)
         if not (effective_config and effective_config.enabled):
             return
 
@@ -2017,6 +2029,13 @@ class Tool(Executable):
             eval_fixture_set=runtime.client.eval_fixture_set,
         )
 
+        # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short
+        # runtime bind, then exits before any approval wait.
+        pre_approval_check = self.pre_approval_check
+        if callable(pre_approval_check) and runtime.client.eval_fixture_set is None:
+            with tool_runtime_scope(runtime):
+                await pre_approval_check(validated_args, runtime)
+
         # 2. Handle approval if required (per-agent override takes priority)
         approval_terminal_payload = None
         approval_terminal_metadata = None
@@ -2024,6 +2043,7 @@ class Tool(Executable):
             async for event in self._handle_approval_workflow(
                 validated_args,
                 context,
+                runtime,
                 approval_config_override=approval_override,
                 on_approved=on_approved,
             ):
@@ -2043,7 +2063,9 @@ class Tool(Executable):
             )
             return
 
-        # 3. Drive the wrapped function alongside any declared progress rotation.
+        # 3. Drive the wrapped function after approval (or immediately when no
+        # approval). The worker below owns the runtime bind so its ContextVar
+        # tokens are set and reset in the same Task.
         # One emitter lifecycle wraps the entire result-consumption path:
         # awaiting ``_execute_with_retry`` (where coroutine tools do their work)
         # AND iterating ``_emit_result_events`` (where async-generator tools
@@ -2192,26 +2214,27 @@ class Tool(Executable):
             scope_token = set_live_external_tool_scope(self.name) if use_live_external_scope else None
             execute_task: asyncio.Task[Any] | None = None
             try:
-                execute_task = asyncio.create_task(
-                    self._execute_with_retry(
-                        validated_args,
-                        context,
-                        runtime=runtime,
-                        execution_timeout_override=execution_timeout_override,
+                with tool_runtime_scope(runtime):
+                    execute_task = asyncio.create_task(
+                        self._execute_with_retry(
+                            validated_args,
+                            context,
+                            runtime=runtime,
+                            execution_timeout_override=execution_timeout_override,
+                        )
                     )
-                )
-                result = await execute_task
-                stream_timeout_seconds: float | None = None
-                if _is_async_iterable_result(result):
-                    execution_elapsed = time.monotonic() - execution_started_at
-                    stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+                    result = await execute_task
+                    stream_timeout_seconds: float | None = None
+                    if _is_async_iterable_result(result):
+                        execution_elapsed = time.monotonic() - execution_started_at
+                        stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
 
-                async for event in self._emit_result_events(
-                    result,
-                    context,
-                    timeout_seconds=stream_timeout_seconds,
-                ):
-                    await event_queue.put(event)
+                    async for event in self._emit_result_events(
+                        result,
+                        context,
+                        timeout_seconds=stream_timeout_seconds,
+                    ):
+                        await event_queue.put(event)
             except BaseException as exc:  # noqa: BLE001 - queue worker must capture cancellation before re-raising
                 worker_error.append(exc)
             finally:

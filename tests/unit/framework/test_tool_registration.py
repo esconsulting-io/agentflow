@@ -837,7 +837,9 @@ class TestGlobalToolRegistry:
         context = ExecutionContext(call_id="approval_call", root_call_id="approval_call", user_id="user-approval")
         events = []
 
-        async for event in instance._handle_approval_workflow({}, context):
+        runtime = build_tool_runtime_context(call_id=context.call_id)
+
+        async for event in instance._handle_approval_workflow({}, context, runtime):
             events.append(event)
 
         assert [event.type for event in events] == [
