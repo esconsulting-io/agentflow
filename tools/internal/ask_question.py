@@ -140,11 +140,15 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     group="Agent Capabilities",
     icon="document_text",
     description=(
-        "Ask the user up to 3 structured choice or freeform questions and wait up to 300 seconds for a response; "
-        "use only when "
-        "an action is hard to reverse and materially ambiguous, required access or credentials are missing, or the "
-        "request is genuinely underdetermined; otherwise, state the reasonable assumption and proceed. "
-        "Returns {request_id, answers, responder, status, timed_out}; status is answered or timeout."
+        "Ask the user up to 3 structured questions and wait up to 300 seconds. "
+        "Each questions[] item must be an object {id, prompt, options?, allow_multiple?, allow_freeform?} "
+        "— never bare strings. "
+        "Use only when an action is hard to reverse and materially ambiguous, required access is missing, "
+        "or the request is genuinely underdetermined; otherwise state the assumption and proceed. "
+        "Interactive clients return {request_id, answers, responder, status, timed_out, skipped, terminal_outcome}, "
+        "with status answered, timeout, or skipped. "
+        "Non-interactive clients return {request_id, questions, status, timed_out, message}, "
+        "with status needs_user_response."
     ),
     show_prompt_to_user=True,
 )
@@ -235,10 +239,31 @@ async def ask_question(
             error_type="QUESTION_RESPONSE_INVALID",
         )
 
-    resolution_type = EventType.QUESTION_TIMEOUT if response.timed_out else EventType.QUESTION_ANSWERED
-    resolution_status = "timeout" if response.timed_out else "answered"
-    resolution_description = "Question timed out" if response.timed_out else "Question answered"
-    terminal_outcome = TERMINAL_OUTCOME_QUESTION_TIMEOUT if response.timed_out else TERMINAL_OUTCOME_QUESTION_ANSWERED
+    if response.timed_out:
+        resolution_type = EventType.QUESTION_TIMEOUT
+        resolution_status = "timeout"
+        resolution_description = "Question timed out"
+        terminal_outcome = TERMINAL_OUTCOME_QUESTION_TIMEOUT
+    elif response.skipped:
+        # Keep QUESTION_ANSWERED + empty answers so existing clients treat this as skipped.
+        resolution_type = EventType.QUESTION_ANSWERED
+        resolution_status = "skipped"
+        resolution_description = "Question skipped"
+        terminal_outcome = TERMINAL_OUTCOME_QUESTION_ANSWERED
+    elif not response.answers:
+        raise ToolExecutionError(
+            message="Question response has no answers and was not marked skipped",
+            tool_name="ask_question",
+            inputs={"request_id": request.id},
+            execution_id=call_id,
+            is_retryable=False,
+            error_type="QUESTION_RESPONSE_INVALID",
+        )
+    else:
+        resolution_type = EventType.QUESTION_ANSWERED
+        resolution_status = "answered"
+        resolution_description = "Question answered"
+        terminal_outcome = TERMINAL_OUTCOME_QUESTION_ANSWERED
 
     yield Event(
         type=resolution_type,
@@ -252,6 +277,7 @@ async def ask_question(
             "responder": response.responder,
             "status": resolution_status,
             "timed_out": response.timed_out,
+            "skipped": resolution_status == "skipped",
         },
         metadata=_BASE_METADATA.with_description(resolution_description).with_terminal_outcome(
             terminal_outcome,
@@ -265,5 +291,6 @@ async def ask_question(
         "responder": response.responder,
         "status": resolution_status,
         "timed_out": response.timed_out,
+        "skipped": resolution_status == "skipped",
         "terminal_outcome": terminal_outcome,
     }

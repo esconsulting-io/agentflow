@@ -83,7 +83,19 @@ class QuestionResponse(BaseModel):
     responder: str
     answers: dict[str, QuestionAnswer]
     timed_out: bool = False
+    skipped: bool = False
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @model_validator(mode="after")
+    def validate_resolution_state(self) -> QuestionResponse:
+        if self.timed_out and self.skipped:
+            raise ValueError("question response cannot be both timed out and skipped")
+        if self.timed_out or self.skipped:
+            if self.answers:
+                raise ValueError("timed out or skipped question responses must not include answers")
+        elif not self.answers:
+            raise ValueError("answered question responses must include at least one answer")
+        return self
 
 
 class QuestionPermissionError(Exception):

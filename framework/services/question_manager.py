@@ -65,8 +65,14 @@ class QuestionManager:
         request_id: str,
         responder: str,
         answers: dict[str, str | list[str]],
+        skipped: bool = False,
     ) -> bool:
-        """Resolve a pending question request with user-provided answers."""
+        """Resolve a pending question request with answers, or mark it skipped.
+
+        ``skipped=True`` is for continuing the conversation without answering
+        (empty answers). The public respond API must leave ``skipped=False`` so
+        empty payloads are rejected.
+        """
         request = self.pending_requests.get(request_id)
         future = self.response_futures.get(request_id)
         if request is None or future is None:
@@ -74,11 +80,17 @@ class QuestionManager:
                 request_id=request_id,
                 responder=responder,
                 answers=answers,
+                skipped=skipped,
             )
         if request.user_id and responder != request.user_id:
             raise QuestionPermissionError(responder, request_id)
 
-        normalized_answers = self._validate_answers(request, answers)
+        if skipped:
+            if answers:
+                raise ValueError("skipped responses must not include answers")
+            normalized_answers: dict[str, str | list[str]] = {}
+        else:
+            normalized_answers = self._validate_answers(request, answers)
 
         if future.done():
             logger.info(
@@ -93,6 +105,7 @@ class QuestionManager:
                     request_id=request_id,
                     responder=responder,
                     answers=normalized_answers,
+                    skipped=skipped,
                 )
             )
         except asyncio.InvalidStateError:
@@ -101,7 +114,10 @@ class QuestionManager:
             )
             await self._cleanup_request(request_id)
             return False
-        logger.info(f"Question {request_id} answered by {responder}")
+        if skipped:
+            logger.info(f"Question {request_id} skipped by {responder}")
+        else:
+            logger.info(f"Question {request_id} answered by {responder}")
         await self._cleanup_request(request_id)
         return True
 
@@ -225,6 +241,7 @@ class QuestionManager:
         request_id: str,
         responder: str,
         answers: dict[str, str | list[str]],
+        skipped: bool = False,
     ) -> bool:
         """Persist an answer for a question owned by another worker, if Redis has the pending request."""
         redis = await get_shared_redis()
@@ -260,11 +277,17 @@ class QuestionManager:
         if request.user_id and responder != request.user_id:
             raise QuestionPermissionError(responder, request_id)
 
-        normalized_answers = self._validate_answers(request, answers)
+        if skipped:
+            if answers:
+                raise ValueError("skipped responses must not include answers")
+            normalized_answers: dict[str, str | list[str]] = {}
+        else:
+            normalized_answers = self._validate_answers(request, answers)
         response = QuestionResponse(
             request_id=request_id,
             responder=responder,
             answers=normalized_answers,
+            skipped=skipped,
         )
         try:
             ttl = await redis.ttl(request_key)
@@ -273,7 +296,10 @@ class QuestionManager:
         except Exception as e:  # noqa: BLE001 - caller should see failure rather than false success
             logger.warning(f"Failed to persist Redis question response {request_id}: {e}")
             return False
-        logger.info(f"Question {request_id} answered by {responder} via Redis")
+        if skipped:
+            logger.info(f"Question {request_id} skipped by {responder} via Redis")
+        else:
+            logger.info(f"Question {request_id} answered by {responder} via Redis")
         return True
 
     async def _delete_redis_state(self, request_id: str) -> None:
@@ -294,7 +320,7 @@ class QuestionManager:
             raise ValueError("answers must be an object")
 
         if not answers:
-            return {}
+            raise ValueError("answers must include at least one question response")
 
         by_question_id = {question.id: question for question in request.questions}
         normalized: dict[str, str | list[str]] = {}

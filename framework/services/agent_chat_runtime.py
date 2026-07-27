@@ -150,6 +150,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
                 request_id=request_id,
                 responder=user_id,
                 answers={},
+                skipped=True,
             )
         except QuestionPermissionError as exc:
             logger.warning(
