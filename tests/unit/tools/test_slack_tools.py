@@ -317,6 +317,34 @@ async def test_find_slack_users_uses_api_user_contract(monkeypatch: pytest.Monke
     ]
 
 
+async def test_find_slack_users_rejects_padded_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prod hygiene: do not silently trim padded queries — exact contract only."""
+
+    async def fake_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("GraphQL must not run for padded query")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="leading/trailing whitespace"):
+        await slack_tools.find_slack_users(query=" Shane ")
+
+
+async def test_find_slack_users_empty_miss_is_exact_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty search is exact [] — no coaching hint soft-repair (observed LLM Obs miss shape)."""
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["variables"] = variables
+        return {"slackUsers": []}
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.find_slack_users(query="Shane Zarechian")
+
+    assert captured["variables"] == {"query": "Shane Zarechian", "limit": 10}
+    assert result == []
+
+
 async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

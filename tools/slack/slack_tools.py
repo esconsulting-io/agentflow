@@ -330,6 +330,11 @@ async def find_slack_users(
     """
     tool_name = "find_slack_users"
     query = require_text(query, field_name="query", tool_name=tool_name, max_chars=MAX_SLACK_QUERY_CHARS)
+    if query != query.strip():
+        raise ToolError(
+            "query must have no leading/trailing whitespace",
+            tool_name=tool_name,
+        )
     limit = validate_int_range(
         limit,
         field_name="limit",
