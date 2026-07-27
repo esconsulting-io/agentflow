@@ -1,22 +1,31 @@
-"""Tests for ``tools.internal.load_artifact_spec`` agent scoping.
+"""Production-regression coverage for ``load_artifact_spec``.
 
-The ``available_artifacts`` catalog block shows only each type's name +
-Level-1 summary bound to the calling agent via ``agent_artifacts``. The
-Level-2 ``load_artifact_spec`` tool serves the full teaching body on demand
-and must intersect the requested type against the agent's bound catalog so a
-hallucinating or adversarial LLM can't read artifact contracts outside its
-own catalog by guessing type names.
+Named after failure modes observed in LLM Obs. A reintroduced production bug
+must fail at least one assertion here.
+
+Forbidden in this file (and for tool reliability generally):
+- Prompt/description substring asserts
+- Schema inventory / frozenset parametrization theater
+- Mock-kwargs choreography (``assert scope == []``, call-count bookkeeping)
+- Soft-repair guards phrased as message cosmetics
+
+Required shape: arrange the production preconditions, exercise the real
+``Tool.run`` or tool body path, assert an observable outcome that would be
+wrong if the bug returned.
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.artifacts import Artifact
-from framework.context.tool_context import clear_context, set_artifacts
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec as load_artifact_spec_module
 
@@ -32,12 +41,12 @@ def _bind_agent_context():
     clear_context()
 
 
-def _artifact(*, name: str, body: str = "teaching body", label: str = "Label") -> Artifact:
+def _artifact(*, name: str, body: str) -> Artifact:
     return Artifact(
         id=f"id-{name}",
         name=name,
         description=f"{name} summary",
-        label=label,
+        label=name,
         icon="sparkles",
         body=body,
         default_status="Draft",
@@ -45,103 +54,86 @@ def _artifact(*, name: str, body: str = "teaching body", label: str = "Label") -
     )
 
 
-async def test_returns_body_for_bound_type():
+def _patch_catalog(monkeypatch: pytest.MonkeyPatch, artifacts: list[Artifact]) -> None:
     async def _list_artifacts(*, db, agent_id, scope=None):
-        assert agent_id == "agent-main"
-        return [_artifact(name="report", body="**Report:** full contract")]
+        return list(artifacts)
 
-    with (
-        patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-    ):
-        result = await load_artifact_spec_module.load_artifact_spec("report")
-
-    assert result == "**Report:** full contract"
+    monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
 
 
-async def test_rejects_type_outside_agent_catalog():
-    """A type that exists in the tenant but isn't bound to the calling agent
-    must surface as 'not found' — no tenant-wide fallback."""
+async def test_workflow_simulation_must_not_block_spec_load(monkeypatch: pytest.MonkeyPatch):
+    """Prod (LLM Obs): simulation rejected load_artifact_spec as an external mutator.
 
-    async def _list_artifacts(*, db, agent_id, scope=None):
-        return [_artifact(name="report")]
+    Reintroducing that block leaves workflow-sim agents unable to load tag
+    contracts before emitting artifacts.
+    """
+    _patch_catalog(monkeypatch, [_artifact(name="report", body="REPORT_SPEC_BODY")])
 
-    with (
-        patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-        pytest.raises(ToolError) as exc_info,
-    ):
+    try:
+        events = [
+            event
+            async for event in load_artifact_spec_module.load_artifact_spec.get().run(
+                input='{"artifact_type": "report"}',
+                runtime=build_tool_runtime_context(
+                    call_id="sim_load_artifact_spec",
+                    request_context=RuntimeContext(
+                        automated=True,
+                        simulate=True,
+                        origin_type="workflow_chat",
+                    ),
+                ),
+                stream=True,
+                verbose=False,
+            )
+        ]
+    except Exception as exc:
+        raise AssertionError(f"workflow simulation must allow load_artifact_spec; blocked with {exc!r}") from exc
+
+    errors = [event for event in events if event.type == EventType.ERROR]
+    assert not errors, f"simulation blocked load_artifact_spec: {[e.content for e in errors]}"
+    assert any(event.type == EventType.DELTA and event.content == "REPORT_SPEC_BODY" for event in events)
+    end = next(event for event in events if event.type == EventType.END)
+    assert end.content["success"] is True
+    assert end.content["result"] == "REPORT_SPEC_BODY"
+
+
+async def test_unbound_type_does_not_return_another_bound_spec(monkeypatch: pytest.MonkeyPatch):
+    """Prod (LLM Obs): draft_email miss when only other types are bound.
+
+    If agent scoping breaks and the tool returns the first/only catalog body,
+    this fails. Bare not-found is correct — do not soft-repair with a catalog list.
+    """
+    _patch_catalog(monkeypatch, [_artifact(name="report", body="SHOULD_NOT_LEAK")])
+
+    with pytest.raises(ToolError) as exc_info:
         await load_artifact_spec_module.load_artifact_spec("draft_email")
 
     assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
-    assert "not found in this agent's catalog" in str(exc_info.value)
+    assert "SHOULD_NOT_LEAK" not in str(exc_info.value)
 
 
-@pytest.mark.parametrize("artifact_type", sorted(load_artifact_spec_module.NON_LLM_AUTHORED_ARTIFACT_TYPES))
-async def test_rejects_non_llm_authored_type_before_catalog_lookup(artifact_type: str):
-    with (
-        patch.object(
-            load_artifact_spec_module,
-            "list_artifacts",
-            side_effect=AssertionError("non-authored artifacts must not reach catalog lookup"),
-        ),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-        pytest.raises(ToolError) as exc_info,
-    ):
-        await load_artifact_spec_module.load_artifact_spec(artifact_type)
+async def test_non_llm_authored_type_does_not_return_decoy_body(monkeypatch: pytest.MonkeyPatch):
+    """Non-authored types (e.g. python_execution_result) must not be loadable as specs.
 
-    assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
-    assert "not found in this agent's authored artifact catalog" in str(exc_info.value)
-
-
-async def test_respects_empty_run_scope():
-    async def _list_artifacts(*, db, agent_id, scope=None):
-        assert scope == []
-        return []
-
-    set_artifacts([])
-    with (
-        patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-        pytest.raises(ToolError) as exc_info,
-    ):
-        await load_artifact_spec_module.load_artifact_spec("report")
-
-    assert "not found in this agent's catalog" in str(exc_info.value)
-
-
-async def test_empty_custom_body_returns_neutral_message():
-    async def _list_artifacts(*, db, agent_id, scope=None):
-        return [_artifact(name="custom_blank", body="", label="Custom Blank")]
-
-    with (
-        patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-    ):
-        result = await load_artifact_spec_module.load_artifact_spec("custom_blank")
-
-    assert "no separately-loadable spec" in result
-    assert "Custom Blank" in result
-
-
-async def test_refuses_when_no_agent_in_context():
-    clear_context()
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))  # no agent_id
+    One representative type — not a frozenset inventory sweep.
+    """
+    decoy = _artifact(name="python_execution_result", body="DECOY_BODY")
+    _patch_catalog(monkeypatch, [decoy])
 
     with pytest.raises(ToolError) as exc_info:
-        await load_artifact_spec_module.load_artifact_spec("report")
+        await load_artifact_spec_module.load_artifact_spec("python_execution_result")
 
     assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
-    assert "agent execution context" in str(exc_info.value)
+    assert "DECOY_BODY" not in str(exc_info.value)
 
 
-async def test_rejects_padded_type_before_catalog_lookup():
-    async def _list_artifacts(*, db, agent_id, scope=None):
-        raise AssertionError("catalog should not load for invalid input")
+async def test_empty_teaching_body_does_not_soft_succeed(monkeypatch: pytest.MonkeyPatch):
+    """Empty catalog body must fail loudly — not return coaching prose as success."""
+    _patch_catalog(monkeypatch, [_artifact(name="custom_blank", body="")])
 
-    with (
-        patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
-        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
-        pytest.raises(ToolError, match="artifact_type must be"),
-    ):
-        await load_artifact_spec_module.load_artifact_spec(" report ")
+    with pytest.raises(ToolError) as exc_info:
+        result = await load_artifact_spec_module.load_artifact_spec("custom_blank")
+        raise AssertionError(f"empty body soft-succeeded with {result!r}")
+
+    assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"

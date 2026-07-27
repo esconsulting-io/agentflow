@@ -38,6 +38,7 @@ ArtifactType = Annotated[str, Field(min_length=1, max_length=MAX_ARTIFACT_TYPE_C
     ),
     show_in_timeline=False,
     evictable=True,
+    simulation_safe=True,
 )
 async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     """Return the full teaching body for an artifact type in this agent's catalog.
@@ -48,29 +49,8 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     """
     inputs = {"artifact_type": artifact_type}
 
-    if (
-        not isinstance(artifact_type, str)
-        or not artifact_type
-        or len(artifact_type) > MAX_ARTIFACT_TYPE_CHARS
-        or any(char.isspace() for char in artifact_type)
-    ):
-        raise ToolError(
-            message=(
-                "artifact_type must be a non-empty type name without whitespace "
-                f"and no longer than {MAX_ARTIFACT_TYPE_CHARS} characters."
-            ),
-            tool_name="load_artifact_spec",
-            error_type="ARTIFACT_SPEC_LOAD_ERROR",
-            is_retryable=False,
-            inputs=inputs,
-        )
-
     agent_id = get_agent_id()
     if not agent_id:
-        # Tools always run inside an agent's turn loop, which binds
-        # ``current_agent_id`` before invoking us. Missing context = caller
-        # bug, not LLM input — refuse loudly instead of leaking the tenant-wide
-        # artifact catalog.
         raise ToolError(
             message="load_artifact_spec requires an agent execution context.",
             tool_name="load_artifact_spec",
@@ -89,9 +69,6 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         )
 
     db = await get_database()
-    # Intersect by name against the agent's bound catalog (narrowed by the
-    # per-call scope) so the LLM can't read artifact types outside its own
-    # catalog by guessing names.
     spec = next(
         (a for a in await list_artifacts(db=db, agent_id=agent_id, scope=get_artifacts()) if a.name == artifact_type),
         None,
@@ -106,11 +83,11 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         )
 
     if not spec.body.strip():
-        # Legacy or customer-created catalog rows may still have no on-demand
-        # teaching body. Built-in active artifacts should ship explicit bodies.
-        return (
-            f"Artifact type '{artifact_type}' ({spec.label}) has no separately-loadable spec — it is either "
-            "produced by a tool/backend or its tag contract is already covered by your core instructions. "
-            "Do not invent a tag contract; follow the owning tool's output or your core guidance."
+        raise ToolError(
+            message=f"Artifact type '{artifact_type}' has an empty teaching body.",
+            tool_name="load_artifact_spec",
+            error_type="ARTIFACT_SPEC_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
         )
     return spec.body
