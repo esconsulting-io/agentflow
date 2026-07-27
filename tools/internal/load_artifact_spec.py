@@ -38,7 +38,6 @@ ArtifactType = Annotated[str, Field(min_length=1, max_length=MAX_ARTIFACT_TYPE_C
     ),
     show_in_timeline=False,
     evictable=True,
-    simulation_safe=True,
 )
 async def load_artifact_spec(artifact_type: ArtifactType) -> str:
     """Return the full teaching body for an artifact type in this agent's catalog.

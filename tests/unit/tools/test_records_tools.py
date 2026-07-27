@@ -384,7 +384,7 @@ def test_only_records_crm_write_tools_require_approval():
 
 
 @pytest.mark.asyncio
-async def test_direct_run_never_policy_allows_create_record_execution():
+async def test_automated_workflow_never_policy_executes_create_record():
     mock_execute = AsyncMock(
         side_effect=[
             {

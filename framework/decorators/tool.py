@@ -249,7 +249,6 @@ def tool(
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
     cache: ToolResultCacheMode = "never",
-    simulation_safe: bool = False,
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
@@ -282,7 +281,6 @@ def tool(
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
     cache: ToolResultCacheMode = "never",
-    simulation_safe: bool = False,
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
     randomize_progress: bool = False,
@@ -320,8 +318,6 @@ def tool(
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
         cache: Whether result caching is disabled, size-thresholded, or unconditional.
-        simulation_safe: Whether the tool is side-effect-free and allowed in workflow simulations.
-
     Returns:
         DecoratedToolFunction
 
@@ -437,7 +433,6 @@ def tool(
             if evictable is not None:
                 tool_instance.evictable = evictable
             tool_instance.configure_result_cache(cache)
-            tool_instance.simulation_safe = bool(simulation_safe)
             if label is not None:
                 tool_instance.label = label
                 logger.debug(f"Updated label for existing tool '{func_name}'")
@@ -495,7 +490,6 @@ def tool(
                 auth=auth,
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,
-                simulation_safe=bool(simulation_safe),
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

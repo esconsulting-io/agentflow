@@ -12,7 +12,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from app.endpoints.chat_preparation import (
     _prepare_agent_chat_run,
     _resolve_automated_turn,
-    _resolve_simulated_workflow_turn,
 )
 from app.endpoints.execution import (
     _acquire_request_lock_and_slot,
@@ -132,12 +131,10 @@ def _direct_tool_runtime_context(
     request: ToolCallRequest,
     *,
     origin_type: str,
-    origin_metadata: dict[str, Any] | None,
 ) -> RuntimeContext:
     return RuntimeContext(
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
-        simulate=_resolve_simulated_workflow_turn(origin_type, origin_metadata),
         origin_type=origin_type,
     )
 
@@ -547,7 +544,6 @@ async def run_tool_directly(
             request_context = _direct_tool_runtime_context(
                 request,
                 origin_type=origin_type,
-                origin_metadata=origin_metadata,
             )
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,

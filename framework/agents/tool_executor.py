@@ -45,11 +45,6 @@ from framework.context.tool_context import (
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution.workflow_simulation import (
-    is_simulated_workflow_request_context,
-    is_workflow_simulation_safe,
-    simulated_workflow_side_effect_error,
-)
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.auto_recall import (
@@ -1992,7 +1987,7 @@ class ToolExecutor:
             ),
         )
 
-    def _prepare_tool_call(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> _PreparedToolCall:
+    def _prepare_tool_call(self, tool_call: dict[str, Any]) -> _PreparedToolCall:
         if not _is_well_formed_tool_call(tool_call):
             raise ValueError("Malformed tool call (missing id or function.name)")
 
@@ -2041,17 +2036,6 @@ class ToolExecutor:
                 tool_name,
                 _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
             )
-            if (
-                is_sub_agent
-                and is_simulated_workflow_request_context(batch.request_context)
-                and not is_workflow_simulation_safe(tool_obj)
-            ):
-                raise simulated_workflow_side_effect_error(
-                    executable_name=tool_name,
-                    call_id=raw_tool_call_id,
-                    executable_kind="sub_agent",
-                    requires_approval=bool(effective_approval and effective_approval.enabled),
-                )
             if not is_sub_agent:
                 _require_tool_auth_policy(
                     tool_obj=tool_obj,
@@ -2436,7 +2420,7 @@ class ToolExecutor:
             )
 
         try:
-            prepared = self._prepare_tool_call(tool_call, batch)
+            prepared = self._prepare_tool_call(tool_call)
             tool_name = prepared.tool_name
             tool_call_id = prepared.tool_call_id
             raw_args = prepared.raw_args

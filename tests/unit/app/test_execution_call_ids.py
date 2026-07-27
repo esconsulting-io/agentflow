@@ -70,7 +70,7 @@ def test_direct_tool_runtime_context_flattens_request_approval_policies():
         tool_approval_policies={"never": {"tool_names": ["create_record"]}},
     )
 
-    context = _direct_tool_runtime_context(request, origin_type="manual", origin_metadata=None)
+    context = _direct_tool_runtime_context(request, origin_type="manual")
 
     assert context.tool_approval_policies == {"never": ["create_record"]}
 

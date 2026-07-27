@@ -66,11 +66,6 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.execution.workflow_simulation import (
-    is_simulated_workflow_request_context,
-    is_workflow_simulation_safe,
-    simulated_workflow_side_effect_error,
-)
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -3094,13 +3089,6 @@ async def process_sub_agent_job(
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
         model = normalize_supported_model_id(model, field_name="background sub-agent model override")
-        if is_simulated_workflow_request_context(request_context) and not is_workflow_simulation_safe(sub_agent):
-            raise simulated_workflow_side_effect_error(
-                executable_name=tool_name,
-                call_id=tool_call_id,
-                executable_kind="sub_agent",
-                requires_approval=bool(approval_config and approval_config.enabled),
-            )
         runner_kwargs = {
             "call_id": tool_call_id,
             "parent_call_id": parent_call_id,

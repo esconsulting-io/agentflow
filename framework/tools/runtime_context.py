@@ -66,7 +66,6 @@ class ToolClientContext:
 
     interactive: bool = True
     automated: bool = False
-    simulated: bool = False
     origin_type: str | None = None
     goal_mode_active: bool = False
     browser_location: Mapping[str, Any] | None = None
@@ -142,7 +141,6 @@ class ToolRuntimeSnapshot:
             artifacts=list(self.resources.artifacts) if self.resources.artifacts is not None else None,
             interactive_client=self.client.interactive,
             automated=self.client.automated,
-            simulate=self.client.simulated,
             origin_type=self.client.origin_type,
             eval_fixture_set=self.client.eval_fixture_set,
             goal_mode_active=self.client.goal_mode_active,
@@ -162,7 +160,6 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "artifacts",
         "interactive_client",
         "automated",
-        "simulate",
         "origin_type",
         "eval_fixture_set",
         "goal_mode_active",
@@ -228,7 +225,6 @@ def _project_request_context(
                 requested_interactive=request.interactive_client,
             ),
             automated=request.automated,
-            simulated=request.simulate,
             origin_type=request.origin_type,
             eval_fixture_set=request.eval_fixture_set,
             goal_mode_active=request.goal_mode_active,

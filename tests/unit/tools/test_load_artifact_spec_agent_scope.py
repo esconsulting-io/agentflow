@@ -23,9 +23,6 @@ import pytest
 from framework.artifacts import Artifact
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec as load_artifact_spec_module
 
@@ -60,42 +57,6 @@ def _patch_catalog(monkeypatch: pytest.MonkeyPatch, artifacts: list[Artifact]) -
 
     monkeypatch.setattr(load_artifact_spec_module, "list_artifacts", _list_artifacts)
     monkeypatch.setattr(load_artifact_spec_module, "get_database", AsyncMock(return_value=object()))
-
-
-async def test_workflow_simulation_must_not_block_spec_load(monkeypatch: pytest.MonkeyPatch):
-    """Prod (LLM Obs): simulation rejected load_artifact_spec as an external mutator.
-
-    Reintroducing that block leaves workflow-sim agents unable to load tag
-    contracts before emitting artifacts.
-    """
-    _patch_catalog(monkeypatch, [_artifact(name="report", body="REPORT_SPEC_BODY")])
-
-    try:
-        events = [
-            event
-            async for event in load_artifact_spec_module.load_artifact_spec.get().run(
-                input='{"artifact_type": "report"}',
-                runtime=build_tool_runtime_context(
-                    call_id="sim_load_artifact_spec",
-                    request_context=RuntimeContext(
-                        automated=True,
-                        simulate=True,
-                        origin_type="workflow_chat",
-                    ),
-                ),
-                stream=True,
-                verbose=False,
-            )
-        ]
-    except Exception as exc:
-        raise AssertionError(f"workflow simulation must allow load_artifact_spec; blocked with {exc!r}") from exc
-
-    errors = [event for event in events if event.type == EventType.ERROR]
-    assert not errors, f"simulation blocked load_artifact_spec: {[e.content for e in errors]}"
-    assert any(event.type == EventType.DELTA and event.content == "REPORT_SPEC_BODY" for event in events)
-    end = next(event for event in events if event.type == EventType.END)
-    assert end.content["success"] is True
-    assert end.content["result"] == "REPORT_SPEC_BODY"
 
 
 async def test_unbound_type_does_not_return_another_bound_spec(monkeypatch: pytest.MonkeyPatch):

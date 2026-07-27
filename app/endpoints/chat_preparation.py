@@ -884,17 +884,6 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
-def _resolve_simulated_workflow_turn(
-    origin_type: str | None,
-    origin_metadata: dict[str, Any] | None,
-) -> bool:
-    return (
-        origin_type == WORKFLOW_CHAT_ORIGIN_TYPE
-        and origin_metadata is not None
-        and origin_metadata.get("simulate") is True
-    )
-
-
 def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
     metadata = getattr(conversation, "metadata", None)
     if not isinstance(metadata, dict):
@@ -1545,7 +1534,6 @@ async def _prepare_agent_chat_run(
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     automated_turn = _resolve_automated_turn(request, conversation_origin_type)
-    simulated_workflow_turn = _resolve_simulated_workflow_turn(conversation_origin_type, origin_metadata)
     schedule_memory = not automated_turn
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
     snapshot_metadata = _conversation_start_prompt_snapshot_metadata(
@@ -1634,7 +1622,6 @@ async def _prepare_agent_chat_run(
         automated=automated_turn,
         origin_type=conversation_origin_type,
     )
-    request_context.simulate = simulated_workflow_turn
     request_context.origin_type = conversation_origin_type
     request_context.eval_fixture_set = eval_fixture_set
     if eval_fixture_set is not None:
@@ -1643,16 +1630,6 @@ async def _prepare_agent_chat_run(
         reminder = eval_fixture_operation_reminder(eval_fixture_set)
         if reminder is not None:
             request_context.add_user_prompt_blocks(reminders=[reminder])
-    if simulated_workflow_turn:
-        request_context.add_user_prompt_blocks(
-            reminders=[
-                (
-                    "Workflow simulation mode is active. Do not send messages, create calendar events, publish "
-                    "automations, mutate external systems, or call approval-gated action tools; create draft "
-                    "artifacts or describe the intended action instead."
-                )
-            ]
-        )
     response_preference_overrides = {
         field: value
         for field in ("voice", "style", "verbosity")
