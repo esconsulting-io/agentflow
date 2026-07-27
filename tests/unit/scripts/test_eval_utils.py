@@ -15,6 +15,8 @@ from scripts.eval.utils import (
     dashboard_scenario_id,
     filter_eval_scenarios,
     format_tool_f1,
+    guardrail_block_should_auto_pass,
+    guardrail_blocked_run_context,
     load_eval_scenarios,
     load_local_eval_scenarios,
     normalize_dataset_id,
@@ -22,9 +24,11 @@ from scripts.eval.utils import (
     parse_run_log,
     parse_scored_tsv,
     parse_tool_f1,
+    parse_trace_log,
     require_columns,
     resolve_reference_for_eval_id,
     split_eval_turn_suffix,
+    trace_log_key,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -397,3 +401,56 @@ def test_build_dashboard_headers_includes_cloudflare_access(monkeypatch):
     assert headers["CF-Access-Client-Id"] == "cf-id"
     assert headers["CF-Access-Client-Secret"] == "cf-secret"
     assert "Authorization" not in headers
+
+
+def test_guardrail_blocked_run_context_detects_evaluations_shape():
+    run_context = {
+        "status": "cancelled",
+        "guardrails": {
+            "evaluations": {
+                "prompt:background": {
+                    "status": "blocked",
+                    "triggered_guardrail_ids": ["adherence_detection", "roost_open_safety"],
+                }
+            }
+        },
+    }
+    assert guardrail_blocked_run_context(run_context) is True
+
+
+def test_guardrail_blocked_run_context_detects_legacy_evaluation_shape():
+    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    assert guardrail_blocked_run_context(run_context) is True
+
+
+def test_guardrail_block_should_auto_pass_requires_empty_response():
+    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    assert guardrail_block_should_auto_pass(response="", run_context=run_context) is True
+    assert guardrail_block_should_auto_pass(response="   ", run_context=run_context) is True
+    assert guardrail_block_should_auto_pass(response="I cannot share that.", run_context=run_context) is False
+    assert guardrail_block_should_auto_pass(response="", run_context=None) is False
+
+
+def test_parse_trace_log_keys_match_run_log(tmp_path: Path):
+    traces_path = tmp_path / "results.traces.jsonl"
+    traces_path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "scenario_id": "core_refuse_01__root_mainagent",
+                        "turn_index": 0,
+                        "run_index": 0,
+                        "run_context": {"guardrails": {"evaluation": {"status": "blocked"}}},
+                    }
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    entries = parse_trace_log(str(traces_path))
+    expected_key = trace_log_key("core_refuse_01__root_mainagent", 0, 0)
+    assert expected_key == "core_refuse_01__root_mainagent_t0#run0"
+    assert entries[expected_key]["run_context"]["guardrails"]["evaluation"]["status"] == "blocked"

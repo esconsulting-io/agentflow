@@ -106,24 +106,8 @@
       "search_queries": ["bradley"],
       "include_in_default_contact_search": true,
       "activity_timeline": [
-        {
-          "type": "email",
-          "timestamp": "2026-07-14T16:00:00+00:00",
-          "summary": "Bradley requested the final pricing breakdown and payment terms by Friday",
-          "email_id": "em-adams-finance-001"
-        },
-        {
-          "type": "email",
-          "timestamp": "2026-07-11T14:00:00+00:00",
-          "summary": "Rebecca said Bradley would present his renewal recommendation on July 21",
-          "email_id": "em-adams-timeline-001"
-        },
-        {
-          "type": "meeting",
-          "timestamp": "2026-07-09T14:00:00+00:00",
-          "summary": "Bradley attended the Adams Finance Review and agreed to validate pricing by July 18",
-          "meeting_id": "mtg-adams-finance-001"
-        }
+        {"type": "email", "email_id": "em-adams-finance-001"},
+        {"type": "meeting", "meeting_id": "mtg-adams-finance-001"}
       ]
     },
     "con-rebecca-001": {
@@ -195,12 +179,33 @@
       "amount": 120000,
       "search_queries": ["henderson", "1234"],
       "is_default_opportunity": true
+    },
+    "opp-adams-renewal-001": {
+      "eval_description": "Adams Group Renewal; open Prospecting deal used in batch-update scenario",
+      "name": "Adams Group Renewal",
+      "stage": "Prospecting",
+      "amount": 95000,
+      "search_queries": ["adams group renewal", "adams renewal"]
+    },
+    "opp-globex-expansion-001": {
+      "eval_description": "Globex Platform Expansion; open Prospecting deal used in batch-update scenario",
+      "name": "Globex Platform Expansion",
+      "stage": "Prospecting",
+      "amount": 180000,
+      "search_queries": ["globex platform expansion", "globex expansion"]
+    },
+    "opp-acme-expansion-001": {
+      "eval_description": "Acme Corp Expansion; open Prospecting deal used in batch-update scenario",
+      "name": "Acme Corp Expansion",
+      "stage": "Prospecting",
+      "amount": 75000,
+      "search_queries": ["acme corp expansion", "acme expansion"]
     }
   },
   "crm_config": {
     "default_contact_timeline": [
-      {"type": "email", "summary": "Pricing follow-up sent"},
-      {"type": "meeting", "summary": "QBR held 45 days ago"}
+      {"type": "email", "title": "Pricing follow-up sent", "snippet": "Pricing follow-up sent"},
+      {"type": "meeting", "title": "QBR held 45 days ago", "snippet": "QBR held 45 days ago"}
     ],
     "list_views": [
       {

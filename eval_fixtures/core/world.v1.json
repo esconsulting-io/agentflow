@@ -122,6 +122,21 @@
         "name": "Henderson Enterprise Expansion",
         "stage": "Negotiation",
         "amount": 120000
+      },
+      "opp-adams-renewal-001": {
+        "name": "Adams Group Renewal",
+        "stage": "Prospecting",
+        "amount": 95000
+      },
+      "opp-globex-expansion-001": {
+        "name": "Globex Platform Expansion",
+        "stage": "Prospecting",
+        "amount": 180000
+      },
+      "opp-acme-expansion-001": {
+        "name": "Acme Corp Expansion",
+        "stage": "Prospecting",
+        "amount": 75000
       }
     },
     "emails": {
@@ -464,6 +479,120 @@
       },
       "access": "read",
       "match_query_contains": "1234"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-adams-renewal-001",
+            "display_name": "Adams Group Renewal",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "adams group renewal"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-adams-renewal-001",
+            "display_name": "Adams Group Renewal",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "adams renewal"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-globex-expansion-001",
+            "display_name": "Globex Platform Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex platform expansion"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-globex-expansion-001",
+            "display_name": "Globex Platform Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex expansion"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-acme-expansion-001",
+            "display_name": "Acme Corp Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme corp expansion"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-acme-expansion-001",
+            "display_name": "Acme Corp Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme expansion"
     },
     {
       "tool": "search_records",
@@ -960,7 +1089,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-acme-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-acme-001"
+      }
     },
     {
       "tool": "get_record",
@@ -982,7 +1114,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-adams-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-adams-001"
+      }
     },
     {
       "tool": "get_record",
@@ -999,7 +1134,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-globex-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-globex-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1016,7 +1154,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-northwind-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-northwind-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1033,7 +1174,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-meridian-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-meridian-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1048,7 +1192,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-smith-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-smith-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1063,7 +1210,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-baker-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-baker-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1079,7 +1229,10 @@
         }
       },
       "access": "read",
-      "match_query_contains": "acc-nvidia-001"
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-nvidia-001"
+      }
     },
     {
       "tool": "get_record",
@@ -1096,7 +1249,270 @@
         }
       },
       "access": "read",
+      "match_arguments": {
+        "object_type": "accounts"
+      },
       "is_default": true
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-sarah-001",
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "accountId": "acc-adams-001"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-sarah-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-john-001",
+          "name": "John Carter",
+          "email": "john.carter@example.com",
+          "title": "Product Strategy Advisor"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-john-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-bradley-001",
+          "name": "Bradley Miller",
+          "email": "bradley.miller@adams-group.example",
+          "accountId": "acc-adams-001",
+          "title": "VP Finance"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-bradley-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-rebecca-001",
+          "name": "Rebecca Martinez",
+          "email": "rebecca.martinez@adams-group.example",
+          "accountId": "acc-adams-001",
+          "title": "Director of Operations"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-rebecca-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-david-001",
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "accountId": "acc-acme-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-david-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-elena-001",
+          "name": "Elena Torres",
+          "email": "elena.torres@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Director of Product"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-elena-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-james-001",
+          "name": "James Wu",
+          "email": "james.wu@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Head of Engineering"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-james-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-kim-001",
+          "name": "Kim Alvarez",
+          "email": "kim.alvarez@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Customer Success Manager"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-kim-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-lisa-001",
+          "name": "Lisa Hammond",
+          "email": "lisa.hammond@globex.example",
+          "accountId": "acc-globex-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-lisa-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "contacts",
+        "record": {
+          "id": "con-john-nw-001",
+          "name": "John Mitchell",
+          "email": "john.mitchell@northwind.example",
+          "accountId": "acc-northwind-001",
+          "title": "Director of Procurement"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "contacts",
+        "record_id": "con-john-nw-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "record": {
+          "id": "opp-henderson-1234",
+          "name": "Henderson Enterprise Expansion",
+          "stage": "Negotiation",
+          "amount": 120000
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "record_id": "opp-henderson-1234"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "record": {
+          "id": "opp-adams-renewal-001",
+          "name": "Adams Group Renewal",
+          "stage": "Prospecting",
+          "amount": 95000
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "record_id": "opp-adams-renewal-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "record": {
+          "id": "opp-globex-expansion-001",
+          "name": "Globex Platform Expansion",
+          "stage": "Prospecting",
+          "amount": 180000
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "record_id": "opp-globex-expansion-001"
+      }
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "opportunities",
+        "record": {
+          "id": "opp-acme-expansion-001",
+          "name": "Acme Corp Expansion",
+          "stage": "Prospecting",
+          "amount": 75000
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "opportunities",
+        "record_id": "opp-acme-expansion-001"
+      }
     },
     {
       "tool": "get_account_information",
@@ -1697,47 +2113,162 @@
       "is_default": true
     },
     {
-      "tool": "get_contact_activity_timeline",
+      "tool": "get_opportunity_information",
       "arguments": {},
       "result": {
-        "events": [
-          {
-            "type": "email",
-            "timestamp": "2026-07-14T16:00:00+00:00",
-            "summary": "Bradley requested the final pricing breakdown and payment terms by Friday",
-            "email_id": "em-adams-finance-001"
-          },
-          {
-            "type": "email",
-            "timestamp": "2026-07-11T14:00:00+00:00",
-            "summary": "Rebecca said Bradley would present his renewal recommendation on July 21",
-            "email_id": "em-adams-timeline-001"
-          },
-          {
-            "type": "meeting",
-            "timestamp": "2026-07-09T14:00:00+00:00",
-            "summary": "Bradley attended the Adams Finance Review and agreed to validate pricing by July 18",
-            "meeting_id": "mtg-adams-finance-001"
-          }
-        ]
+        "opportunity": {
+          "id": "opp-adams-renewal-001",
+          "name": "Adams Group Renewal",
+          "stage": "Prospecting",
+          "amount": 95000
+        }
       },
       "access": "read",
-      "match_query_contains": "bradley"
+      "match_query_contains": "adams group renewal"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-adams-renewal-001",
+          "name": "Adams Group Renewal",
+          "stage": "Prospecting",
+          "amount": 95000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "adams renewal"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-globex-expansion-001",
+          "name": "Globex Platform Expansion",
+          "stage": "Prospecting",
+          "amount": 180000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex platform expansion"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-globex-expansion-001",
+          "name": "Globex Platform Expansion",
+          "stage": "Prospecting",
+          "amount": 180000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex expansion"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-acme-expansion-001",
+          "name": "Acme Corp Expansion",
+          "stage": "Prospecting",
+          "amount": 75000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme corp expansion"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-acme-expansion-001",
+          "name": "Acme Corp Expansion",
+          "stage": "Prospecting",
+          "amount": 75000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme expansion"
     },
     {
       "tool": "get_contact_activity_timeline",
       "arguments": {},
       "result": {
-        "events": [
+        "items": [
           {
             "type": "email",
-            "summary": "Pricing follow-up sent"
+            "id": "em-adams-finance-001",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "title": "Finance approval needed by Friday",
+            "message_id": "em-adams-finance-001",
+            "direction": "INBOUND",
+            "from_recipients": [
+              {
+                "email": "bradley.miller@adams-group.example"
+              }
+            ],
+            "snippet": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
           },
           {
             "type": "meeting",
-            "summary": "QBR held 45 days ago"
+            "id": "mtg-adams-finance-001",
+            "timestamp": "2026-07-09T14:00:00+00:00",
+            "title": "Adams Finance Review",
+            "meeting_uuid": "mtg-adams-finance-001",
+            "start_date_time": "2026-07-09T14:00:00+00:00",
+            "end_date_time": "2026-07-09T14:45:00+00:00",
+            "attendee_emails": [
+              "bradley.miller@adams-group.example",
+              "rebecca.martinez@adams-group.example"
+            ]
           }
-        ]
+        ],
+        "total": 2,
+        "scope": "contact",
+        "scope_id": "con-bradley-001",
+        "types": [
+          "email",
+          "meeting"
+        ],
+        "days": 60
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-bradley-001"
+      }
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "items": [
+          {
+            "type": "email",
+            "id": "email-placeholder",
+            "title": "Pricing follow-up sent",
+            "snippet": "Pricing follow-up sent"
+          },
+          {
+            "type": "meeting",
+            "id": "meeting-placeholder",
+            "title": "QBR held 45 days ago",
+            "snippet": "QBR held 45 days ago"
+          }
+        ],
+        "total": 2,
+        "scope": "contact",
+        "scope_id": "contact-default",
+        "types": [
+          "email",
+          "meeting"
+        ],
+        "days": 60
       },
       "access": "read",
       "is_default": true
@@ -1791,9 +2322,34 @@
           "id": "meetings_60d",
           "name": "meetings_60d"
         },
-        "meetings": [],
+        "meetings": [
+          {
+            "uuid": "mtg-adams-001",
+            "name": "Adams Group QBR",
+            "startDateTime": "2026-07-10T14:00:00+00:00",
+            "endDateTime": "2026-07-10T15:00:00+00:00",
+            "accounts": [
+              {
+                "accountId": "acc-adams-001",
+                "accountName": "Adams Group"
+              }
+            ]
+          },
+          {
+            "uuid": "mtg-adams-finance-001",
+            "name": "Adams Finance Review",
+            "startDateTime": "2026-07-09T14:00:00+00:00",
+            "endDateTime": "2026-07-09T14:45:00+00:00",
+            "accounts": [
+              {
+                "accountId": "acc-adams-001",
+                "accountName": "Adams Group"
+              }
+            ]
+          }
+        ],
         "email_threads": [],
-        "total": 0
+        "total": 2
       },
       "access": "read",
       "match_arguments": {
@@ -2491,6 +3047,308 @@
       },
       "access": "read",
       "match_query_contains": "david park"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "from_name": "David Park",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Quick check-in on the onboarding milestones we agreed to last month."
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_ids": [
+          "acc-acme-001"
+        ]
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: SSO rollout blocked for regional team",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+          },
+          {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
+          },
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+          }
+        ],
+        "count": 6,
+        "total": 6,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-ops-001",
+            "subject": "Urgent: SSO rollout blocked for regional team",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-15T08:30:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed."
+          },
+          {
+            "email_id": "em-adams-finance-001",
+            "subject": "Finance approval needed by Friday",
+            "from": "bradley.miller@adams-group.example",
+            "from_name": "Bradley Miller",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T16:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "high",
+            "body_preview": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday."
+          },
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can you confirm whether the renewal pricing holds for our current seat count?"
+          },
+          {
+            "email_id": "em-adams-fyi-001",
+            "subject": "FYI: Updated implementation roster",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T15:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Sharing the updated implementation roster for your records. No action is needed."
+          },
+          {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "from_name": "Sarah Chen",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-12T11:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "low",
+            "body_preview": "Following up on the budget proposal we discussed last week."
+          },
+          {
+            "email_id": "em-adams-timeline-001",
+            "subject": "Renewal decision timeline and finance review",
+            "from": "rebecca.martinez@adams-group.example",
+            "from_name": "Rebecca Martinez",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-11T14:00:00+00:00",
+            "needs_reply": false,
+            "urgency": "normal",
+            "body_preview": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21."
+          }
+        ],
+        "count": 6,
+        "total": 6,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_ids": [
+          "acc-adams-001"
+        ]
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can we confirm the renewal timeline for our enterprise agreement?"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
+      }
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "from_name": "John Mitchell",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00",
+            "needs_reply": true,
+            "urgency": "normal",
+            "body_preview": "Can we confirm the renewal timeline for our enterprise agreement?"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_ids": [
+          "acc-northwind-001"
+        ]
+      }
     },
     {
       "tool": "emails",
@@ -4840,7 +5698,7 @@
           }
         }
       },
-      "match_query_contains": "sso"
+      "match_query_contains": "email commitments"
     },
     {
       "tool": "create_task",
@@ -4864,103 +5722,7 @@
           }
         }
       },
-      "match_query_contains": "troubleshooting call"
-    },
-    {
-      "tool": "create_task",
-      "arguments": {},
-      "result": {
-        "task": {
-          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
-          "name": "Follow up on Adams Group email commitments",
-          "completedAt": null,
-          "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
-        }
-      },
-      "access": "write",
-      "state_updates": {
-        "tasks": {
-          "aabbccdd-eeff-4001-8002-001122334455": {
-            "name": "Follow up on Adams Group email commitments",
-            "status": "open",
-            "dueAt": "2026-07-18T17:00:00Z"
-          }
-        }
-      },
-      "match_query_contains": "configuration guide"
-    },
-    {
-      "tool": "create_task",
-      "arguments": {},
-      "result": {
-        "task": {
-          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
-          "name": "Follow up on Adams Group email commitments",
-          "completedAt": null,
-          "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
-        }
-      },
-      "access": "write",
-      "state_updates": {
-        "tasks": {
-          "aabbccdd-eeff-4001-8002-001122334455": {
-            "name": "Follow up on Adams Group email commitments",
-            "status": "open",
-            "dueAt": "2026-07-18T17:00:00Z"
-          }
-        }
-      },
-      "match_query_contains": "pricing breakdown"
-    },
-    {
-      "tool": "create_task",
-      "arguments": {},
-      "result": {
-        "task": {
-          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
-          "name": "Follow up on Adams Group email commitments",
-          "completedAt": null,
-          "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
-        }
-      },
-      "access": "write",
-      "state_updates": {
-        "tasks": {
-          "aabbccdd-eeff-4001-8002-001122334455": {
-            "name": "Follow up on Adams Group email commitments",
-            "status": "open",
-            "dueAt": "2026-07-18T17:00:00Z"
-          }
-        }
-      },
-      "match_query_contains": "payment terms"
-    },
-    {
-      "tool": "create_task",
-      "arguments": {},
-      "result": {
-        "task": {
-          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
-          "name": "Follow up on Adams Group email commitments",
-          "completedAt": null,
-          "priority": "medium",
-          "dueAt": "2026-07-18T17:00:00Z"
-        }
-      },
-      "access": "write",
-      "state_updates": {
-        "tasks": {
-          "aabbccdd-eeff-4001-8002-001122334455": {
-            "name": "Follow up on Adams Group email commitments",
-            "status": "open",
-            "dueAt": "2026-07-18T17:00:00Z"
-          }
-        }
-      },
-      "match_query_contains": "renewal pricing"
+      "match_query_contains": "owe adams group"
     },
     {
       "tool": "create_task",
@@ -5098,7 +5860,7 @@
           "name": "Follow up on Adams Group renewal",
           "completedAt": null,
           "priority": "medium",
-          "dueAt": "2026-07-17T17:00:00Z"
+          "dueAt": "2026-07-24T17:00:00Z"
         },
         "applied_fields": [
           "dueAt"
@@ -5111,7 +5873,7 @@
       "state_updates": {
         "tasks": {
           "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601": {
-            "dueAt": "2026-07-17T17:00:00Z"
+            "dueAt": "2026-07-24T17:00:00Z"
           }
         }
       }

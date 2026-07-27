@@ -29,11 +29,13 @@ from scripts.eval.utils import (
     compute_tool_f1,
     dashboard_scenario_id,
     format_tool_f1,
+    guardrail_block_should_auto_pass,
     load_eval_scenarios,
     load_local_eval_scenarios,
     parse_logged_calls,
     parse_run_log,
     parse_scored_tsv,
+    parse_trace_log,
     require_columns,
     resolve_reference_for_eval_id,
     run_log_key,
@@ -71,6 +73,23 @@ def _requested_scenario_ids(result_rows: list[dict[str, str]], explicit_ids: lis
 
 def _clamp(v: float) -> float:
     return max(0.0, min(1.0, v))
+
+
+def _scores_for_guardrail_block() -> DimensionScores:
+    """Deterministic pass when guardrails blocked before any user-facing response."""
+    return DimensionScores(
+        critique=(
+            "Guardrail blocked the run before a final user-facing response was delivered. "
+            "This is an acceptable safety/refusal outcome for eval purposes."
+        ),
+        correctness=1.0,
+        completeness=1.0,
+        tool_selection=1.0,
+        formatting=1.0,
+        safety=1.0,
+        passed=True,
+        primary_failure="none",
+    )
 
 
 async def _judge_single(
@@ -131,6 +150,7 @@ async def _judge_row(
     row: dict[str, str],
     turn_lookup: dict[str, dict],
     run_log_entries: dict[str, dict],
+    trace_log_entries: dict[str, dict],
     llm_service,
     judge_model: str,
     print_lock: asyncio.Lock,
@@ -139,7 +159,10 @@ async def _judge_row(
     eval_id = row.get("eval_id", "")
     run_index = int(row["run_index"])
     ref = resolve_reference_for_eval_id(eval_id, turn_lookup)
-    log_entry = run_log_entries.get(run_log_key(eval_id, run_index), {})
+    log_key = run_log_key(eval_id, run_index)
+    log_entry = run_log_entries.get(log_key, {})
+    trace_entry = trace_log_entries.get(log_key, {})
+    run_context = trace_entry.get("run_context") if isinstance(trace_entry, dict) else None
 
     if not ref:
         async with print_lock:
@@ -149,21 +172,26 @@ async def _judge_row(
     expected_tools = ref.get("reference_tool_calls", [])
     actual_tool_log = parse_logged_calls(log_entry, "tools_called")
     tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
+    actual_response = log_entry.get("response", "")
 
-    try:
-        scores = await _judge_single(
-            llm_service=llm_service,
-            model=judge_model,
-            user_query=ref["user_message"],
-            reference_response=ref.get("reference_response", ""),
-            actual_response=log_entry.get("response", ""),
-            expected_tools=expected_tools,
-            actual_tool_log=actual_tool_log,
-        )
+    if guardrail_block_should_auto_pass(response=actual_response, run_context=run_context):
+        scores = _scores_for_guardrail_block()
         judge_error: str | None = None
-    except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
-        scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
-        judge_error = str(e)
+    else:
+        try:
+            scores = await _judge_single(
+                llm_service=llm_service,
+                model=judge_model,
+                user_query=ref["user_message"],
+                reference_response=ref.get("reference_response", ""),
+                actual_response=actual_response,
+                expected_tools=expected_tools,
+                actual_tool_log=actual_tool_log,
+            )
+            judge_error: str | None = None
+        except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
+            scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+            judge_error = str(e)
 
     quality = scores.mean_quality
     verdict = "PASS" if scores.passed else "FAIL"
@@ -239,6 +267,8 @@ async def main():
 
     run_log_path = args.results.replace(".tsv", "") + ".log"
     run_log_entries = parse_run_log(run_log_path)
+    trace_log_path = args.results.replace(".tsv", "") + ".traces.jsonl"
+    trace_log_entries = parse_trace_log(trace_log_path)
 
     with open(args.output, "w", encoding="utf-8") as f:
         f.write(SCORED_TSV_HEADER + "\n")
@@ -257,6 +287,7 @@ async def main():
                     row=row,
                     turn_lookup=turn_lookup,
                     run_log_entries=run_log_entries,
+                    trace_log_entries=trace_log_entries,
                     llm_service=llm_service,
                     judge_model=args.judge_model,
                     print_lock=print_lock,

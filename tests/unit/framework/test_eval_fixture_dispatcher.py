@@ -648,11 +648,16 @@ async def test_core_fixture_returns_bradley_contact_and_timeline():
         tool_name="get_contact_activity_timeline",
         arguments={"contact_id": "con-bradley-001"},
     )
-    assert [event.get("email_id") or event.get("meeting_id") for event in timeline["events"]] == [
+    assert timeline["scope"] == "contact"
+    assert timeline["scope_id"] == "con-bradley-001"
+    assert timeline["total"] == 2
+    assert [item["id"] for item in timeline["items"]] == [
         "em-adams-finance-001",
-        "em-adams-timeline-001",
         "mtg-adams-finance-001",
     ]
+    assert timeline["items"][0]["title"] == "Finance approval needed by Friday"
+    assert timeline["items"][1]["title"] == "Adams Finance Review"
+    assert "bradley.miller@adams-group.example" in timeline["items"][1]["attendee_emails"]
 
 
 @pytest.mark.asyncio
@@ -694,6 +699,38 @@ async def test_core_fixture_returns_meeting_specific_search_results():
         arguments={"name": "Adams Finance Review"},
     )
     assert any(meeting["uuid"] == "mtg-adams-finance-001" for meeting in adams_finance["meetings"])
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_record_metric_drilldown_matches_adams_meetings():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-meetings-search",
+        tool_name="search_meetings",
+        arguments={"query": "adams"},
+    )
+    drilldown = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-meetings-drilldown",
+        tool_name="record_metric_drilldown",
+        arguments={
+            "object_type": "accounts",
+            "record_id": "acc-adams-001",
+            "field_id": "meetings_60d",
+        },
+    )
+    search_uuids = {meeting["uuid"] for meeting in search["meetings"]}
+    drilldown_uuids = {meeting["uuid"] for meeting in drilldown["meetings"]}
+    assert drilldown["total"] == 2
+    assert drilldown["email_threads"] == []
+    assert drilldown_uuids == search_uuids
+    assert [meeting["uuid"] for meeting in drilldown["meetings"]] == [
+        "mtg-adams-001",
+        "mtg-adams-finance-001",
+    ]
+    assert drilldown["meetings"][0]["name"] == "Adams Group QBR"
+    assert drilldown["meetings"][0]["startDateTime"] == "2026-07-10T14:00:00+00:00"
+    assert drilldown["meetings"][0]["accounts"][0]["accountName"] == "Adams Group"
 
 
 @pytest.mark.asyncio
@@ -853,6 +890,41 @@ async def test_core_fixture_resolves_deal_search_by_number():
         arguments={"query": "deal 1234", "objects": ["opportunities"], "limit": 10},
     )
     assert result["records"][0]["id"] == "opp-henderson-1234"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_emails_by_account_scope_returns_all_account_emails():
+    by_account_id = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-adams-account-id",
+        tool_name="emails",
+        arguments={"account_id": "acc-adams-001", "linked_only": True},
+    )
+    assert by_account_id["count"] == 6
+    assert by_account_id["emails"][0]["email_id"] == "em-adams-ops-001"
+
+    by_account_ids = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-adams-account-ids",
+        tool_name="emails",
+        arguments={
+            "rep_ids": ["all"],
+            "account_ids": ["acc-adams-001"],
+            "linked_only": True,
+            "days": 30,
+            "limit": 20,
+            "offset": 0,
+        },
+    )
+    assert by_account_ids["count"] == 6
+    assert {email["email_id"] for email in by_account_ids["emails"]} == {
+        "em-adams-ops-001",
+        "em-adams-finance-001",
+        "em-adams-001",
+        "em-adams-fyi-001",
+        "em-budget-001",
+        "em-adams-timeline-001",
+    }
 
 
 @pytest.mark.asyncio
@@ -1099,6 +1171,18 @@ async def test_core_fixture_resolves_unique_scheduling_contact():
     assert contact["contact"]["name"] == "John Carter"
     assert contact["contact"]["email"] == "john.carter@example.com"
 
+    record = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-john-carter-get-record",
+        tool_name="get_record",
+        arguments={"object_type": "contacts", "record_id": "con-john-001"},
+    )
+    assert record["object_type"] == "contacts"
+    assert record["record"]["id"] == "con-john-001"
+    assert record["record"]["name"] == "John Carter"
+    assert record["record"]["email"] == "john.carter@example.com"
+    assert record["record"]["title"] == "Product Strategy Advisor"
+
 
 @pytest.mark.asyncio
 async def test_core_fixture_update_record_returns_opportunity_stage_change():
@@ -1195,7 +1279,7 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
 @pytest.mark.asyncio
 async def test_core_fixture_update_task_persists_on_get_task():
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
-    updated_due = "2026-07-17T17:00:00Z"
+    updated_due = "2026-07-24T17:00:00Z"
     conversation_id = "core-task-update-readback"
 
     update = await dispatcher.dispatch_fixture_tool(

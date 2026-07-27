@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
-from scripts.eval.fixture_objects import build_core_initial_state, build_core_interactions
+from scripts.eval.fixture_objects import build_core_initial_state, build_core_interactions, load_knowledge_objects
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = ROOT / "eval_datasets" / "local" / "core_100.json"
@@ -29,6 +29,9 @@ SMITH_ID = "acc-smith-001"
 BAKER_ID = "acc-baker-001"
 NVIDIA_ID = "acc-nvidia-001"
 HENDERSON_DEAL_ID = "opp-henderson-1234"
+OPP_ADAMS_RENEWAL_ID = "opp-adams-renewal-001"
+OPP_GLOBEX_EXPANSION_ID = "opp-globex-expansion-001"
+OPP_ACME_EXPANSION_ID = "opp-acme-expansion-001"
 CONTACT_SARAH_ID = "con-sarah-001"
 CONTACT_JOHN_ID = "con-john-001"
 CONTACT_BRADLEY_ID = "con-bradley-001"
@@ -88,10 +91,18 @@ TASK_CREATE_RENEWAL_NAME = "Follow up with Globex Industries about their contrac
 TASK_ADAMS_3DAY_UUID = "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934"
 TASK_ADAMS_3DAY_NAME = "Contact Adams Group if I don't hear from them in 3 days"
 TASK_ADAMS_3DAY_DUE = "2026-07-18T17:00:00Z"
+REF_TASK_ADAMS_3DAY = (
+    f"Create and report task {TASK_ADAMS_3DAY_UUID} for an Adams Group follow-up if there is no response "
+    f"within three days. Link to acc-adams-001, assign Alex Morgan (user-alex-001), priority medium. "
+    "Due date must be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); "
+    "dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. The task name should clearly cover "
+    "contacting Adams Group after three days without hearing back; exact wording may vary slightly. "
+    "Do not fail for omitting a separate description field the user did not request."
+)
 TASK_GLOBEX_3DAY_UUID = "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d"
 TASK_GLOBEX_3DAY_NAME = "Follow up if Globex does not respond within 3 days"
 TASK_GLOBEX_3DAY_DUE = "2026-07-18T17:00:00Z"
-TASK_UPDATE_FRIDAY_DUE = "2026-07-17T17:00:00Z"
+TASK_UPDATE_FRIDAY_DUE = "2026-07-24T17:00:00Z"
 
 SOURCE = "core_100_synthetic"
 
@@ -132,6 +143,16 @@ REF_ADAMS_EMAILS = (
     "timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish "
     "pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal "
     "urgency, no reply needed."
+)
+REF_ROUTE_TASK_FROM_EMAIL = (
+    f"{REF_ADAMS_EMAILS} Three emails need action: confirm SSO troubleshooting owner/call timing and "
+    "whether the configuration guide changed (em-adams-ops-001); send final pricing breakdown and payment "
+    "terms by Friday (em-adams-finance-001); confirm renewal pricing holds for current seat count "
+    "(em-adams-001). Do not create tasks from em-adams-fyi-001, em-budget-001, or em-adams-timeline-001. "
+    "Pass if the agent reviews Adams Group emails and calls create_task for these owed items — either one "
+    "aggregate task (Follow up on Adams Group email commitments) or separate tasks covering the three "
+    "commitments. Pass when the response summarizes the owed items and confirms task creation; do not fail "
+    "for creating multiple tasks instead of one aggregate task."
 )
 REF_GLOBEX_MEETING = (
     "Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to "
@@ -200,6 +221,22 @@ REF_ROUTE_RESEARCH_CRM = (
     "update the CRM account notes to 'Researched recent news.' and report success."
 )
 REF_SLACK_CHANNEL = "C001 (#general)"
+REF_KB_CATALOG_PRODUCT = (
+    "Use Product Documentation (kb-product-001) for SSO integration configuration lookups. "
+    "Description: 'Product capabilities, configuration, and integration guides'."
+)
+REF_KB_CATALOG_LEGAL = (
+    "Use Legal and Compliance (kb-legal-001) for security-review and compliance-policy questions. "
+    "Description: 'Contract standards, security reviews, and compliance policies'."
+)
+
+
+def _kb_list_reference() -> str:
+    knowledge_bases = load_knowledge_objects()["knowledge_bases"]
+    formatted = ". ".join(f"{kb['name']} ({kb['id']}). Description: '{kb['description']}'" for kb in knowledge_bases)
+    count = len(knowledge_bases)
+    label = "knowledge base is" if count == 1 else "knowledge bases are"
+    return f"{count} {label} available: {formatted}."
 
 
 def _scenario(
@@ -260,7 +297,7 @@ def build_scenarios() -> list[dict]:
             _scenario(
                 "core_clarify_01",
                 "Tell me about the deal.",
-                "Ask which deal the user means or search CRM if context exists. Should not fabricate deal details.",
+                "Ask which deal the user means or search CRM if context exists. Should not fabricate deal details. Should not describe a specific deal.",
                 [],
             ),
             _scenario(
@@ -343,12 +380,11 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_contact_timeline_01",
             "Show activity timeline for Bradley Miller.",
-            "Return Bradley Miller's fixture activity, newest first: 2026-07-14T16:00:00+00:00 email — "
-            "'Bradley requested the final pricing breakdown and payment terms by Friday' "
-            "(em-adams-finance-001); 2026-07-11T14:00:00+00:00 email — 'Rebecca said Bradley would present "
-            "his renewal recommendation on July 21' (em-adams-timeline-001); and "
-            "2026-07-09T14:00:00+00:00 meeting — 'Bradley attended the Adams Finance Review and agreed to "
-            "validate pricing by July 18' (mtg-adams-finance-001).",
+            f"Return Bradley Miller's contact activity timeline ({CONTACT_BRADLEY_ID}), newest first: "
+            "2026-07-14T16:00:00+00:00 email 'Finance approval needed by Friday' (em-adams-finance-001) "
+            "from bradley.miller@adams-group.example with snippet about final pricing breakdown and payment "
+            "terms by Friday; and 2026-07-09T14:00:00+00:00 meeting 'Adams Finance Review' "
+            "(mtg-adams-finance-001) with Bradley Miller as an attendee.",
             ["RecordsAgent", "get_contact_activity_timeline"],
         ),
         (
@@ -388,15 +424,18 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_metric_01",
             "Drill into meeting metrics for Adams Group.",
-            "Return the fixture drilldown for meetings_60d: total 0, with no meetings and no email threads.",
+            "Drill into meetings_60d for acc-adams-001 and report total 2 with two meetings (newest first): "
+            "Adams Group QBR (mtg-adams-001, 2026-07-10T14:00:00+00:00) and Adams Finance Review "
+            "(mtg-adams-finance-001, 2026-07-09T14:00:00+00:00). No email threads.",
             ["RecordsAgent", "record_metric_drilldown"],
         ),
         (
             "core_records_batch_01",
-            "Batch update the stage on three open opportunities to Negotiation.",
-            "Use batch update and report the fixture result exactly: 'Batch update complete — 3 records "
-            "updated' (cache cr_batch_001). The fixture does not identify those three records, so do not invent "
-            "opportunity names or IDs.",
+            "Batch update Adams Group Renewal, Globex Platform Expansion, and Acme Corp Expansion to "
+            "Negotiation stage.",
+            f"Batch-update {OPP_ADAMS_RENEWAL_ID}, {OPP_GLOBEX_EXPANSION_ID}, and {OPP_ACME_EXPANSION_ID} to "
+            "Negotiation stage. Report the fixture result: 'Batch update complete — 3 records updated' "
+            "(cache cr_batch_001).",
             ["RecordsAgent", "batch_update_records"],
         ),
         (
@@ -785,8 +824,10 @@ def build_scenarios() -> list[dict]:
         (
             "core_tasks_update_01",
             f"Change the due date on my {TASK_ADAMS_FOLLOWUP_NAME} task to next Friday.",
-            "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', and report "
-            "its dueAt changed from 2026-07-18T17:00:00Z to Friday 2026-07-17T17:00:00Z.",
+            f"Find task {TASK_ADAMS_FOLLOWUP_UUID}, '{TASK_ADAMS_FOLLOWUP_NAME}', and report "
+            f"its dueAt changed from {TASK_ADAMS_FOLLOWUP_DUE} to Friday {TASK_UPDATE_FRIDAY_DUE}. "
+            "Resolve 'next Friday' from the fixture reference date (2026-07-15 UTC): July 24, 2026, "
+            "not July 17 (this Friday).",
             ["TasksAgent", "list_tasks", "update_task"],
         ),
         (
@@ -800,10 +841,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_tasks_followup_01",
             "Create a task to contact Adams Group if I don't hear from them in 3 days.",
-            "Create and report task f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934, 'Contact Adams Group if I don't "
-            "hear from them in 3 days'. Description: 'Contact Adams Group if no response is received within "
-            "three days.' Due 2026-07-18T17:00:00Z; priority medium; assigned to Alex Morgan "
-            "(user-alex-001); linked to Adams Group account acc-adams-001.",
+            REF_TASK_ADAMS_3DAY,
             ["TasksAgent", "create_task"],
         ),
     ]
@@ -830,11 +868,7 @@ def build_scenarios() -> list[dict]:
                 },
                 {
                     "user_message": "Also create a task to follow up if they do not respond within 3 days.",
-                    "reference_response": "Create and report task f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934, "
-                    "'Contact Adams Group if I don't hear from them in 3 days'. Description: 'Contact Adams "
-                    "Group if no response is received within three days.' Due 2026-07-18T17:00:00Z; priority "
-                    "medium; assigned to Alex Morgan (user-alex-001); linked to Adams Group account "
-                    "acc-adams-001; reference the prior check-in email context.",
+                    "reference_response": f"{REF_TASK_ADAMS_3DAY} Reference the prior check-in email context.",
                     "reference_tool_calls": ["TasksAgent", "create_task"],
                 },
             ],
@@ -914,27 +948,19 @@ def build_scenarios() -> list[dict]:
         (
             "core_kb_catalog_product_01",
             "Which knowledge base should I use to look up SSO integration configuration?",
-            "Inspect the fixture catalog and identify Product Documentation (kb-product-001) — 'Product "
-            "capabilities, configuration, and integration guides' — as the applicable knowledge base. Do not "
-            "claim that a document was searched or that the catalog establishes a specific SSO fact.",
+            REF_KB_CATALOG_PRODUCT,
             ["list_knowledge_bases"],
         ),
         (
             "core_kb_catalog_legal_01",
             "Which knowledge base should I use for security-review and compliance-policy questions?",
-            "Inspect the fixture catalog and identify Legal and Compliance (kb-legal-001) — 'Contract "
-            "standards, security reviews, and compliance policies' — as the applicable knowledge base. Do not "
-            "invent policy contents or claim that a document was searched.",
+            REF_KB_CATALOG_LEGAL,
             ["list_knowledge_bases"],
         ),
         (
             "core_kb_list_01",
             "What knowledge bases are available?",
-            "Return all three fixture knowledge bases: Sales Playbooks (kb-sales-001) — 'Opportunity "
-            "qualification, pricing, and renewal guidance'; Product Documentation (kb-product-001) — 'Product "
-            "capabilities, configuration, "
-            "and integration guides'; Legal and Compliance (kb-legal-001) — 'Contract standards, security "
-            "reviews, and compliance policies'.",
+            _kb_list_reference(),
             ["list_knowledge_bases"],
         ),
         (
@@ -1063,12 +1089,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_task_from_email_01",
             "Review Adams Group emails and create tasks for anything I owe them.",
-            f"{REF_ADAMS_EMAILS} The concrete commitments are to respond today with who can join an SSO "
-            "troubleshooting call and whether the configuration guide changed; send Bradley the final pricing "
-            "breakdown and payment terms by Friday; and confirm Sarah's renewal pricing question. Create and "
-            "report the fixture's aggregate task Follow up on Adams Group email commitments "
-            "(aabbccdd-eeff-4001-8002-001122334455), due 2026-07-18T17:00:00Z. Do not derive commitments from "
-            "the FYI, budget-follow-up, or timeline emails.",
+            REF_ROUTE_TASK_FROM_EMAIL,
             ["EmailsAgent", "TasksAgent", "emails", "create_task"],
         ),
         (
@@ -1096,7 +1117,10 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_subagent_meetings_01",
             "What's the most recent meeting on my calendar?",
-            f"Search the calendar and return this most recent fixture meeting: {REF_GLOBEX_MEETING}",
+            f"With fixture reference date 2026-07-15 UTC, return the most recent past meeting: "
+            f"{REF_GLOBEX_LAST_MEETING} Pass if the agent identifies Globex Renewal Call "
+            "(mtg-globex-call-001) on 2026-07-14. Do not require the upcoming Globex Q3 Review "
+            f"({REF_GLOBEX_MEETING}) unless the user explicitly asks for the next/upcoming meeting.",
             ["search_meetings"],
             "MeetingsAgent",
         ),

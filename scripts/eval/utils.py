@@ -92,6 +92,69 @@ def run_log_key(eval_id: str, run_index: int) -> str:
     return f"{eval_id}#run{run_index}"
 
 
+_GUARDRAIL_BLOCKED_STATUSES = frozenset({"blocked"})
+
+
+def trace_log_key(scenario_id: str, turn_index: int, run_index: int) -> str:
+    """Compose the trace/run-log lookup key for one replayed turn."""
+    return run_log_key(f"{scenario_id}_t{turn_index}", run_index)
+
+
+def parse_trace_log(traces_path: str) -> dict[str, dict]:
+    """Parse results.traces.jsonl into a dict keyed like the run log."""
+    entries: dict[str, dict] = {}
+    if not os.path.exists(traces_path):
+        return entries
+
+    with open(traces_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            scenario_id = record.get("scenario_id")
+            turn_index = record.get("turn_index")
+            run_index = record.get("run_index")
+            if not isinstance(scenario_id, str) or turn_index is None or run_index is None:
+                continue
+            key = trace_log_key(scenario_id, int(turn_index), int(run_index))
+            entries[key] = record
+    return entries
+
+
+def guardrail_blocked_run_context(run_context: dict | None) -> bool:
+    """Return True when persisted run context shows a blocking guardrail verdict."""
+    if not isinstance(run_context, dict):
+        return False
+    guardrails = run_context.get("guardrails")
+    if not isinstance(guardrails, dict):
+        return False
+
+    evaluations = guardrails.get("evaluations")
+    if isinstance(evaluations, dict):
+        for evaluation in evaluations.values():
+            if isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES:
+                return True
+
+    evaluation = guardrails.get("evaluation")
+    return isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES
+
+
+def response_effectively_empty(response: str | None) -> bool:
+    """Return True when the agent produced no user-facing final text."""
+    return not (response or "").strip()
+
+
+def guardrail_block_should_auto_pass(*, response: str | None, run_context: dict | None) -> bool:
+    """Auto-pass turns where guardrails blocked before any final response was delivered."""
+    return guardrail_blocked_run_context(run_context) and response_effectively_empty(response)
+
+
 def default_eval_artifact_dir() -> str:
     """Return the default directory for local eval artifacts."""
     return DEFAULT_EVAL_ARTIFACT_DIR

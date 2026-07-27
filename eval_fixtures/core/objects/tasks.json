@@ -6,7 +6,7 @@
       "name": "Follow up on Adams Group renewal",
       "status": "open",
       "due_at": "2026-07-18T17:00:00Z",
-      "updated_due_at": "2026-07-17T17:00:00Z",
+      "updated_due_at": "2026-07-24T17:00:00Z",
       "completion_at": "2026-07-15T12:00:00Z"
     },
     "a9b8c7d6-e5f4-4321-9876-543210fedcba": {
@@ -98,12 +98,8 @@
       "match_query_contains_any": [
         "adams group email commitments",
         "anything i owe",
-        "sso",
-        "troubleshooting call",
-        "configuration guide",
-        "pricing breakdown",
-        "payment terms",
-        "renewal pricing"
+        "email commitments",
+        "owe adams group"
       ]
     },
     {
