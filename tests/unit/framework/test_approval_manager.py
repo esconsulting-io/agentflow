@@ -1160,6 +1160,33 @@ async def test_response_without_live_waiter_marks_durable_request_orphaned(monke
 
 
 @pytest.mark.asyncio
+async def test_response_loads_legacy_persisted_timeout_before_orphaning(monkeypatch):
+    store = install_approval_artifact_store(monkeypatch)
+    manager = ApprovalManager()
+    request = _approval_request(timeout_seconds=300)
+
+    async def _no_redis():
+        return None
+
+    _disable_distributed_coordination(monkeypatch)
+    monkeypatch.setattr("framework.services.approval_manager.get_shared_redis", _no_redis)
+
+    await manager._ensure_persisted_request(request)
+    store[request.id].content["timestamp"] = (request.timestamp - timedelta(minutes=10)).isoformat()
+
+    with pytest.raises(ApprovalOrphanedError):
+        await manager.respond_to_approval(
+            request_id=request.id,
+            status=ApprovalStatus.APPROVED,
+            approver_id="auth0|alice",
+            reason="looks good",
+        )
+
+    assert store[request.id].state["status"] == ApprovalStatus.ORPHANED.value
+    assert "orphaned_at" in store[request.id].state
+
+
+@pytest.mark.asyncio
 async def test_multi_worker_response_marks_stale_request_orphaned_when_owner_lease_is_absent(monkeypatch):
     store = install_approval_artifact_store(monkeypatch)
     manager = ApprovalManager()

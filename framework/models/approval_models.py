@@ -140,7 +140,7 @@ class ApprovalRequest(BaseModel):
 
     @model_validator(mode="after")
     def set_expiration(self) -> "ApprovalRequest":
-        """Require timeout and expiration fields to describe one lifecycle."""
+        """Default expiration when a timed approval omits one."""
         if self.timeout_seconds is None:
             if self.expires_at is not None:
                 raise ValueError("expires_at requires timeout_seconds")
@@ -150,8 +150,6 @@ class ApprovalRequest(BaseModel):
         initial_expiration = self.timestamp + timedelta(seconds=self.timeout_seconds)
         if self.expires_at is None:
             self.expires_at = initial_expiration
-        elif not self.escalated and self.expires_at != initial_expiration:
-            raise ValueError("expires_at must equal timestamp + timeout_seconds before escalation")
         return self
 
     def is_expired(self) -> bool:
