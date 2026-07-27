@@ -7,7 +7,7 @@ and standard SSE features.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 import contextlib
 import contextvars
 from dataclasses import dataclass
@@ -210,8 +210,14 @@ def safe_json_serialize(
         return f"<cycle:{type(obj).__name__}>"
     _seen.add(obj_id)
     try:
-        # Handle basic JSON-serializable containers first
+        # Handle basic JSON-serializable containers first.
+        # MappingProxyType and other Mapping views are not isinstance(..., dict)
+        # and must become plain dicts — deepcopy/pickle of mappingproxy fails.
         if isinstance(obj, dict):
+            return {
+                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for k, v in obj.items()
+            }
+        if isinstance(obj, Mapping):
             return {
                 k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for k, v in obj.items()
             }

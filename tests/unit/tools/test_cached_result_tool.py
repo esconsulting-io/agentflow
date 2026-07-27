@@ -7,6 +7,7 @@ import pytest
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
 from framework.tools.runtime_context import build_tool_runtime_context
+from tools.internal import cached_result as cached_result_module
 from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, get_cached_result
 
 
@@ -19,6 +20,12 @@ class _Artifact:
 
 def _runtime(conversation_id: str = "conv_current"):
     return build_tool_runtime_context(call_id="call_cached_result_test", conversation_id=conversation_id)
+
+
+@pytest.fixture(autouse=True)
+def _fast_outbox_wait(monkeypatch):
+    """Unit tests should not wait through the production outbox race window."""
+    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 0)
 
 
 @pytest.mark.asyncio
@@ -188,6 +195,7 @@ async def test_get_cached_result_returns_retry_signal_for_response_without_outpu
 
     assert result["error_type"] == "ToolResultNotReady"
     assert result["retryable"] is True
+    assert result["reason"] == "not_persisted"
     assert result["source"] == expected_source
     assert result["tool_call_id"] == "call_without_output"
 
@@ -227,7 +235,7 @@ async def test_get_cached_result_returns_retry_signal_when_live_hint_races_respo
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending"
-        return SimpleNamespace(call_id="call_pending", part_type="tool_request")
+        return SimpleNamespace(call_id="call_pending", part_type="tool_request", status="completed")
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -249,6 +257,7 @@ async def test_get_cached_result_returns_retry_signal_when_live_hint_races_respo
         "retryable": True,
         "source": "tool_response",
         "tool_call_id": "call_pending",
+        "reason": "not_persisted",
     }
 
 
@@ -262,7 +271,7 @@ async def test_get_cached_result_retry_uses_requested_tool_call_id_when_pending_
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending_without_row_call_id"
-        return SimpleNamespace(part_type="tool_request")
+        return SimpleNamespace(part_type="tool_request", status="completed")
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -292,7 +301,7 @@ async def test_get_cached_result_returns_sub_agent_retry_source_for_pending_sub_
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending_sub_agent"
-        return SimpleNamespace(call_id="call_pending_sub_agent", part_type="sub_agent_request")
+        return SimpleNamespace(call_id="call_pending_sub_agent", part_type="sub_agent_request", status="completed")
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -355,6 +364,172 @@ async def test_get_cached_result_rejects_unknown_tool_call_id(monkeypatch):
 
     with pytest.raises(ToolError, match="call_does_not_exist"):
         await get_cached_result("call_does_not_exist", runtime=_runtime())
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_still_running_fails_loudly(monkeypatch):
+    """Same-batch hydrate of an in-flight sibling is misuse — hard error, not soft NotReady."""
+
+    response_lookups = {"count": 0}
+
+    async def _missing_response(_conversation_id: str, _call_id: str):
+        response_lookups["count"] += 1
+        return None
+
+    async def _running_request(conversation_id: str, call_id: str):
+        assert conversation_id == "conv_current"
+        assert call_id == "call_inflight"
+        return SimpleNamespace(call_id="call_inflight", part_type="tool_request", status="running")
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _missing_response,
+    )
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        _running_request,
+    )
+
+    with pytest.raises(ToolError, match="still running"):
+        await get_cached_result("call_inflight", runtime=_runtime())
+
+    assert response_lookups["count"] == 1  # no outbox poll loop
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_unknown_request_status_skips_outbox_wait(monkeypatch):
+    response_lookups = {"count": 0}
+
+    async def _missing_response(_conversation_id: str, _call_id: str):
+        response_lookups["count"] += 1
+        return None
+
+    async def _unknown_status_request(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(call_id="call_unknown_status", part_type="tool_request", status=None)
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _missing_response,
+    )
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        _unknown_status_request,
+    )
+
+    result = await get_cached_result("call_unknown_status", runtime=_runtime())
+
+    assert result["error_type"] == "ToolResultNotReady"
+    assert result["reason"] == "not_persisted"
+    assert response_lookups["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_null_output_response_does_not_wait(monkeypatch):
+    """A response row with null output is not an outbox race — return NotReady immediately."""
+
+    response_lookups = {"count": 0}
+
+    async def _null_output_response(_conversation_id: str, _call_id: str):
+        response_lookups["count"] += 1
+        return SimpleNamespace(
+            call_id="call_null_output",
+            part_type="tool_response",
+            output_data=None,
+        )
+
+    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _null_output_response,
+    )
+
+    result = await get_cached_result("call_null_output", runtime=_runtime())
+
+    assert result["error_type"] == "ToolResultNotReady"
+    assert result["reason"] == "not_persisted"
+    assert response_lookups["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_response(monkeypatch):
+    lookups = {"count": 0}
+
+    async def _response(_conversation_id: str, _call_id: str):
+        lookups["count"] += 1
+        if lookups["count"] < 2:
+            return None
+        return SimpleNamespace(
+            call_id="call_outbox",
+            part_type="tool_response",
+            output_data={"rows": [1]},
+        )
+
+    async def _completed_request(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(call_id="call_outbox", part_type="tool_request", status="completed")
+
+    async def _capture_cursor(_conversation_id: str):
+        return object()
+
+    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        _completed_request,
+    )
+
+    result = await get_cached_result("call_outbox", runtime=_runtime())
+
+    assert result == {"rows": [1]}
+    assert lookups["count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_waits_for_conversation_change_instead_of_polling(monkeypatch):
+    lookups = {"count": 0}
+    waits = {"count": 0}
+
+    async def _response(_conversation_id: str, _call_id: str):
+        lookups["count"] += 1
+        if lookups["count"] < 3:
+            return None
+        return SimpleNamespace(
+            call_id="call_outbox",
+            part_type="tool_response",
+            output_data={"rows": [1]},
+        )
+
+    async def _completed_request(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(call_id="call_outbox", part_type="tool_request", status="completed")
+
+    async def _capture_cursor(_conversation_id: str):
+        return object()
+
+    async def _wait_for_change(_cursor, *, timeout_seconds: float):
+        assert timeout_seconds > 0
+        waits["count"] += 1
+        return True
+
+    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
+    monkeypatch.setattr(cached_result_module, "wait_for_conversation_stream_change", _wait_for_change)
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+        _completed_request,
+    )
+
+    result = await get_cached_result("call_outbox", runtime=_runtime())
+
+    assert result == {"rows": [1]}
+    assert waits["count"] == 1
+    assert lookups["count"] == 3
 
 
 @pytest.mark.asyncio

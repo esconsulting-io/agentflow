@@ -6,7 +6,7 @@ description: Cached tool result handling and cache-ref passthrough
 Some tool results provide a lossy preview plus a `cache_id` for the complete data.
 
 - For display, pass the `cache_id` through the matching artifact/UI tag's `ref`; do not reconstruct rows from the preview.
-- For analysis beyond the preview, use `get_cached_result` when available. Otherwise state that unpreviewed rows were not inspected.
+- For analysis beyond the preview, use `get_cached_result` when available. Prefer the tool's `cr_...` or `art_...` id over a raw `call_...` id. Never call `get_cached_result` in the same parallel batch as the source tool — wait for that tool to return first. Otherwise state that unpreviewed rows were not inspected.
 - Cache refs expire; use recent refs from the current conversation and refresh old data at its source.
 
 For a retrieval-only delegation, return the tool-provided summary unchanged with this handoff rather than copying rows or producing user-ready prose:

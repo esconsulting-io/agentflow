@@ -19,6 +19,14 @@ def test_safe_json_serialize_dict_and_list():
     assert safe_json_serialize(original_list) == original_list
 
 
+def test_safe_json_serialize_mappingproxy_becomes_plain_dict():
+    from types import MappingProxyType
+
+    nested = MappingProxyType({"inner": MappingProxyType({"n": 1}), "ok": True})
+    assert safe_json_serialize(nested) == {"inner": {"n": 1}, "ok": True}
+    assert type(safe_json_serialize(nested)) is dict
+
+
 def test_event_content_serialization():
     """Event content should remain intact after safe serialization."""
     content = {"result": {"foo": "bar"}}

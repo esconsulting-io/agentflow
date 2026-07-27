@@ -8,6 +8,9 @@ artifact content store, and any other value is treated as a
 ``sub_agent_response`` execution response row within the current conversation.
 """
 
+from __future__ import annotations
+
+import asyncio
 import re
 from typing import Annotated, Any
 
@@ -18,6 +21,10 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
+from framework.utils.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 
 MAX_CACHE_LOOKUP_ID_CHARS = 256
 CACHE_LOOKUP_ID_PATTERN = r"^\S+$"
@@ -33,13 +40,22 @@ _RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
     "tool_response": "tool_response",
     "sub_agent_response": "sub_agent_response",
 }
+# Outbox apply race only — do not wait out a still-running sibling tool.
+# Read these inside helpers (not as default args) so tests can monkeypatch them.
+_OUTBOX_READY_WAIT_SECONDS = 1.5
+_IN_FLIGHT_REQUEST_STATUSES = frozenset({"queued", "running"})
+_TERMINAL_REQUEST_STATUSES = frozenset({"completed", "failed", "cancelled"})
 CacheLookupId = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
 ]
 
 
-def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) -> dict[str, Any]:
+def _tool_result_not_ready_payload(
+    *,
+    tool_call_id: str,
+    retrieval_source: str,
+) -> dict[str, Any]:
     return {
         "error_message": (
             f"Result for tool_call_id '{tool_call_id}' has not been persisted yet. "
@@ -49,7 +65,53 @@ def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) 
         "retryable": True,
         "source": retrieval_source,
         "tool_call_id": tool_call_id,
+        "reason": "not_persisted",
     }
+
+
+def _response_source(part: Any, *, tool_call_id: str) -> str:
+    part_type = getattr(part, "part_type", None)
+    retrieval_source = _RESPONSE_SOURCE_BY_RESPONSE_TYPE.get(part_type)
+    if retrieval_source is None:
+        raise ToolError(
+            f"Unsupported execution response part_type for call_id '{tool_call_id}': {part_type!r}.",
+            tool_name="get_cached_result",
+        )
+    return retrieval_source
+
+
+async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) -> Any | None:
+    """Wait briefly for a response row with output after a terminal request.
+
+    Covers the async outbox race documented in tool_executor: response is
+    durably queued but may not be readable yet. Does not wait out in-flight tools.
+    Does not poll when a response row already exists with null output.
+    """
+    wait_seconds = _OUTBOX_READY_WAIT_SECONDS
+    deadline = asyncio.get_running_loop().time() + max(0.0, wait_seconds)
+    cursor = await capture_conversation_stream_wake_cursor(conversation_id)
+    while True:
+        part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
+        if part is not None:
+            _response_source(part, tool_call_id=tool_call_id)
+            if part.output_data is not None:
+                return part.output_data
+            # Response row exists but output is null — not an outbox race; fail fast.
+            return None
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return None
+        try:
+            await wait_for_conversation_stream_change(cursor, timeout_seconds=remaining)
+        except asyncio.TimeoutError:
+            # Cross-worker wake delivery is an optimization. Verify durable state
+            # once at the deadline so notification loss cannot hide the response.
+            part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
+            if part is None:
+                return None
+            _response_source(part, tool_call_id=tool_call_id)
+            return part.output_data
+        cursor = await capture_conversation_stream_wake_cursor(conversation_id)
 
 
 @tool(
@@ -58,6 +120,9 @@ def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) 
     description=(
         "Retrieve the full data behind a cache_id (cr_...), artifact_id (art_...), "
         "or a tool_call_id from a prior tool/sub-agent response (e.g. 'call_xxx'). "
+        "Prefer cr_ or art_ ids from the tool result when present. "
+        "Never call get_cached_result in the same parallel batch as the source tool — "
+        "wait until that tool returns, then hydrate. "
         "Use this when the summary preview is insufficient and you need the "
         "complete dataset for analysis, or to re-hydrate an evicted tool result. "
         "If a just-completed tool_call_id has not been persisted yet, this returns "
@@ -138,29 +203,48 @@ async def get_cached_result(
     # retrieval hints hydrate both classes of oversized result.
     tool_call_id = cache_id
     part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
-    if part is None:
-        request_part = await ConversationService.get_execution_request_by_call_id(conversation_id, tool_call_id)
-        if request_part is None:
-            raise ToolError(
-                f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
-                "Re-run the original tool to refresh the result.",
-                tool_name="get_cached_result",
-            )
-        request_part_type = getattr(request_part, "part_type", None)
-        retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
-        if retrieval_source is None:
-            raise ToolError(
-                f"Unsupported execution request part_type for call_id '{tool_call_id}': {request_part_type!r}.",
-                tool_name="get_cached_result",
-            )
-        return _tool_result_not_ready_payload(tool_call_id=tool_call_id, retrieval_source=retrieval_source)
-    response_part_type = getattr(part, "part_type", None)
-    retrieval_source = _RESPONSE_SOURCE_BY_RESPONSE_TYPE.get(response_part_type)
-    if retrieval_source is None:
+    if part is not None:
+        retrieval_source = _response_source(part, tool_call_id=tool_call_id)
+        if part.output_data is not None:
+            return part.output_data
+        # Response exists with null output — not an outbox race.
+        return _tool_result_not_ready_payload(
+            tool_call_id=tool_call_id,
+            retrieval_source=retrieval_source,
+        )
+
+    request_part = await ConversationService.get_execution_request_by_call_id(conversation_id, tool_call_id)
+    if request_part is None:
         raise ToolError(
-            f"Unsupported execution response part_type for call_id '{tool_call_id}': {response_part_type!r}.",
+            f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
+            "Re-run the original tool to refresh the result.",
             tool_name="get_cached_result",
         )
-    if part.output_data is None:
-        return _tool_result_not_ready_payload(tool_call_id=tool_call_id, retrieval_source=retrieval_source)
-    return part.output_data
+    request_part_type = getattr(request_part, "part_type", None)
+    retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
+    if retrieval_source is None:
+        raise ToolError(
+            f"Unsupported execution request part_type for call_id '{tool_call_id}': {request_part_type!r}.",
+            tool_name="get_cached_result",
+        )
+
+    request_status = getattr(request_part, "status", None)
+    if request_status in _IN_FLIGHT_REQUEST_STATUSES:
+        raise ToolError(
+            f"Result for tool_call_id '{tool_call_id}' is still running. "
+            "Do not call get_cached_result in the same parallel batch as the source tool; "
+            "wait for that tool's response (prefer its cr_/art_ id) then retry.",
+            tool_name="get_cached_result",
+        )
+
+    # Terminal request without a readable response yet — short outbox poll.
+    # Unknown/missing status returns not-ready immediately (do not poll).
+    if request_status in _TERMINAL_REQUEST_STATUSES:
+        waited = await _wait_for_execution_response(conversation_id, tool_call_id)
+        if waited is not None:
+            return waited
+
+    return _tool_result_not_ready_payload(
+        tool_call_id=tool_call_id,
+        retrieval_source=retrieval_source,
+    )
