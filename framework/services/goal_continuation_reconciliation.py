@@ -222,7 +222,7 @@ async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: i
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                f"""
+                """
                 SELECT c.*
                 FROM goal_continuations c
                 JOIN goal_runs g ON g.id = c.goal_id
@@ -335,7 +335,7 @@ async def _list_attention_reminder_goal_ids(
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                """
+                f"""
                 SELECT g.id
                 FROM goal_runs g
                 JOIN conversation_markers m
@@ -345,9 +345,11 @@ async def _list_attention_reminder_goal_ids(
                 WHERE g.status = 'waiting'
                   AND g.archived_at IS NULL
                   AND m.created_at <= :cutoff
-                  AND COALESCE((g.extra_metadata->'attention_reminders'->>'count')::integer, 0) < :max_reminders
                   AND COALESCE(
-                        (g.extra_metadata->'attention_reminders'->>'last_sent_at')::timestamp,
+                        (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'count')::integer, 0
+                      ) < :max_reminders
+                  AND COALESCE(
+                        (g.extra_metadata->'{ATTENTION_REMINDERS_METADATA_KEY}'->>'last_sent_at')::timestamp,
                         m.created_at
                       ) <= :cutoff
                 ORDER BY m.created_at ASC
@@ -410,7 +412,7 @@ async def _record_attention_reminder(
             status_message=f"Still waiting on you ({age_days} days): {original_status_message}",
             attention_marker_kind=marker.kind,
             metadata={ATTENTION_REMINDERS_METADATA_KEY: reminder_state},
-            idempotency_key=f"attention_reminder:{goal_id}:{marker.created_at.isoformat()}:{reminder_index}",
+            idempotency_key=f"{ATTENTION_REMINDER_ACTOR_ID}:{goal_id}:{marker.created_at.isoformat()}:{reminder_index}",
         ),
         expected_attention_episode_started_at=marker.created_at,
     )
