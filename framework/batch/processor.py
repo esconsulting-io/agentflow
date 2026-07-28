@@ -33,6 +33,7 @@ from framework.batch.job_store import (
     count_item_statuses,
     get_pending_items,
     get_status,
+    is_terminal_async_job_status,
     mark_async_job_terminal_in_session,
     mark_cancelled,
     mark_completed,
@@ -119,6 +120,7 @@ logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
+CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS = 3
 _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
     {
         EventType.APPROVAL_REQUIRED,
@@ -1230,7 +1232,12 @@ async def process_async_job(
         return
 
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
-    if operation in {"goal_continuation_follow_up", "goal_start_follow_up", "goal_checkpoint_after_run"}:
+    if operation in {
+        "child_message_wake",
+        "goal_continuation_follow_up",
+        "goal_start_follow_up",
+        "goal_checkpoint_after_run",
+    }:
         _require_async_job_internal_auth_marker(request_payload)
     else:
         _require_async_job_internal_auth(request_payload)
@@ -1266,6 +1273,24 @@ async def process_async_job(
         ),
     )
     try:
+        if operation == "child_message_wake":
+            wants_reply = request_payload.get("wants_reply")
+            if type(wants_reply) is not bool:
+                raise ValueError("wants_reply must be a bool")
+            seq = request_payload.get("seq")
+            if type(seq) is not int or seq < 0:
+                raise ValueError("seq must be a non-negative integer")
+            await process_child_message_wake_job(
+                job_id=job_id,
+                child_job_id=require_non_empty_str(request_payload.get("child_job_id"), "child_job_id"),
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                sub_agent_name=require_non_empty_str(request_payload.get("sub_agent_name"), "sub_agent_name"),
+                child_call_id=require_non_empty_str(request_payload.get("child_call_id"), "child_call_id"),
+                message=require_non_empty_str(request_payload.get("message"), "message"),
+                wants_reply=wants_reply,
+                seq=seq,
+            )
+            return
         if operation == "goal_continuation_follow_up":
             await process_goal_continuation_follow_up_job(
                 job_id=job_id,
@@ -1968,12 +1993,14 @@ async def wake_parent_with_child_message(
     message: str,
     wants_reply: bool,
     seq: int,
+    child_is_terminal: bool = False,
 ) -> None:
-    """Wake the parent with an interim message a running sub-agent sent it.
+    """Wake the parent with an interim message a sub-agent sent it.
 
     Distinct from the completion follow-up (``_trigger_agent_background_follow_up``):
-    the sub-agent is still running and is asking the parent to read/answer a
-    mid-run message, not reporting terminal results. The wake seed is a
+    this replays a mid-run message, not terminal results. Durable delivery can
+    occur after the child has finished, so the prompt never assumes a
+    non-terminal status. The wake seed is a
     root-scope ``ui_hidden`` user part (it never becomes a timeline-visible
     turn); the message itself is persisted separately in the child's own scope
     by the calling tool so it renders in that sub-agent's container transcript.
@@ -1983,16 +2010,20 @@ async def wake_parent_with_child_message(
     completion seed (``msg_bg_{job_id}``).
     """
     reply_instruction = (
-        "The sub-agent is BLOCKED waiting for your reply. You MUST reply to it now by calling "
-        f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision — do not leave it hanging. "
-        "If you cannot help, reply telling it to proceed on its own (or stop it with stop_sub_agent); either way it "
-        "needs a message back."
+        "This is a delayed notification from a sub-agent that has already finished. Take the message into account, "
+        "but do not attempt to reply to the completed task."
+        if child_is_terminal
+        else "The sub-agent requested a reply when it sent this message. Call "
+        f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still accepts "
+        "messages. If it has already finished, treat this as a delayed notification instead of claiming it remains "
+        "blocked."
         if wants_reply
-        else "Take it into account. Reply with message_sub_agent(task_id=...) only if the sub-agent needs guidance; "
-        "otherwise let it keep working."
+        else "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
+        "needs guidance."
     )
+    child_state = "has already finished" if child_is_terminal else "requested a parent wake"
     follow_up_prompt = (
-        f"The {sub_agent_name} sub-agent you delegated to (still running) sent you a message:\n"
+        f"The {sub_agent_name} sub-agent you delegated to ({child_state}) sent you a message:\n"
         f'"{message}"\n'
         f"- task_id: {job_id}\n"
         f"- call_id: {child_call_id}\n\n"
@@ -2020,6 +2051,7 @@ async def wake_parent_with_child_message(
             # The completion follow-up keeps its chip (it does not set this flag).
             extra_metadata={"child_call_id": child_call_id, "task_id": job_id, "fully_hidden": True},
             run_on_duplicate_seed=False,
+            run_on_incomplete_duplicate_seed=True,
             run_kwargs={
                 # Give the woken parent its full toolset (selected_tools omitted ⇒
                 # full set, see Agent._resolve_selected_tool_definitions) so it
@@ -2034,6 +2066,12 @@ async def wake_parent_with_child_message(
             },
         )
     if follow_up.failed:
+        error_payload = follow_up.error or {}
+        error_message = (
+            str(error_payload.get("error_message"))
+            if isinstance(error_payload, dict) and error_payload.get("error_message")
+            else str(error_payload or "unknown parent wake follow-up failure")
+        )
         logger.error(
             "Parent wake follow-up run failed",
             data={
@@ -2042,9 +2080,89 @@ async def wake_parent_with_child_message(
                 "sub_agent_name": sub_agent_name,
                 "child_call_id": child_call_id,
                 "wants_reply": wants_reply,
-                "error": follow_up.error,
+                "error": error_message,
             },
         )
+        raise RuntimeError(error_message)
+
+
+async def process_child_message_wake_job(
+    *,
+    job_id: str,
+    child_job_id: str,
+    conversation_id: str,
+    sub_agent_name: str,
+    child_call_id: str,
+    message: str,
+    wants_reply: bool,
+    seq: int,
+) -> None:
+    """Run a persisted child-to-parent wake without holding an outbox lock."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(f"mark_processing raised for child-message wake job {job_id}", exc_info=True)
+        return
+    if not started:
+        logger.info("Skipping child-message wake job because it is not queued", extra={"job_id": job_id})
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="child-message-wake", stop_event=heartbeat_stop),
+        name=f"child_message_wake_heartbeat_{job_id}",
+    )
+    try:
+        child_status = await get_status(child_job_id)
+        child_is_terminal = bool(child_status) and is_terminal_async_job_status(child_status.get("status"))
+        effective_wants_reply = wants_reply and not child_is_terminal
+        await wake_parent_with_child_message(
+            job_id=child_job_id,
+            conversation_id=conversation_id,
+            sub_agent_name=sub_agent_name,
+            child_call_id=child_call_id,
+            message=message,
+            wants_reply=effective_wants_reply,
+            seq=seq,
+            child_is_terminal=child_is_terminal,
+        )
+        await save_results(job_id, _single_result(True, {"status": "completed"}))
+        await mark_completed(job_id)
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for visibility.
+        if await retry_processing_job(job_id, str(exc), max_attempts=CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS):
+            logger.warning(
+                "Child-message wake job failed and was requeued",
+                event="child_message_wake_job_requeued",
+                data={
+                    "job_id": job_id,
+                    "child_job_id": child_job_id,
+                    "conversation_id": conversation_id,
+                    "error_type": type(exc).__name__,
+                },
+                exc_info=True,
+            )
+            return
+        logger.error(
+            "Child-message wake job failed",
+            event="child_message_wake_job_failed",
+            data={
+                "job_id": job_id,
+                "child_job_id": child_job_id,
+                "conversation_id": conversation_id,
+                "error_type": type(exc).__name__,
+            },
+            exc_info=True,
+        )
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(False, {"error_message": str(exc), "error_type": type(exc).__name__}),
+            )
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
 
 
 async def _resolve_scheduled_sleep_origin(

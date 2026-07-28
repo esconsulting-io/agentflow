@@ -12,12 +12,13 @@ from framework.database.base import (
     ConversationRecallMatch,
 )
 from framework.prompts.utils import ARTIFACT_PLACEHOLDER
-from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 from tools.conversations._render import (
     MAX_TOOL_ARGS_CHARS,
     RECALL_RECORDS_PREFACE,
     count_rendered_conversations,
     render_conversation_recall,
+    render_current_conversation_recall,
     render_message_lines,
     render_part_line,
 )
@@ -115,6 +116,21 @@ def test_render_part_line_uses_same_truncation_marker_for_request_parts():
     assert "(truncated, full len " in line
 
 
+def test_render_part_line_uses_persisted_output_data_for_tool_responses():
+    sample_response_type = next(iter(EXECUTION_RESPONSE_PART_TYPES))
+    part = SimpleNamespace(
+        seq=8,
+        part_type=sample_response_type,
+        tool_name="lookup",
+        output_data={"renewal_date": "2026-09-30"},
+        content=None,
+    )
+
+    rendered = render_part_line(part)
+
+    assert rendered == ["[seq:8 | ToolResult:lookup] {'renewal_date': '2026-09-30'}"]
+
+
 def test_render_part_line_renders_assistant_text():
     part = SimpleNamespace(
         seq=9,
@@ -202,6 +218,67 @@ async def test_render_conversation_recall_keeps_preface_within_char_budget(monke
     assert len(body) <= max_total_chars
     assert body.startswith(RECALL_RECORDS_PREFACE)
     assert "[Conversation] " in body
+
+
+async def test_current_recall_renders_separated_match_windows_without_duplicate_parts(monkeypatch):
+    from framework.services.conversation_service import ConversationService
+
+    now = datetime.now(timezone.utc)
+    conversation = ConversationData(id="conv-1", title="Current", created_at=now, updated_at=now)
+    matches = [
+        ConversationRecallMatch(conversation=conversation, anchor_seq=2, score=1.0),
+        ConversationRecallMatch(conversation=conversation, anchor_seq=100, score=0.9),
+    ]
+    shared = SimpleNamespace(seq=3, part_type=AGENT_TEXT_PART_TYPE, content="shared nearby match")
+    windows = {
+        2: [
+            SimpleNamespace(seq=1, part_type="user", content="first separated renewal"),
+            shared,
+        ],
+        100: [
+            shared,
+            SimpleNamespace(seq=100, part_type="user", content="second separated renewal"),
+        ],
+    }
+
+    async def get_window(_conversation_id, anchor_seq, *, radius, parent_call_id):  # noqa: ARG001
+        return windows[anchor_seq]
+
+    monkeypatch.setattr(ConversationService, "get_conversation_parts_around_seq", get_window)
+
+    body = await render_current_conversation_recall(matches, max_total_chars=5_000)
+
+    assert "first separated renewal" in body
+    assert "second separated renewal" in body
+    assert body.count("shared nearby match") == 1
+
+
+async def test_current_recall_budget_keeps_highest_ranked_anchor_before_older_verbose_context(monkeypatch):
+    from framework.services.conversation_service import ConversationService
+
+    now = datetime.now(timezone.utc)
+    conversation = ConversationData(id="conv-1", title="Current", created_at=now, updated_at=now)
+    matches = [
+        ConversationRecallMatch(conversation=conversation, anchor_seq=1000, score=1.0),
+        ConversationRecallMatch(conversation=conversation, anchor_seq=10, score=0.2),
+    ]
+    windows = {
+        1000: [SimpleNamespace(seq=1000, part_type="user", content="TOP-RANKED-MATCH")],
+        10: [
+            SimpleNamespace(seq=seq, part_type="user", content=f"older verbose context {seq} " + ("x" * 1000))
+            for seq in range(30)
+        ],
+    }
+
+    async def get_window(_conversation_id, anchor_seq, *, radius, parent_call_id):  # noqa: ARG001
+        return windows[anchor_seq]
+
+    monkeypatch.setattr(ConversationService, "get_conversation_parts_around_seq", get_window)
+
+    body = await render_current_conversation_recall(matches, max_total_chars=2_000)
+
+    assert "TOP-RANKED-MATCH" in body
+    assert "older verbose context 10" in body
 
 
 async def test_render_conversation_recall_empty_matches_returns_empty():

@@ -15,6 +15,28 @@ live in `esconsulting-io/agentflow-docs`.
   outbox rows used for replay, debugging, retries, and reconnects.
 - Observability state: logs, traces, metrics, and LLMObs spans. These are never
   the source of durable conversation truth.
+- Explicit `search_current_conversation` retrieval may promote persisted active,
+  non-hidden user, assistant, tool, and sub-agent parts into agent context. It
+  does not include them automatically. Root agents search all visible execution
+  scopes in the current conversation; a sub-agent is restricted to its
+  `parent_call_id` scope.
+
+## Cached Result Hydration
+
+`get_cached_result` is complete-or-error. A successful `cr_`, `art_`, or
+persisted `call_` lookup returns the complete resolved value only when it fits
+the model-history character, key, item, and depth budget. Otherwise it raises
+non-retryable `CachedResultTooLarge` and leaves the durable source intact.
+Callers must use the source-specific narrower-query, artifact, or persisted
+timeline recovery instead of retrying the same cache ID.
+
+## Child Message Delivery
+
+A child transcript part and its wake outbox row commit in one transaction.
+Outbox application creates a deterministic durable batch job before deleting
+the outbox row. Post-commit dispatch reduces latency; the batch worker is the
+crash fallback. A failed parent wake is retried within the bounded job retry
+budget and must never be persisted as a successful wake.
 
 ## Conversation Runs
 

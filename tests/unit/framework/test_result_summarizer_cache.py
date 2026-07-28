@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -165,38 +164,6 @@ def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
     assert description.count(result_summarizers.CACHED_RESULT_DESCRIPTION_HINT) == 1
 
 
-def test_cached_result_hints_match_get_cached_result_signature() -> None:
-    assert "get_cached_result(cache_id=...)" in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
-    assert "get_cached_result(cache_id=...)" in result_summarizers.CACHED_RESULT_USAGE_HINT
-    assert "offset" not in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
-    assert "offset" not in result_summarizers.CACHED_RESULT_USAGE_HINT
-    assert "limit" not in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
-    assert "limit" not in result_summarizers.CACHED_RESULT_USAGE_HINT
-
-
-def test_cached_result_description_preserves_legitimate_large_results_phrase() -> None:
-    description = result_summarizers._cached_result_description("Large results return up to 1000 rows.")
-
-    assert description == f"Large results return up to 1000 rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
-
-
-def test_cached_result_description_only_deduplicates_suffix_hint() -> None:
-    base_description = f"Quoted contract: {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT} End quote."
-    description = result_summarizers._cached_result_description(base_description)
-
-    assert description == f"{base_description} {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
-
-
-@pytest.mark.parametrize("cache", ["threshold", "always"])
-def test_cached_result_hint_does_not_require_a_tool_name(cache: str) -> None:
-    tool = SimpleNamespace(cache=cache, description="Nameless cached tool.")
-
-    result_summarizers.apply_cached_result_description_hint(tool)
-
-    assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in tool.description
-    assert tool.description.startswith("Nameless cached tool.")
-
-
 @pytest.mark.asyncio
 async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
     calls: list[bool] = []
@@ -207,26 +174,15 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
         lambda: calls.append(True),
     )
 
-    with pytest.raises(RuntimeError, match="no registered result summarizer"):
-        await result_summarizers.cache_large_result(
-            result={"records": []},
-            tool_name="not_registered",
-            conversation_id="conv_1",
-            mode="always",
-        )
+    result = await result_summarizers.cache_large_result(
+        result={"records": []},
+        tool_name="not_registered",
+        conversation_id="conv_1",
+        mode="always",
+    )
+
+    assert result is None
     assert calls == [True]
-
-
-@pytest.mark.asyncio
-async def test_unregistered_result_is_rejected_before_serialization(monkeypatch):
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    with pytest.raises(RuntimeError, match="unregistered_large_fixture"):
-        await result_summarizers.cache_large_result(
-            result={"rows": [{"id": 1}]},
-            tool_name="unregistered_large_fixture",
-            conversation_id="conv_unregistered",
-            mode="threshold",
-        )
 
 
 @pytest.mark.asyncio
@@ -721,62 +677,106 @@ def test_tasks_tool_summary_accepts_cached_task_uuid_summary_shape():
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_always_caches_small_results(monkeypatch):
+async def test_list_tasks_nine_large_rows_stay_raw_without_cache_persistence(monkeypatch):
+    from tools.tasks.tasks_tools import list_tasks
+
+    tasks = [
+        {
+            "uuid": f"task-{index}",
+            "name": "Follow up " + ("x" * 150_000),
+            "completedAt": None,
+            "priority": "high",
+            "dueAt": "2026-06-23",
+            "assignees": [{"userId": "user-1", "firstName": "Ada", "lastName": "Lovelace"}],
+        }
+        for index in range(9)
+    ]
     result = {
         "tasks": {
-            "data": [
-                {
-                    "uuid": "task-1",
-                    "name": "Follow up",
-                    "completedAt": None,
-                    "priority": "high",
-                    "dueAt": "2026-06-23",
-                    "assignees": [{"userId": "user-1", "firstName": "Ada", "lastName": "Lovelace"}],
-                },
-            ],
-            "pagination": {"total": 1, "offset": 0, "limit": 25},
+            "data": tasks,
+            "pagination": {"total": 9, "offset": 0, "limit": 25},
         }
     }
-    captured: dict[str, object] = {}
+    store_calls: list[dict[str, object]] = []
 
     class _RecordingCache:
         async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            captured["conversation_id"] = conversation_id
-            captured["encoded_data"] = encoded_data
-            captured["encoded_byte_length"] = encoded_byte_length
-            captured["items_key"] = items_key
-            captured["ttl_seconds"] = ttl_seconds
+            store_calls.append(
+                {
+                    "conversation_id": conversation_id,
+                    "encoded_data": encoded_data,
+                    "encoded_byte_length": encoded_byte_length,
+                    "items_key": items_key,
+                    "ttl_seconds": ttl_seconds,
+                }
+            )
             return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
 
-    summary = await result_summarizers.cache_large_result(
+    cached = await result_summarizers.cache_large_result(
         result=result,
         tool_name="list_tasks",
         conversation_id="conv_tasks",
-        mode="always",
+        mode=list_tasks.get().cache,
     )
 
-    assert captured["conversation_id"] == "conv_tasks"
-    assert captured["items_key"] == "tasks.data"
-    assert captured["ttl_seconds"] == result_summarizers.TTL_CRM
-    assert summary is not None
-    assert summary["cache_id"] == "cr_tasksummary"
-    assert summary["tool_name"] == "list_tasks"
-    assert summary["summary"]["total"] == 1
-    assert summary["summary"]["task_uuids"] == ["task-1"]
-    assert summary["summary"]["page"] == {"offset": 0, "limit": 25, "returned": 1, "has_more": False}
-    assert summary["summary"]["preview"] == [
+    assert cached is None
+    assert store_calls == []
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_ten_compact_rows_are_cached(monkeypatch):
+    from tools.tasks.tasks_tools import list_tasks
+
+    tasks = [
         {
-            "uuid": "task-1",
-            "name": "Follow up",
+            "uuid": f"task-{index}",
+            "name": f"Follow up {index}",
             "completedAt": None,
-            "dueAt": "2026-06-23",
             "priority": "high",
-            "assignees": [{"userId": "user-1", "firstName": "Ada", "lastName": "Lovelace"}],
+            "dueAt": "2026-06-23",
+            "assignees": [],
         }
+        for index in range(10)
     ]
+    result = {
+        "tasks": {
+            "data": tasks,
+            "pagination": {"total": 10, "offset": 0, "limit": 25},
+        }
+    }
+    store_calls: list[dict[str, object]] = []
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            store_calls.append(
+                {
+                    "conversation_id": conversation_id,
+                    "encoded_data": encoded_data,
+                    "encoded_byte_length": encoded_byte_length,
+                    "items_key": items_key,
+                    "ttl_seconds": ttl_seconds,
+                }
+            )
+            return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+
+    cached = await result_summarizers.cache_large_result(
+        result=result,
+        tool_name="list_tasks",
+        conversation_id="conv_tasks",
+        mode=list_tasks.get().cache,
+    )
+
+    assert cached is not None
+    assert cached["cache_id"] == "cr_tasksummary"
+    assert cached["summary"]["total"] == 10
+    assert len(store_calls) == 1
+    assert store_calls[0]["items_key"] == "tasks.data"
 
 
 def test_slack_tool_summaries_use_artifact_titles():

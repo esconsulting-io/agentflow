@@ -19,6 +19,16 @@ from tools.internal.background_sub_agents import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_conversation_wake_budget(monkeypatch):
+    """Keep unit tests off the process-external conversation wake counter."""
+    monkeypatch.setattr(
+        background_sub_agents,
+        "increment_conversation_wake_count",
+        AsyncMock(return_value=1),
+    )
+
+
 def _runtime() -> ToolRuntimeContext:
     return build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1")
 
@@ -518,6 +528,8 @@ class _InMemoryPartStore:
     def __init__(self):
         self._parts: list[Any] = []
         self._seq = 0
+        self.outbox_payloads: list[tuple[str, dict[str, Any]]] = []
+        self.async_session_factory = lambda: _InMemorySession()
 
     async def reserve_conversation_part_seq_block(self, _conversation_id, size, **_kwargs):
         start = self._seq + 1
@@ -594,6 +606,46 @@ def _bind_in_memory_db(monkeypatch, store: _InMemoryPartStore) -> None:
     monkeypatch.setattr("framework.services.execution_service.get_database", _get_db)
     monkeypatch.setattr("framework.database.connection.get_database", _get_db)
 
+    async def _enqueue_outbox_in_session(_session, handler_name, payload):
+        store.outbox_payloads.append((handler_name, payload))
+        return f"outbox_{len(store.outbox_payloads)}"
+
+    def _schedule_outbox_apply(_outbox_id, _handler_name, payload):
+        from framework.batch.processor import wake_parent_with_child_message
+        from framework.utils.async_tasks import fire_and_forget
+
+        wake_payload = {key: value for key, value in payload.items() if key != "user_id"}
+        fire_and_forget(
+            wake_parent_with_child_message(**wake_payload),
+            description=f"test child→parent wake {payload['job_id']}",
+        )
+
+    monkeypatch.setattr(
+        "framework.services.outbox_service.enqueue_outbox_in_session",
+        _enqueue_outbox_in_session,
+    )
+    monkeypatch.setattr(
+        "framework.services.outbox_service.schedule_outbox_apply",
+        _schedule_outbox_apply,
+    )
+
+
+class _InMemorySession:
+    def begin_nested(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, _exc_type, _exc, _tb):
+        return False
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        return None
+
 
 @pytest.mark.asyncio
 async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
@@ -635,11 +687,24 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
         clear_context()
 
     assert result["sent"] is True
-    assert result["parent_wake_scheduled"] is True
+    assert result["parent_wake_enqueued"] is True
     # Genuinely persisted in the child scope through real ConversationService code.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
     assert len(child_parts) == 1
     assert child_parts[0].extra_metadata["message_kind"] == "child_agent_message"
+    assert len(store.outbox_payloads) == 1
+    handler_name, wake_payload = store.outbox_payloads[0]
+    assert handler_name == "trigger_child_message_wake"
+    assert wake_payload == {
+        "user_id": canonical_test_user_id("user_1"),
+        "job_id": "sub_agent_sub_call_1",
+        "conversation_id": "conv_1",
+        "sub_agent_name": "ResearchAgent",
+        "child_call_id": "sub_call_1",
+        "message": "First source reviewed.",
+        "wants_reply": False,
+        "seq": child_parts[0].seq,
+    }
     await asyncio.wait_for(woken.wait(), timeout=1.0)
     assert wakes[0]["child_call_id"] == "sub_call_1"
 
@@ -790,7 +855,7 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
 
     assert result["sent"] is True
     assert result["mode"] == "send_and_continue"
-    assert result["parent_wake_scheduled"] is True
+    assert result["parent_wake_enqueued"] is True
     assert result["task_id"] == "sub_agent_sub_call_1"
     # Displayed message persists in the CHILD scope so it nests in the container.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
@@ -808,6 +873,49 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     assert len(wakes) == 1
     assert wakes[0]["wants_reply"] is False
     assert wakes[0]["child_call_id"] == "sub_call_1"
+
+
+@pytest.mark.asyncio
+async def test_message_parent_remains_successful_when_inline_wake_scheduling_fails(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("user_1"),
+        agent_id=_CHILD_AGENT_ID,
+    )
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+
+    async def _get_status(_task_id):
+        return _sub_agent_job()
+
+    async def _incr(_job_id):
+        return 1
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+
+    def _fail_schedule(*_args, **_kwargs):
+        raise RuntimeError("scheduler unavailable")
+
+    monkeypatch.setattr(
+        "framework.services.outbox_service.schedule_outbox_apply",
+        _fail_schedule,
+    )
+
+    try:
+        result = await background_sub_agents.message_parent(
+            "Durably notify the parent.",
+            mode="send_and_continue",
+            **_message_parent_runtime_kwargs(),
+        )
+    finally:
+        clear_context()
+
+    assert result["sent"] is True
+    assert result["parent_wake_enqueued"] is True
+    assert len(store.outbox_payloads) == 1
+    assert len(await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")) == 1
 
 
 @pytest.mark.asyncio
@@ -1102,10 +1210,36 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
     assert seed_calls["extra_metadata"]["child_call_id"] == "sub_call_1"
     # Finding F: the interim wake seed is FULLY hidden — no timeline event chip.
     assert seed_calls["extra_metadata"]["fully_hidden"] is True
+    assert seed_calls["run_on_incomplete_duplicate_seed"] is True
     # Finding B/C: the woken parent gets its full toolset (selected_tools omitted
     # ⇒ full set) so it can actually reply via message_sub_agent etc.
     assert "selected_tools" not in seed_calls["run_kwargs"]
     assert seed_calls["run_kwargs"]["enable_reflection"] is False
+
+
+@pytest.mark.asyncio
+async def test_wake_parent_surfaces_a_failed_follow_up_for_durable_retry(monkeypatch):
+    async def _trigger_agent_follow_up(**kwargs):
+        return AgentFollowUpResult(
+            seed_part_id=kwargs["seed_part_id"],
+            skipped=False,
+            error={"error_message": "parent model failed"},
+        )
+
+    monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+
+    from framework.batch.processor import wake_parent_with_child_message
+
+    with pytest.raises(RuntimeError, match="parent model failed"):
+        await wake_parent_with_child_message(
+            job_id="sub_agent_sub_call_1",
+            conversation_id="conv_1",
+            sub_agent_name="ResearchAgent",
+            child_call_id="sub_call_1",
+            message="Need a decision.",
+            wants_reply=True,
+            seq=51,
+        )
 
 
 @pytest.mark.asyncio
@@ -1144,7 +1278,7 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
         clear_context()
 
     assert result["sent"] is False
-    assert result["parent_wake_scheduled"] is False
+    assert result["parent_wake_enqueued"] is False
     assert "budget" in result["note"]
     # Nothing persisted in any scope (the over-budget message is dropped, not appended).
     assert await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1") == []
@@ -1242,6 +1376,8 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
                 sub_agent_name="ResearchAgent",
                 message="Heads up: still working.",
                 mode="send_and_continue",
+                seq=await store.reserve_conversation_part_seq_block("conv_1", 1),
+                session=_InMemorySession(),
             )
             reply_seq = await store.reserve_conversation_part_seq_block("conv_1", 1)
             await ExecutionService.record_agent_text_segment(
@@ -1824,7 +1960,7 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
     assert second["sent"] is True
     # Third is over the aggregate cap of 2: not sent, parent not woken.
     assert third["sent"] is False
-    assert third["parent_wake_scheduled"] is False
+    assert third["parent_wake_enqueued"] is False
     assert "aggregate" in third["note"]
     # Only the two within-budget messages persisted in the child scope.
     child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
@@ -1833,9 +1969,7 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
 
 @pytest.mark.asyncio
 async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
-    """PROMPT: the wants_reply=True follow-up prompt must firmly direct the parent
-    to reply via message_sub_agent(task_id=...) so the blocked child isn't left
-    hanging."""
+    """A reply request names the delivery tool without assuming stale child status."""
     seed_calls: dict = {}
 
     async def _trigger_agent_follow_up(**kwargs):
@@ -1857,7 +1991,8 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
     )
     prompt = seed_calls["prompt"]
     assert "message_sub_agent" in prompt
-    assert "BLOCKED" in prompt
+    assert "if the task still accepts messages" in prompt
+    assert "claiming it remains blocked" in prompt
     assert "sub_agent_sub_call_1" in prompt
 
 

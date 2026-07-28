@@ -387,7 +387,19 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
 
 def register_artifact_action_routes(router: APIRouter) -> None:
     """Attach all specialized artifact action routes to the artifacts router."""
+    registered: dict[tuple[str, str], ArtifactActionRoute] = {}
     for route in ARTIFACT_ACTION_ROUTES:
+        key = (route.method, route.path)
+        existing = registered.get(key)
+        if existing is not None:
+            if (
+                route.endpoint is not existing.endpoint
+                or route.response_model is not existing.response_model
+                or route.summary != existing.summary
+            ):
+                raise RuntimeError(f"Conflicting artifact action routes for {route.method} {route.path}")
+            continue
+        registered[key] = route
         router.add_api_route(
             route.path,
             route.endpoint,

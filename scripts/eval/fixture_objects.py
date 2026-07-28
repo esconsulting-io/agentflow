@@ -374,6 +374,8 @@ def build_task_initial_state(task_objects: dict[str, Any]) -> dict[str, dict[str
         entry: dict[str, Any] = {"name": task["name"], "status": task["status"]}
         if due_at := task.get("due_at"):
             entry["dueAt"] = due_at
+        if priority := task.get("priority"):
+            entry["priority"] = priority
         if task.get("status") == "completed" and (completed_at := task.get("completed_at")):
             entry["completedAt"] = completed_at
         state[task_id] = entry
@@ -1063,11 +1065,13 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
         read_interaction(
             "list_tasks",
             {
-                "tasks": [
-                    _task_snapshot(open_task_id, open_task)["task"],
-                    _task_snapshot(completed_task_id, completed_task)["task"],
-                ],
-                "count": 2,
+                "tasks": {
+                    "data": [
+                        _task_snapshot(open_task_id, open_task)["task"],
+                        _task_snapshot(completed_task_id, completed_task)["task"],
+                    ],
+                    "pagination": {"total": len(tasks), "offset": 0, "limit": 25},
+                },
             },
             is_default=True,
         )
@@ -1076,8 +1080,10 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
         read_interaction(
             "list_tasks",
             {
-                "tasks": [_task_snapshot(open_task_id, open_task)["task"]],
-                "count": 1,
+                "tasks": {
+                    "data": [_task_snapshot(open_task_id, open_task)["task"]],
+                    "pagination": {"total": 3, "offset": 0, "limit": 1},
+                },
             },
             match_arguments={"completed": False},
         )

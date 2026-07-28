@@ -10,7 +10,7 @@ from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.services.core_user_profile import fetch_core_user_profile
 
 logger = get_logger()
@@ -42,7 +42,7 @@ query GetOwnedAccounts($query: GetOwnedAccountsQuery) {
 }"""
 
 
-async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
+async def _fetch_crm_user_context_data() -> tuple[dict[str, Any] | None, bool]:
     """Fetch user/org context entirely via GraphQL.
 
     The shared Core profile lookup provides user_id for OwnedAccounts.
@@ -57,12 +57,12 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     }
     profile = await fetch_core_user_profile()
     if profile is None or not profile.user_id:
-        return None
+        return None, True
 
     bearer = get_bearer_token()
     gql = await get_graphql_client()
     if gql is None:
-        return None
+        return None, True
     user_id = profile.user_id
     # return_exceptions=True so one failing enrichment query does not strip
     # the remaining context. Each result is
@@ -92,12 +92,15 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
         ),
         return_exceptions=True,
     )
-    for label, payload in (
+    query_results = (
         ("Integrations", integrations_data),
         ("GetAllFiscalQuarters", fiscal),
         ("GetOwnedAccounts", owned_accounts_data),
-    ):
+    )
+    complete = True
+    for label, payload in query_results:
         if isinstance(payload, BaseException):
+            complete = False
             logger.warning(f"CRM context query {label} failed: {payload}")
 
     integrations = (integrations_data or {}).get("integrations", []) if isinstance(integrations_data, dict) else []
@@ -116,11 +119,14 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     accounts = owned_accounts_data.get("getOwnedAccounts") if isinstance(owned_accounts_data, dict) else None
     owned_accounts_count = len(accounts) if isinstance(accounts, list) else None
 
-    return {
-        "crm_user_id": crm_user_id,
-        "owned_accounts_count": owned_accounts_count,
-        "fiscal_quarters": q_list,
-    }
+    return (
+        {
+            "crm_user_id": crm_user_id,
+            "owned_accounts_count": owned_accounts_count,
+            "fiscal_quarters": q_list,
+        },
+        complete,
+    )
 
 
 def _render_crm_context_lines(data: dict[str, Any]) -> list[str]:
@@ -161,7 +167,7 @@ def _render_crm_context_lines(data: dict[str, Any]) -> list[str]:
     agent_cache_scope="shared",
 )
 async def render() -> str:
-    data = await _fetch_crm_user_context_data()
+    data, complete = await _fetch_crm_user_context_data()
     if data is None:
         raise PromptBlockEmpty()
 
@@ -173,4 +179,7 @@ async def render() -> str:
 
     if len(lines) <= 2:
         raise PromptBlockEmpty()
-    return "\n".join(lines).strip()
+    content = "\n".join(lines).strip()
+    if not complete:
+        raise SkipPromptBlockCache(content, reason="CRM context dependency failure")
+    return content

@@ -12,19 +12,24 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Annotated, Any
+from types import MappingProxyType
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
 from framework import ToolRuntimeContext
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
+from framework.tools.result_serialization import tool_result_fits_history
 from framework.utils.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
+
+logger = get_logger()
 
 MAX_CACHE_LOOKUP_ID_CHARS = 256
 CACHE_LOOKUP_ID_PATTERN = r"^\S+$"
@@ -45,28 +50,62 @@ _RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
 _OUTBOX_READY_WAIT_SECONDS = 1.5
 _IN_FLIGHT_REQUEST_STATUSES = frozenset({"queued", "running"})
 _TERMINAL_REQUEST_STATUSES = frozenset({"completed", "failed", "cancelled"})
+CacheSourceClass = Literal["cr_", "art_", "call_"]
+_RECOVERY_BY_SOURCE_CLASS = MappingProxyType(
+    {
+        "cr_": (
+            "Request a smaller result with narrower filters or a more focused delegated analysis. "
+            "Retrying this cache ID cannot make the stored result smaller."
+        ),
+        "art_": (
+            "Use the artifact viewer or materialization flow, or request a narrower derived artifact. "
+            "Retrying this artifact ID through get_cached_result cannot make its content smaller."
+        ),
+        "call_": (
+            "Use the durable timeline or persisted result state, or request a narrower derived result. "
+            "Do not replay the original operation unless it is separately known to be read-only or idempotent."
+        ),
+    }
+)
 CacheLookupId = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
 ]
 
 
-def _tool_result_not_ready_payload(
+def _complete_result_or_raise(result: dict[str, Any], *, source_class: CacheSourceClass) -> dict[str, Any]:
+    if tool_result_fits_history(result):
+        return result
+
+    logger.info(
+        "Resolved cached result cannot fit in one tool-history result",
+        event="cached_result.too_large",
+        data={"source_class": source_class},
+    )
+    raise ToolError(
+        f"The resolved {source_class} result is too large to hydrate completely. "
+        f"{_RECOVERY_BY_SOURCE_CLASS[source_class]}",
+        tool_name="get_cached_result",
+        is_retryable=False,
+        error_type="CachedResultTooLarge",
+    )
+
+
+def _tool_result_not_ready_error(
     *,
     tool_call_id: str,
     retrieval_source: str,
-) -> dict[str, Any]:
-    return {
-        "error_message": (
-            f"Result for tool_call_id '{tool_call_id}' has not been persisted yet. "
-            "Retry this get_cached_result call with that same ID."
-        ),
-        "error_type": "ToolResultNotReady",
-        "retryable": True,
-        "source": retrieval_source,
-        "tool_call_id": tool_call_id,
-        "reason": "not_persisted",
-    }
+) -> ToolError:
+    return ToolError(
+        f"Result for tool_call_id '{tool_call_id}' is not ready. Retry this get_cached_result call with that same ID.",
+        tool_name="get_cached_result",
+        details={
+            "source": retrieval_source,
+            "tool_call_id": tool_call_id,
+        },
+        is_retryable=True,
+        error_type="ToolResultNotReady",
+    )
 
 
 def _response_source(part: Any, *, tool_call_id: str) -> str:
@@ -125,8 +164,11 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
         "wait until that tool returns, then hydrate. "
         "Use this when the summary preview is insufficient and you need the "
         "complete dataset for analysis, or to re-hydrate an evicted tool result. "
-        "If a just-completed tool_call_id has not been persisted yet, this returns "
-        "error_type='ToolResultNotReady' with retryable=true, source, and tool_call_id; "
+        "If the resolved value cannot fit completely in one tool-history result, "
+        "this raises non-retryable error_type='CachedResultTooLarge'; do not retry "
+        "the same ID. Follow the error's source-specific recovery guidance. "
+        "If a tool_call_id result is not ready, this raises retryable "
+        "error_type='ToolResultNotReady' with source and tool_call_id; "
         "retry the same get_cached_result call."
     ),
     tags=["cache", "artifact", "retrieval"],
@@ -145,8 +187,8 @@ async def get_cached_result(
     Args:
         cache_id: A ``cr_`` cache ID from a tool result, an ``art_`` artifact
             ID, or a ``tool_call_id`` from a prior tool/sub-agent response
-            message. A not-yet-persisted execution response returns a structured
-            ``ToolResultNotReady`` payload with ``retryable=True``.
+            message. An unavailable execution response raises retryable
+            ``ToolResultNotReady``.
     """
     conversation_id = runtime.conversation.conversation_id
     if not conversation_id:
@@ -179,7 +221,7 @@ async def get_cached_result(
                 f"Artifact '{cache_id}' has invalid content.",
                 tool_name="get_cached_result",
             )
-        return artifact.content
+        return _complete_result_or_raise(artifact.content, source_class="art_")
 
     if cache_id.startswith("cr_"):
         if not _RESULT_CACHE_ID_RE.fullmatch(cache_id):
@@ -196,7 +238,7 @@ async def get_cached_result(
                 "retry with that artifact_id. Otherwise re-run the original tool.",
                 tool_name="get_cached_result",
             )
-        return data
+        return _complete_result_or_raise(data, source_class="cr_")
 
     # Intentionally use the bounded execution-response lookup here: it is the
     # previous tool_response path plus sub_agent_response, which lets live
@@ -206,9 +248,9 @@ async def get_cached_result(
     if part is not None:
         retrieval_source = _response_source(part, tool_call_id=tool_call_id)
         if part.output_data is not None:
-            return part.output_data
+            return _complete_result_or_raise(part.output_data, source_class="call_")
         # Response exists with null output — not an outbox race.
-        return _tool_result_not_ready_payload(
+        raise _tool_result_not_ready_error(
             tool_call_id=tool_call_id,
             retrieval_source=retrieval_source,
         )
@@ -230,11 +272,9 @@ async def get_cached_result(
 
     request_status = getattr(request_part, "status", None)
     if request_status in _IN_FLIGHT_REQUEST_STATUSES:
-        raise ToolError(
-            f"Result for tool_call_id '{tool_call_id}' is still running. "
-            "Do not call get_cached_result in the same parallel batch as the source tool; "
-            "wait for that tool's response (prefer its cr_/art_ id) then retry.",
-            tool_name="get_cached_result",
+        raise _tool_result_not_ready_error(
+            tool_call_id=tool_call_id,
+            retrieval_source=retrieval_source,
         )
 
     # Terminal request without a readable response yet — short outbox poll.
@@ -242,9 +282,9 @@ async def get_cached_result(
     if request_status in _TERMINAL_REQUEST_STATUSES:
         waited = await _wait_for_execution_response(conversation_id, tool_call_id)
         if waited is not None:
-            return waited
+            return _complete_result_or_raise(waited, source_class="call_")
 
-    return _tool_result_not_ready_payload(
+    raise _tool_result_not_ready_error(
         tool_call_id=tool_call_id,
         retrieval_source=retrieval_source,
     )

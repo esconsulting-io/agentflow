@@ -379,6 +379,10 @@ def _patch_common_chat_dependencies(
             pass
         return []
 
+    @contextlib.asynccontextmanager
+    async def _noop_conversation_serializer(**_kwargs):
+        yield
+
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):
         _patch_common_chat_dependencies.last_persist_kwargs = dict(kwargs)
         return 0, None
@@ -424,6 +428,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _fake_build_runtime_kwargs)
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(exec_mod, "serialize_conversation_follow_up", _noop_conversation_serializer)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(det_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
@@ -4230,13 +4235,17 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
 
     The new-thread dedup lock keys on ``__agentflow_new_thread__:{user_id}`` (not
     just the message_id), so user B is not rejected as a duplicate of user A's
-    still-in-flight first message. This drives the REAL request lock (no mock)
-    against the running Redis/local fallback to prove the keys don't collide.
+    still-in-flight first message. This drives the real request-lock algorithm
+    through its deterministic local backend; Redis lifecycle coverage belongs
+    to the dedicated Redis tests.
     """
     from app.endpoints import execution as exec_mod
+    from config import settings as config_settings
     from framework.utils import request_dedup
 
-    # Patch everything EXCEPT the request lock so the real lock arbitrates.
+    monkeypatch.setattr(config_settings, "REDIS_URL", None)
+
+    # Patch everything EXCEPT the request lock so its real keying logic arbitrates.
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", request_dedup.try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", request_dedup.release_request_lock)

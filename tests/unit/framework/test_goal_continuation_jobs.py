@@ -35,7 +35,7 @@ def _record() -> GoalContinuationRequestRecord:
 
 
 async def test_enqueue_goal_continuation_follow_up_logs_job_correlation(monkeypatch: pytest.MonkeyPatch) -> None:
-    create_job = AsyncMock()
+    create_job = AsyncMock(return_value=None)
     logger = Mock()
 
     monkeypatch.setattr(continuation_jobs, "create_job", create_job)

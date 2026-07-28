@@ -329,21 +329,22 @@ async def test_stranded_staging_delegates_input_cleanup_to_compensation(monkeypa
 
 
 @pytest.mark.parametrize(
-    ("status", "updated_at"),
+    ("status", "age"),
     [
-        ("queued", datetime.now(timezone.utc) - timedelta(minutes=10)),
-        ("staging", datetime.now(timezone.utc)),
+        ("queued", timedelta(minutes=10)),
+        ("staging", timedelta()),
     ],
 )
 async def test_stranded_staging_recovery_revalidates_state_before_cleanup(
     monkeypatch,
     status,
-    updated_at,
+    age,
 ) -> None:
+    now = datetime.now(timezone.utc)
     session = _Session()
     operation = _operation(status=status)
     attempt = _attempt(status=status)
-    attempt.updated_at = updated_at
+    attempt.updated_at = now - age
     release = AsyncMock()
     compensate = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
@@ -355,7 +356,7 @@ async def test_stranded_staging_recovery_revalidates_state_before_cleanup(
     result = await creation._recover_stranded_staging_operation(
         str(operation.id),
         "tenant-1",
-        stale_before=datetime.now(timezone.utc) - timedelta(minutes=5),
+        stale_before=now - timedelta(minutes=5),
     )
 
     assert result["status"] == status

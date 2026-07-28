@@ -16,10 +16,9 @@ TASKS_ROLE = (
     'for outstanding tasks. Use `current_user_scope="created_by_me"` for tasks the current user created, '
     'or `current_user_scope="assigned_or_created_by_me"` for the broader Tasks page scope. Use `limit` and '
     "`offset` to page when completeness matters.\n"
-    "- For retrieval-only requests, call `list_tasks` and return only the cache handoff from the sub-agent context: "
-    '`<cache_handoff tool="list_tasks" cache_id="CACHE_ID" />` followed by '
-    "`<cache_summary>{TOOL_PROVIDED_SUMMARY_JSON}</cache_summary>`. Do not add task bullets, rankings, grouping, "
-    "or prose; the parent can hydrate the cached result when it needs the full rows for final synthesis.\n"
+    "- When completeness matters, keep paging until `tasks.pagination.offset + len(tasks.data) >= "
+    "tasks.pagination.total`. Synthesize across all pages; never present one page's cache reference as though it "
+    "represents the full result.\n"
     "- For non-cache task answers, present results concisely with task name, completion state, priority, "
     "due date, and assignees.\n"
     "- When the parent requests task creation, return structured "

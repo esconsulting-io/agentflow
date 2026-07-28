@@ -25,6 +25,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.models.enums import MessageRole
 from framework.registry import TenantToolState, tool_registry
 from framework.services.conversation_service import ConversationService
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -33,6 +34,7 @@ from framework.utils.datetime_utils import utc_now_naive
 import tools.basic.file_operations  # noqa: F401
 import tools.calls.call_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
+import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
 import tools.emails.emails_tools  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
@@ -65,6 +67,7 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "read_file",
     "read_conversation",
     "retrieval",
+    "search_current_conversation",
     "search_past_conversations",
     "search_slack_messages",
     "search_web",
@@ -419,7 +422,6 @@ def _isolated_history_cache(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
@@ -509,7 +511,13 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
             tool_name="get_slack_channel_history",
             call_id="call_slack_history_1",
         )
-        assert await get_cached_result("call_slack_history_1", conversation_id=conversation_id) == full_output
+        assert (
+            await get_cached_result(
+                "call_slack_history_1",
+                runtime=build_tool_runtime_context(call_id="hydrate-retained", conversation_id=conversation_id),
+            )
+            == full_output
+        )
 
         active_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
         response_parts = [
@@ -522,7 +530,6 @@ async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_is
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
@@ -601,7 +608,6 @@ async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_hi
 
 
 @pytest.mark.asyncio
-@pytest.mark.slow
 @pytest.mark.skipif(
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",

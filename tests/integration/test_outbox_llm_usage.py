@@ -40,10 +40,12 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
+TEST_TENANT = os.getenv("TENANT", "syncly")
+
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "syncly"))
+    set_current_tenant(TEST_TENANT)
     try:
         yield
     finally:
@@ -86,7 +88,7 @@ async def _fetch_all_rows() -> list[dict]:
 def _minimal_payload(**overrides) -> dict:
     """Full payload with every column populated; callers override as needed."""
     payload = {
-        "tenant_name": "syncly",
+        "tenant_name": TEST_TENANT,
         "user_id": "auth0|user-1",
         "principal_type": "human",
         "agent_id": "agent_abc",
@@ -127,7 +129,7 @@ class TestRecordLlmUsageHandler:
         rows = await _fetch_all_rows()
         assert len(rows) == 1
         row = rows[0]
-        assert row["tenant_name"] == "syncly"
+        assert row["tenant_name"] == TEST_TENANT
         assert row["user_id"] == "auth0|user-1"
         assert row["principal_type"] == "human"
         assert row["agent_id"] == "agent_abc"
@@ -365,6 +367,6 @@ class TestRecordLlmUsageHandler:
             )
             await session.commit()
 
-        tenant_spend, user_spend = await litellm_service._recorded_monthly_usage_spends("syncly", "auth0|user-1")
+        tenant_spend, user_spend = await litellm_service._recorded_monthly_usage_spends(TEST_TENANT, "auth0|user-1")
         assert tenant_spend == pytest.approx(1.25)
         assert user_spend == pytest.approx(1.25)

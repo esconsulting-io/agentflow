@@ -35,6 +35,7 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "recall_memory",
         "resolve_users",
         "save_memory",
+        "search_current_conversation",
         "search_past_conversations",
         "search_web",
         "stop_sub_agent",

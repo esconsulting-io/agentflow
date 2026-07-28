@@ -6,12 +6,14 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from framework.prompts.block_registry import SkipPromptBlockCache
 from framework.utils.shared_cache import SharedCache
 from prompts.dynamic.crm_context.PROMPT import (
     _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS,
     _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
     _fetch_crm_user_context_data,
     _render_crm_context_lines,
+    render,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -132,9 +134,10 @@ async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: 
     fake_client = _FakeGraphQLClient()
     _install_fake_client(monkeypatch, fake_client)
 
-    data = await _fetch_crm_user_context_data()
+    data, complete = await _fetch_crm_user_context_data()
 
     assert data is not None
+    assert complete is True
     assert data["crm_user_id"] == "crm-user-1"
     assert data["owned_accounts_count"] == 2
     assert [call["operation_name"] for call in fake_client.calls] == [
@@ -155,8 +158,8 @@ async def test_crm_context_treats_unprovisioned_core_user_as_empty(monkeypatch: 
     fake_client = _FakeGraphQLClient(me_response={"me": None})
     _install_fake_client(monkeypatch, fake_client)
 
-    assert await _fetch_crm_user_context_data() is None
-    assert await _fetch_crm_user_context_data() is None
+    assert await _fetch_crm_user_context_data() == (None, True)
+    assert await _fetch_crm_user_context_data() == (None, True)
 
     assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
 
@@ -182,9 +185,10 @@ async def test_crm_context_reuses_request_preparation_profile_lookup(monkeypatch
     _install_fake_client(monkeypatch, fake_client)
 
     assert await _fetch_user_profile() == {"title": "AE", "department": "Sales", "is_manager": True}
-    data = await _fetch_crm_user_context_data()
+    data, complete = await _fetch_crm_user_context_data()
 
     assert data is not None
+    assert complete is True
     assert data["owned_accounts_count"] == 2
     assert [call["operation_name"] for call in fake_client.calls] == [
         "MeProfile",
@@ -195,15 +199,19 @@ async def test_crm_context_reuses_request_preparation_profile_lookup(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_crm_context_omits_owned_account_count_when_query_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_crm_context_partial_failure_returns_current_data_without_caching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake_client = _FakeGraphQLClient(fail_operation="GetOwnedAccounts")
     _install_fake_client(monkeypatch, fake_client)
 
-    data = await _fetch_crm_user_context_data()
+    with pytest.raises(SkipPromptBlockCache) as exc_info:
+        await render()
 
-    assert data is not None
-    assert data["owned_accounts_count"] is None
-    assert not any("accounts_owned" in line for line in _render_crm_context_lines(data))
+    assert "crm_user_id: crm-user-1" in exc_info.value.content
+    assert "fiscal_quarters:" in exc_info.value.content
+    assert "accounts_owned" not in exc_info.value.content
+    assert exc_info.value.reason == "CRM context dependency failure"
 
 
 def test_crm_context_does_not_repeat_current_user_identity_or_role() -> None:

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import contextlib
+from dataclasses import dataclass
 from datetime import datetime
 from inspect import Parameter, signature
 import json
@@ -49,7 +50,15 @@ from framework.utils.async_tasks import fire_and_forget
 logger = get_logger()
 
 
-OutboxHandler = Callable[..., Awaitable[None]]
+@dataclass(frozen=True)
+class OutboxPostCommit:
+    """An optional low-latency action backed by a side effect committed by the handler."""
+
+    callback: Callable[[], Awaitable[None]]
+    description: str
+
+
+OutboxHandler = Callable[..., Awaitable[OutboxPostCommit | None]]
 
 # Registry populated at import time. Single-process — each worker / request
 # handler imports the handler modules at startup so every replica agrees on
@@ -102,11 +111,21 @@ def _handler_accepts_session(handler: OutboxHandler) -> bool:
     return False
 
 
-async def _invoke_handler(handler: OutboxHandler, payload: dict[str, Any], *, session: Any) -> None:
+async def _invoke_handler(
+    handler: OutboxHandler,
+    payload: dict[str, Any],
+    *,
+    session: Any,
+) -> OutboxPostCommit | None:
     if _handler_accepts_session(handler):
-        await handler(payload, session=session)
-    else:
-        await handler(payload)
+        return await handler(payload, session=session)
+    return await handler(payload)
+
+
+def _schedule_post_commit(action: OutboxPostCommit | None) -> None:
+    if action is None:
+        return
+    fire_and_forget(action.callback(), description=action.description)
 
 
 def _handler_transaction_scope(session: Any) -> Any:
@@ -350,7 +369,7 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
 
             try:
                 async with _handler_transaction_scope(session):
-                    await _invoke_handler(handler, payload, session=session)
+                    post_commit = await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
                 attempts = await _park_and_commit(
                     session,
@@ -376,6 +395,7 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
                     {"id": row_id},
                 )
                 await session.commit()
+                _schedule_post_commit(post_commit)
             except Exception as exc:  # noqa: BLE001 — row remains durable when delete/commit fails
                 logger.warning(
                     "Outbox inline-apply handler succeeded but row release failed; worker will retry",
@@ -472,7 +492,7 @@ async def drain_outbox(limit: int = 50) -> int:
 
             try:
                 async with session.begin_nested():
-                    await _invoke_handler(handler, payload, session=session)
+                    post_commit = await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
                 attempts = await _park_and_commit(
                     session,
@@ -491,6 +511,7 @@ async def drain_outbox(limit: int = 50) -> int:
                 {"id": row["id"]},
             )
             await session.commit()
+            _schedule_post_commit(post_commit)
             processed += 1
 
     return processed
@@ -592,6 +613,7 @@ async def _park_row_with_error(
 
 __all__ = [
     "OutboxHandler",
+    "OutboxPostCommit",
     "drain_outbox",
     "enqueue_outbox",
     "enqueue_outbox_and_apply",

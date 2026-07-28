@@ -201,10 +201,6 @@ def _prepare_clean_test_environment() -> None:
     from framework.context.tool_context import clear_context
 
     clear_context()
-    # Rebuild the shared Redis client on this test's event loop (see the
-    # teardown note below) and clear the in-process dedup fallback so a
-    # client/lock leaked by a prior test or pytest invocation can't
-    # poison this one before its own teardown runs.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
@@ -227,13 +223,37 @@ def _finish_clean_test_environment() -> None:
     _reset_syncly_user_service_state()
 
 
+async def _close_loop_bound_test_clients() -> None:
+    """Close async clients on the event loop that used them."""
+    await _redis_pool.close_shared_redis()
+    await _shared_cache.close_shared_cache_clients()
+    litellm_service = sys.modules.get("framework.llm.litellm_service")
+    if litellm_service is not None:
+        close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
+        if close_llm_counter_redis is not None:
+            await close_llm_counter_redis()
+
+
 if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
 
     @pytest.fixture(scope="function", autouse=True)
-    async def clean_test_environment():
-        """Dispose serial-shard DB pools on the event loop that created them."""
+    async def clean_test_environment(monkeypatch):
+        """Isolate process-external clients and dispose loop-bound resources."""
+        from config import settings as config_settings
+
+        # Ordinary tests exercise the deterministic local cache/lock fallback.
+        # Tests of Redis itself opt in by restoring the configured URL. This
+        # prevents sync TestClient portal loops from leaking real connections
+        # and prevents stable test IDs from sharing locks/counters across runs.
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.setattr(config_settings, "REDIS_URL", None)
+        litellm_service = sys.modules.get("framework.llm.litellm_service")
+        if litellm_service is not None:
+            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
+        await _close_loop_bound_test_clients()
         _prepare_clean_test_environment()
         yield
+        await _close_loop_bound_test_clients()
         _finish_clean_test_environment()
         if _db_connection.get_initialized_tenants():
             await _db_connection.close_database()
@@ -241,8 +261,15 @@ if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
 else:
 
     @pytest.fixture(scope="function", autouse=True)
-    def clean_test_environment():
-        """Reset process-local test state for non-serial pytest runs."""
+    def clean_test_environment(monkeypatch):
+        """Reset process-local state and keep ordinary tests off real Redis."""
+        from config import settings as config_settings
+
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.setattr(config_settings, "REDIS_URL", None)
+        litellm_service = sys.modules.get("framework.llm.litellm_service")
+        if litellm_service is not None:
+            monkeypatch.setattr(litellm_service, "REDIS_URL", None)
         _prepare_clean_test_environment()
         yield
         _finish_clean_test_environment()
@@ -645,17 +672,8 @@ def pytest_sessionstart(session):  # noqa: ARG001
 def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
     """Called after whole test run finished."""
 
-    async def _close_async_clients() -> None:
-        await _redis_pool.close_shared_redis()
-        await _shared_cache.close_shared_cache_clients()
-        litellm_service = sys.modules.get("framework.llm.litellm_service")
-        if litellm_service is not None:
-            close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
-            if close_llm_counter_redis is not None:
-                await close_llm_counter_redis()
-
     with contextlib.suppress(Exception):
-        asyncio.run(_close_async_clients())
+        asyncio.run(_close_loop_bound_test_clients())
 
     print("\n" + "=" * 60)
     if exitstatus == 0:

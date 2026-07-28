@@ -268,6 +268,18 @@
         "name": "Archive Adams Group pricing notes",
         "status": "completed",
         "completedAt": "2026-07-14T10:00:00Z"
+      },
+      "d4e9b3c2-7a81-4f65-9230-1a2b3c4d5e6f": {
+        "name": "Prepare customer renewal notes",
+        "status": "open",
+        "dueAt": "2026-07-14T17:00:00Z",
+        "priority": "low"
+      },
+      "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70": {
+        "name": "Escalate blocked SSO renewal",
+        "status": "open",
+        "dueAt": "2026-07-13T17:00:00Z",
+        "priority": "high"
       }
     },
     "wiki_pages": {
@@ -5752,22 +5764,28 @@
       "tool": "list_tasks",
       "arguments": {},
       "result": {
-        "tasks": [
-          {
-            "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
-            "name": "Follow up on Adams Group renewal",
-            "completedAt": null,
-            "priority": "medium",
-            "dueAt": "2026-07-18T17:00:00Z"
-          },
-          {
-            "uuid": "a9b8c7d6-e5f4-4321-9876-543210fedcba",
-            "name": "Archive Adams Group pricing notes",
-            "completedAt": "2026-07-14T10:00:00Z",
-            "priority": "medium"
+        "tasks": {
+          "data": [
+            {
+              "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+              "name": "Follow up on Adams Group renewal",
+              "completedAt": null,
+              "priority": "medium",
+              "dueAt": "2026-07-18T17:00:00Z"
+            },
+            {
+              "uuid": "a9b8c7d6-e5f4-4321-9876-543210fedcba",
+              "name": "Archive Adams Group pricing notes",
+              "completedAt": "2026-07-14T10:00:00Z",
+              "priority": "medium"
+            }
+          ],
+          "pagination": {
+            "total": 4,
+            "offset": 0,
+            "limit": 25
           }
-        ],
-        "count": 2
+        }
       },
       "access": "read",
       "is_default": true
@@ -5776,16 +5794,22 @@
       "tool": "list_tasks",
       "arguments": {},
       "result": {
-        "tasks": [
-          {
-            "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
-            "name": "Follow up on Adams Group renewal",
-            "completedAt": null,
-            "priority": "medium",
-            "dueAt": "2026-07-18T17:00:00Z"
+        "tasks": {
+          "data": [
+            {
+              "uuid": "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601",
+              "name": "Follow up on Adams Group renewal",
+              "completedAt": null,
+              "priority": "medium",
+              "dueAt": "2026-07-18T17:00:00Z"
+            }
+          ],
+          "pagination": {
+            "total": 3,
+            "offset": 0,
+            "limit": 1
           }
-        ],
-        "count": 1
+        }
       },
       "access": "read",
       "match_arguments": {
@@ -5823,6 +5847,40 @@
       "access": "read",
       "match_arguments": {
         "uuid": "a9b8c7d6-e5f4-4321-9876-543210fedcba"
+      }
+    },
+    {
+      "tool": "get_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "d4e9b3c2-7a81-4f65-9230-1a2b3c4d5e6f",
+          "name": "Prepare customer renewal notes",
+          "completedAt": null,
+          "priority": "low",
+          "dueAt": "2026-07-14T17:00:00Z"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "uuid": "d4e9b3c2-7a81-4f65-9230-1a2b3c4d5e6f"
+      }
+    },
+    {
+      "tool": "get_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70",
+          "name": "Escalate blocked SSO renewal",
+          "completedAt": null,
+          "priority": "high",
+          "dueAt": "2026-07-13T17:00:00Z"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "uuid": "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70"
       }
     },
     {

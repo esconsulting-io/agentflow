@@ -26,6 +26,7 @@ from framework.database.migration_models import (
     Attachment,
     ConversationPart,
     active_parts_filter,
+    visible_message_flag_predicates,
     visible_root_message_part_filter,
 )
 from framework.exceptions import OptimisticLockError
@@ -850,6 +851,65 @@ class _ConversationPartsMixin:
                 return await self._hydrate_trace_phase_payloads(session, part_data)
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_parts_around_seq(
+        self,
+        conversation_id: str,
+        anchor_seq: int,
+        *,
+        radius: int,
+        parent_call_id: str | None = None,
+    ) -> list[ConversationPartData]:
+        """Load one bounded current-recall window around an FTS anchor."""
+        if radius < 0:
+            raise ValueError("radius must be non-negative")
+        conditions = (
+            ConversationPart.conversation_id == conversation_id,
+            active_parts_filter(),
+            *visible_message_flag_predicates(),
+            ConversationPart.part_type.in_(
+                {
+                    "user",
+                    AGENT_TEXT_PART_TYPE,
+                    *EXECUTION_REQUEST_PART_TYPES,
+                    *EXECUTION_RESPONSE_PART_TYPES,
+                }
+            ),
+        )
+        if parent_call_id is not None:
+            conditions = (*conditions, ConversationPart.parent_call_id == parent_call_id)
+        try:
+            async with self.async_session_factory() as session:
+                before_stmt = (
+                    select(ConversationPart)
+                    .where(*conditions, ConversationPart.seq <= anchor_seq)
+                    .order_by(
+                        ConversationPart.seq.desc(),
+                        ConversationPart.started_at.desc(),
+                        ConversationPart.id.desc(),
+                    )
+                    .limit(radius + 1)
+                )
+                after_stmt = (
+                    select(ConversationPart)
+                    .where(*conditions, ConversationPart.seq > anchor_seq)
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                    .limit(radius)
+                )
+                before = list((await session.execute(before_stmt)).scalars().all())
+                after = list((await session.execute(after_stmt)).scalars().all())
+                parts = [*reversed(before), *after]
+                part_data = [self._conversation_part_to_data(part) for part in parts]
+                return await self._hydrate_trace_phase_payloads(session, part_data)
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to get bounded conversation window around seq {anchor_seq} for {conversation_id}: {e}"
+            )
             raise
 
     async def list_conversation_message_parts(

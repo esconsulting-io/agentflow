@@ -14,6 +14,20 @@
       "name": "Archive Adams Group pricing notes",
       "status": "completed",
       "completed_at": "2026-07-14T10:00:00Z"
+    },
+    "d4e9b3c2-7a81-4f65-9230-1a2b3c4d5e6f": {
+      "eval_description": "Low-priority overdue task on the second open-task page",
+      "name": "Prepare customer renewal notes",
+      "status": "open",
+      "due_at": "2026-07-14T17:00:00Z",
+      "priority": "low"
+    },
+    "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70": {
+      "eval_description": "Highest-priority overdue task on the final open-task page",
+      "name": "Escalate blocked SSO renewal",
+      "status": "open",
+      "due_at": "2026-07-13T17:00:00Z",
+      "priority": "high"
     }
   },
   "create_templates": [

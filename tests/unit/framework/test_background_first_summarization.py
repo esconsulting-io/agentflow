@@ -81,15 +81,8 @@ def _assert_conversation_summary_event(message: dict) -> None:
     assert "<conversation_summary>" in message["content"]
 
 
-def _assert_retrieval_first_notice(content: str) -> None:
+def _assert_history_gap_notice(content: str) -> None:
     assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in content
-    assert "use search_past_conversations or a relevant domain tool" in content
-    assert "retrieval returns nothing relevant" in content
-    assert "something not in your context" not in content
-    assert "retrieval comes up empty" not in content
-    assert "let them know you may need" not in content
-    assert "check back in a moment" not in content
-    assert "review earlier messages" not in content
 
 
 def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
@@ -186,7 +179,7 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
     assert "temporarily outside this turn's context" in pruned[1]["content"]
     assert "while they are summarized in the background" in pruned[1]["content"]
     assert "The summary will be available for the next turn" in pruned[1]["content"]
-    _assert_retrieval_first_notice(pruned[1]["content"])
+    _assert_history_gap_notice(pruned[1]["content"])
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
 

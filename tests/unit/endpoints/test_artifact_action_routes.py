@@ -49,6 +49,16 @@ def test_artifacts_router_registers_declarative_action_routes():
     assert "/artifacts/{artifact_id}/podcast-episode/regenerate" in registered_paths
 
 
+def test_artifacts_router_registers_shared_discard_route_once():
+    discard_routes = [
+        route
+        for route in artifacts.router.routes
+        if route.path == "/artifacts/{artifact_id}/review/discard" and "POST" in route.methods
+    ]
+
+    assert len(discard_routes) == 1
+
+
 def test_backend_action_route_metadata_drives_registered_routes():
     registered: dict[str, dict[str, dict[str, str]]] = {}
     for route in ARTIFACT_ACTION_ROUTES:

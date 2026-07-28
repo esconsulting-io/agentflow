@@ -55,11 +55,11 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
-from framework.services.outbox_service import register_outbox_handler
+from framework.services.outbox_service import OutboxPostCommit, register_outbox_handler
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
@@ -132,6 +132,7 @@ HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
+HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 
 
 # ``llm_usage_events`` columns that the payload MUST carry explicitly.
@@ -646,6 +647,68 @@ async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
     )
 
 
+async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
+    from framework.services.child_message_wake_jobs import (
+        child_message_wake_request_payload,
+        enqueue_child_message_wake_job,
+    )
+
+    if "wants_reply" not in payload:
+        raise ValueError("Child-message wake payload requires wants_reply")
+    wants_reply = _outbox_bool(payload["wants_reply"], "wants_reply")
+    if wants_reply is None:
+        raise ValueError("Child-message wake payload wants_reply must be a bool")
+    if "seq" not in payload:
+        raise ValueError("Child-message wake payload requires seq")
+    seq = _outbox_non_negative_int(payload["seq"], "seq")
+    if seq is None:
+        raise ValueError("Child-message wake payload seq must be a non-negative int")
+
+    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    child_job_id = require_non_empty_str(payload.get("job_id"), "job_id")
+    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
+    sub_agent_name = require_non_empty_str(payload.get("sub_agent_name"), "sub_agent_name")
+    child_call_id = require_non_empty_str(payload.get("child_call_id"), "child_call_id")
+    message = require_non_empty_str(payload.get("message"), "message")
+    tenant_id = require_non_empty_str(get_current_tenant(), "tenant_id")
+    wake_job_id = await enqueue_child_message_wake_job(
+        session=session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        child_job_id=child_job_id,
+        conversation_id=conversation_id,
+        sub_agent_name=sub_agent_name,
+        child_call_id=child_call_id,
+        message=message,
+        wants_reply=wants_reply,
+        seq=seq,
+    )
+    request_payload = child_message_wake_request_payload(
+        conversation_id=conversation_id,
+        child_job_id=child_job_id,
+        sub_agent_name=sub_agent_name,
+        child_call_id=child_call_id,
+        message=message,
+        wants_reply=wants_reply,
+        seq=seq,
+    )
+
+    async def _dispatch() -> None:
+        from framework.batch.processor import process_async_job
+
+        await process_async_job(
+            wake_job_id,
+            request_payload=request_payload,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
+
+    return OutboxPostCommit(
+        callback=_dispatch,
+        description=f"child_message_wake.dispatch[{wake_job_id}]",
+    )
+
+
 def register_default_outbox_handlers() -> None:
     """Register every handler the outbox worker expects at runtime.
 
@@ -660,6 +723,7 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
     register_outbox_handler(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up)
+    register_outbox_handler(HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake)
 
 
 # Register at import time so any module that imports
@@ -674,6 +738,7 @@ __all__ = [
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
+    "HANDLER_TRIGGER_CHILD_MESSAGE_WAKE",
     "HANDLER_RECORD_LLM_USAGE",
     "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
     "HANDLER_RECORD_AGENT_REASONING_SEGMENT",

@@ -570,11 +570,15 @@ def _apply_task_state_to_result(
             _overlay_task_fields(task, entry)
         return merged
 
-    tasks = result.get("tasks")
+    tasks_envelope = result.get("tasks")
+    if not isinstance(tasks_envelope, dict):
+        return result
+    tasks = tasks_envelope.get("data")
     if not isinstance(tasks, list):
         return result
 
     merged = copy.deepcopy(result)
+    merged_envelope = merged["tasks"]
     merged_tasks: list[dict[str, Any]] = []
     seen: set[str] = set()
     for task in tasks:
@@ -601,8 +605,22 @@ def _apply_task_state_to_result(
     elif completed_filter is True:
         merged_tasks = [task for task in merged_tasks if task.get("completedAt")]
 
-    merged["tasks"] = merged_tasks
-    merged["count"] = len(merged_tasks)
+    total = len(merged_tasks)
+    pagination = tasks_envelope.get("pagination")
+    page_limit = pagination.get("limit") if isinstance(pagination, dict) else None
+    if not isinstance(page_limit, int) or isinstance(page_limit, bool) or page_limit < 1:
+        page_limit = arguments.get("limit", total or 1)
+    offset = arguments.get("offset", 0)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        offset = 0
+    page = merged_tasks[offset : offset + page_limit]
+
+    merged_envelope["data"] = page
+    merged_envelope["pagination"] = {
+        "total": total,
+        "offset": offset,
+        "limit": page_limit,
+    }
     return merged
 
 

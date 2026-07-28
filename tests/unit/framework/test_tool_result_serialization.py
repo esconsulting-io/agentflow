@@ -7,6 +7,7 @@ from framework.tools import result_serialization
 from framework.tools.result_serialization import (
     ToolResultContractError,
     completed_without_output_tool_result,
+    tool_result_fits_history,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -201,6 +202,41 @@ def test_tool_history_serialization_preserves_small_success_result():
     payload = {"answer": 42, "items": [{"id": "one"}]}
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="small_fixture")) == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"answer": 42, "items": [{"id": "one"}]},
+        "short text",
+        None,
+    ],
+)
+def test_tool_result_fits_history_accepts_values_the_serializer_preserves(payload):
+    assert tool_result_fits_history(payload) is True
+    assert json.loads(tool_result_to_json_string(payload)) == payload
+
+
+@pytest.mark.parametrize(
+    ("payload", "limit_name", "limit_value"),
+    [
+        ({"text": "x" * 301}, "HISTORY_RESULT_PREVIEW_CHARS", 300),
+        ({f"key_{index}": index for index in range(81)}, "MAX_HISTORY_CONTAINER_KEYS", 80),
+        ({"items": list(range(51))}, "MAX_HISTORY_CONTAINER_ITEMS", 50),
+        ({"one": {"two": {"three": {"four": {"five": {"six": {"seven": "too deep"}}}}}}}, None, None),
+    ],
+)
+def test_tool_result_fits_history_rejects_every_serializer_truncation_dimension(
+    monkeypatch,
+    payload,
+    limit_name,
+    limit_value,
+):
+    if limit_name is not None:
+        monkeypatch.setattr(result_serialization, limit_name, limit_value)
+
+    assert tool_result_fits_history(payload) is False
+    assert json.loads(tool_result_to_json_string(payload))["tool_result_truncated"] is True
 
 
 @pytest.mark.parametrize(

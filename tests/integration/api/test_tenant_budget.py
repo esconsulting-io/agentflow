@@ -73,6 +73,15 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "")
 OTHER_TENANT = "other-tenant"
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
+
+
+@pytest.fixture(autouse=True)
+def _use_real_budget_redis(clean_test_environment, monkeypatch):
+    if _CONFIGURED_REDIS_URL:
+        monkeypatch.setattr(litellm_service, "REDIS_URL", _CONFIGURED_REDIS_URL)
+        monkeypatch.setattr(litellm_service, "_budget_redis", None)
+        monkeypatch.setattr(litellm_service, "_budget_redis_checked", False)
 
 
 @pytest.fixture(autouse=True)

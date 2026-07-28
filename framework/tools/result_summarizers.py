@@ -31,7 +31,8 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
-    "Cached results return {summary, preview, cache_id}; use get_cached_result(cache_id=...) for the full set."
+    "Cached results return {summary, cache_id, tool_name, cached_at, expires_at}; "
+    "use get_cached_result(cache_id=...) for the full set."
 )
 CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id=...) with the returned cache_id for the full set."
 MEETING_SUMMARY_ATTENDEE_LIMIT = 12
@@ -528,7 +529,7 @@ def _summarize_opportunity_info(result: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Registry: tool_name → (summarizer, items_key, ttl_seconds)
+# Registry: tool_name → cache summary and retention policy.
 #
 # Static entries below cover cross-cutting summarizers for generic tools that
 # don't emit artifacts (list_records, emails, etc.). Artifact-emitting tools
@@ -542,6 +543,7 @@ class _CacheConfig(NamedTuple):
     summarizer: Callable
     items_key: str
     ttl_seconds: int = DEFAULT_TTL_SECONDS
+    minimum_items: int | None = None
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
@@ -550,7 +552,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
     "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
-    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM, minimum_items=10),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
@@ -682,12 +684,26 @@ async def cache_large_result(
 
     config = _REGISTRY.get(tool_name)
     if config is None:
-        raise RuntimeError(f"Tool {tool_name!r} declares cache={mode!r} but has no registered result summarizer")
+        logger.warning(
+            f"Tool {tool_name!r} declares cache={mode!r} but has no registered result summarizer; skipping cache",
+            data={"tool_name": tool_name, "cache_mode": mode},
+        )
+        return None
     if not conversation_id:
         return None
     full_result = _unbounded_result(result)
     if not isinstance(full_result, (dict, list)):
         return None
+
+    if config.minimum_items is not None:
+        items: Any = full_result
+        for key in config.items_key.split("."):
+            if not isinstance(items, dict):
+                items = None
+                break
+            items = items.get(key)
+        if not isinstance(items, list) or len(items) < config.minimum_items:
+            return None
 
     threshold = 0 if mode == "always" else CACHE_THRESHOLD
     if mode == "threshold" and not _json_length_reaches(full_result, threshold):

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database._postgresql_helpers import _validate_optional_scope_filter
 from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationData,
@@ -21,11 +22,13 @@ from framework.database.migration_models import (
     ConversationPart,
     ConversationRun,
     ConversationUserState,
+    visible_message_flag_sql,
     visible_root_message_part_filter,
     visible_root_message_sql,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import FTS_QUERY_TSQUERY_SQL
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 
 logger = get_logger()
 
@@ -141,30 +144,41 @@ class _ConversationSearchMixin:
         query: str,
         *,
         user_id: str,
-        agent_id: str,
+        agent_id: str | None,
         limit: int = 5,
         min_score: float = 0.0,
         exclude_origin_type: str | None = None,
         exclude_conversation_id: str | None = None,
+        conversation_id: str | None = None,
+        parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
     ) -> list[ConversationRecallMatch]:
-        """FTS-rank conversations + their best-matching anchor part for recall.
+        """FTS-rank persisted parts into recall anchors.
 
-        Returns one ``ConversationRecallMatch`` per conversation, ordered by
-        the best part-level ``ts_rank``. The tool layer uses ``anchor_seq``
-        as the centre of the ±5 message reconstruction window — replacing
-        the in-Python anchor scoring that lived in
-        ``tools/conversations/search_past_conversations.py``.
+        Past search returns one best anchor per conversation. Exact
+        current-conversation search may return multiple anchors for separated
+        matching turns. Results are ordered by part-level ``ts_rank``.
 
-        Per-agent scoping is enforced via ``agent_id`` — both args are
-        required (the recall path always knows the active agent).
+        Past-conversation callers enforce per-agent scope with ``agent_id``.
+        Current-conversation callers instead pass the exact ``conversation_id``;
+        one of those two scopes is required.
         """
         search_text = query.strip()
         if not search_text:
             return []
         scoped_user_id = _validate_optional_scope_filter(user_id, "user_id")
+        if scoped_user_id is None:
+            raise ValueError("search_conversations_for_recall requires user_id")
         scoped_agent_id = _validate_optional_scope_filter(agent_id, "agent_id")
+        scoped_conversation_id = _validate_optional_scope_filter(conversation_id, "conversation_id")
+        if (scoped_agent_id is None) == (scoped_conversation_id is None):
+            raise ValueError("search_conversations_for_recall requires exactly one of agent_id or conversation_id")
+        if scoped_conversation_id is not None and exclude_conversation_id is not None:
+            raise ValueError("exclude_conversation_id cannot be combined with exact conversation_id scope")
+        scoped_parent_call_id = _validate_optional_scope_filter(parent_call_id, "parent_call_id")
+        if scoped_parent_call_id is not None and scoped_conversation_id is None:
+            raise ValueError("parent_call_id requires exact conversation_id scope")
         try:
             async with self.async_session_factory() as session:
                 ranked = await self._fts_rank_conversation_parts(
@@ -176,6 +190,8 @@ class _ConversationSearchMixin:
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
                     exclude_conversation_id=exclude_conversation_id,
+                    conversation_id=scoped_conversation_id,
+                    parent_call_id=scoped_parent_call_id,
                     started_after=started_after,
                     started_before=started_before,
                 )
@@ -191,6 +207,8 @@ class _ConversationSearchMixin:
                     ),
                     Conversation.id.in_(ranked_ids),
                 ]
+                if scoped_conversation_id is not None:
+                    conditions.append(Conversation.id == scoped_conversation_id)
                 conv_rows = (await session.execute(select(Conversation).where(and_(*conditions)))).scalars().all()
                 conv_by_id = {row.id: row for row in conv_rows}
 
@@ -226,16 +244,16 @@ class _ConversationSearchMixin:
         min_score: float,
         exclude_origin_type: str | None = None,
         exclude_conversation_id: str | None = None,
+        conversation_id: str | None = None,
+        parent_call_id: str | None = None,
         started_after: datetime | None = None,
         started_before: datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """Return one (conversation_id, anchor_seq, score) row per conversation.
+        """Return ranked (conversation_id, anchor_seq, score) rows.
 
-        Filters parts to the same visibility surface the legacy ILIKE search
-        applied: active-view rows, root-level user/agent_text parts, with
-        ``extra_metadata`` flags ``ui_hidden`` / ``hidden`` / ``injected`` not
-        set to ``true``. Within each conversation, the highest-scoring part
-        wins via ``DISTINCT ON``.
+        Past-conversation search returns the best part per conversation.
+        Exact current-conversation search returns several part-level anchors
+        so separated matching turns can each be reconstructed.
 
         Conversation-level filters (``c.is_active``, grant scope,
         agent scope, origin-type exclude) are pushed into the FTS JOIN so PG can
@@ -251,25 +269,50 @@ class _ConversationSearchMixin:
         ``min_score`` is a required float — callers that want no floor pass
         ``0.0`` so ``ts_rank`` always clears it.
 
-        ``DISTINCT ON`` requires the leading ORDER BY column to match the
-        distinct key, so the score-ordered LIMIT is applied via a wrapping
-        SELECT rather than directly on the DISTINCT query.
+        For past search, ``DISTINCT ON`` requires the leading ORDER BY column
+        to match the distinct key, so the score-ordered LIMIT is applied via a
+        wrapping SELECT.
         """
         excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
+        current_part_types = sorted(
+            {
+                "user",
+                AGENT_TEXT_PART_TYPE,
+                *EXECUTION_REQUEST_PART_TYPES,
+                *EXECUTION_RESPONSE_PART_TYPES,
+            }
+        )
+        if conversation_id is None:
+            part_scope_sql = visible_root_message_sql("cp")
+            search_vector_sql = "cp.content_tsvector"
+            distinct_sql = "DISTINCT ON (cp.conversation_id)"
+            inner_order_sql = "cp.conversation_id, score DESC, cp.seq ASC"
+        else:
+            part_scope_sql = (
+                "cp.replaced_at IS NULL\n"
+                "AND cp.part_type = ANY(CAST(:current_part_types AS TEXT[]))\n"
+                f"{visible_message_flag_sql('cp')}\n"
+                "AND (CAST(:parent_call_id AS TEXT) IS NULL OR cp.parent_call_id = :parent_call_id)"
+            )
+            search_vector_sql = (
+                "to_tsvector('english', concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text))"
+            )
+            distinct_sql = ""
+            inner_order_sql = "score DESC, cp.seq ASC"
         result = await session.execute(
             text(
                 f"""
                 SELECT conversation_id, anchor_seq, score
                 FROM (
-                    SELECT DISTINCT ON (cp.conversation_id)
+                    SELECT {distinct_sql}
                         cp.conversation_id,
                         cp.seq AS anchor_seq,
-                        ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) AS score
+                        ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) AS score
                     FROM conversation_parts cp
                     JOIN conversations c ON c.id = cp.conversation_id
-                    WHERE {visible_root_message_sql("cp")}
-                      AND cp.content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
-                      AND ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
+                    WHERE {part_scope_sql}
+                      AND {search_vector_sql} @@ {FTS_QUERY_TSQUERY_SQL}
+                      AND ts_rank({search_vector_sql}, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
                       AND (
                           CAST(:user_id AS TEXT) IS NULL
@@ -290,6 +333,10 @@ class _ConversationSearchMixin:
                           CAST(:exclude_conversation_id AS TEXT) IS NULL
                           OR c.id != :exclude_conversation_id
                       )
+                      AND (
+                          CAST(:conversation_id AS TEXT) IS NULL
+                          OR c.id = :conversation_id
+                      )
                       AND (CAST(:started_after AS TIMESTAMP) IS NULL OR cp.started_at >= :started_after)
                       AND (CAST(:started_before AS TIMESTAMP) IS NULL OR cp.started_at < :started_before)
                       AND (
@@ -297,7 +344,7 @@ class _ConversationSearchMixin:
                           OR c.origin_type IS NULL
                           OR NOT (c.origin_type = ANY(CAST(:excluded_origin_types AS TEXT[])))
                       )
-                    ORDER BY cp.conversation_id, score DESC, cp.seq ASC
+                    ORDER BY {inner_order_sql}
                 ) ranked
                 ORDER BY score DESC
                 LIMIT :limit
@@ -309,6 +356,9 @@ class _ConversationSearchMixin:
                 "user_id": user_id,
                 "agent_id": agent_id,
                 "exclude_conversation_id": exclude_conversation_id,
+                "conversation_id": conversation_id,
+                "parent_call_id": parent_call_id,
+                "current_part_types": current_part_types,
                 "started_after": started_after,
                 "started_before": started_before,
                 "excluded_origin_types": excluded_origin_types or None,

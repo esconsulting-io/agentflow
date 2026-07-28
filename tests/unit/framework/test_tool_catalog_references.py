@@ -38,6 +38,7 @@ def test_main_agent_tool_catalog_descriptions_only_reference_available_sibling_t
     import tools.attachments.save_as_file  # noqa: F401
     import tools.basic.file_operations  # noqa: F401
     import tools.conversations.read_conversation  # noqa: F401
+    import tools.conversations.search_current_conversation  # noqa: F401
     import tools.conversations.search_past_conversations  # noqa: F401
     import tools.emails.emails_tools  # noqa: F401
     import tools.meetings.meetings_tools  # noqa: F401

@@ -439,8 +439,9 @@ async def get_sub_agent_progress(
 
     This is the non-interfering "/btw" path: it reads recent conversation
     parts and uses a one-shot LLM call to answer as the sub-agent. The
-    running sub-agent is unaware this happened — nothing is persisted and no
-    turns are consumed.
+    running sub-agent is unaware this happened: no message is injected into its
+    scope and none of its turns are consumed. The parent tool call and returned
+    progress result are persisted through the normal tool-execution path.
 
     Args:
         task_id: The task_id returned by the delegation tool result.
@@ -698,6 +699,8 @@ async def _persist_child_message_in_scope(
     sub_agent_name: str | None,
     message: str,
     mode: ParentMessageMode,
+    seq: int,
+    session: Any,
 ) -> Any:
     """Persist the child→parent message inside the child's own execution scope.
 
@@ -706,10 +709,8 @@ async def _persist_child_message_in_scope(
     (root timeline parts have ``parent_call_id`` None). The separate root-scope
     ``ui_hidden`` wake seed carries the same words to the parent.
     """
-    from framework.services.conversation_service import ConversationService
     from framework.services.execution_service import ExecutionService
 
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     return await ExecutionService.record_agent_text_segment(
         conversation_id=conversation_id,
         call_id=child_call_id,
@@ -725,6 +726,7 @@ async def _persist_child_message_in_scope(
             "message_mode": mode,
             "sub_agent_name": sub_agent_name,
         },
+        session=session,
     )
 
 
@@ -814,7 +816,7 @@ async def message_parent(
             "sent": False,
             "task_id": job_id,
             "mode": mode,
-            "parent_wake_scheduled": False,
+            "parent_wake_enqueued": False,
             "note": (
                 "Message not sent: this conversation has reached its aggregate parent-message budget across all "
                 "sub-agents. Stop messaging the parent, finish your work, and let it complete."
@@ -840,21 +842,50 @@ async def message_parent(
             "sent": False,
             "task_id": job_id,
             "mode": mode,
-            "parent_wake_scheduled": False,
+            "parent_wake_enqueued": False,
             "note": (
                 "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
                 "finish your work, and let it complete."
             ),
         }
 
-    persisted = await _persist_child_message_in_scope(
-        conversation_id=conversation_id,
-        child_call_id=child_call_id,
-        root_call_id=root_call_id,
-        sub_agent_name=sub_agent_name,
-        message=message,
-        mode=mode,
-    )
+    from framework.database.connection import get_database
+    from framework.services.conversation_service import ConversationService
+    from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+    from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+
+    user_id = get_user_id()
+    if not isinstance(user_id, str) or not user_id:
+        raise ToolError("Cannot message parent without user context.")
+    message_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        persisted = await _persist_child_message_in_scope(
+            conversation_id=conversation_id,
+            child_call_id=child_call_id,
+            root_call_id=root_call_id,
+            sub_agent_name=sub_agent_name,
+            message=message,
+            mode=mode,
+            seq=message_seq,
+            session=session,
+        )
+        wake_payload = {
+            "user_id": user_id,
+            "job_id": job_id,
+            "conversation_id": conversation_id,
+            "sub_agent_name": sub_agent_name or "sub-agent",
+            "child_call_id": child_call_id,
+            "message": message,
+            "wants_reply": mode == "send_and_wait",
+            "seq": persisted.seq,
+        }
+        wake_outbox_id = await enqueue_outbox_in_session(
+            session,
+            HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+            wake_payload,
+        )
+        await session.commit()
 
     response: dict[str, Any] = {
         "sent": True,
@@ -862,46 +893,29 @@ async def message_parent(
         "mode": mode,
         "message_part_id": persisted.id,
         "message_seq": persisted.seq,
-        "parent_wake_scheduled": False,
+        "parent_wake_enqueued": True,
     }
 
-    from framework.batch.processor import wake_parent_with_child_message
-    from framework.utils.async_tasks import fire_and_forget
-
-    # Fire-and-forget the wake in BOTH modes. Awaiting it would run the parent's
-    # whole root turn inside this child's worker task: the parent acquires the
-    # per-conversation follow-up mutex and may call message_sub_agent, which
-    # waits on THIS child's scope for a reply — but the child is blocked in the
-    # await and can never reach another turn to produce one (cross-task
-    # deadlock), and the parent turn's teardown cancels the child. Instead the
-    # child returns (send_and_continue) or polls its own scope concurrently
-    # (send_and_wait); neither blocks while holding/needing the conversation
-    # mutex. The wake task acquires the interim-wake semaphore (in
-    # wake_parent_with_child_message) before running the parent turn, capping
-    # concurrent parent-wake turns without blocking the child. The coroutine
-    # inherits the child's tenant/user/agent context vars.
-    fire_and_forget(
-        wake_parent_with_child_message(
-            job_id=job_id,
-            conversation_id=conversation_id,
-            sub_agent_name=sub_agent_name or "sub-agent",
-            child_call_id=child_call_id,
-            message=message,
-            wants_reply=mode == "send_and_wait",
-            seq=persisted.seq,
-        ),
-        description=f"child→parent wake {job_id}",
-    )
-    # The wake runs in a detached task: scheduled here, but it can still fail
-    # inside that task (logged, not raised). So this reports that the wake was
-    # SCHEDULED, not that the parent has been woken.
-    response["parent_wake_scheduled"] = True
-
+    # Persisting the child transcript row and wake intent in one transaction
+    # prevents a process death from leaving a delivered child message with no
+    # recoverable parent wake. Inline apply remains only the low-latency path;
+    # the outbox worker retries the committed row after a crash or handler error.
+    try:
+        schedule_outbox_apply(
+            wake_outbox_id,
+            HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
+            wake_payload,
+        )
+    except (ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(
+            "Failed to schedule inline child→parent wake; durable outbox worker will retry",
+            data={"task_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+        )
     if mode == "send_and_continue":
         response["note"] = "Message sent to the parent agent; continuing your work."
         return response
 
-    # send_and_wait: the parent's woken turn runs concurrently (fired above);
+    # send_and_wait: the parent's woken turn runs concurrently (scheduled above);
     # poll this sub-agent's own scope for the parent's injected reply (the parent
     # answers via message_sub_agent, which writes into this child's scope).
     response["note"] = "Message sent to the parent agent."

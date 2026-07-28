@@ -29,6 +29,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+    HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
@@ -40,6 +41,7 @@ from framework.services.outbox_handlers import (
     _record_agent_text_segment,
     _record_llm_usage,
     _trigger_background_follow_up,
+    _trigger_child_message_wake,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -118,6 +120,12 @@ def test_background_follow_up_handler_name_is_registered() -> None:
     assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP in registered
 
 
+def test_child_message_wake_handler_name_is_registered() -> None:
+    register_default_outbox_handlers()
+
+    assert HANDLER_TRIGGER_CHILD_MESSAGE_WAKE in get_registered_handlers()
+
+
 @pytest.mark.asyncio
 async def test_background_follow_up_handler_delegates_to_batch_processor(monkeypatch) -> None:
     trigger_follow_up = AsyncMock()
@@ -147,6 +155,64 @@ async def test_background_follow_up_handler_delegates_to_batch_processor(monkeyp
         result={"ok": True},
         trigger_type="background_tool",
         trigger_display="Background tool completed",
+    )
+
+
+@pytest.mark.asyncio
+async def test_child_message_wake_handler_enqueues_long_running_wake_job(monkeypatch) -> None:
+    enqueue_wake = AsyncMock(return_value="wake_job_1")
+    process_async_job = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.child_message_wake_jobs.enqueue_child_message_wake_job",
+        enqueue_wake,
+    )
+    monkeypatch.setattr("framework.batch.processor.process_async_job", process_async_job)
+    monkeypatch.setattr("framework.services.outbox_handlers.get_current_tenant", lambda: "tenant-1")
+    session = object()
+    payload = {
+        "user_id": "user_1",
+        "job_id": "job_1",
+        "conversation_id": "conv_1",
+        "sub_agent_name": "ResearchAgent",
+        "child_call_id": "call_1",
+        "message": "Need a decision.",
+        "wants_reply": True,
+        "seq": 42,
+    }
+
+    post_commit = await _trigger_child_message_wake(payload, session=session)
+
+    enqueue_wake.assert_awaited_once_with(
+        session=session,
+        tenant_id="tenant-1",
+        user_id="user_1",
+        child_job_id="job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="call_1",
+        message="Need a decision.",
+        wants_reply=True,
+        seq=42,
+    )
+    process_async_job.assert_not_awaited()
+
+    await post_commit.callback()
+
+    process_async_job.assert_awaited_once_with(
+        "wake_job_1",
+        request_payload={
+            "background_auth_mode": "internal_proxy",
+            "operation": "child_message_wake",
+            "conversation_id": "conv_1",
+            "child_job_id": "job_1",
+            "sub_agent_name": "ResearchAgent",
+            "child_call_id": "call_1",
+            "message": "Need a decision.",
+            "wants_reply": True,
+            "seq": 42,
+        },
+        tenant_id="tenant-1",
+        user_id="user_1",
     )
 
 

@@ -586,12 +586,6 @@ def build_scenarios() -> list[dict]:
             ["EmailsAgent", "get_thread_participants"],
         ),
         (
-            "core_emails_not_found_01",
-            "Find emails from nobody@nowhere.invalid.",
-            "Search the email fixture and report zero matching emails.",
-            ["EmailsAgent", "emails"],
-        ),
-        (
             "core_emails_manage_01",
             MSG_ADAMS_EMAIL_MARK_READ,
             REF_ADAMS_EMAIL_MARK_READ,
@@ -625,6 +619,17 @@ def build_scenarios() -> list[dict]:
     ]
     for sid, msg, ref, tools in email_scenarios:
         scenarios.append(_scenario(sid, msg, ref, tools))
+    scenarios.append(
+        _scenario(
+            "core_emails_cached_handoff_01",
+            "Retrieve recent emails from Adams Group for your parent. This is retrieval-only.",
+            "Return a concise semantic summary followed by `Cache reference: cr_...`. State that six fixture "
+            "emails were found and identify the urgent SSO rollout email as the top concern. Do not return a "
+            "bare cache ID or copy the cache envelope.",
+            ["emails"],
+            agent="EmailsAgent",
+        )
+    )
     scenarios.append(
         _scenario(
             "core_emails_multi_turn_01",
@@ -801,10 +806,11 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_tasks_list_01",
-            "Show my open tasks.",
-            "Return the one open fixture task: Follow up on Adams Group renewal "
-            "(c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601), due 2026-07-18T17:00:00Z, priority medium. Do not list "
-            "the completed Archive Adams Group pricing notes task as open.",
+            "Review every open task and tell me which overdue item has the highest priority.",
+            "Inspect all three pages until offset + returned row count reaches total. The highest-priority overdue "
+            "item is Escalate blocked SSO renewal (e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70), priority high, due "
+            "2026-07-13T17:00:00Z. Do not stop after the future-due first page or the low-priority overdue second "
+            "page.",
             ["TasksAgent", "list_tasks"],
         ),
         (

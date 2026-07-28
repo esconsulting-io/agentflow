@@ -1467,8 +1467,8 @@ class ToolExecutor:
                 retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
                 # Live retrieval intentionally does not wait for the async outbox
                 # apply. The response write is already durably queued; if the next
-                # model round-trip wins the race, get_cached_result returns the
-                # documented retryable ToolResultNotReady payload.
+                # model round-trip wins the race, get_cached_result raises the
+                # documented retryable ToolResultNotReady error.
                 history_result = cached if cached is not None else llm_result
                 if retrieval_source == _response_part_type_for_dispatch(True):
                     history_result = sub_agent_result_for_parent(history_result)
@@ -2742,12 +2742,18 @@ class ToolExecutor:
                 and cache_mode != "never"
             ):
                 cache_start = time.perf_counter()
-                cached_summary = await cache_large_result(
-                    result=llm_result,
-                    tool_name=tool_name,
-                    conversation_id=context.conversation_id,
-                    mode=cache_mode,
-                )
+                try:
+                    cached_summary = await cache_large_result(
+                        result=llm_result,
+                        tool_name=tool_name,
+                        conversation_id=context.conversation_id,
+                        mode=cache_mode,
+                    )
+                except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
+                    logger.warning(
+                        "Tool result caching failed after successful execution; preserving the full result",
+                        data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
+                    )
                 artifact_ids = tool_result_artifact_ids(llm_result)
                 if cached_summary is not None and artifact_ids is not None:
                     cached_summary = {**cached_summary, "artifact_ids": artifact_ids}

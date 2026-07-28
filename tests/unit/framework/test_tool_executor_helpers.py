@@ -15,6 +15,7 @@ from pydantic import BaseModel
 import pytest
 
 from framework.agents._models import LLMCallOverrides
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
@@ -48,7 +49,7 @@ from framework.context.tool_context import (
     set_agent_name,
     set_tools,
 )
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolError, ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
@@ -2018,6 +2019,49 @@ async def _execute_terminal_result_tool(
 
 
 @pytest.mark.asyncio
+async def test_get_cached_result_fitting_payload_reaches_live_tool_history_complete(monkeypatch):
+    payload = {"rows": [{"id": "one"}, {"id": "two"}], "total": 2}
+
+    class _Cache:
+        async def get(self, conversation_id: str, cache_id: str):
+            assert conversation_id == "conv_1"
+            assert cache_id == "cr_123456abcdef"
+            return payload
+
+    async def _skip_cache_large_result(**_kwargs):
+        return None
+
+    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    from tools.internal.cached_result import get_cached_result
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
+        memory_manager=ConversationMemoryManager(
+            config=MemoryConfig(max_conversation_messages=50),
+        ),
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_1", verbose=True)
+
+    async for _ in executor.execute(
+        tool_calls=[
+            _tool_call(
+                "get_cached_result",
+                call_id="call_hydrate",
+                arguments='{"cache_id":"cr_123456abcdef"}',
+            )
+        ],
+        context=ctx,
+    ):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert json.loads(tool_message["content"]) == payload
+    assert "tool_result_truncated" not in tool_message["content"]
+
+
+@pytest.mark.asyncio
 async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated_dict(monkeypatch):
     payload = {
         "records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)],
@@ -2060,7 +2104,7 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
 
 
 @pytest.mark.asyncio
-async def test_live_sub_agent_oversized_string_has_hydratable_tool_response_hint(monkeypatch):
+async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_hint(monkeypatch):
     oversized = "alpha " + ("x" * 5_000) + " omega"
 
     with monkeypatch.context() as budget_patch:
@@ -2102,10 +2146,11 @@ async def test_live_sub_agent_oversized_string_has_hydratable_tool_response_hint
         )
         from tools.internal.cached_result import get_cached_result
 
-        hydrated = await get_cached_result(
-            "call_subagent",
-            runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
-        )
+        with pytest.raises(ToolError) as exc_info:
+            await get_cached_result(
+                "call_subagent",
+                runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
+            )
 
     assert live_payload["tool_result_truncated"] is True
     assert live_payload["tool_name"] == "writer_agent"
@@ -2115,7 +2160,8 @@ async def test_live_sub_agent_oversized_string_has_hydratable_tool_response_hint
         "source": response_part_type_for_kind("sub_agent"),
         "tool_call_id": "call_subagent",
     }
-    assert hydrated == {"result": oversized, "type": "string"}
+    assert exc_info.value.error_type == "CachedResultTooLarge"
+    assert exc_info.value.is_retryable is False
 
 
 @pytest.mark.asyncio
@@ -2248,6 +2294,49 @@ async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
         "artifact_ids": ["art_selected"],
     }
     assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"]["cached_tool_result"] == history_result
+
+
+@pytest.mark.asyncio
+async def test_cache_optimization_failure_cannot_turn_successful_tool_into_failure(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    tool = _TerminalResultTool(
+        name="cache_failure_after_success",
+        result={"records": [{"id": "record-1"}]},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(side_effect=RuntimeError("summarizer registry unavailable")),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cache_failure",
+        verbose=True,
+    )
+
+    async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    result = executor.captured_batch.tool_results["call_1"]
+    assert result["success"] is True
+    assert result["result"] == {"records": [{"id": "record-1"}]}
+    assert result["cached_summary"] is None
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result == {"records": [{"id": "record-1"}]}
 
 
 @pytest.mark.asyncio

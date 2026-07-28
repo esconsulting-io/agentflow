@@ -43,7 +43,7 @@ logger = get_logger()
 TokenCountMemoKey = tuple[str, int] | tuple[str, int, int]
 
 HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
-    "If the user references something outside your context, use search_past_conversations "
+    "If the user references something outside your context, use search_current_conversation "
     "or a relevant domain tool to retrieve it before answering; only mention the gap "
     "if retrieval returns nothing relevant."
 )
@@ -910,7 +910,11 @@ class ConversationMemoryManager:
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         if not summary_text.strip():
-            return front + recent_msgs
+            notice = (
+                "[Note: Some earlier messages in this chat could not be summarized and were "
+                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
+            )
+            return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         summary_msg = {
             "role": MessageRole.USER,

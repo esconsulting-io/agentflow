@@ -767,7 +767,7 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
     marker_content = system_event_block(
         "history_compacted",
         "The conversation above this point was summarized to manage context length. "
-        "If you need specific details, use the search_past_conversations tool.",
+        "If you need specific details, use the search_current_conversation tool.",
     )
 
     history: list[dict] = [{"role": "system", "content": "system prompt"}]
@@ -788,7 +788,7 @@ async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
     summary_prompt = llm.prompts[0]
     # The marker directive must never reach the summary model.
     assert "history_compacted" not in summary_prompt
-    assert "search_past_conversations" not in summary_prompt
+    assert "search_current_conversation" not in summary_prompt
     # The marker's immediate neighbours (the body messages bracketing it) ARE
     # summarized, proving the marker landed inside ``old_msgs`` (the summarized
     # range) and was stripped there — not merely parked in the un-summarized
@@ -803,7 +803,7 @@ def test_strip_history_compaction_markers_drops_only_the_marker():
     body messages survive."""
     marker = {
         "role": "user",
-        "content": system_event_block("history_compacted", "use search_past_conversations"),
+        "content": system_event_block("history_compacted", "use search_current_conversation"),
     }
     # The visible timeline marker also replays to the LLM and must be excluded
     # from the summarizer input just like the hidden one.

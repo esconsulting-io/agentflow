@@ -1301,15 +1301,29 @@ async def test_core_fixture_update_task_persists_on_get_task():
 
 @pytest.mark.asyncio
 async def test_core_fixture_list_tasks_completed_false_returns_open_only():
-    result = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id="core-task-open-only",
-        tool_name="list_tasks",
-        arguments={"completed": False},
-    )
-    assert result["count"] == 1
-    assert result["tasks"][0]["uuid"] == "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
-    assert result["tasks"][0]["completedAt"] is None
+    pages = [
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-task-open-only",
+            tool_name="list_tasks",
+            arguments={"completed": False, "offset": offset},
+        )
+        for offset in range(3)
+    ]
+
+    assert [page["tasks"]["pagination"]["offset"] for page in pages] == [0, 1, 2]
+    assert all(page["tasks"]["pagination"]["total"] == 3 for page in pages)
+    assert all(len(page["tasks"]["data"]) == 1 for page in pages)
+    assert all(page["tasks"]["data"][0]["completedAt"] is None for page in pages)
+    assert pages[2]["tasks"]["data"] == [
+        {
+            "uuid": "e5f0c4d3-8b92-4a76-a341-2b3c4d5e6f70",
+            "name": "Escalate blocked SSO renewal",
+            "completedAt": None,
+            "priority": "high",
+            "dueAt": "2026-07-13T17:00:00Z",
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -1331,7 +1345,7 @@ async def test_core_fixture_delete_task_removes_task_from_list():
         tool_name="list_tasks",
         arguments={},
     )
-    assert all(task["uuid"] != completed_task_id for task in listed["tasks"])
+    assert all(task["uuid"] != completed_task_id for task in listed["tasks"]["data"])
 
 
 @pytest.mark.asyncio
@@ -1350,13 +1364,23 @@ async def test_core_fixture_create_task_persists_on_list_tasks():
     )
     task_id = created["task"]["uuid"]
 
-    listed = await dispatcher.dispatch_fixture_tool(
-        fixture_set="core",
-        conversation_id=conversation_id,
-        tool_name="list_tasks",
-        arguments={"completed": False},
-    )
-    assert any(task["uuid"] == task_id for task in listed["tasks"])
+    listed_tasks: list[dict] = []
+    offset = 0
+    while True:
+        listed = await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id=conversation_id,
+            tool_name="list_tasks",
+            arguments={"completed": False, "offset": offset},
+        )
+        tasks = listed["tasks"]
+        listed_tasks.extend(tasks["data"])
+        pagination = tasks["pagination"]
+        if pagination["offset"] + len(tasks["data"]) >= pagination["total"]:
+            break
+        offset += pagination["limit"]
+
+    assert any(task["uuid"] == task_id for task in listed_tasks)
 
 
 @pytest.mark.asyncio
@@ -1452,6 +1476,8 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     scenario_ids = [scenario["id"] for scenario in first]
     assert len(set(scenario_ids)) == 100
     assert {"core_kb_catalog_product_01", "core_kb_catalog_legal_01"} <= set(scenario_ids)
+    cached_handoff = next(scenario for scenario in first if scenario["id"] == "core_emails_cached_handoff_01")
+    assert cached_handoff["agent"] == "EmailsAgent"
 
     serialized = json.dumps({"scenarios": first, "fixture": fixture})
     for retired_value in (

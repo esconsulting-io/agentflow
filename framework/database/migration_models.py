@@ -1033,6 +1033,15 @@ def visible_message_flag_predicates(table_name: str = "conversation_parts") -> l
     ]
 
 
+def visible_message_flag_sql(table_alias: str) -> str:
+    """Raw SQL predicates matching ``visible_message_flag_predicates``."""
+    return "\n".join(
+        f"AND NOT COALESCE(LOWER(TRIM({table_alias}.extra_metadata->>'{flag}')) "
+        f"IN {_VISIBILITY_TRUTHY_VALUES_SQL}, false)"
+        for flag in VISIBILITY_SUPPRESSING_FLAGS
+    )
+
+
 def visible_root_message_part_filter() -> tuple[sa.ColumnElement[bool] | sa.TextClause, ...]:
     """SQLAlchemy filters for active root user/assistant messages visible to users."""
     return (
@@ -1045,11 +1054,7 @@ def visible_root_message_part_filter() -> tuple[sa.ColumnElement[bool] | sa.Text
 
 def visible_root_message_sql(table_alias: str) -> str:
     """Raw SQL fragment for visible root user/assistant messages."""
-    flag_predicates = "\n".join(
-        f"AND NOT COALESCE(LOWER(TRIM({table_alias}.extra_metadata->>'{flag}')) "
-        f"IN {_VISIBILITY_TRUTHY_VALUES_SQL}, false)"
-        for flag in VISIBILITY_SUPPRESSING_FLAGS
-    )
+    flag_predicates = visible_message_flag_sql(table_alias)
     return (
         f"{table_alias}.replaced_at IS NULL\n"
         f"AND {table_alias}.parent_call_id IS NULL\n"

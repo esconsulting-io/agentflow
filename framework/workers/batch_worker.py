@@ -402,6 +402,7 @@ class BatchJobWorker(PollingWorker):
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation in {
+                "child_message_wake",
                 "sub_agent_async",
                 "tool_async",
                 "goal_continuation_follow_up",

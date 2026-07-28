@@ -38,6 +38,7 @@ _SHARED_NEW_AGENT_DEFAULT_TOOL_NAMES = (
     "retrieval",
     "resolve_users",
     "save_memory",
+    "search_current_conversation",
     "search_past_conversations",
     "search_web",
 )

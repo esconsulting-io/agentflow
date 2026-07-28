@@ -264,21 +264,27 @@ not leave the DB inconsistent with what the user saw.
 - **Outbox contract.** `enqueue_outbox(handler_name, payload)` in
   `framework/services/outbox_service.py` INSERTs into
   `persistence_outbox` and commits synchronously — once it returns,
-  the intent to write is durable. Three handlers are registered at
-  import time in `framework/services/outbox_handlers.py`:
-  `complete_execution_part`, `record_text_segment`,
-  `record_reasoning_segment`. Unknown handler names fail loudly at
-  enqueue.
+  the intent to write is durable. Handlers are registered at import
+  time in `framework/services/outbox_handlers.py`; unknown names fail
+  loudly at enqueue. A caller that already owns a transaction uses
+  `enqueue_outbox_in_session` so the source write and its follow-up
+  intent commit atomically.
 - **Inline apply.** By default `enqueue_outbox` also kicks off a
   `fire_and_forget` `_apply_with_claim` that locks the row
   (`FOR UPDATE SKIP LOCKED`), runs the handler, and deletes the row
-  on success. This keeps happy-path latency flat.
+  on success. A handler may create a durable downstream job inside
+  that claim transaction and return an `OutboxPostCommit` callback.
+  The callback is scheduled only after commit and is a latency
+  optimization, never the durability mechanism.
 - **Worker fallback.** `_run_outbox_worker` in `app/lifespan.py`
   polls each known tenant every 10s (`poll_tenant` in
   `framework/workers/outbox_worker.py`), claims any unprocessed rows,
   and retries with exponential backoff capped at one hour. Retries
-  are idempotent — handlers collide on caller-supplied `part_id`
-  primary keys and treat `IntegrityError` as "already applied".
+  use each handler's durable idempotency key. Conversation-part writes
+  collide on caller-supplied `part_id`; child-message wakes create a
+  deterministic batch job from child job ID plus transcript sequence.
+  The batch worker processes that job if the post-commit dispatch never
+  ran or the process died.
 - **SSE lifecycle.** `create_sse_response` in `framework/utils/sse.py`
   enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
   200, 503 when full), a 30-minute connection timeout, and graceful

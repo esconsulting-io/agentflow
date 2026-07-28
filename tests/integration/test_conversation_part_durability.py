@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.database.connection import parse_database_url
+from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.conversation_service import ConversationService
@@ -31,9 +31,7 @@ pytestmark = [
 
 
 async def _make_database() -> PostgreSQLDatabase:
-    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
-    await database.initialize()
-    return database
+    return await get_database()
 
 
 async def test_tool_completion_reserves_response_seq_after_intervening_commits() -> None:

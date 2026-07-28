@@ -46,6 +46,13 @@ async def test_openapi_schema_loads(client):
     schema = await _load_openapi_schema(client)
     assert "paths" in schema
     assert "/health" in schema["paths"]
+    operation_ids = [
+        operation["operationId"]
+        for methods in schema["paths"].values()
+        for operation in methods.values()
+        if isinstance(operation, dict) and "operationId" in operation
+    ]
+    assert len(operation_ids) == len(set(operation_ids))
 
 
 async def test_openapi_documents_batch_output_formats_and_kb_response_shapes(client):

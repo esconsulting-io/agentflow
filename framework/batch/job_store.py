@@ -28,6 +28,7 @@ from framework.utils.conversation_stream_notifications import notify_conversatio
 
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {
+    "child_message_wake",
     "sub_agent_async",
     "tool_async",
     "goal_continuation_follow_up",

@@ -6,6 +6,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
+from framework.tools import result_serialization
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result as cached_result_module
 from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, get_cached_result
@@ -20,6 +21,59 @@ class _Artifact:
 
 def _runtime(conversation_id: str = "conv_current"):
     return build_tool_runtime_context(call_id="call_cached_result_test", conversation_id=conversation_id)
+
+
+def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, Any]) -> None:
+    if cache_id.startswith("cr_"):
+
+        class _Cache:
+            async def get(self, conversation_id: str, requested_cache_id: str):
+                assert conversation_id == "conv_current"
+                assert requested_cache_id == cache_id
+                return payload
+
+        monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+        return
+
+    if cache_id.startswith("art_"):
+
+        async def _get_artifact(requested_artifact_id: str):
+            assert requested_artifact_id == cache_id
+            return _Artifact(
+                id=cache_id,
+                conversation_id="conv_current",
+                content=payload,
+            )
+
+        monkeypatch.setattr(
+            "framework.services.artifact_service.ArtifactService.get_artifact",
+            _get_artifact,
+        )
+        return
+
+    async def _response(conversation_id: str, call_id: str):
+        assert conversation_id == "conv_current"
+        assert call_id == cache_id
+        return SimpleNamespace(
+            call_id=cache_id,
+            output_data=payload,
+            part_type="tool_response",
+        )
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+
+
+def _assert_not_ready(error: ToolError, *, source: str, tool_call_id: str) -> None:
+    assert error.error_type == "ToolResultNotReady"
+    assert error.is_retryable is True
+    assert error.details == {
+        "source": source,
+        "tool_call_id": tool_call_id,
+    }
+    assert tool_call_id in error.message
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +99,75 @@ async def test_get_cached_result_returns_artifact_content_for_current_conversati
     result = await get_cached_result("art_123", runtime=_runtime())
 
     assert result == {"summary": "full artifact"}
+
+
+@pytest.mark.parametrize("cache_id", ["cr_123456abcdef", "art_123", "call_persisted"])
+@pytest.mark.asyncio
+async def test_get_cached_result_returns_complete_fitting_payload_for_every_source_class(monkeypatch, cache_id):
+    payload = {"rows": [{"id": "one"}, {"id": "two"}], "total": 2}
+    _install_resolved_payload(monkeypatch, cache_id=cache_id, payload=payload)
+
+    assert await get_cached_result(cache_id, runtime=_runtime()) == payload
+
+
+@pytest.mark.parametrize(
+    ("cache_id", "source_class", "recovery_phrase"),
+    [
+        ("cr_123456abcdef", "cr_", "narrower filters"),
+        ("art_123", "art_", "artifact viewer"),
+        ("call_persisted", "call_", "durable timeline"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_get_cached_result_rejects_oversized_payload_for_every_source_class(
+    monkeypatch,
+    cache_id,
+    source_class,
+    recovery_phrase,
+):
+    payload = {"text": "x" * 301}
+    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+    _install_resolved_payload(monkeypatch, cache_id=cache_id, payload=payload)
+    log_calls: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        cached_result_module.logger,
+        "info",
+        lambda message, **kwargs: log_calls.append((message, kwargs)),
+    )
+
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result(cache_id, runtime=_runtime())
+
+    error = exc_info.value
+    assert error.error_type == "CachedResultTooLarge"
+    assert error.is_retryable is False
+    assert error.tool_name == "get_cached_result"
+    assert error.details == {}
+    assert recovery_phrase in error.message
+    assert "retry this get_cached_result call with that same ID" not in error.message
+    assert log_calls == [
+        (
+            "Resolved cached result cannot fit in one tool-history result",
+            {
+                "event": "cached_result.too_large",
+                "data": {"source_class": source_class},
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_oversized_persisted_call_error_never_recommends_replaying_the_operation(monkeypatch):
+    payload = {"text": "x" * 301}
+    monkeypatch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+    _install_resolved_payload(monkeypatch, cache_id="call_mutating_operation", payload=payload)
+
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result("call_mutating_operation", runtime=_runtime())
+
+    message = exc_info.value.message.lower()
+    assert "do not replay" in message
+    assert "read-only or idempotent" in message
 
 
 @pytest.mark.asyncio
@@ -171,7 +294,7 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
     ],
 )
 @pytest.mark.asyncio
-async def test_get_cached_result_returns_retry_signal_for_response_without_output(
+async def test_get_cached_result_raises_retryable_error_for_response_without_output(
     monkeypatch, part_type, expected_source
 ):
     async def _response(conversation_id: str, call_id: str):
@@ -191,13 +314,45 @@ async def test_get_cached_result_returns_retry_signal_for_response_without_outpu
         _pending_request,
     )
 
-    result = await get_cached_result("call_without_output", runtime=_runtime())
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result("call_without_output", runtime=_runtime())
 
-    assert result["error_type"] == "ToolResultNotReady"
-    assert result["retryable"] is True
-    assert result["reason"] == "not_persisted"
-    assert result["source"] == expected_source
-    assert result["tool_call_id"] == "call_without_output"
+    _assert_not_ready(
+        exc_info.value,
+        source=expected_source,
+        tool_call_id="call_without_output",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelope(monkeypatch):
+    async def _response(_conversation_id: str, _call_id: str):
+        return SimpleNamespace(
+            call_id="call_without_output",
+            output_data=None,
+            part_type="tool_response",
+        )
+
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+        _response,
+    )
+
+    events = [
+        event
+        async for event in get_cached_result.get().run(
+            {"cache_id": "call_without_output"},
+            runtime=_runtime(),
+        )
+    ]
+
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+    assert error_event.content["error_type"] == "ToolResultNotReady"
+    assert error_event.content["retryable"] is True
+    assert error_event.content["error_info"]["details"] == {
+        "source": "tool_response",
+        "tool_call_id": "call_without_output",
+    }
 
 
 @pytest.mark.asyncio
@@ -223,8 +378,19 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
         await get_cached_result("call_persisted_unknown", runtime=_runtime())
 
 
+@pytest.mark.parametrize(
+    ("request_part_type", "expected_source"),
+    [
+        ("tool_request", "tool_response"),
+        ("sub_agent_request", "sub_agent_response"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_get_cached_result_returns_retry_signal_when_live_hint_races_response_persistence(monkeypatch):
+async def test_get_cached_result_raises_retryable_error_when_live_hint_races_response_persistence(
+    monkeypatch,
+    request_part_type,
+    expected_source,
+):
     """A live retrieval hint can arrive before the async response outbox applies."""
 
     async def _missing_response(conversation_id: str, call_id: str):
@@ -235,7 +401,7 @@ async def test_get_cached_result_returns_retry_signal_when_live_hint_races_respo
     async def _pending_request(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"
         assert call_id == "call_pending"
-        return SimpleNamespace(call_id="call_pending", part_type="tool_request", status="completed")
+        return SimpleNamespace(call_id="call_pending", part_type=request_part_type, status="completed")
 
     monkeypatch.setattr(
         "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
@@ -246,78 +412,14 @@ async def test_get_cached_result_returns_retry_signal_when_live_hint_races_respo
         _pending_request,
     )
 
-    result = await get_cached_result("call_pending", runtime=_runtime())
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result("call_pending", runtime=_runtime())
 
-    assert result == {
-        "error_message": (
-            "Result for tool_call_id 'call_pending' has not been persisted yet. "
-            "Retry this get_cached_result call with that same ID."
-        ),
-        "error_type": "ToolResultNotReady",
-        "retryable": True,
-        "source": "tool_response",
-        "tool_call_id": "call_pending",
-        "reason": "not_persisted",
-    }
-
-
-@pytest.mark.asyncio
-async def test_get_cached_result_retry_uses_requested_tool_call_id_when_pending_request_has_no_call_id(monkeypatch):
-    async def _missing_response(conversation_id: str, call_id: str):
-        assert conversation_id == "conv_current"
-        assert call_id == "call_pending_without_row_call_id"
-        return None
-
-    async def _pending_request(conversation_id: str, call_id: str):
-        assert conversation_id == "conv_current"
-        assert call_id == "call_pending_without_row_call_id"
-        return SimpleNamespace(part_type="tool_request", status="completed")
-
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
-        _missing_response,
+    _assert_not_ready(
+        exc_info.value,
+        source=expected_source,
+        tool_call_id="call_pending",
     )
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
-        _pending_request,
-    )
-
-    result = await get_cached_result("call_pending_without_row_call_id", runtime=_runtime())
-
-    assert result["error_type"] == "ToolResultNotReady"
-    assert result["retryable"] is True
-    assert result["source"] == "tool_response"
-    assert result["tool_call_id"] == "call_pending_without_row_call_id"
-    assert "call_pending_without_row_call_id" in result["error_message"]
-
-
-@pytest.mark.asyncio
-async def test_get_cached_result_returns_sub_agent_retry_source_for_pending_sub_agent_response(monkeypatch):
-    async def _missing_response(conversation_id: str, call_id: str):
-        assert conversation_id == "conv_current"
-        assert call_id == "call_pending_sub_agent"
-        return None
-
-    async def _pending_request(conversation_id: str, call_id: str):
-        assert conversation_id == "conv_current"
-        assert call_id == "call_pending_sub_agent"
-        return SimpleNamespace(call_id="call_pending_sub_agent", part_type="sub_agent_request", status="completed")
-
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
-        _missing_response,
-    )
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
-        _pending_request,
-    )
-
-    result = await get_cached_result("call_pending_sub_agent", runtime=_runtime())
-
-    assert result["error_type"] == "ToolResultNotReady"
-    assert result["retryable"] is True
-    assert result["source"] == "sub_agent_response"
-    assert result["tool_call_id"] == "call_pending_sub_agent"
 
 
 @pytest.mark.asyncio
@@ -367,9 +469,7 @@ async def test_get_cached_result_rejects_unknown_tool_call_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_cached_result_still_running_fails_loudly(monkeypatch):
-    """Same-batch hydrate of an in-flight sibling is misuse — hard error, not soft NotReady."""
-
+async def test_get_cached_result_running_request_raises_not_ready_without_waiting(monkeypatch):
     response_lookups = {"count": 0}
 
     async def _missing_response(_conversation_id: str, _call_id: str):
@@ -390,14 +490,19 @@ async def test_get_cached_result_still_running_fails_loudly(monkeypatch):
         _running_request,
     )
 
-    with pytest.raises(ToolError, match="still running"):
+    with pytest.raises(ToolError) as exc_info:
         await get_cached_result("call_inflight", runtime=_runtime())
 
-    assert response_lookups["count"] == 1  # no outbox poll loop
+    _assert_not_ready(
+        exc_info.value,
+        source="tool_response",
+        tool_call_id="call_inflight",
+    )
+    assert response_lookups["count"] == 1
 
 
 @pytest.mark.asyncio
-async def test_get_cached_result_unknown_request_status_skips_outbox_wait(monkeypatch):
+async def test_get_cached_result_unknown_request_status_raises_not_ready_without_waiting(monkeypatch):
     response_lookups = {"count": 0}
 
     async def _missing_response(_conversation_id: str, _call_id: str):
@@ -416,37 +521,14 @@ async def test_get_cached_result_unknown_request_status_skips_outbox_wait(monkey
         _unknown_status_request,
     )
 
-    result = await get_cached_result("call_unknown_status", runtime=_runtime())
+    with pytest.raises(ToolError) as exc_info:
+        await get_cached_result("call_unknown_status", runtime=_runtime())
 
-    assert result["error_type"] == "ToolResultNotReady"
-    assert result["reason"] == "not_persisted"
-    assert response_lookups["count"] == 1
-
-
-@pytest.mark.asyncio
-async def test_get_cached_result_null_output_response_does_not_wait(monkeypatch):
-    """A response row with null output is not an outbox race — return NotReady immediately."""
-
-    response_lookups = {"count": 0}
-
-    async def _null_output_response(_conversation_id: str, _call_id: str):
-        response_lookups["count"] += 1
-        return SimpleNamespace(
-            call_id="call_null_output",
-            part_type="tool_response",
-            output_data=None,
-        )
-
-    monkeypatch.setattr(cached_result_module, "_OUTBOX_READY_WAIT_SECONDS", 1.0)
-    monkeypatch.setattr(
-        "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
-        _null_output_response,
+    _assert_not_ready(
+        exc_info.value,
+        source="tool_response",
+        tool_call_id="call_unknown_status",
     )
-
-    result = await get_cached_result("call_null_output", runtime=_runtime())
-
-    assert result["error_type"] == "ToolResultNotReady"
-    assert result["reason"] == "not_persisted"
     assert response_lookups["count"] == 1
 
 

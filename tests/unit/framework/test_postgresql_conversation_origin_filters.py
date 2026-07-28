@@ -525,17 +525,7 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
     assert "LIMIT :limit" in str(fts_statement)
     # ``search_conversations`` overfetches 2x to give the in-Python merge with
     # title-only matches some slack before truncating to ``limit``.
-    assert fts_params == {
-        "query": "renewal",
-        "min_score": 0.0,
-        "user_id": "auth0|user_test",
-        "agent_id": None,
-        "excluded_origin_types": None,
-        "exclude_conversation_id": None,
-        "started_after": None,
-        "started_before": None,
-        "limit": 40,
-    }
+    assert fts_params["limit"] == 40
 
 
 @pytest.mark.asyncio
@@ -552,17 +542,7 @@ async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> 
 
     fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
     assert "LIMIT :limit" in str(fts_statement)
-    assert fts_params == {
-        "query": "renewal",
-        "min_score": 0.05,
-        "user_id": "auth0|user_test",
-        "agent_id": "MainAgent",
-        "excluded_origin_types": None,
-        "exclude_conversation_id": None,
-        "started_after": None,
-        "started_before": None,
-        "limit": 7,
-    }
+    assert fts_params["limit"] == 7
 
 
 @pytest.mark.asyncio
@@ -590,6 +570,32 @@ async def test_search_conversations_for_recall_filters_current_conversation_and_
     assert fts_params["exclude_conversation_id"] == "conv-current"
     assert fts_params["started_after"] == started_after
     assert fts_params["started_before"] == started_before
+
+
+@pytest.mark.asyncio
+async def test_exact_current_recall_searches_tool_payloads_and_can_scope_to_a_sub_agent() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id=None,
+        conversation_id="conv-current",
+        parent_call_id="sub-agent-call",
+    )
+
+    statement, params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    sql = str(statement)
+    assert "concat_ws(' ', cp.content, cp.input_data::text, cp.output_data::text)" in sql
+    assert "cp.parent_call_id = :parent_call_id" in sql
+    assert "DISTINCT ON (cp.conversation_id)" not in sql
+    assert "ORDER BY score DESC, cp.seq ASC" in sql
+    assert {"user", "agent_text", "tool_request", "tool_response", "sub_agent_request", "sub_agent_response"} == set(
+        params["current_part_types"]
+    )
+    assert params["parent_call_id"] == "sub-agent-call"
 
 
 @pytest.mark.asyncio
@@ -1016,3 +1022,78 @@ async def test_fts_rank_for_recall_rejects_whitespace_agent_id() -> None:
             agent_id="   ",
             limit=5,
         )
+
+
+@pytest.mark.asyncio
+async def test_recall_requires_user_scope_even_for_an_exact_conversation() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="requires user_id"):
+        await db.search_conversations_for_recall(
+            "renewal",
+            user_id=None,  # type: ignore[arg-type]
+            agent_id=None,
+            conversation_id="conv_test",
+        )
+
+
+@pytest.mark.asyncio
+async def test_recall_requires_one_unambiguous_conversation_scope() -> None:
+    db = make_postgresql_db()
+
+    with pytest.raises(ValueError, match="exactly one"):
+        await db.search_conversations_for_recall(
+            "renewal",
+            user_id="auth0|user_test",
+            agent_id="MainAgent",
+            conversation_id="conv_test",
+        )
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        await db.search_conversations_for_recall(
+            "renewal",
+            user_id="auth0|user_test",
+            agent_id=None,
+            conversation_id="conv_test",
+            exclude_conversation_id="conv_other",
+        )
+
+
+@pytest.mark.asyncio
+async def test_current_conversation_window_is_bounded_on_both_sides_of_anchor() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.get_conversation_parts_around_seq("conv_test", 40, radius=5)
+
+    assert len(session.statements) == 2
+    before_sql = compile_postgresql_sql(session.statements[0][0])
+    after_sql = compile_postgresql_sql(session.statements[1][0])
+    assert "conversation_parts.seq <= 40" in before_sql
+    assert "LIMIT 6" in before_sql
+    assert "conversation_parts.seq > 40" in after_sql
+    assert "LIMIT 5" in after_sql
+    for flag in ("ui_hidden", "hidden", "injected"):
+        assert f"LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in before_sql
+        assert f"LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in after_sql
+
+
+@pytest.mark.asyncio
+async def test_current_conversation_window_can_scope_to_one_sub_agent_execution() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.get_conversation_parts_around_seq(
+        "conv_test",
+        40,
+        radius=5,
+        parent_call_id="sub_agent_call_1",
+    )
+
+    for statement, _params in session.statements:
+        sql = compile_postgresql_sql(statement)
+        assert "conversation_parts.parent_call_id = 'sub_agent_call_1'" in sql

@@ -193,26 +193,9 @@ def _bound_payload_for_history(
     include_retrieval_hint: bool,
     retrieval_source: str | None,
 ) -> Any:
-    artifact_ids = tool_result_artifact_ids(payload)
-    artifact_ids_chars = len(json.dumps(artifact_ids)) if artifact_ids is not None else 0
-    payload_to_bound = (
-        {key: value for key, value in payload.items() if key != "artifact_ids"} if artifact_ids is not None else payload
-    )
-
-    if payload is None or isinstance(payload, (bool, int, float)):
-        return payload
-    if isinstance(payload, str):
-        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
-        bounded = _truncate_for_history(payload, budget)
-        if not budget.truncated:
-            return bounded
-    else:
-        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
-        bounded = _bound_value_for_history(payload_to_bound, budget)
-        if not budget.truncated:
-            if artifact_ids is not None:
-                bounded["artifact_ids"] = artifact_ids
-            return bounded
+    bounded, truncated = _bound_payload_value_for_history(payload)
+    if not truncated:
+        return bounded
 
     logger.info(
         f"Tool result for '{tool_name or 'unknown'}' exceeded the LLM-history size limit; serialized a bounded preview",
@@ -241,9 +224,41 @@ def _bound_payload_for_history(
     )
     if retrieval_hint is not None:
         result["retrieval"] = retrieval_hint
+    artifact_ids = tool_result_artifact_ids(payload)
     if artifact_ids is not None:
         result["artifact_ids"] = artifact_ids
     return result
+
+
+def _bound_payload_value_for_history(payload: Any) -> tuple[Any, bool]:
+    """Return the serializer's bounded value and whether it lost content."""
+    artifact_ids = tool_result_artifact_ids(payload)
+    artifact_ids_chars = len(json.dumps(artifact_ids)) if artifact_ids is not None else 0
+    payload_to_bound = (
+        {key: value for key, value in payload.items() if key != "artifact_ids"} if artifact_ids is not None else payload
+    )
+
+    if payload is None or isinstance(payload, (bool, int, float)):
+        return payload, False
+    if isinstance(payload, str):
+        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
+        bounded = _truncate_for_history(payload, budget)
+        if not budget.truncated:
+            return bounded, False
+    else:
+        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
+        bounded = _bound_value_for_history(payload_to_bound, budget)
+        if not budget.truncated:
+            if artifact_ids is not None:
+                bounded["artifact_ids"] = artifact_ids
+            return bounded, False
+    return bounded, True
+
+
+def tool_result_fits_history(result: Any) -> bool:
+    """Whether history serialization can preserve this result completely."""
+    _, truncated = _bound_payload_value_for_history(result)
+    return not truncated
 
 
 def sub_agent_result_for_parent(result: Any) -> Any:

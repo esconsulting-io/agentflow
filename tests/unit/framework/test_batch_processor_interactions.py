@@ -84,6 +84,85 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     mark_completed.assert_not_awaited()
 
 
+async def test_child_message_wake_job_requeues_instead_of_reporting_failed_follow_up_as_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retry_processing_job = AsyncMock(return_value=True)
+    save_results = AsyncMock()
+    mark_failed = AsyncMock()
+    mark_completed = AsyncMock()
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "get_status", AsyncMock(return_value={"status": "processing"}))
+    monkeypatch.setattr(processor, "wake_parent_with_child_message", AsyncMock(side_effect=RuntimeError("wake failed")))
+    monkeypatch.setattr(processor, "retry_processing_job", retry_processing_job)
+    monkeypatch.setattr(processor, "save_results", save_results)
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "mark_completed", mark_completed)
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+
+    await processor.process_child_message_wake_job(
+        job_id="wake_job_1",
+        child_job_id="child_job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child_call_1",
+        message="Need a decision.",
+        wants_reply=True,
+        seq=12,
+    )
+
+    retry_processing_job.assert_awaited_once_with(
+        "wake_job_1",
+        "wake failed",
+        max_attempts=processor.CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS,
+    )
+    save_results.assert_not_awaited()
+    mark_failed.assert_not_awaited()
+    mark_completed.assert_not_awaited()
+
+
+async def test_delayed_child_message_wake_does_not_claim_completed_child_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wake_parent = AsyncMock()
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "get_status", AsyncMock(return_value={"status": "completed"}))
+    monkeypatch.setattr(processor, "wake_parent_with_child_message", wake_parent)
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+
+    await processor.process_child_message_wake_job(
+        job_id="wake_job_1",
+        child_job_id="child_job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child_call_1",
+        message="The answer is 42.",
+        wants_reply=True,
+        seq=12,
+    )
+
+    wake_parent.assert_awaited_once_with(
+        job_id="child_job_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="child_call_1",
+        message="The answer is 42.",
+        wants_reply=False,
+        seq=12,
+        child_is_terminal=True,
+    )
+
+
 async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(monkeypatch: pytest.MonkeyPatch):
     projected = []
     persisted = []

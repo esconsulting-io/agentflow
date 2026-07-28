@@ -72,6 +72,7 @@ def _github_actions_database_tenant() -> str:
 
 TENANT = os.getenv("TENANT") or _github_actions_database_tenant()
 OTHER_TENANT = "other-tenant"
+_CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
 _ALLOW_SYNCLY_USAGE_SUMMARY_TESTS = (
     os.getenv("ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY") == "1" or os.getenv("GITHUB_ACTIONS") == "true"
 )
@@ -108,6 +109,14 @@ SUMMARY_USER_INTERNAL_FIELDS = (
     "live_monthly_spend_usd",
     "monthly_spend_source",
 )
+
+
+@pytest.fixture(autouse=True)
+def _use_real_budget_redis(clean_test_environment, monkeypatch):
+    if _CONFIGURED_REDIS_URL:
+        monkeypatch.setattr(litellm_service, "REDIS_URL", _CONFIGURED_REDIS_URL)
+        monkeypatch.setattr(litellm_service, "_budget_redis", None)
+        monkeypatch.setattr(litellm_service, "_budget_redis_checked", False)
 
 
 def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:
