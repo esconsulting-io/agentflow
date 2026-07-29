@@ -39,6 +39,7 @@ class EvalDataset(BaseModel):
     id: str
     source_conversation_id: str
     agent: str | None = "MainAgent"
+    tags: list[str] = Field(default_factory=list)
     turns: list[EvalTurn] = Field(default_factory=list)
 
 

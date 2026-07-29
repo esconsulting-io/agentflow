@@ -72,10 +72,14 @@ def _normalize_turn(turn: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_scenario(detail: dict[str, Any]) -> dict[str, Any]:
+    tags = detail.get("tags") or []
+    if not isinstance(tags, list):
+        tags = []
     return {
         "id": str(detail.get("id") or ""),
         "source_conversation_id": str(detail.get("source_conversation_id") or "imported"),
         "agent": str(detail.get("agent") or "MainAgent"),
+        "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
         "turns": [_normalize_turn(turn) for turn in detail.get("turns") or []],
     }
 

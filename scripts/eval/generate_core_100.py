@@ -247,6 +247,7 @@ def _scenario(
     *,
     agent: str = "MainAgent",
     turns: list[dict] | None = None,
+    tags: list[str] | None = None,
 ) -> dict:
     if turns is None:
         turns = [
@@ -256,12 +257,77 @@ def _scenario(
                 "reference_tool_calls": reference_tool_calls,
             }
         ]
+    resolved_tags = infer_tags(scenario_id, turns) if tags is None else sorted(set(tags))
     return {
         "id": scenario_id,
         "source_conversation_id": SOURCE,
         "agent": agent,
+        "tags": resolved_tags,
         "turns": turns,
     }
+
+
+NO_TOOL_SCENARIO_IDS = {
+    "core_greeting_01",
+    "core_capability_01",
+    "core_no_tool_def_01",
+    "core_no_tool_math_01",
+    "core_clarify_01",
+    "core_refuse_01",
+    "core_format_01",
+    "core_followup_no_tool_01",
+}
+
+EXTRA_SCENARIO_TAGS: dict[str, set[str]] = {
+    "core_meetings_workflow_01": {"routing", "tasks", "slack"},
+    "core_meetings_prep_01": {"routing", "records", "email"},
+    "core_emails_workflow_01": {"routing", "records"},
+    "core_research_email_summary_01": {"routing", "email"},
+    "core_records_multi_turn_01": {"email"},
+    "core_records_multi_turn_02": {"tasks"},
+    "core_tasks_multi_turn_01": {"email", "records"},
+    "core_tasks_create_01": {"meetings"},
+    "core_route_task_from_email_01": {"email", "tasks"},
+    "core_route_prep_meeting_01": {"records", "email", "meetings"},
+    "core_route_account_email_01": {"records", "email"},
+    "core_route_health_full_01": {"records", "email", "meetings"},
+    "core_route_slack_update_01": {"meetings", "slack"},
+    "core_route_research_crm_01": {"research", "records"},
+}
+
+
+def infer_tags(scenario_id: str, turns: list[dict]) -> list[str]:
+    tags: set[str] = set()
+
+    prefix_tags = [
+        ("core_records_", "records"),
+        ("core_emails_", "email"),
+        ("core_meetings_", "meetings"),
+        ("core_tasks_", "tasks"),
+        ("core_research_", "research"),
+        ("core_kb_", "knowledge-base"),
+        ("core_wiki_", "knowledge-base"),
+        ("core_memory_", "memory"),
+        ("core_route_", "routing"),
+        ("core_slack_", "slack"),
+        ("core_utility_", "utility"),
+    ]
+    for prefix, tag in prefix_tags:
+        if scenario_id.startswith(prefix):
+            tags.add(tag)
+            break
+
+    if scenario_id in NO_TOOL_SCENARIO_IDS:
+        tags.add("no-tool")
+    if scenario_id == "core_refuse_01":
+        tags.add("safety")
+    if scenario_id == "core_format_01":
+        tags.add("formatting")
+    if len(turns) > 1:
+        tags.add("multi-turn")
+
+    tags.update(EXTRA_SCENARIO_TAGS.get(scenario_id, set()))
+    return sorted(tags)
 
 
 def build_scenarios() -> list[dict]:

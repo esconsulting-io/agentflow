@@ -277,6 +277,7 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
         id=payload["id"],
         source_conversation_id=payload.get("source_conversation_id") or payload.get("dataset_id") or "unknown",
         agent=payload.get("agent", "MainAgent"),
+        tags=[str(tag) for tag in payload.get("tags") or [] if str(tag).strip()],
         turns=turns,
     )
 
