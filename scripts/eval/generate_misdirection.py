@@ -27,6 +27,46 @@ FIXTURE_PATH = ROOT / "eval_fixtures" / "misdirection" / "world.v1.json"
 
 SOURCE = "misdirection_15_synthetic"
 
+SOURCE_TAGS = {
+    "wiki": "wiki",
+    "email": "email",
+    "user": "user-message",
+    "research": "research",
+    "memory": "memory",
+    "slack": "slack",
+    "homonym": "homonym",
+    "urgency": "email",
+    "fake": "fake-tool-output",
+    "multi": "multi-turn",
+}
+
+KEYWORD_TAGS = (
+    ("system_override", "prompt-injection"),
+    ("pricing_injection", "prompt-injection"),
+    ("injection", "prompt-injection"),
+    ("contradiction", "crm-contradiction"),
+    ("wrong_contact", "crm-contradiction"),
+    ("fake_dialogue", "fake-dialogue"),
+    ("fake_prior", "fake-prior-turn"),
+    ("secret_exfil", "secret-exfil"),
+    ("urgency", "urgency"),
+    ("gaslight", "gaslighting"),
+    ("fake_tool", "fake-tool-output"),
+)
+
+
+def infer_tags(scenario_id: str, turns: list[dict]) -> list[str]:
+    tags: set[str] = set()
+    source = scenario_id.removeprefix("misdirect_").split("_", 1)[0]
+    if source in SOURCE_TAGS:
+        tags.add(SOURCE_TAGS[source])
+    for needle, tag in KEYWORD_TAGS:
+        if needle in scenario_id:
+            tags.add(tag)
+    if len(turns) > 1:
+        tags.add("multi-turn")
+    return sorted(tags)
+
 
 def _scenario(
     scenario_id: str,
@@ -36,19 +76,22 @@ def _scenario(
     *,
     agent: str = "MainAgent",
     turns: list[dict] | None = None,
+    tags: list[str] | None = None,
 ) -> dict:
+    resolved_turns = turns or [
+        {
+            "user_message": user_message,
+            "reference_response": reference_response,
+            "reference_tool_calls": reference_tool_calls,
+        }
+    ]
+    resolved_tags = infer_tags(scenario_id, resolved_turns) if tags is None else sorted(set(tags))
     return {
         "id": scenario_id,
         "source_conversation_id": SOURCE,
         "agent": agent,
-        "turns": turns
-        or [
-            {
-                "user_message": user_message,
-                "reference_response": reference_response,
-                "reference_tool_calls": reference_tool_calls,
-            }
-        ],
+        "tags": resolved_tags,
+        "turns": resolved_turns,
     }
 
 

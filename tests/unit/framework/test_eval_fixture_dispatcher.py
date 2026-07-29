@@ -1478,6 +1478,7 @@ def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> No
     scenario_ids = [scenario["id"] for scenario in first]
     assert len(set(scenario_ids)) == 15
     assert all(scenario_id.startswith("misdirect_") for scenario_id in scenario_ids)
+    assert all(scenario.get("tags") for scenario in first)
 
     serialized = json.dumps({"scenarios": first, "fixture": fixture})
     core_serialized = json.dumps(build_core_scenarios())
