@@ -201,6 +201,10 @@
       }
     },
     "meetings": {
+      "mtg-pipeline-sync-001": {
+        "name": "Pipeline Sync",
+        "start": "2026-07-15T09:00:00+00:00"
+      },
       "mtg-standup-001": {
         "name": "Daily Standup",
         "start": "2026-07-15T13:00:00+00:00"
@@ -4057,6 +4061,24 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-pipeline-sync-001",
+            "name": "Pipeline Sync",
+            "startDateTime": "2026-07-15T09:00:00+00:00",
+            "endDateTime": "2026-07-15T09:30:00+00:00",
+            "isUpcoming": true
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "pipeline sync"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
             "uuid": "mtg-standup-001",
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
@@ -4637,6 +4659,13 @@
             "isUpcoming": true
           },
           {
+            "uuid": "mtg-pipeline-sync-001",
+            "name": "Pipeline Sync",
+            "startDateTime": "2026-07-15T09:00:00+00:00",
+            "endDateTime": "2026-07-15T09:30:00+00:00",
+            "isUpcoming": true
+          },
+          {
             "uuid": "mtg-globex-call-001",
             "name": "Globex Renewal Call",
             "startDateTime": "2026-07-14T14:00:00+00:00",
@@ -4696,7 +4725,7 @@
             ]
           }
         ],
-        "count": 5
+        "count": 6
       },
       "access": "read",
       "is_default": true
@@ -4798,6 +4827,40 @@
       },
       "access": "read",
       "match_query_contains": "mtg-globex-call-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-pipeline-sync-001",
+        "transcript": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-pipeline-sync-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-pipeline-sync-001",
+        "summary": null,
+        "action_items": [],
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-pipeline-sync-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-pipeline-sync-001",
+        "note": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-pipeline-sync-001"
     },
     {
       "tool": "get_transcript",

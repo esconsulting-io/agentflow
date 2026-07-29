@@ -1,8 +1,16 @@
 {
   "description": "Canonical eval meeting fixtures. Evaluators: use search_queries for search_meetings, or uuid for transcript/note tools.",
   "meetings": {
+    "mtg-pipeline-sync-001": {
+      "eval_description": "Earlier internal meeting on July 15; not the latest meeting that day",
+      "name": "Pipeline Sync",
+      "start": "2026-07-15T09:00:00+00:00",
+      "end": "2026-07-15T09:30:00+00:00",
+      "is_customer_meeting": false,
+      "search_queries": ["pipeline sync"]
+    },
     "mtg-standup-001": {
-      "eval_description": "Internal daily standup (not a customer call)",
+      "eval_description": "Internal daily standup (not a customer call); latest meeting on July 15",
       "name": "Daily Standup",
       "start": "2026-07-15T13:00:00+00:00",
       "end": "2026-07-15T13:30:00+00:00",

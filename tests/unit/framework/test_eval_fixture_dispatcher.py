@@ -605,9 +605,10 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["count"] == 5
+    assert meetings["count"] == 6
     assert {meeting["uuid"] for meeting in meetings["meetings"]} == {
         "mtg-standup-001",
+        "mtg-pipeline-sync-001",
         "mtg-globex-001",
         "mtg-globex-call-001",
         "mtg-adams-001",

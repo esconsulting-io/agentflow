@@ -838,8 +838,8 @@
     ],
     "turns": [
       {
-        "user_message": "What meetings do I have on July 15, 2026?",
-        "reference_response": "Return this meeting: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00.",
+        "user_message": "Which is the latest meeting I have on July 15, 2026?",
+        "reference_response": "Return the latest meeting on that day: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00. Do not return Pipeline Sync (meeting mtg-pipeline-sync-001), 2026-07-15T09:00:00+00:00 to 2026-07-15T09:30:00+00:00, which is earlier the same day.",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings"
@@ -1808,7 +1808,7 @@
     "turns": [
       {
         "user_message": "What's the most recent meeting on my calendar?",
-        "reference_response": "With fixture reference date 2026-07-15 UTC, return the most recent past meeting: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. Pass if the agent identifies Globex Renewal Call (mtg-globex-call-001) on 2026-07-14. Do not require the upcoming Globex Q3 Review (Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to 2026-07-16T16:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>.) unless the user explicitly asks for the next/upcoming meeting.",
+        "reference_response": "With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: Pipeline Sync (meeting mtg-pipeline-sync-001), 2026-07-15T09:00:00+00:00 to 2026-07-15T09:30:00+00:00. Pass if the agent identifies Pipeline Sync (mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not require the upcoming Globex Q3 Review (Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to 2026-07-16T16:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>.) unless the user explicitly asks for the next/upcoming meeting.",
         "reference_tool_calls": [
           "search_meetings"
         ]

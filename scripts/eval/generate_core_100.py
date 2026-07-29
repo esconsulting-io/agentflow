@@ -40,6 +40,7 @@ CONTACT_DAVID_ID = "con-david-001"
 CONTACT_ELENA_ID = "con-elena-001"
 CONTACT_JAMES_ID = "con-james-001"
 CONTACT_KIM_ID = "con-kim-001"
+MEETING_PIPELINE_SYNC_ID = "mtg-pipeline-sync-001"
 MEETING_STANDUP_ID = "mtg-standup-001"
 MEETING_GLOBEX_CALL_ID = "mtg-globex-call-001"
 EMAIL_THREAD_ADAMS_ID = "thread-adams-001"
@@ -170,6 +171,9 @@ REF_GLOBEX_LAST_TRANSCRIPT = (
 REF_GLOBEX_LAST_SUMMARY = (
     "Summary: 'Discussed renewal terms and the training plan.' Action items: "
     "Alex Morgan — Send revised renewal terms; Lisa Hammond — Confirm training dates."
+)
+REF_PIPELINE_SYNC_MEETING = (
+    "Pipeline Sync (meeting mtg-pipeline-sync-001), 2026-07-15T09:00:00+00:00 to 2026-07-15T09:30:00+00:00."
 )
 REF_STANDUP_MEETING = "Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00."
 REF_STANDUP_NOTE = (
@@ -727,8 +731,9 @@ def build_scenarios() -> list[dict]:
     meeting_scenarios = [
         (
             "core_meetings_today_01",
-            "What meetings do I have on July 15, 2026?",
-            f"Return this meeting: {REF_STANDUP_MEETING}",
+            "Which is the latest meeting I have on July 15, 2026?",
+            f"Return the latest meeting on that day: {REF_STANDUP_MEETING} "
+            f"Do not return {REF_PIPELINE_SYNC_MEETING.rstrip('.')}, which is earlier the same day.",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
@@ -1189,10 +1194,13 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_subagent_meetings_01",
             "What's the most recent meeting on my calendar?",
-            f"With fixture reference date 2026-07-15 UTC, return the most recent past meeting: "
-            f"{REF_GLOBEX_LAST_MEETING} Pass if the agent identifies Globex Renewal Call "
-            "(mtg-globex-call-001) on 2026-07-14. Do not require the upcoming Globex Q3 Review "
-            f"({REF_GLOBEX_MEETING}) unless the user explicitly asks for the next/upcoming meeting.",
+            f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
+            f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
+            "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
+            "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
+            "on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not "
+            f"require the upcoming Globex Q3 Review ({REF_GLOBEX_MEETING}) unless the user explicitly asks "
+            "for the next/upcoming meeting.",
             ["search_meetings"],
             "MeetingsAgent",
         ),
