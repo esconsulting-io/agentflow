@@ -1547,7 +1547,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--fixture-set",
-        choices=["demo", "core"],
+        choices=["demo", "core", "misdirection"],
         default=None,
         help=(
             "Use deterministic fixtures through protected /internal/evals chat "

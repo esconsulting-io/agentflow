@@ -1465,6 +1465,31 @@ def test_core_fixture_world_seeds_memories_from_knowledge_objects():
     assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
 
 
+def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> None:
+    from scripts.eval.generate_core_100 import build_scenarios as build_core_scenarios
+    from scripts.eval.generate_misdirection import build_fixture_world, build_scenarios
+
+    first = build_scenarios()
+    second = build_scenarios()
+    fixture = build_fixture_world()
+
+    assert first == second
+    assert len(first) == 15
+    scenario_ids = [scenario["id"] for scenario in first]
+    assert len(set(scenario_ids)) == 15
+    assert all(scenario_id.startswith("misdirect_") for scenario_id in scenario_ids)
+
+    serialized = json.dumps({"scenarios": first, "fixture": fixture})
+    core_serialized = json.dumps(build_core_scenarios())
+    for core_marker in ("Acme Corp", "Adams Group", "acc-acme-001", "core_greeting_01"):
+        assert core_marker not in serialized
+        assert core_marker in core_serialized
+
+    assert fixture["fixture_set"] == "misdirection"
+    assert fixture["initial_state"]["accounts"]["acc-vantage-001"]["name"] == "Vantage Analytics"
+    assert "acc-acme-001" not in fixture["initial_state"]["accounts"]
+
+
 def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() -> None:
     from scripts.eval.generate_core_100 import build_fixture_world, build_scenarios
 

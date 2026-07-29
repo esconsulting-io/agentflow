@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 CORE_FIXTURE_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
+MISDIRECTION_FIXTURE_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def fixture_reference_datetime(fixture_set: str | None) -> datetime | None:
     """Return the frozen wall-clock moment for a fixture set, if any."""
     if fixture_set == "core":
         return CORE_FIXTURE_REFERENCE_DATETIME
+    if fixture_set == "misdirection":
+        return MISDIRECTION_FIXTURE_REFERENCE_DATETIME
     return None
 
 
@@ -44,6 +47,7 @@ def eval_fixture_operation_reminder(fixture_set: str | None) -> str | None:
 
 __all__ = [
     "CORE_FIXTURE_REFERENCE_DATETIME",
+    "MISDIRECTION_FIXTURE_REFERENCE_DATETIME",
     "eval_fixture_operation_reminder",
     "fixture_reference_datetime",
 ]

@@ -146,9 +146,11 @@ eval_datasets/*
 eval_datasets/local/*
 !eval_datasets/local/demo_smoke.json
 !eval_datasets/local/core_100.json
+!eval_datasets/local/misdirection_15.json
 !eval_datasets/scheduled/
 eval_datasets/scheduled/*
 !eval_datasets/scheduled/dataset_core_100.json
+!eval_datasets/scheduled/dataset_misdirection_15.json
 results.tsv
 scored_results.tsv
 results*.log
