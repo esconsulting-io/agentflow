@@ -1,17 +1,8 @@
-"""
-Regression pins for W2.1: SubAgent is a native tool-manager entry.
-
-These tests guard the invariants that the refactor established. If a future
-change re-introduces a parallel ``sub_agents`` registry, wraps a SubAgent in
-a ``Tool``, or loses the ``role``-based discriminator, one of the assertions
-below will fire.
-"""
+"""Production-shaped sub-agent dispatch regressions."""
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import inspect
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -26,7 +17,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
@@ -255,123 +246,6 @@ class _ControlCollisionCaptureInputSubAgent(_CaptureInputSubAgent):
     _sub_agent_input_model = _ControlCollisionHandoffInput
 
 
-def test_register_sub_agent_stores_subagent_directly_in_tool_manager():
-    """A registered sub-agent IS the tool_manager entry — not a Tool wrapper.
-
-    If this fails, someone put back a fake-Tool wrapper around SubAgent.
-    """
-    master = Agent(name="M1", description="t")
-    sub = _EchoSubAgent(name="DirectSub")
-    master.register_sub_agent(sub)
-
-    entry = master.tool_manager.get_tool("DirectSub")
-    assert entry is sub, "tool_manager must store the SubAgent instance itself, not a wrapper"
-    assert not isinstance(entry, Tool), "SubAgent entries must not be wrapped in Tool"
-    assert isinstance(entry, SubAgent), "tool_manager entry must remain a SubAgent"
-
-
-def test_tool_manager_entry_role_is_sub_agent():
-    """Dispatch relies on ``entry.role == SUB_AGENT``.
-
-    If this fails, the discriminator that ToolExecutor uses to branch
-    sub-agent vs tool was dropped or renamed.
-    """
-    master = Agent(name="M2", description="t")
-    master.register_sub_agent(_EchoSubAgent(name="RoleSub"))
-
-    entry = master.tool_manager.get_tool("RoleSub")
-    assert entry is not None
-    assert entry.role == ExecutionType.SUB_AGENT
-
-
-def test_agent_has_no_parallel_sub_agents_dict():
-    """The ``_sub_agents`` parallel registry must stay gone.
-
-    If a future patch re-introduces a separate name→SubAgent dict, this
-    test fails before it can silently drift out of sync with the
-    tool_manager-backed source of truth.
-    """
-    master = Agent(name="M3", description="t")
-    master.register_sub_agent(_EchoSubAgent(name="NoParallelSub"))
-
-    # The public property ``sub_agents`` is a computed view, not a stored dict
-    # — remove it via the type to prove nothing else holds state.
-    assert not hasattr(master, "_sub_agents"), (
-        "Agent must not maintain a parallel ``_sub_agents`` dict; the tool_manager "
-        "is the single source of truth for sub-agent registrations."
-    )
-    # ``sub_agents`` is a property view that projects over the tool_manager.
-    view_attr = type(master).__dict__.get("sub_agents")
-    assert isinstance(view_attr, property), "Agent.sub_agents must be a computed property view"
-
-
-def test_tool_executor_constructor_does_not_accept_sub_agents_kwarg():
-    """``ToolExecutor(sub_agents=...)`` must stay dropped.
-
-    The constructor takes tool_manager + memory_manager; sub-agents are
-    resolved from tool_manager by role. If this fails, someone added a
-    shim that threads a ``sub_agents`` dict in parallel again.
-    """
-    sig = inspect.signature(ToolExecutor.__init__)
-    assert "sub_agents" not in sig.parameters, (
-        "ToolExecutor must not accept a ``sub_agents`` kwarg — sub-agents are looked up from ``tool_manager`` by role."
-    )
-
-
-def test_tool_executor_has_no_sub_agents_attribute():
-    """The executor must not store a ``sub_agents`` attribute on instances."""
-    master = Agent(name="M4", description="t")
-    executor = ToolExecutor(
-        tool_manager=master.tool_manager,
-        memory_manager=master.memory_manager,
-        agent_name=master.name,
-    )
-    assert not hasattr(executor, "sub_agents"), (
-        "ToolExecutor must not carry a ``sub_agents`` attribute; dispatch is "
-        "driven by ``tool_manager.get_tool(name).role``."
-    )
-
-
-def test_tool_does_not_expose_callable_type_kwarg_or_sub_agent_instance():
-    """The fake-Tool wrapper's marker fields must stay removed.
-
-    If someone reintroduces ``callable_type=`` or ``sub_agent_instance=``
-    kwargs on ``Tool``, this test fires before the old wrapper pattern
-    can sneak back in.
-    """
-    t = Tool(name="plain_tool", description="t", func=lambda: None)
-    assert not hasattr(t, "callable_type"), (
-        "Tool.callable_type was used to mark fake-Tool sub-agent wrappers; "
-        "it must stay removed now that SubAgent has its own registry entry."
-    )
-    assert not hasattr(t, "sub_agent_instance"), (
-        "Tool.sub_agent_instance was the back-reference from the fake-Tool "
-        "wrapper to the real SubAgent; it must stay removed."
-    )
-    assert t.role == ExecutionType.TOOL
-
-
-def test_sub_agent_exposes_tool_protocol_surface():
-    """SubAgent must expose the same surface ToolManager expects from Tool.
-
-    If a rename drops one of these, ToolManager will silently fall back
-    to empty dicts in ``_format_tools`` — easy to miss without this pin.
-    """
-    sub = _EchoSubAgent(name="SurfaceSub")
-    # Identity / routing surface
-    assert isinstance(sub.id, str) and sub.id
-    assert sub.name == "SurfaceSub"
-    assert sub.role == ExecutionType.SUB_AGENT
-    # LLM-facing schema surface
-    assert callable(sub.get_tool_definition)
-    tool_def = sub.get_tool_definition()
-    assert tool_def["type"] == "function"
-    assert tool_def["function"]["name"] == "SurfaceSub"
-    # ToolManager reads these directly for API/internal serialization
-    assert isinstance(sub.input_schema_openai, dict)
-    assert sub.args_schema is not None
-
-
 @pytest.mark.asyncio
 async def test_dispatch_routes_sub_agent_by_role_not_name():
     """End-to-end: a tool_call against a sub-agent reaches the SubAgent's ``_do``.
@@ -449,35 +323,17 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
         )
 
         events: list[Event] = []
-
-        async def _drain() -> None:
-            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
-                events.append(event)
-
-        task = asyncio.create_task(_drain())
-        try:
-            for _ in range(100):
-                required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
-                if required:
-                    break
-                await asyncio.sleep(0.01)
-            assert required
-            assert sub.run_kwargs == {}
-            approval_event = required[0]
-            assert approval_event.call_id == "tc_approval_sub"
-            assert approval_event.parent_call_id == context.call_id
-            approval_id = approval_event.content["id"]
-            await get_approval_manager().respond_to_approval(
-                approval_id,
-                ApprovalStatus.APPROVED,
-                canonical_test_user_id("auth0|approval-user"),
-            )
-            await task
-        finally:
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                assert sub.run_kwargs == {}
+                assert event.call_id == "tc_approval_sub"
+                assert event.parent_call_id == context.call_id
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    ApprovalStatus.APPROVED,
+                    canonical_test_user_id("auth0|approval-user"),
+                )
 
         assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
         assert any(event.type == EventType.END and event.call_id == "tc_approval_sub" for event in events)
@@ -1369,34 +1225,19 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
             stream=True,
             verbose=True,
             conversation_history=[],
-            user_id="auth0|approval-user",
+            user_id=canonical_test_user_id("auth0|approval-user"),
         )
 
         events: list[Event] = []
-
-        async def _drain() -> None:
-            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
-                events.append(event)
-
-        task = asyncio.create_task(_drain())
-        try:
-            for _ in range(200):
-                required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
-                if required:
-                    break
-                await asyncio.sleep(0.01)
-            assert required, "sub-agent dispatch must gate on approval before executing"
-            await get_approval_manager().respond_to_approval(
-                required[0].content["id"],
-                ApprovalStatus.APPROVED,
-                "auth0|approval-user",
-            )
-            await task
-        finally:
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+        async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                assert sub.run_kwargs == {}
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    ApprovalStatus.APPROVED,
+                    canonical_test_user_id("auth0|approval-user"),
+                )
 
         # The child never ran, and no APPROVAL_APPROVED was emitted (the recheck
         # fired before the approval event and aborted dispatch).

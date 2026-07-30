@@ -233,10 +233,6 @@ def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
     return f"{reminder}\n\n{body}" if body else reminder
 
 
-def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
-    return wrap_user_content_with_sent_at_anchor(content, started_at)
-
-
 def _is_real_user_part(part: Any) -> bool:
     if getattr(part, "part_type", None) != "user":
         return False
@@ -1144,7 +1140,7 @@ class _HistoryRebuilder:
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")
-        user_content = _wrap_with_datetime_reminder(
+        user_content = wrap_user_content_with_sent_at_anchor(
             user_content,
             getattr(part, "started_at", None),
         )

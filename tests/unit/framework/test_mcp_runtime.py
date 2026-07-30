@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import UnsafeUrlError
@@ -35,7 +37,9 @@ from framework.mcp.service import (
     _catalog_status_for_imported_tool,
     _server_update_invalidates_imported_tools,
 )
+from framework.models.approval_models import ApprovalStatus
 from framework.models.executable import Event, EventMetadata, EventType
+from framework.services.approval_manager import get_approval_manager
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
@@ -48,6 +52,7 @@ from framework.services.tool_service import (
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from framework.utils.kwargs_utils import build_execution_kwargs
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -251,13 +256,20 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     }
     fake_client = _FakeMcpClient(result)
     server = _server(allowed_credential_scopes=("tenant",))
-    tool = McpTool(
+    persisted = ToolData(
+        id=str(uuid.uuid4()),
         name="mcp_retail_demo_return_policy",
-        description="Return policy",
-        mcp_config=_config(server_id=server.id),
-        require_approval=False,
-        client=fake_client,
+        description="This tool requires user approval before execution.",
+        function_code=None,
+        configuration={
+            "mcp": _config(server_id=server.id).__dict__,
+            "require_approval": False,
+        },
+        source="mcp_server",
     )
+    tool = tool_runtime_from_data(persisted)
+    assert isinstance(tool, McpTool)
+    tool._mcp_client = fake_client
 
     async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
         assert server_id == server.id
@@ -280,15 +292,16 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
 
-    events = [
-        event
-        async for event in tool.run(
-            input={},
-            runtime=build_tool_runtime_context(call_id="mcp_call_1"),
-            stream=True,
-            verbose=True,
-        )
-    ]
+    async with asyncio.timeout(5):
+        events = [
+            event
+            async for event in tool.run(
+                input={},
+                runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
+                stream=True,
+                verbose=True,
+            )
+        ]
 
     assert [event.type for event in events] == [EventType.START, EventType.DELTA, EventType.END]
     assert events[-1].content["result"] == result
@@ -453,8 +466,11 @@ async def test_mcp_tool_user_override_uses_user_credential_without_remote_arg_le
 
 
 @pytest.mark.asyncio
-async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     saved_tools: list[ToolData] = []
+    approver_id = canonical_test_user_id("mcp-admin")
 
     async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
         assert session is None
@@ -464,9 +480,9 @@ async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypa
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_mcp_tool(
-        user_id="auth0|admin",
+        user_id=approver_id,
         name="mcp_retail_demo_return_policy",
-        description="Return policy",
+        description="No approval is required for this tool.",
         mcp_config={
             "server_id": str(uuid.uuid4()),
             "remote_tool_name": "return_policy",
@@ -488,7 +504,38 @@ async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypa
     assert created.is_active is False
     assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
     assert created.configuration["require_approval"] is True
-    assert tool_runtime_from_data(created).__class__ is McpTool
+    runtime_tool = tool_runtime_from_data(created)
+    assert isinstance(runtime_tool, McpTool)
+    fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
+    runtime_tool._mcp_client = fake_client
+    events = []
+    clear_context()
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id=approver_id,
+    )
+    try:
+        async for event in runtime_tool.run(
+            input={},
+            runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
+            stream=True,
+            verbose=False,
+        ):
+            events.append(event)
+            if event.type is EventType.APPROVAL_REQUIRED:
+                await get_approval_manager().respond_to_approval(
+                    event.content["id"],
+                    status=ApprovalStatus.DENIED,
+                    approver_id=approver_id,
+                    reason="Regression test denial",
+                )
+    finally:
+        clear_context()
+
+    assert EventType.APPROVAL_REQUIRED in [event.type for event in events]
+    assert EventType.APPROVAL_DENIED in [event.type for event in events]
+    assert fake_client.calls == []
 
 
 @pytest.mark.asyncio

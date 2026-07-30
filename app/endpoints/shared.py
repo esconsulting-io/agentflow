@@ -1538,7 +1538,6 @@ class ToolGenerationRequest(BaseModel):
     # Visual/behavior cues
     name: str | None = Field(default=None, max_length=128)
     description: str | None = Field(default=None, max_length=TOOL_TEXT_MAX_CHARS)
-    require_approval: bool = False
     icon: str | None = None
     tags: list[str] | None = None
     group: str | None = None
@@ -1555,6 +1554,20 @@ class ToolGenerationRequest(BaseModel):
     @classmethod
     def validate_output_structure(cls, v: dict[str, Any] | None):
         return _validate_json_object(v, "output_structure", TOOL_SCHEMA_MAX_BYTES)
+
+
+class ToolGenerationResponse(BaseModel):
+    """Generated tool code and the authoring metadata that accompanies it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    function_code: str
+    name: str | None
+    description: str | None
+    icon: str | None
+    tags: list[str]
+    group: str | None
+    args_schema: dict[str, Any]
 
 
 class ToolDryRunRequest(BaseModel):

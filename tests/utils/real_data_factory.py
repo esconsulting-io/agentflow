@@ -28,6 +28,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest
 from framework.services import ServiceRegistry
 from framework.services.approval_manager import ApprovalManager
+from tests.fixtures.principals import canonical_test_user_id
 
 logger = get_logger()
 
@@ -141,7 +142,7 @@ class RealTestDataFactory:
             arguments={"test_param": "test_value", "file_path": "/tmp/test_file.txt"},
             description=f"Test approval request for {tool_name}",
             conversation_id=RealTestDataFactory.create_unique_id("conv"),
-            user_id="test_user",
+            user_id=canonical_test_user_id(RealTestDataFactory.create_unique_id("approval-user")),
             agent_name=agent_name,
             call_id=RealTestDataFactory.create_unique_id("call"),
         )

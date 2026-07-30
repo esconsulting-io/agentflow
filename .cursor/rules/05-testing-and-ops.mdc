@@ -81,6 +81,19 @@ marked `<!-- ci-test-report -->`.
 - **Complete workflow tests**: end-to-end processes that catch regressions
 - **State validation tests**: verify operations actually change system state
 - **Observable outcome tests**: prefer returned values, persisted state, emitted events, and exact errors over private mock-call choreography; assert calls only when ordering, scope, or exactly-once dispatch is the contract
+- **Escaped-failure regression tests**: name the production failure the test must catch and assert it at the owning
+  observable boundary (for example, the LLM request, HTTP contract, emitted event, remote-call seam, or reloaded
+  persisted state). A helper, constructor, or mocked call sequence is insufficient when the production boundary can
+  be exercised.
+- **Deletion-biased test maintenance**: delete or consolidate a test when its only distinct protection is a private
+  helper result, presentation detail, implementation sequence, or test-only reconstruction of production logic.
+  Retain it only when removing it leaves a named externally observable failure unprotected.
+- **Negative regression authoring evidence**: when adding or replacing a regression test, deliberately break the
+  owning production behavior, show that the test fails at its claimed boundary, then revert the mutation. Record that
+  evidence in the PR or regression audit. This is authoring/review evidence, not a recurring merge command unless an
+  automated mutation gate exists.
+- **Static lint scope**: a small repository-policy scan may guard conventions, but it never substitutes for execution
+  coverage of the same runtime contract.
 - **Deterministic time tests**: configure retry, timeout, and polling seams to complete without real waiting
 - **Blocking-gate tests**: selected CI tests either execute their contract or fail prerequisite setup; they do not become runtime skips
 - **Exact-contract tests**: when changing schemas, models, migrations, or service boundaries, include rejection tests

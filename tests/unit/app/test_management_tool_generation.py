@@ -1,10 +1,6 @@
-from types import SimpleNamespace
-
 import pytest
 
-from app.endpoints import management
 from app.endpoints.management import _build_args_schema_from_code
-from app.endpoints.shared import ToolGenerationRequest
 
 
 def test_generated_args_schema_includes_empty_required_list() -> None:
@@ -89,37 +85,3 @@ def test_generated_args_schema_represents_pep604_unions_exactly() -> None:
 def test_generated_args_schema_rejects_code_without_a_function() -> None:
     with pytest.raises(ValueError, match="does not define a function"):
         _build_args_schema_from_code("result = 1")
-
-
-@pytest.mark.asyncio
-async def test_generate_tool_accepts_helpers_after_the_entry_function(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured_messages: list[dict[str, str]] = []
-
-    async def allow_admin(_current_user):
-        return None
-
-    class FakeLLMService:
-        async def create_chat_completion(self, *, messages, **_kwargs):
-            captured_messages.extend(messages)
-            code = (
-                "def lookup(query: str) -> str:\n    return normalize(query)\n\n"
-                "def normalize(value: str) -> str:\n    return value.strip()"
-            )
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=code))])
-
-    monkeypatch.setattr(management, "_require_agent_control_plane_admin", allow_admin)
-    monkeypatch.setattr(management, "require_tool_scope_for_machine", lambda *_args: None)
-    monkeypatch.setattr(management.ServiceRegistry, "get", lambda _name: FakeLLMService())
-
-    response = await management.generate_tool_code(
-        ToolGenerationRequest(specification="Normalize a lookup query"),
-        id="MainAgent",
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
-    )
-
-    assert response["args_schema"] == {
-        "type": "object",
-        "properties": {"query": {"type": "string"}},
-        "required": ["query"],
-    }
-    assert "Helper functions may follow the entry function" in captured_messages[-1]["content"]

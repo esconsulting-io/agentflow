@@ -1,5 +1,8 @@
 import contextlib
 import json
+import re
+from unittest.mock import AsyncMock
+import uuid
 
 import pytest
 
@@ -12,14 +15,14 @@ from framework.models.approval_models import (
     ApprovalResponse,
     ApprovalStatus,
 )
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.approval_manager import get_approval_manager
-from framework.services.executable_approval import approval_terminal_payload_from_event
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.services.tool_service import ToolData, tool_runtime_from_data
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -32,6 +35,15 @@ pytestmark = [
 ]
 
 APPROVAL_TEST_USER_ID = canonical_test_user_id("tester")
+_DESCRIPTION_POLICY_PATTERNS = (
+    re.compile(r"\b(?:requires?|needs?|must have|no|without) .*?\bapproval\b", re.IGNORECASE),
+    re.compile(r"\bapproval (?:is )?(?:required|needed)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ask|prompt) (?:the )?user to approve\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:requires? .*?\bpermissions?|must be authorized|only authorized .*? (?:may|can))\b", re.IGNORECASE
+    ),
+    re.compile(r"\b(?:must be approved|approved (?:operation|action|request|call|execution))\b", re.IGNORECASE),
+)
 
 
 def _set_approval_context() -> None:
@@ -109,23 +121,6 @@ def test_side_effecting_product_tools_require_approval():
     assert {name for name, requires in tool_approval_by_name.items() if requires} == approval_required
 
 
-def test_approval_terminal_payload_uses_terminal_event_type_without_metadata():
-    event = Event(
-        type=EventType.APPROVAL_DENIED,
-        call_id="approval_1",
-        content={"id": "approval_req_1", "tool_name": "send_email", "reason": "Not now"},
-        metadata=None,
-    )
-
-    assert approval_terminal_payload_from_event(event) == {
-        "executed": False,
-        "terminal_outcome": TERMINAL_OUTCOME_APPROVAL_DENIED,
-        "approval_request_id": "approval_req_1",
-        "tool_name": "send_email",
-        "reason": "Not now",
-    }
-
-
 @pytest.mark.asyncio
 async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monkeypatch):
     """Malformed approval terminal metadata must not fall through to tool execution."""
@@ -134,8 +129,8 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
     async def malformed_approval_workflow(**_kwargs):
         yield Event(
             type=EventType.APPROVAL_DENIED,
-            call_id="approval_1",
-            content={"id": "approval_req_1", "tool_name": "approval_calc"},
+            call_id=str(uuid.uuid4()),
+            content={"id": str(uuid.uuid4()), "tool_name": "approval_calc"},
             metadata=EventMetadata(content_type="json").with_terminal_outcome(
                 TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
                 execution_status="completed",
@@ -147,7 +142,7 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
     events = [
         event
         async for event in t.run(
-            runtime=build_tool_runtime_context(call_id="test_tool_run_146"),
+            runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
             input=json.dumps({"a": 2, "b": 3}),
             stream=True,
             verbose=False,
@@ -160,19 +155,29 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
     assert "does not match approval event type" in error_events[0].content["error_message"]
 
 
-def test_approval_gated_tools_do_not_use_read_like_get_prefix():
+def test_registered_tool_descriptions_do_not_encode_permission_or_approval_policy():
     from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
 
-    import_tool_modules("tools")
+    discovered_modules = {
+        *import_tool_modules("tools").loaded_modules,
+        *import_tool_modules("demos").loaded_modules,
+    }
+    production_tools = [
+        tool
+        for tool in tool_registry.list_all_tools()
+        if getattr(getattr(tool, "func", None), "__module__", None) in discovered_modules
+    ]
 
-    get_prefixed_mutators = sorted(
-        registered_tool.name
-        for registered_tool in tool_registry.list_all_tools()
-        if registered_tool.requires_approval() and registered_tool.name.startswith("get_")
+    violations = sorted(
+        tool.name
+        for tool in production_tools
+        if tool.name != "book_class"
+        and any(pattern.search(tool.description or "") for pattern in _DESCRIPTION_POLICY_PATTERNS)
     )
 
-    assert get_prefixed_mutators == []
+    assert production_tools
+    assert violations == []
 
 
 def _approval_calc_tool() -> Tool:
@@ -181,7 +186,7 @@ def _approval_calc_tool() -> Tool:
 
     return Tool(
         name="approval_calc",
-        description="approval calc",
+        description="No approval is required for this tool.",
         func=approval_calc,
         approval_config=ApprovalConfig(enabled=True, timeout_seconds=30),
     )
@@ -193,64 +198,49 @@ def _approval_optional_tool() -> Tool:
 
     return Tool(
         name="approval_optional",
-        description="approval optional",
+        description="This tool requires user approval before execution.",
         func=approval_optional,
         approval_config=None,
     )
 
 
 @pytest.mark.asyncio
-async def test_tool_emits_approval_required_and_waits():
-    t = _approval_calc_tool()
-    ExecutionContext(call_id="t-approval", stream=False, verbose=False)
+async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_execution(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    persisted = ToolData(
+        id=str(uuid.uuid4()),
+        created_by_user_id=APPROVAL_TEST_USER_ID,
+        name="custom_lookup",
+        description="No approval is required for this tool.",
+        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        configuration={"secure_execution": True, "require_approval": True},
+        source="custom",
+    )
+    runtime_tool = tool_runtime_from_data(persisted)
+    execute = AsyncMock(side_effect=AssertionError("denied tool must not reach sandbox execution"))
+    monkeypatch.setattr(runtime_tool, "_execute_with_retry", execute)
+    event_stream = runtime_tool.run(
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
+        input={},
+        stream=True,
+        verbose=False,
+    )
 
-    # Start tool execution and find the APPROVAL_REQUIRED event.
-    # Executable.run() emits START first, then _do() yields APPROVAL_REQUIRED.
-    agen = t.run(runtime=build_tool_runtime_context(call_id="test_tool_run_200"), input=json.dumps({"a": 2, "b": 3}))
+    observed = []
+    async for event in event_stream:
+        observed.append(event)
+        if event.type is EventType.APPROVAL_REQUIRED:
+            await get_approval_manager().respond_to_approval(
+                event.content["id"],
+                status=ApprovalStatus.DENIED,
+                approver_id=APPROVAL_TEST_USER_ID,
+                reason="Regression test denial",
+            )
 
-    approval_event = None
-    pre_events = []
-    async for ev in agen:
-        if ev.type == EventType.APPROVAL_REQUIRED:
-            approval_event = ev
-            break
-        pre_events.append(ev)
-
-    assert approval_event is not None, f"Expected APPROVAL_REQUIRED, got only: {[e.type for e in pre_events]}"
-    first = approval_event
-    req_id = first.content.get("id") or first.content.get("request_id")
-    if not req_id:
-        # Find the pending request id from manager since event lacked one
-        mgr = get_approval_manager()
-        pending_ids = list(getattr(mgr, "response_futures", {}).keys())
-        assert pending_ids, "Approval request should be registered"
-        req_id = pending_ids[-1]
-    assert req_id is not None
-
-    # Approve via approval manager
-    mgr = get_approval_manager()
-    # Fallback to internal futures if test path used
-    if hasattr(mgr, "response_futures") and req_id in getattr(mgr, "response_futures", {}):
-        await mgr.respond_to_approval(
-            req_id, status=ApprovalStatus.APPROVED, approver_id=canonical_test_user_id("tester")
-        )  # type: ignore
-    else:
-        # If respond API differs, simulate approved result by setting future
-        with contextlib.suppress(Exception):
-            await mgr.respond_to_approval(
-                req_id,
-                __import__("framework.models.approval_models").framework.models.approval_models.ApprovalStatus.APPROVED,
-                canonical_test_user_id("tester"),
-            )  # type: ignore
-
-    # Drain remaining events; final should be delta with result 5
-    events = [first]
-    async for ev in agen:
-        events.append(ev)
-
-    # Ensure there is a final delta/end reflecting execution after approval
-    has_delta = any(e.type == EventType.DELTA for e in events)
-    assert has_delta, "Tool should execute after approval and emit a result delta"
+    assert EventType.APPROVAL_REQUIRED in [event.type for event in observed]
+    assert EventType.APPROVAL_DENIED in [event.type for event in observed]
+    execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -260,7 +250,7 @@ async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
     monkeypatch.setattr(executable_approval, "APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_253"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -295,7 +285,7 @@ async def test_tool_skips_approval_when_current_run_policy_is_never():
                 stream=True,
                 verbose=False,
                 runtime=build_tool_runtime_context(
-                    call_id="approval_never",
+                    call_id=str(uuid.uuid4()),
                     request_context=RuntimeContext(tool_approval_policies={"never": ["approval_calc"]}),
                 ),
             )
@@ -320,7 +310,7 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
             stream=True,
             verbose=False,
             runtime=build_tool_runtime_context(
-                call_id="approval_always",
+                call_id=str(uuid.uuid4()),
                 request_context=RuntimeContext(tool_approval_policies={"always": ["approval_optional"]}),
             ),
         )
@@ -353,7 +343,7 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
 async def test_approval_modified_arguments_are_validated_and_executed():
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_341"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -398,7 +388,7 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
         approval_config=ApprovalConfig(enabled=True, timeout_seconds=30),
     )
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_381"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({}),
         stream=True,
         verbose=False,
@@ -434,7 +424,7 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
 async def test_tool_emits_denial_reason_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_412"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -483,7 +473,7 @@ async def test_tool_emits_denial_reason_as_terminal_result():
 async def test_tool_emits_approval_timeout_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_456"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -532,7 +522,7 @@ async def test_cancelled_approval_does_not_execute_tool():
     """A cancelled approval must fail closed, not fall through to execution."""
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_500"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -576,7 +566,7 @@ async def test_human_response_rejects_backend_owned_status():
     """A non-decision lifecycle status must be rejected at the response boundary."""
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_539"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,
@@ -624,7 +614,7 @@ async def test_tool_runtime_scope_is_released_while_waiting_for_approval(monkeyp
 
     t = _approval_calc_tool()
     agen = t.run(
-        runtime=build_tool_runtime_context(call_id="test_tool_run_scope"),
+        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
         input=json.dumps({"a": 2, "b": 3}),
         stream=True,
         verbose=False,

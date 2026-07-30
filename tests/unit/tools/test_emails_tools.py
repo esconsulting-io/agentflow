@@ -96,7 +96,6 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
 
     send_schema = _schema_for(emails_tools.send_email)
     assert set(send_schema["required"]) == {"to"}
-    assert "requires user approval" in emails_tools.send_email.get().description
     assert "comma" in send_schema["properties"]["to"]["description"]
     assert send_schema["properties"]["to"]["maxLength"] == emails_tools.MAX_EMAIL_RECIPIENTS_CHARS
     assert "comma" in _schema_branch(send_schema, "cc", "string")["description"]

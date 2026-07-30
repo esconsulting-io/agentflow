@@ -374,13 +374,13 @@ class PromptMixin:
         return "\n".join(lines)
 
     def _should_include_datetime(self, request_context: RuntimeContext | None) -> bool:
+        """Resolve datetime enablement; the datetime value itself is captured per run."""
         if request_context is not None and request_context.include_datetime is not None:
             return request_context.include_datetime
 
         if isinstance(self._include_datetime, bool):
             return self._include_datetime
 
-        self._include_datetime = True
         return True
 
     def _build_datetime_context_block_or_none(self, request_context: RuntimeContext | None) -> str | None:
@@ -804,7 +804,7 @@ class PromptMixin:
         original = messages[latest_user_idx]
         persisted_context_blocks = invariants.persisted_context_blocks
         request_scoped_context_blocks: list[str] = []
-        if invariants.should_include_datetime and not self._rebuilder_datetime_prefix_present(original.get("content")):
+        if invariants.should_include_datetime:
             datetime_block = invariants.datetime_context_block
             if datetime_block:
                 request_scoped_context_blocks.append(datetime_block)
@@ -827,7 +827,7 @@ class PromptMixin:
             reminders=invariants.reminders,
         )
         started_at = original.get(USER_TURN_STARTED_AT_KEY)
-        if started_at is not None and not self._rebuilder_datetime_prefix_present(user_content):
+        if started_at is not None:
             user_content = wrap_user_content_with_sent_at_anchor(user_content, started_at)
         updated["content"] = user_content
         updated_messages[latest_user_idx] = updated
@@ -871,26 +871,6 @@ class PromptMixin:
             reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )
-
-    # Prefix the rebuilder always emits when it wraps a prior user turn. We
-    # match the ANCHORED form (not just "<datetime>") so a user message that
-    # legitimately contains the bare tag — pasted XML, a debug snippet —
-    # doesn't trick us into skipping the active-turn datetime context.
-    _REBUILDER_DATETIME_PREFIX = "<system_context>\n<datetime>"
-
-    @staticmethod
-    def _rebuilder_datetime_prefix_present(content: Any) -> bool:
-        """True when a message's content already carries the rebuilder's wrap.
-
-        Supports the multipart (vision) shape by scanning ``text`` parts —
-        that's the only place the rebuilder prepends its reminder.
-        """
-        prefix = PromptMixin._REBUILDER_DATETIME_PREFIX
-        if isinstance(content, str):
-            return prefix in content
-        if isinstance(content, list):
-            return any(isinstance(p, dict) and prefix in str(p.get("text", "")) for p in content)
-        return False
 
     def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
         """Datetime block resolved once at the start of an agent run."""

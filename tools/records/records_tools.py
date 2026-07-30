@@ -1271,7 +1271,7 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
     cache="always",
     label="Batch Create Records",
     description=(
-        "Create 2 to 200 records in one approved operation; use create_record for exactly one record. Each field map "
+        "Create 2 to 200 records in one operation; use create_record for exactly one record. Each field map "
         "uses canonical field names; local validation is fail-fast before any mutation. Server-side results "
         "are cached. The LLM-visible result is "
         "{cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
@@ -1334,7 +1334,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     timeout=BATCH_UPDATE_TIMEOUT_SECONDS,
     label="Batch Update Records",
     description=(
-        "Update 2 to 200 records with at most 200 total field writes in one approved operation; use update_record "
+        "Update 2 to 200 records with at most 200 total field writes in one operation; use update_record "
         "for exactly one record. Each field map uses canonical field names; local validation is fail-fast before "
         "any mutation. Each validated field is written through the mapped-field mutation that updates Syncly and "
         "its connected CRM. Results are cached. The LLM-visible "
@@ -1473,7 +1473,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
     cache="always",
     label="Batch Delete Records",
     description=(
-        "Soft-delete 2 to 200 records in one approved operation; use delete_record for exactly one record. Local "
+        "Soft-delete 2 to 200 records in one operation; use delete_record for exactly one record. Local "
         "validation is fail-fast before any mutation; server-side results are cached. The LLM-visible result is "
         "{cache_id, tool_name, summary: {title, subtitle}}. "
         'Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'

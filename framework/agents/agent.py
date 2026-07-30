@@ -3164,10 +3164,9 @@ class Agent(PromptMixin, Executable):
                 cached_system_messages = self._build_system_messages(request_context=request_context)
                 system_messages_result["system_message_count"] = len(cached_system_messages)
 
-            # The runtime-context prefixes/reminders/non-datetime blocks derive
-            # purely from request_context, which is fixed for the whole run;
-            # resolved once here so each turn only re-derives the cheap per-turn
-            # pieces (datetime block + latest-user target).
+            # Runtime context derives from request_context plus one datetime
+            # snapshot. Both are fixed for the whole run and resolved once here;
+            # each turn only re-derives the latest-user injection target.
             # See _inject_runtime_context_into_messages.
             invariant_result: dict[str, Any] = {}
             with trace_recorder.capture(

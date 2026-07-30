@@ -71,13 +71,10 @@ def iso_or_none(value: datetime | date | None, *, assume_utc: bool = False) -> s
 def format_datetime_block(moment: datetime, user_tz: str | None = None) -> str:
     """Render an XML ``<datetime>`` block for a specific moment.
 
-    Used by both the active-turn injector (with ``datetime.now()``) and
-    the history rebuilder (with each part's ``started_at``). Both pass
-    ``user_tz`` when available so the LLM sees the user's local time
-    alongside UTC.
+    Used by the active-turn injector with ``datetime.now()`` so the LLM sees
+    the current UTC time and, when available, the user's local time.
 
-    Naive datetimes are treated as UTC (the ``started_at`` column stores
-    naive UTC via ``utc_now_naive``). Invalid ``user_tz`` strings fall
+    Naive datetimes are treated as UTC. Invalid ``user_tz`` strings fall
     through to UTC-only output with a debug log.
     """
     # Normalize to aware UTC regardless of input shape.

@@ -36,6 +36,7 @@ from app.endpoints.shared import (
     ToolAgentInfo,
     ToolDryRunRequest,
     ToolGenerationRequest,
+    ToolGenerationResponse,
     ToolInfo,
     ToolPersistenceRequest,
     ToolRegistrationRequest,
@@ -2010,7 +2011,7 @@ async def generate_tool_code(
     request: ToolGenerationRequest,
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
+) -> ToolGenerationResponse:
     """Generate Python function code for a tool using the configured LLM service."""
     try:
         await _require_agent_control_plane_admin(current_user)
@@ -2031,7 +2032,6 @@ async def generate_tool_code(
             )
         name_hint = f"\nDesired name: {request.name}" if request.name else ""
         desc_hint = f"\nDesired description: {request.description}" if request.description else ""
-        approval_hint = "\nThis tool requires user approval before execution." if request.require_approval else ""
         inputs_hint = f"\nInputs (JSON): {request.inputs}" if request.inputs else ""
         output_hint = (
             f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
@@ -2042,7 +2042,7 @@ async def generate_tool_code(
         )
         prompt = (
             "You are a senior engineer generating a Python tool function.\n"
-            f"Specification:\n{spec}{name_hint}{desc_hint}{approval_hint}{inputs_hint}{output_hint}{style_requirements}\n"
+            f"Specification:\n{spec}{name_hint}{desc_hint}{inputs_hint}{output_hint}{style_requirements}\n"
             "Return ONLY Python function code, with the entry function first."
         )
 
@@ -2117,16 +2117,15 @@ async def generate_tool_code(
                 },
             ) from e
 
-        return {
-            "function_code": code_text,
-            "name": request.name,
-            "description": request.description,
-            "require_approval": request.require_approval,
-            "icon": request.icon,
-            "tags": request.tags or [],
-            "group": request.group,
-            "args_schema": args_schema,
-        }
+        return ToolGenerationResponse(
+            function_code=code_text,
+            name=request.name,
+            description=request.description,
+            icon=request.icon,
+            tags=request.tags or [],
+            group=request.group,
+            args_schema=args_schema,
+        )
     except ToolValidationError as e:
         raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e
     except ToolExecutionError as e:
