@@ -88,6 +88,7 @@ from framework.models.executable import (
 )
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
+from framework.services.access_control_service import verify_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
@@ -101,6 +102,7 @@ from framework.services.execution_contract import (
 from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
+from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -1235,6 +1237,7 @@ async def process_async_job(
     if operation in {
         "child_message_wake",
         "goal_continuation_follow_up",
+        GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
         "goal_checkpoint_after_run",
     }:
@@ -1296,6 +1299,18 @@ async def process_async_job(
                 job_id=job_id,
                 continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
                 idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                user_id=resolved_user_id,
+            )
+            return
+        if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
+            goal_version = request_payload.get("goal_version")
+            if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
+                raise ValueError("goal_version must be a positive integer")
+            await process_goal_progress_follow_up_job(
+                job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                goal_version=goal_version,
+                reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
                 user_id=resolved_user_id,
             )
             return
@@ -1570,6 +1585,90 @@ async def process_goal_continuation_follow_up_job(
         }
         with contextlib.suppress(Exception):
             await save_results(job_id, _single_result(False, error))
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
+async def process_goal_progress_follow_up_job(
+    *,
+    job_id: str,
+    goal_id: str,
+    goal_version: int,
+    reason_key: str,
+    user_id: str,
+) -> None:
+    """Run a persisted goal progress reassessment from the async worker."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(
+            "Mark processing raised for goal progress job",
+            event="goal_progress_follow_up_mark_processing_failed",
+            data={"job_id": job_id},
+            exc_info=True,
+        )
+        return
+    if not started:
+        logger.info(
+            "Skipping goal progress follow-up job because job is not queued",
+            event="goal_progress_follow_up_job_skipped",
+            data={"job_id": job_id, "reason": "job_not_queued"},
+        )
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="goal-progress", stop_event=heartbeat_stop),
+        name=f"goal_progress_heartbeat_{job_id}",
+    )
+    try:
+        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+        from framework.services.goal_service import GoalService
+
+        snapshot = await GoalService.get_goal(goal_id)
+        if snapshot is None:
+            raise ValueError(f"Goal {goal_id} not found for progress follow-up")
+        if not await verify_conversation_access(
+            snapshot.goal.conversation_id,
+            user_id,
+            required_access_level="editor",
+        ):
+            raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
+
+        handled_snapshot = await run_goal_progress_follow_up(
+            snapshot,
+            reason_key=reason_key,
+            run_user_id=user_id,
+        )
+        if handled_snapshot is None:
+            raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
+        result = {
+            "status": "completed",
+            "goal_id": goal_id,
+            "goal_status": handled_snapshot.goal.status,
+            "enqueued_goal_version": goal_version,
+            "completed_goal_version": handled_snapshot.goal.version,
+        }
+        await save_results(job_id, _single_result(True, result))
+        await mark_completed(job_id)
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
+        logger.error(
+            "Goal progress follow-up job failed",
+            event="goal_progress_follow_up_job_failed",
+            data={"job_id": job_id, "goal_id": goal_id, "reason_key": reason_key, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
+                ),
+            )
         await mark_failed(job_id, str(exc))
     finally:
         heartbeat_stop.set()

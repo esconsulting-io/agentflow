@@ -271,8 +271,6 @@ def _waiting_on_artifact_prompt_payload(snapshot: GoalSnapshot) -> dict[str, str
     value = snapshot.goal.extra_metadata.get("waiting_on_artifact")
     if not isinstance(value, dict):
         return None
-    if value.get("goal_version") != snapshot.goal.version:
-        return None
 
     artifact_id = value.get("artifact_id")
     artifact_type = value.get("artifact_type")

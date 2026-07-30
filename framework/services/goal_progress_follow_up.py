@@ -36,6 +36,7 @@ async def run_goal_progress_follow_up(
     max_steps: int = _MAX_AUTOMATIC_STEPS,
     reason_key: str | None = None,
     allow_waiting_start: bool = False,
+    run_user_id: str | None = None,
 ) -> GoalSnapshot | None:
     """Run bounded hidden follow-up turns while a goal still needs agent work."""
     current = snapshot
@@ -69,10 +70,14 @@ async def run_goal_progress_follow_up(
                 current.goal.version,
                 reason_key=reason_key,
             )
+            effective_run_user_id = current.goal.created_by_user_id if run_user_id is None else run_user_id
+            if effective_run_user_id is None:
+                raise ValueError("Goal progress follow-up requires a run user.")
             conversation_run_id = await _create_progress_run(
                 current,
                 root_call_id=root_call_id,
                 seed_part_id=seed_part_id,
+                run_user_id=effective_run_user_id,
             )
             follow_up = await trigger_agent_follow_up(
                 conversation_id=current.goal.conversation_id,
@@ -90,7 +95,7 @@ async def run_goal_progress_follow_up(
                 run_on_duplicate_seed=True,
                 run_kwargs={"request_context": context.request_context},
                 conversation_run_id=conversation_run_id,
-                run_user_id=current.goal.created_by_user_id,
+                run_user_id=effective_run_user_id,
             )
         except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
             error = error_payload_from_exception(exc)
@@ -177,6 +182,7 @@ async def _create_progress_run(
     *,
     root_call_id: str,
     seed_part_id: str,
+    run_user_id: str,
 ) -> str:
     existing = await ConversationService.get_run_by_root_call_id(root_call_id)
     if existing is not None:
@@ -192,7 +198,7 @@ async def _create_progress_run(
         conversation_id=snapshot.goal.conversation_id,
         message_id=seed_part_id,
         root_call_id=root_call_id,
-        user_id=snapshot.goal.created_by_user_id,
+        user_id=run_user_id,
         agent_id=conversation.agent_id,
         stream=False,
         origin_type=_TRIGGER_TYPE,

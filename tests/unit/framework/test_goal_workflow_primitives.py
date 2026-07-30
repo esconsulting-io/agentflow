@@ -114,7 +114,7 @@ async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
     }
 
 
-async def test_request_goal_workflow_primitive_creates_records_link_and_wait_checkpoint(
+async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wait_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     continuation = _continuation()
@@ -129,6 +129,7 @@ async def test_request_goal_workflow_primitive_creates_records_link_and_wait_che
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "create_continuation", create_continuation)
     monkeypatch.setattr(goal_workflow_primitives, "request_goal_workflow_primitive_via_api", request_via_api)
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_continuation_workflow_link", record_link)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
 
@@ -156,7 +157,7 @@ async def test_request_goal_workflow_primitive_creates_records_link_and_wait_che
     record_checkpoint.assert_awaited_once()
     goal_id, checkpoint = record_checkpoint.await_args.args
     assert goal_id == "goal_1"
-    assert checkpoint.expected_version == 3
+    assert checkpoint.expected_version == 4
     assert checkpoint.outcome == "wait"
     assert checkpoint.actor_type == "workflow"
     assert checkpoint.actor_id == "inst_1"
@@ -185,6 +186,7 @@ async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "create_continuation", create_continuation)
     monkeypatch.setattr(goal_workflow_primitives, "request_goal_workflow_primitive_via_api", request_via_api)
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_continuation_workflow_link", record_link)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
 
@@ -349,6 +351,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoi
         "record_continuation_workflow_link",
         AsyncMock(return_value=updated_continuation),
     )
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(
         goal_workflow_primitives.GoalService,
         "record_checkpoint",

@@ -78,10 +78,13 @@ async def request_goal_workflow_primitive(
         else:
             workflow_entry = _workflow_entry_from_continuation(continuation)
 
+        current_snapshot = await GoalService.get_goal(updated_continuation.goal_id)
+        if current_snapshot is None:
+            raise GoalServiceError(f"Goal {updated_continuation.goal_id} not found")
         snapshot = await GoalService.record_checkpoint(
             updated_continuation.goal_id,
             GoalCheckpoint(
-                expected_version=updated_continuation.goal_version,
+                expected_version=current_snapshot.goal.version,
                 outcome="wait",
                 actor_type="workflow",
                 actor_id=updated_continuation.workflow_run_id or updated_continuation.workflow_id,

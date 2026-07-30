@@ -2597,6 +2597,7 @@ async def reopen_conversation_goal(
         return await GoalService.reopen_conversation_goal(
             action_conversation_id,
             triggered_by_id=user_id,
+            run_user_id=user_id,
             status_message=status_message or "Reopened by user.",
         )
 

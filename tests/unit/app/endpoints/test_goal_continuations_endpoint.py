@@ -21,6 +21,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def _enable_goal_feature(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(goal_continuations, "is_goal_feature_enabled", lambda _tenant_name: True)
+
+
 def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
 
@@ -98,7 +103,7 @@ async def test_request_goal_continuation_records_callback_and_returns_overview(
     assert payload.actor_type == "workflow"
     assert payload.actor_id == "journey_1"
     assert payload.idempotency_key == "reply_1"
-    assert record_continuation_request.await_args.kwargs == {}
+    assert record_continuation_request.await_args.kwargs == {"feature_enabled": True}
     assert response.conversation_id == "conv_1"
     assert response.goal.id == "goal_1"
     assert response.goal.status == "waiting"
@@ -127,6 +132,38 @@ async def test_request_goal_continuation_does_not_follow_up_ignored_callback(
     record_continuation_request.assert_awaited_once()
 
 
+async def test_request_goal_continuation_records_feature_disabled_callback_without_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    callback_record = _callback_record(event_type="continuation_ignored")
+    record_continuation_request = AsyncMock(return_value=callback_record)
+
+    monkeypatch.setattr(
+        goal_continuations,
+        "is_goal_feature_enabled",
+        Mock(return_value=False),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        goal_continuations.GoalService,
+        "record_continuation_request_and_enqueue_follow_up",
+        record_continuation_request,
+    )
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
+
+    response = await goal_continuations.request_goal_continuation(
+        GoalContinuationCallbackRequest(idempotency_key="reply_1"),
+        continuation_id="gcont_1",
+        current_principal=_machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE]),
+    )
+
+    assert response.goal.id == "goal_1"
+    record_continuation_request.assert_awaited_once()
+    assert record_continuation_request.await_args.kwargs == {"feature_enabled": False}
+
+
 async def test_request_goal_continuation_runs_duplicate_callback_for_seed_idempotency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -149,7 +186,7 @@ async def test_request_goal_continuation_runs_duplicate_callback_for_seed_idempo
     )
 
     assert response.goal.id == "goal_1"
-    assert record_continuation_request.await_args.kwargs == {}
+    assert record_continuation_request.await_args.kwargs == {"feature_enabled": True}
 
 
 async def test_request_goal_continuation_returns_503_when_follow_up_cannot_be_queued(

@@ -13,6 +13,7 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -47,6 +48,7 @@ async def request_goal_continuation(
         callback_record = await GoalService.record_continuation_request_and_enqueue_follow_up(
             continuation_id,
             request.to_continuation_request(),
+            feature_enabled=is_goal_feature_enabled(current_principal.tenant_name),
         )
     except GoalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

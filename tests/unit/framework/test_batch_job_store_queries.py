@@ -143,16 +143,27 @@ async def test_recover_stale_batch_jobs_fails_self_managed_jobs_before_requeue(
 
 
 @pytest.mark.asyncio
-async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("job_id", "operation"),
+    [
+        ("goal_progress_job", "goal_progress_follow_up"),
+        ("goal_start_job", "goal_start_follow_up"),
+    ],
+)
+async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+    job_id: str,
+    operation: str,
+) -> None:
     started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     stale_job = type(
         "Row",
         (),
         {
-            "id": "goal_start_job",
+            "id": job_id,
             "total_items": 0,
             "metadata": {
-                "operation": "goal_start_follow_up",
+                "operation": operation,
                 "tenant_id": "tenant-a",
                 "config": {"conversation_id": "conv_1"},
             },
@@ -163,7 +174,7 @@ async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch:
         results=[
             _RowsResult([stale_job]),
             _EmptyResult(),
-            _RowsResult([type("Row", (), {"id": "goal_start_job"})()]),
+            _RowsResult([type("Row", (), {"id": job_id})()]),
             _RowcountResult(0),
         ]
     )
@@ -177,13 +188,14 @@ async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch:
     item_sql = str(session.calls[1]["stmt"])
     reset_sql = str(session.calls[2]["stmt"])
     assert "metadata->>'operation' IN" in select_sql
+    assert operation in select_sql
     assert "LIMIT :limit" in select_sql
     assert session.calls[0]["params"]["limit"] == job_store.STALE_ASYNC_RECOVERY_BATCH_SIZE
     assert "job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))" in item_sql
-    assert session.calls[1]["params"]["job_ids"] == ["goal_start_job"]
+    assert session.calls[1]["params"]["job_ids"] == [job_id]
     assert "SET status = 'queued'" in reset_sql
     assert "FROM unnest(" in reset_sql
-    assert session.calls[2]["params"]["job_ids"] == ["goal_start_job"]
+    assert session.calls[2]["params"]["job_ids"] == [job_id]
 
 
 @pytest.mark.asyncio

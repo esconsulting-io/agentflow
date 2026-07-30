@@ -306,6 +306,46 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
 
 
 @pytest.mark.asyncio
+async def test_process_async_job_dispatches_goal_progress_payload():
+    payload = {
+        "operation": "goal_progress_follow_up",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "goal_id": "goal_1",
+        "goal_version": 4,
+        "reason_key": "resumed",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch(
+            "framework.batch.processor.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1")),
+        ),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch(
+            "framework.batch.processor.process_goal_progress_follow_up_job",
+            new=AsyncMock(),
+        ) as process_goal_progress_mock,
+    ):
+        await process_async_job(
+            job_id="job_goal_progress_1",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    process_goal_progress_mock.assert_awaited_once_with(
+        job_id="job_goal_progress_1",
+        goal_id="goal_1",
+        goal_version=4,
+        reason_key="resumed",
+        user_id=_USER_123,
+    )
+
+
+@pytest.mark.asyncio
 async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})

@@ -164,7 +164,7 @@ def test_prompt_snapshot_includes_boundaries_and_caps_criterion_evidence() -> No
     assert payload["criteria"][0]["evidence_omitted_count"] == 2
 
 
-def test_prompt_snapshot_includes_current_artifact_wait_only() -> None:
+def test_prompt_snapshot_includes_artifact_wait_after_goal_version_advances() -> None:
     payload = build_goal_prompt_snapshot(
         _snapshot(
             status="waiting",
@@ -179,7 +179,7 @@ def test_prompt_snapshot_includes_current_artifact_wait_only() -> None:
             },
         )
     )
-    stale_payload = build_goal_prompt_snapshot(
+    advanced_payload = build_goal_prompt_snapshot(
         _snapshot(
             status="waiting",
             version=6,
@@ -199,7 +199,11 @@ def test_prompt_snapshot_includes_current_artifact_wait_only() -> None:
         "artifact_type": "draft_email",
         "summary": "Review the email draft and send it or reply with edits.",
     }
-    assert stale_payload["waiting_on_artifact"] is None
+    assert advanced_payload["waiting_on_artifact"] == {
+        "artifact_id": "art_1",
+        "artifact_type": "draft_email",
+        "summary": "Review the email draft and send it or reply with edits.",
+    }
 
 
 def test_runtime_prompt_escapes_user_authored_tag_boundaries() -> None:

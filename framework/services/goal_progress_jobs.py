@@ -1,0 +1,72 @@
+"""Durable background jobs for goal progress reassessment."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from framework.batch.job_store import JobMetadata, create_job
+from framework.database.connection import get_current_tenant
+from framework.goals.models import GoalSnapshot
+from framework.logging.enhanced_logger import get_logger
+
+GOAL_PROGRESS_FOLLOW_UP_OPERATION = "goal_progress_follow_up"
+logger = get_logger()
+
+
+def goal_progress_follow_up_job_id(*, goal_id: str, version: int, reason_key: str) -> str:
+    digest = hashlib.sha256(f"{goal_id}|{version}|{reason_key}".encode()).hexdigest()
+    return f"goal_progress_{digest[:32]}"
+
+
+async def enqueue_goal_progress_follow_up(
+    *,
+    snapshot: GoalSnapshot,
+    reason_key: str,
+    run_user_id: str,
+) -> str:
+    if not run_user_id:
+        raise ValueError("Goal progress follow-up requires a run user.")
+
+    job_id = goal_progress_follow_up_job_id(
+        goal_id=snapshot.goal.id,
+        version=snapshot.goal.version,
+        reason_key=reason_key,
+    )
+    request_payload: dict[str, Any] = {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": snapshot.goal.conversation_id,
+        "goal_id": snapshot.goal.id,
+        "goal_version": snapshot.goal.version,
+        "reason_key": reason_key,
+    }
+    metadata = JobMetadata(
+        operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
+        config=request_payload,
+        tenant_id=get_current_tenant(),
+        idempotency_key=(
+            f"{GOAL_PROGRESS_FOLLOW_UP_OPERATION}:{snapshot.goal.id}:{snapshot.goal.version}:{reason_key}"
+        ),
+    )
+    await create_job(job_id, run_user_id, [], metadata)
+    logger.info(
+        "Goal progress follow-up job enqueued",
+        event="goal_progress_follow_up_job_enqueued",
+        data={
+            "job_id": job_id,
+            "conversation_id": snapshot.goal.conversation_id,
+            "goal_id": snapshot.goal.id,
+            "goal_version": snapshot.goal.version,
+            "reason_key": reason_key,
+            "tenant_id": metadata.tenant_id,
+            "user_id": run_user_id,
+        },
+    )
+    return job_id
+
+
+__all__ = [
+    "GOAL_PROGRESS_FOLLOW_UP_OPERATION",
+    "enqueue_goal_progress_follow_up",
+    "goal_progress_follow_up_job_id",
+]

@@ -630,6 +630,7 @@ async def reopen_goal(
         snapshot = await GoalService.reopen_conversation_goal(
             conversation_id,
             triggered_by_id=call_id,
+            run_user_id=user_id,
             status_message=reason,
             evidence=[_evidence(evidence_summary, source_id=call_id)],
             triggered_by_type="agent",

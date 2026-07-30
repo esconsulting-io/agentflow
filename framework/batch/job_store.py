@@ -32,6 +32,7 @@ ASYNC_JOB_OPERATIONS = {
     "sub_agent_async",
     "tool_async",
     "goal_continuation_follow_up",
+    "goal_progress_follow_up",
     "goal_start_follow_up",
     "goal_checkpoint_after_run",
 }

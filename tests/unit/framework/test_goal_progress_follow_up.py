@@ -138,7 +138,7 @@ async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeyp
     monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
-    result = await run_goal_progress_follow_up(snapshot)
+    result = await run_goal_progress_follow_up(snapshot, run_user_id="auth0|editor_1")
 
     root_call_id = goal_progress_follow_up_call_id("goal_1", 2)
     seed_part_id = goal_progress_follow_up_part_id("goal_1", 2)
@@ -146,7 +146,7 @@ async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeyp
         conversation_id="conv_1",
         message_id=seed_part_id,
         root_call_id=root_call_id,
-        user_id="auth0|user_1",
+        user_id="auth0|editor_1",
         agent_id="agent_1",
         stream=False,
         origin_type="goal_progress",
@@ -158,6 +158,7 @@ async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeyp
     assert follow_up_kwargs["root_call_id"] == root_call_id
     assert follow_up_kwargs["trigger_type"] == "goal_progress"
     assert follow_up_kwargs["extra_metadata"] == {"goal_id": "goal_1", "goal_version": 2}
+    assert follow_up_kwargs["run_user_id"] == "auth0|editor_1"
     request_context = follow_up_kwargs["run_kwargs"]["request_context"]
     assert request_context.goal_mode_active is True
     assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME in request_context.runtime_prompt_blocks

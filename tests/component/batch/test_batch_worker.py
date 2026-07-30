@@ -10,6 +10,7 @@ from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.provider_batches import ProviderBatchError
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
+from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.workers.batch_worker import (
     CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
@@ -405,6 +406,49 @@ async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor
         },
         tenant_id="tenant_a",
         user_id="svc|workflow",
+    )
+    process_batch_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_dispatches_goal_progress_jobs_to_async_processor():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "goal_progress_job_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {
+            "conversation_id": "conv_1",
+            "goal_id": "goal_1",
+            "goal_version": 4,
+            "reason_key": "resumed",
+        },
+        "metadata": {"operation": GOAL_PROGRESS_FOLLOW_UP_OPERATION},
+    }
+
+    with (
+        patch(
+            "framework.workers.batch_worker.process_async_job",
+            new=AsyncMock(return_value=None),
+        ) as process_async_mock,
+        patch(
+            "framework.workers.batch_worker.process_batch_job",
+            new=AsyncMock(return_value=None),
+        ) as process_batch_mock,
+    ):
+        await worker._process_job(job)
+        await asyncio.sleep(0)
+
+    process_async_mock.assert_awaited_once_with(
+        job_id="goal_progress_job_123",
+        request_payload={
+            "conversation_id": "conv_1",
+            "goal_id": "goal_1",
+            "goal_version": 4,
+            "reason_key": "resumed",
+            "operation": GOAL_PROGRESS_FOLLOW_UP_OPERATION,
+        },
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
     )
     process_batch_mock.assert_not_awaited()
 

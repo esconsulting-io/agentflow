@@ -42,6 +42,7 @@ from framework.batch.provider_batches import ProviderBatchError, is_provider_bat
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
+from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
@@ -406,6 +407,7 @@ class BatchJobWorker(PollingWorker):
                 "sub_agent_async",
                 "tool_async",
                 "goal_continuation_follow_up",
+                GOAL_PROGRESS_FOLLOW_UP_OPERATION,
                 "goal_start_follow_up",
                 "goal_checkpoint_after_run",
             }:
