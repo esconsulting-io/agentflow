@@ -187,12 +187,13 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     mail_event = result["sources"][0]["events"][0]
     assert mail_event["event_id"] == "mail.email_received"
     assert mail_event["event_type"] == "email_received"
-    assert mail_event["default_wait_filter"]["filterGroups"][0]["filters"][0]["field"] == "threadId"
+    assert "default_wait_filter" not in mail_event
     assert mail_event["event_filter_shape"] == {
         "filters": [{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}]
     }
     assert "Copy event_id and wait_filter_fields.id exactly" in result["event_filter_contract"]
     assert "meeting_id" in result["event_filter_contract"]
+    assert "Filter values must be literal" in result["event_filter_contract"]
 
 
 async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.MonkeyPatch) -> None:

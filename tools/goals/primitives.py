@@ -608,6 +608,16 @@ def _required_catalog_list(value: Any, field_name: str) -> list[Any]:
     return value
 
 
+def _contains_template_placeholder(value: Any) -> bool:
+    if isinstance(value, str):
+        return "{{" in value
+    if isinstance(value, list):
+        return any(_contains_template_placeholder(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_template_placeholder(item) for item in value.values())
+    return False
+
+
 def _wait_event_catalog_response(
     response: dict[str, Any],
     *,
@@ -655,7 +665,7 @@ def _wait_event_catalog_response(
             event_ids.append(event_id)
             if event_id_filter is not None and event_id != event_id_filter:
                 continue
-            event_payload = {
+            event_payload: dict[str, Any] = {
                 "event_id": event_id,
                 "source": event_source,
                 "event_type": event_type,
@@ -666,11 +676,13 @@ def _wait_event_catalog_response(
                     raw_event.get("waitFilterFields"),
                     "event.waitFilterFields",
                 ),
-                "default_wait_filter": raw_event.get("defaultWaitFilter"),
                 "event_filter_shape": {
                     "filters": [{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}]
                 },
             }
+            default_wait_filter = raw_event.get("defaultWaitFilter")
+            if default_wait_filter is not None and not _contains_template_placeholder(default_wait_filter):
+                event_payload["default_wait_filter"] = default_wait_filter
             matched_events.append(event_payload)
             source_events.append(event_payload)
         if source_events:
@@ -689,8 +701,9 @@ def _wait_event_catalog_response(
             "event_filter must be a JSON object with filters or filterGroups and at least one rule: "
             '{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}. '
             "Copy event_id and wait_filter_fields.id exactly; do not split event_id into source/event_type and do "
-            "not translate labels into aliases such as meeting_id or snake_case variants. Use default_wait_filter "
-            "when it applies; otherwise fill this shape from wait_filter_fields."
+            "not translate labels into aliases such as meeting_id or snake_case variants. Filter values must be "
+            "literal — copy real ids from tool results (thread ids, record ids); template placeholders are rejected. "
+            "Use default_wait_filter when it applies; otherwise fill this shape from wait_filter_fields."
         ),
         "sources": sources,
     }
