@@ -702,12 +702,10 @@ async def test_checkpoint_after_run_best_effort_only_schedules_for_completed_sta
     )
 
 
-async def test_checkpoint_after_run_continues_in_progress_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_checkpoint_after_run_does_not_start_another_hidden_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot = _snapshot()
     checkpoint = AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", snapshot))
-    continue_goal = AsyncMock()
     monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run_result", checkpoint)
-    monkeypatch.setattr(goal_checkpoint_controller, "_continue_goal_after_checkpoint", continue_goal)
 
     await goal_checkpoint_controller._checkpoint_active_goal_after_run(
         conversation_id="conv_1",
@@ -722,22 +720,6 @@ async def test_checkpoint_after_run_continues_in_progress_checkpoint(monkeypatch
         goal_id="goal_1",
         expected_goal_version=2,
     )
-    continue_goal.assert_awaited_once_with(snapshot)
-
-
-async def test_continue_goal_after_checkpoint_logs_missing_progress_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.services import goal_progress_follow_up
-
-    snapshot = _snapshot()
-    run_progress = AsyncMock(return_value=None)
-    warning = Mock()
-    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_progress)
-    monkeypatch.setattr(goal_checkpoint_controller.logger, "warning", warning)
-
-    await goal_checkpoint_controller._continue_goal_after_checkpoint(snapshot)
-
-    run_progress.assert_awaited_once_with(snapshot)
-    warning.assert_called_once()
 
 
 async def test_checkpoint_after_run_best_effort_loads_goal_owner_when_user_id_missing(

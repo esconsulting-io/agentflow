@@ -288,7 +288,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     snapshot = _snapshot()
     checkpoint_snapshot = _snapshot(version=3)
-    terminal_snapshot = _snapshot(status="completed", version=4)
 
     with (
         patch(
@@ -309,10 +308,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run_result",
             new=AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", checkpoint_snapshot)),
         ) as checkpoint_mock,
-        patch(
-            "framework.artifacts.follow_up.run_goal_progress_follow_up",
-            new=AsyncMock(return_value=terminal_snapshot),
-        ) as progress_mock,
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -332,10 +327,6 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
         root_call_id="root_1",
         goal_id="goal_1",
         expected_goal_version=2,
-    )
-    progress_mock.assert_awaited_once_with(
-        checkpoint_snapshot,
-        reason_key="artifact_action_follow_up:ctx_action_art_123_choice_selected_evt_abc",
     )
 
 

@@ -2437,6 +2437,7 @@ class BatchJob(Base):
     job_metadata = Column("metadata", JSONB, nullable=True)
     error = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    run_after = Column(DateTime(timezone=True), nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -2456,6 +2457,7 @@ class BatchJob(Base):
             sa.text("(metadata->>'tenant_id')"),
             "status",
             "created_at",
+            postgresql_include=["run_after"],
         ),
         Index(
             "idx_batch_jobs_owner_tenant_created_at",

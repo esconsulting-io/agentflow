@@ -17,9 +17,10 @@ from framework.database.connection import get_current_tenant
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
+from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
-from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
@@ -307,6 +308,8 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
             reason_key=f"artifact_action:{artifact_action_part_id}",
             allow_waiting_start=True,
         )
+    except GoalBackgroundRunInFlightError:
+        raise
     except Exception as exc:  # noqa: BLE001 - keep goal state observable, then let the batch job fail.
         await _record_goal_follow_up_failure(
             snapshot,
@@ -324,6 +327,20 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
             },
             failure_context="missing artifact action goal progress snapshot",
         )
+
+
+async def record_artifact_goal_progress_busy_failure(
+    *,
+    conversation_id: str,
+    artifact_action_part_id: str,
+) -> GoalSnapshot | None:
+    snapshot = await GoalService.get_active_goal(conversation_id)
+    if snapshot is None:
+        return None
+    return await record_goal_progress_busy_failure(
+        snapshot,
+        idempotency_key=f"artifact_action_busy:{snapshot.goal.id}:{artifact_action_part_id}",
+    )
 
 
 async def _goal_follow_up_context(conversation_id: str) -> GoalFollowUpContext | None:
@@ -363,16 +380,7 @@ async def _checkpoint_goal_after_artifact_follow_up(
                 "outcome": result.outcome,
             },
         )
-        return result.snapshot or snapshot
-    checkpoint = result.snapshot
-    if checkpoint is None:
-        return snapshot
-    if checkpoint.goal.status == "in_progress":
-        return await run_goal_progress_follow_up(
-            checkpoint,
-            reason_key=f"artifact_action_follow_up:{artifact_action_part_id}",
-        )
-    return checkpoint
+    return result.snapshot
 
 
 async def _record_goal_follow_up_failure(
@@ -436,6 +444,7 @@ __all__ = [
     "enqueue_artifact_action_follow_up_job",
     "enqueue_goal_progress_after_artifact_action_job",
     "goal_progress_after_artifact_action_job_id",
+    "record_artifact_goal_progress_busy_failure",
     "trigger_artifact_action_follow_up",
     "trigger_goal_progress_after_artifact_action",
 ]

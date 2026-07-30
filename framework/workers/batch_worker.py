@@ -23,6 +23,7 @@ from framework.artifacts.follow_up import (
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
 from framework.batch.job_store import (
+    ASYNC_JOB_OPERATIONS,
     get_pending_jobs,
     get_submitted_provider_jobs,
     mark_failed,
@@ -42,7 +43,6 @@ from framework.batch.provider_batches import ProviderBatchError, is_provider_bat
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
-from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
@@ -402,15 +402,7 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
-            elif operation in {
-                "child_message_wake",
-                "sub_agent_async",
-                "tool_async",
-                "goal_continuation_follow_up",
-                GOAL_PROGRESS_FOLLOW_UP_OPERATION,
-                "goal_start_follow_up",
-                "goal_checkpoint_after_run",
-            }:
+            elif operation in ASYNC_JOB_OPERATIONS:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
                 if not self._has_background_capacity():

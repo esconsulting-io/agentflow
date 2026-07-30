@@ -87,6 +87,18 @@ def test_continuation_prompt_scopes_workflow_terminal_state() -> None:
     assert "Workflow terminal fields" in prompt
     assert "not the AgentFlow goal status" in prompt
     assert "not completion evidence by themselves" in prompt
+    assert "End this turn in a declared state" in prompt
+    assert "wait for another user message" not in prompt
+
+
+def test_system_recheck_prompt_teaches_the_turn_contract() -> None:
+    from framework.services import goal_continuation_runner
+
+    prompt = goal_continuation_runner._continuation_prompt(_callback_record(metadata={"system_recheck": True}))
+
+    assert "Your previous turn ended without a declared state" in prompt
+    assert "arming a durable wait" in prompt
+    assert "completing with evidence" in prompt
 
 
 def test_continuation_trigger_display_uses_wait_event_metadata() -> None:
@@ -154,7 +166,13 @@ def test_continuation_trigger_display_generalizes_event_labels() -> None:
     assert goal_continuation_runner._continuation_trigger_display(record) == "Slack message posted"
 
 
-def _stub_follow_up_context(monkeypatch: pytest.MonkeyPatch, module: object, snapshot: GoalSnapshot) -> None:
+def _stub_follow_up_context(
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    snapshot: GoalSnapshot,
+    *,
+    contract_snapshot: GoalSnapshot | None = None,
+) -> None:
     monkeypatch.setattr(module, "ensure_goal_background_run_slot", AsyncMock(return_value=None))
 
     async def _load_goal_follow_up_context(*, conversation_id: str, goal_id: str | None = None) -> GoalFollowUpContext:
@@ -163,6 +181,11 @@ def _stub_follow_up_context(monkeypatch: pytest.MonkeyPatch, module: object, sna
         return _follow_up_context(snapshot)
 
     monkeypatch.setattr(module, "load_goal_follow_up_context", _load_goal_follow_up_context)
+    monkeypatch.setattr(
+        module,
+        "enforce_goal_turn_contract",
+        AsyncMock(return_value=contract_snapshot or snapshot),
+    )
 
 
 def _stub_run_lifecycle(monkeypatch: pytest.MonkeyPatch, module: object) -> AsyncMock:
@@ -191,7 +214,12 @@ async def test_run_goal_continuation_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    _stub_follow_up_context(
+        monkeypatch,
+        goal_continuation_runner,
+        record.snapshot,
+        contract_snapshot=checkpoint_snapshot,
+    )
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
@@ -283,7 +311,12 @@ async def test_run_goal_continuation_follow_up_allows_non_terminal_next_iteratio
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    _stub_follow_up_context(
+        monkeypatch,
+        goal_continuation_runner,
+        record.snapshot,
+        contract_snapshot=checkpoint_snapshot,
+    )
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
@@ -348,7 +381,12 @@ async def test_run_goal_continuation_follow_up_accepts_agent_goal_tool_checkpoin
             ]
         ),
     )
-    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    _stub_follow_up_context(
+        monkeypatch,
+        goal_continuation_runner,
+        record.snapshot,
+        contract_snapshot=completed_snapshot,
+    )
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
@@ -359,12 +397,7 @@ async def test_run_goal_continuation_follow_up_accepts_agent_goal_tool_checkpoin
         goal_id="goal_1",
         expected_goal_version=2,
     )
-    goal_continuation_runner.ConversationService.get_conversation_parts.assert_awaited_once_with(
-        "conv_1",
-        root_call_id=root_call_id,
-        limit=None,
-    )
-    goal_continuation_runner.GoalService.get_goal.assert_awaited_once_with("goal_1")
+    goal_continuation_runner.ConversationService.get_conversation_parts.assert_not_awaited()
     record_failure.assert_not_awaited()
     complete_continuation.assert_awaited_once_with("gcont_1")
     assert result is completed_snapshot
@@ -435,7 +468,12 @@ async def test_run_goal_continuation_follow_up_accepts_agent_goal_wait_tool_chec
             ]
         ),
     )
-    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    _stub_follow_up_context(
+        monkeypatch,
+        goal_continuation_runner,
+        record.snapshot,
+        contract_snapshot=waiting_snapshot,
+    )
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
@@ -451,7 +489,7 @@ async def test_run_goal_continuation_follow_up_accepts_agent_goal_wait_tool_chec
     assert result is waiting_snapshot
 
 
-async def test_run_goal_continuation_follow_up_continues_in_progress_checkpoint(
+async def test_run_goal_continuation_follow_up_does_not_chain_another_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_continuation_runner
@@ -468,18 +506,18 @@ async def test_run_goal_continuation_follow_up_continues_in_progress_checkpoint(
     progress_snapshot = _snapshot(status="completed")
     checkpoint = AsyncMock(return_value=_checkpoint_result(checkpoint_snapshot))
     complete_continuation = AsyncMock()
-    run_progress = AsyncMock(return_value=progress_snapshot)
+    enforce_contract = AsyncMock(return_value=progress_snapshot)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    monkeypatch.setattr(goal_continuation_runner, "run_goal_progress_follow_up", run_progress)
     _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
 
     complete_continuation.assert_awaited_once_with("gcont_1")
-    run_progress.assert_awaited_once_with(checkpoint_snapshot)
+    enforce_contract.assert_awaited_once_with("goal_1", "root_1")
     assert result is progress_snapshot
 
 
@@ -512,10 +550,12 @@ async def test_run_goal_continuation_follow_up_allows_duplicate_seed_reconciliat
     )
     checkpoint = AsyncMock()
     complete_continuation = AsyncMock()
+    enforce_contract = AsyncMock(return_value=record.snapshot)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
     _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
     result = await run_goal_continuation_follow_up(record)
@@ -524,6 +564,7 @@ async def test_run_goal_continuation_follow_up_allows_duplicate_seed_reconciliat
     assert trigger_follow_up.await_args.kwargs["run_on_duplicate_seed"] is True
     checkpoint.assert_not_awaited()
     complete_continuation.assert_awaited_once_with("gcont_1")
+    enforce_contract.assert_awaited_once_with("goal_1", goal_continuation_follow_up_call_id(record))
     assert result is record.snapshot
 
 
@@ -654,7 +695,7 @@ async def test_run_goal_continuation_follow_up_blocks_goal_without_root_call_id(
     assert blocked_checkpoint.metadata["error"]["error_type"] == "MissingRootCallId"
 
 
-async def test_run_goal_continuation_follow_up_blocks_goal_without_checkpoint(
+async def test_run_goal_continuation_follow_up_enforces_contract_without_controller_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_continuation_runner
@@ -669,26 +710,69 @@ async def test_run_goal_continuation_follow_up_blocks_goal_without_checkpoint(
     )
     checkpoint = AsyncMock(return_value=_checkpoint_result(None, outcome="no_visible_turn"))
     complete_continuation = AsyncMock()
-    record_checkpoint = AsyncMock(return_value=_snapshot(status="blocked"))
+    parked_snapshot = _snapshot(status="waiting")
+    enforce_contract = AsyncMock(return_value=parked_snapshot)
     get_parts = AsyncMock(return_value=[])
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_continuation_runner.ConversationService, "get_conversation_parts", get_parts)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
-    monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
-    monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
     _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
 
-    with pytest.raises(GoalContinuationFollowUpError, match="goal checkpoint"):
+    result = await run_goal_continuation_follow_up(record)
+
+    assert result is parked_snapshot
+    complete_continuation.assert_awaited_once_with("gcont_1")
+    get_parts.assert_not_awaited()
+    enforce_contract.assert_awaited_once_with("goal_1", "root_1")
+
+
+async def test_run_goal_continuation_follow_up_blocks_when_turn_contract_setup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_runner
+
+    record = _callback_record()
+    current = _snapshot(status="in_progress")
+    current = current.model_copy(update={"goal": current.goal.model_copy(update={"version": 3})})
+    blocked = current.model_copy(update={"goal": current.goal.model_copy(update={"status": "blocked", "version": 4})})
+    monkeypatch.setattr(
+        goal_continuation_runner,
+        "trigger_agent_follow_up",
+        AsyncMock(
+            return_value=AgentFollowUpResult(
+                seed_part_id="msg_seed",
+                skipped=False,
+                root_call_id="root_1",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        goal_continuation_runner,
+        "checkpoint_active_goal_after_completed_run_result",
+        AsyncMock(return_value=_checkpoint_result(current)),
+    )
+    record_checkpoint = AsyncMock(return_value=blocked)
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "get_goal", AsyncMock(return_value=current))
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", AsyncMock())
+    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    monkeypatch.setattr(
+        goal_continuation_runner,
+        "enforce_goal_turn_contract",
+        AsyncMock(side_effect=RuntimeError("recheck enqueue failed")),
+    )
+    _stub_run_lifecycle(monkeypatch, goal_continuation_runner)
+
+    with pytest.raises(GoalContinuationFollowUpError, match="turn-contract enforcement failed"):
         await run_goal_continuation_follow_up(record)
 
-    complete_continuation.assert_awaited_once_with("gcont_1")
-    get_parts.assert_awaited_once_with("conv_1", root_call_id="root_1", limit=None)
-    record_checkpoint.assert_awaited_once()
-    blocked_checkpoint = record_checkpoint.await_args.args[1]
-    assert blocked_checkpoint.metadata["error"]["error_type"] == "MissingGoalCheckpoint"
-    assert blocked_checkpoint.metadata["error"]["checkpoint_outcome"] == "no_visible_turn"
+    failure = record_checkpoint.await_args.args[1]
+    assert failure.expected_version == 3
+    assert failure.outcome == "block"
+    assert failure.metadata["error"]["error_type"] == "RuntimeError"
 
 
 async def test_run_goal_continuation_follow_up_raises_when_failure_state_cannot_be_recorded(

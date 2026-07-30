@@ -93,8 +93,11 @@ async def test_cancel_wait_closes_active_continuation_and_cues_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_goal_feature(monkeypatch)
-    continuation = _active_continuation()
-    closed = _active_continuation(status="cancelled")
+    continuation = _active_continuation(
+        wait_kind="system_recheck",
+        summary="System re-check: the previous turn ended without a declared next step.",
+    )
+    closed = continuation.model_copy(update={"status": "cancelled"})
     monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     monkeypatch.setattr(lifecycle.GoalService, "list_continuations", AsyncMock(return_value=[continuation]))
     close_continuation = AsyncMock(return_value=closed)

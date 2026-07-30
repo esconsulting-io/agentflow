@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from pydantic import BaseModel
 import pytest
 
+from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
 from framework.batch import processor
 from framework.context.tool_context import clear_context
 from framework.goals.models import GoalRunData, GoalSnapshot
@@ -46,28 +47,43 @@ def _continuation_record() -> GoalContinuationRequestRecord:
     )
 
 
+def _background_run_conflict() -> GoalBackgroundRunInFlightError:
+    return GoalBackgroundRunInFlightError(
+        conversation_id="conv_1",
+        active_run=SimpleNamespace(id="run_active", root_call_id="root_active"),
+    )
+
+
+async def _hold_processing_lease(**kwargs) -> None:
+    await kwargs["stop_event"].wait()
+
+
+def _artifact_progress_payload() -> dict[str, str]:
+    return {
+        "operation": "goal_progress_after_artifact_action",
+        "conversation_id": "conv_1",
+        "artifact_action_part_id": "ctx_action_art_1_sent",
+    }
+
+
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_continuation_runner
     from framework.services.goal_service import GoalService
 
-    active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
-    defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)
+    defer_error = _background_run_conflict()
     retry_processing_job = AsyncMock(return_value=True)
     save_results = AsyncMock()
     mark_failed = AsyncMock()
     mark_completed = AsyncMock()
-
-    async def _heartbeat_processing_lease(**kwargs):
-        await kwargs["stop_event"].wait()
 
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "retry_processing_job", retry_processing_job)
     monkeypatch.setattr(processor, "save_results", save_results)
     monkeypatch.setattr(processor, "mark_failed", mark_failed)
     monkeypatch.setattr(processor, "mark_completed", mark_completed)
-    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=_continuation_record()))
     monkeypatch.setattr(goal_continuation_runner, "run_goal_continuation_follow_up", AsyncMock(side_effect=defer_error))
 
@@ -82,6 +98,396 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     save_results.assert_not_awaited()
     mark_failed.assert_not_awaited()
     mark_completed.assert_not_awaited()
+
+
+async def test_goal_continuation_job_blocks_and_fails_when_conflict_retries_are_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_runner
+    from framework.services.goal_service import GoalService
+
+    record = _continuation_record()
+    conflict = _background_run_conflict()
+    record_checkpoint = AsyncMock(return_value=record.snapshot)
+    mark_failed = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_continuation_runner, "run_goal_continuation_follow_up", AsyncMock(side_effect=conflict))
+
+    await processor.process_goal_continuation_follow_up_job(
+        job_id="job_1",
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "block"
+    assert checkpoint.status_message == (
+        "I couldn't continue work because the conversation stayed busy; send a message to continue."
+    )
+    mark_failed.assert_awaited_once_with("job_1", str(conflict))
+    processor.save_results.assert_awaited_once()
+
+
+async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_start_follow_up
+    from framework.services.goal_service import GoalService
+
+    conflict = _background_run_conflict()
+    retry = AsyncMock(return_value=True)
+    busy_failure = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", retry)
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
+    monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(goal_start_follow_up, "record_goal_start_busy_failure", busy_failure)
+
+    await processor.process_goal_start_follow_up_job(
+        job_id="job_start_1",
+        goal_id="goal_1",
+        conversation_run_id="run_1",
+        root_call_id="root_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    retry.assert_awaited_once()
+    busy_failure.assert_not_awaited()
+    processor.mark_failed.assert_not_awaited()
+    processor.save_results.assert_not_awaited()
+
+
+async def test_goal_start_job_blocks_and_fails_when_conflict_retries_are_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_start_follow_up
+    from framework.services.goal_service import GoalService
+
+    snapshot = _goal_snapshot()
+    conflict = _background_run_conflict()
+    record_checkpoint = AsyncMock(return_value=snapshot)
+    mark_failed = AsyncMock()
+    finish_run = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(
+        "framework.services.agent_chat_runtime.finish_conversation_run_best_effort",
+        finish_run,
+    )
+
+    await processor.process_goal_start_follow_up_job(
+        job_id="job_start_1",
+        goal_id="goal_1",
+        conversation_run_id="run_1",
+        root_call_id="root_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "block"
+    assert checkpoint.status_message == (
+        "I couldn't start work because the conversation stayed busy; send a message to continue."
+    )
+    finish_run.assert_awaited_once_with(
+        run_id="run_1",
+        status="failed",
+        error_info={"error_type": "GoalBackgroundRunInFlightError", "error_message": str(conflict)},
+    )
+    mark_failed.assert_awaited_once_with("job_start_1", str(conflict))
+    processor.save_results.assert_awaited_once()
+
+
+async def test_goal_start_job_does_not_terminalize_without_busy_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_start_follow_up
+    from framework.services.goal_service import GoalService
+
+    conflict = _background_run_conflict()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
+    monkeypatch.setattr(goal_start_follow_up, "run_goal_start_follow_up", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(goal_start_follow_up, "record_goal_start_busy_failure", AsyncMock(return_value=None))
+
+    with pytest.raises(RuntimeError, match="busy checkpoint was not recorded"):
+        await processor.process_goal_start_follow_up_job(
+            job_id="job_start_1",
+            goal_id="goal_1",
+            conversation_run_id="run_1",
+            root_call_id="root_1",
+            user_id=canonical_test_user_id("auth0|user_1"),
+        )
+
+    processor.mark_failed.assert_not_awaited()
+
+
+async def test_goal_progress_job_requeues_background_run_conflict_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+    from framework.services.goal_service import GoalService
+
+    conflict = _background_run_conflict()
+    retry = AsyncMock(return_value=True)
+    busy_failure = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", retry)
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(goal_progress_follow_up, "record_goal_progress_busy_failure", busy_failure)
+
+    await processor.process_goal_progress_follow_up_job(
+        job_id="job_progress_1",
+        goal_id="goal_1",
+        goal_version=2,
+        reason_key="resume",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    retry.assert_awaited_once()
+    busy_failure.assert_not_awaited()
+    processor.mark_failed.assert_not_awaited()
+    processor.save_results.assert_not_awaited()
+
+
+async def test_goal_progress_job_blocks_and_fails_when_conflict_retries_are_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+    from framework.services.goal_service import GoalService
+
+    snapshot = _goal_snapshot()
+    conflict = _background_run_conflict()
+    record_checkpoint = AsyncMock(return_value=snapshot)
+    mark_failed = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", AsyncMock(side_effect=conflict))
+
+    await processor.process_goal_progress_follow_up_job(
+        job_id="job_progress_1",
+        goal_id="goal_1",
+        goal_version=2,
+        reason_key="resume",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "block"
+    assert checkpoint.status_message == (
+        "I couldn't continue work because the conversation stayed busy; send a message to continue."
+    )
+    mark_failed.assert_awaited_once_with("job_progress_1", str(conflict))
+    processor.save_results.assert_awaited_once()
+
+
+async def test_due_system_recheck_enters_the_standard_continuation_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services.goal_service import GoalService
+
+    record_request = AsyncMock()
+    mark_completed = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "mark_completed", mark_completed)
+    monkeypatch.setattr(
+        GoalService,
+        "record_continuation_request_and_enqueue_follow_up",
+        record_request,
+    )
+
+    await processor.process_goal_system_recheck_job(
+        job_id="goal_system_recheck_1",
+        continuation_id="gcont_system_1",
+        idempotency_key="goal_system_recheck:goal_1:root_1",
+        feature_enabled=True,
+    )
+
+    continuation_id, request = record_request.await_args.args
+    assert continuation_id == "gcont_system_1"
+    assert request.actor_type == "system"
+    assert request.actor_id == "turn_contract"
+    assert request.idempotency_key == "goal_system_recheck:goal_1:root_1"
+    assert request.metadata == {"system_recheck": True}
+    assert record_request.await_args.kwargs == {"feature_enabled": True}
+    mark_completed.assert_awaited_once_with("goal_system_recheck_1")
+
+
+async def test_system_recheck_job_requeues_a_transient_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services.goal_service import GoalService
+
+    retry = AsyncMock(return_value=True)
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", retry)
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(
+        GoalService,
+        "record_continuation_request_and_enqueue_follow_up",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+
+    await processor.process_goal_system_recheck_job(
+        job_id="goal_system_recheck_1",
+        continuation_id="gcont_system_1",
+        idempotency_key="goal_system_recheck:goal_1:root_1",
+        feature_enabled=True,
+    )
+
+    retry.assert_awaited_once_with(
+        "goal_system_recheck_1",
+        "database unavailable",
+        max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+        retry_backoff_seconds=30,
+    )
+    processor.save_results.assert_not_awaited()
+    processor.mark_failed.assert_not_awaited()
+
+
+async def test_artifact_progress_job_requeues_background_run_conflict_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.artifacts import follow_up
+
+    conflict = _background_run_conflict()
+    busy_failure = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "set_full_context", Mock())
+    monkeypatch.setattr(processor, "clear_context", Mock())
+    monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(follow_up, "record_artifact_goal_progress_busy_failure", busy_failure)
+
+    await processor.process_artifact_goal_follow_up_job(
+        "job_artifact_1",
+        request_payload=_artifact_progress_payload(),
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    busy_failure.assert_not_awaited()
+    processor.mark_failed.assert_not_awaited()
+
+
+async def test_artifact_progress_job_blocks_and_fails_when_conflict_retries_are_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.artifacts import follow_up
+
+    conflict = _background_run_conflict()
+    snapshot = _goal_snapshot()
+    record_checkpoint = AsyncMock(return_value=snapshot)
+    mark_failed = AsyncMock()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", AsyncMock(return_value=False))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
+    monkeypatch.setattr(processor, "set_full_context", Mock())
+    monkeypatch.setattr(processor, "clear_context", Mock())
+    monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(follow_up, "trigger_goal_progress_after_artifact_action", AsyncMock(side_effect=conflict))
+
+    await processor.process_artifact_goal_follow_up_job(
+        "job_artifact_1",
+        request_payload=_artifact_progress_payload(),
+        tenant_id="tenant_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
+    )
+
+    checkpoint = record_checkpoint.await_args.args[1]
+    assert checkpoint.outcome == "block"
+    assert checkpoint.status_message == (
+        "I couldn't continue work because the conversation stayed busy; send a message to continue."
+    )
+    mark_failed.assert_awaited_once_with("job_artifact_1", str(conflict))
+
+
+async def test_background_completion_enforces_the_turn_contract_for_an_active_goal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_checkpoint_controller, goal_follow_up_context, goal_turn_contract
+
+    snapshot = _goal_snapshot()
+    checkpoint = AsyncMock()
+    enforce_contract = AsyncMock()
+    monkeypatch.setattr(
+        goal_follow_up_context,
+        "load_goal_follow_up_context",
+        AsyncMock(return_value=SimpleNamespace(snapshot=snapshot, request_context=SimpleNamespace())),
+    )
+    monkeypatch.setattr(
+        processor,
+        "trigger_agent_follow_up",
+        AsyncMock(return_value=SimpleNamespace(failed=False, skipped=False, root_call_id="root_1")),
+    )
+    monkeypatch.setattr(
+        goal_checkpoint_controller,
+        "checkpoint_active_goal_after_completed_run_result",
+        checkpoint,
+    )
+    monkeypatch.setattr(goal_turn_contract, "enforce_goal_turn_contract", enforce_contract)
+
+    await processor._trigger_agent_background_follow_up(
+        job_id="job_1",
+        conversation_id="conv_1",
+        role="tool",
+        tool_name="research",
+        tool_call_id="call_1",
+        success=True,
+        result={"status": "done"},
+    )
+
+    checkpoint.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+    enforce_contract.assert_awaited_once_with("goal_1", "root_1")
 
 
 async def test_child_message_wake_job_requeues_instead_of_reporting_failed_follow_up_as_complete(

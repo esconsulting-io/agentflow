@@ -276,8 +276,6 @@ async def _checkpoint_active_goal_after_run(
             goal_id=goal_id,
             expected_goal_version=expected_goal_version,
         )
-        if result.checkpointed:
-            await _continue_goal_after_checkpoint(result.snapshot)
         safe_increment("goal_controller.completed", tags=[f"outcome:{result.outcome}"])
     except Exception as exc:  # noqa: BLE001 - goal projection must not mask a completed chat turn
         safe_increment("goal_controller.failed")
@@ -286,20 +284,6 @@ async def _checkpoint_active_goal_after_run(
             f"root_call_id={root_call_id}: {exc}",
             exc_info=True,
         )
-
-
-async def _continue_goal_after_checkpoint(snapshot: GoalSnapshot | None) -> None:
-    if snapshot is None or snapshot.goal.status != "in_progress":
-        return
-    from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
-
-    progress_snapshot = await run_goal_progress_follow_up(snapshot)
-    if progress_snapshot is None:
-        logger.warning(
-            "Goal progress follow-up returned no snapshot",
-            data={"goal_id": snapshot.goal.id, "conversation_id": snapshot.goal.conversation_id},
-        )
-        return
 
 
 async def checkpoint_active_goal_after_completed_run(

@@ -11,10 +11,11 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
-from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalCheckpoint, GoalService
+from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
@@ -26,6 +27,7 @@ _FAILURE_TRIGGER_ID = "goal_start_follow_up"
 _FAILURE_STATUS_MESSAGE = (
     "I couldn't start working on this goal automatically. Send a message in the conversation to continue."
 )
+_BUSY_STATUS_MESSAGE = "I couldn't start work because the conversation stayed busy; send a message to continue."
 
 
 async def create_goal_start_follow_up_run(
@@ -95,6 +97,10 @@ async def run_goal_start_follow_up(
         await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
         return None
 
+    await ensure_goal_background_run_slot(
+        conversation_id=context.snapshot.goal.conversation_id,
+        root_call_id=root_call_id,
+    )
     try:
         follow_up = await trigger_agent_follow_up(
             conversation_id=context.snapshot.goal.conversation_id,
@@ -149,16 +155,21 @@ async def run_goal_start_follow_up(
             error,
         )
     await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-    checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
-        conversation_id=context.snapshot.goal.conversation_id,
-        root_call_id=follow_up.root_call_id,
-        goal_id=context.snapshot.goal.id,
-        expected_goal_version=context.snapshot.goal.version,
-    )
-    checkpoint = checkpoint_result.snapshot
-    if checkpoint_result.checkpointed and checkpoint is not None and checkpoint.goal.status == "in_progress":
-        return await run_goal_progress_follow_up(checkpoint)
-    return checkpoint
+    failure_snapshot = context.snapshot
+    try:
+        checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+            conversation_id=context.snapshot.goal.conversation_id,
+            root_call_id=follow_up.root_call_id,
+            goal_id=context.snapshot.goal.id,
+            expected_goal_version=context.snapshot.goal.version,
+        )
+        failure_snapshot = checkpoint_result.snapshot or failure_snapshot
+        return await enforce_goal_turn_contract(context.snapshot.goal.id, follow_up.root_call_id)
+    except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+        return await _record_follow_up_failure(
+            failure_snapshot,
+            error_payload_from_exception(exc),
+        )
 
 
 def goal_start_follow_up_call_id(goal_id: str) -> str:
@@ -178,10 +189,12 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
         [
             "The user just started a new goal for this conversation.",
             "",
-            "Begin working toward it now when the next useful step is immediately possible. A useful step can be a "
+            "Take the next useful step if one is timely. A useful step can be a "
             "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
             "system state is the real blocker. If the goal requires information, approval, review, or an external "
-            "wait before progress can continue, ask for or request that next step instead of simulating it.",
+            "wait before progress can continue, ask for or request that next step instead of simulating it. Then end "
+            "this turn in a declared state: a durable wait, a user request, a block, completion with evidence, or "
+            "cancellation. Waiting is a valid and often correct ending.",
             "",
             f"Objective: {snapshot.goal.objective}",
             "",
@@ -194,6 +207,23 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
 
 
 async def _record_follow_up_failure(snapshot: GoalSnapshot, error: dict[str, Any] | None) -> GoalSnapshot | None:
+    return await _record_start_block(
+        snapshot,
+        summary="Goal start follow-up failed.",
+        status_message=_FAILURE_STATUS_MESSAGE,
+        idempotency_key=f"goal_start_failure:{snapshot.goal.id}",
+        metadata={"error": redact_value(error or {})},
+    )
+
+
+async def _record_start_block(
+    snapshot: GoalSnapshot,
+    *,
+    summary: str,
+    status_message: str,
+    idempotency_key: str,
+    metadata: dict[str, Any] | None = None,
+) -> GoalSnapshot | None:
     try:
         return await GoalService.record_checkpoint(
             snapshot.goal.id,
@@ -202,15 +232,17 @@ async def _record_follow_up_failure(snapshot: GoalSnapshot, error: dict[str, Any
                 outcome="block",
                 actor_type="system",
                 actor_id=_FAILURE_TRIGGER_ID,
-                summary="Goal start follow-up failed.",
-                status_message=_FAILURE_STATUS_MESSAGE,
-                idempotency_key=f"goal_start_failure:{snapshot.goal.id}",
-                metadata={"error": redact_value(error or {})},
+                summary=summary,
+                status_message=status_message,
+                idempotency_key=idempotency_key,
+                metadata=metadata or {},
             ),
         )
     except Exception as exc:  # noqa: BLE001 - preserve the original follow-up failure as the primary signal
         logger.warning(
-            f"Failed to record blocked goal state after start follow-up failure goal_id={snapshot.goal.id}: {exc}",
+            "Failed to record blocked goal state after start follow-up failure",
+            event="goal_start_follow_up_block_failed",
+            data={"goal_id": snapshot.goal.id, "error_type": type(exc).__name__},
             exc_info=True,
         )
         return None
@@ -223,12 +255,22 @@ async def record_goal_start_follow_up_failure(
     return await _record_follow_up_failure(snapshot, error)
 
 
+async def record_goal_start_busy_failure(snapshot: GoalSnapshot) -> GoalSnapshot | None:
+    return await _record_start_block(
+        snapshot,
+        summary="Goal start deferred too many times.",
+        status_message=_BUSY_STATUS_MESSAGE,
+        idempotency_key=f"goal_start_busy:{snapshot.goal.id}:{snapshot.goal.version}",
+    )
+
+
 __all__ = [
     "create_and_enqueue_goal_start_follow_up",
     "create_goal_start_follow_up_run",
     "goal_start_follow_up_call_id",
     "goal_start_follow_up_part_id",
     "goal_start_follow_up_prompt",
+    "record_goal_start_busy_failure",
     "record_goal_start_follow_up_failure",
     "run_goal_start_follow_up",
 ]

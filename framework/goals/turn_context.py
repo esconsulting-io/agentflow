@@ -112,7 +112,10 @@ def goal_action_instruction_lines() -> list[str]:
         "checkpoint_goal for progress/evidence/user-attention/block/cancel states, and complete_goal only with "
         "completion-grade evidence.",
         "After material progress, evidence, user-attention requests, blocker discovery, criteria changes, journal "
-        "changes, or completion, persist the right goal state before ending; prose alone is not durable state.",
+        "changes, or completion, persist the right goal state before ending; prose alone is not durable state. Every "
+        "goal turn must end in a declared state: an armed durable wait, a user request, a block, completion "
+        "with evidence, or cancellation. If you end undeclared, the system parks the goal on an hourly re-check — "
+        "prefer choosing your own wait.",
         "An outbound touch is any email, calendar invite, chat message, task, or scheduled message you send or draft. "
         "After an outbound touch, the professional default is to arm one durable wait and stop; do not send or draft "
         "a second related touch in the same turn unless an immediate-follow-up exception below applies.",

@@ -35,6 +35,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_progress_follow_up",
     "goal_start_follow_up",
     "goal_checkpoint_after_run",
+    "goal_system_recheck",
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
@@ -208,6 +209,7 @@ async def create_job(
     metadata: JobMetadata,
     *,
     status_at_creation: str = "queued",
+    run_after: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Insert a job row and associated items as an upsert.
 
@@ -229,6 +231,7 @@ async def create_job(
                 items=items,
                 metadata=metadata,
                 status_at_creation=status_at_creation,
+                run_after=run_after,
             )
             await session.commit()
             return existing
@@ -245,6 +248,7 @@ async def create_job_in_session(
     items: Iterable[dict[str, Any]],
     metadata: JobMetadata,
     status_at_creation: str = "queued",
+    run_after: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Insert a job row using the caller's transaction."""
     if status_at_creation not in {"queued", "processing"}:
@@ -269,6 +273,7 @@ async def create_job_in_session(
                 processed_items,
                 metadata,
                 created_at,
+                run_after,
                 started_at
             ) VALUES (
                 :job_id,
@@ -278,6 +283,7 @@ async def create_job_in_session(
                 0,
                 :metadata,
                 :created,
+                :run_after,
                 :started_at
             )
             ON CONFLICT (id) DO NOTHING
@@ -291,6 +297,7 @@ async def create_job_in_session(
             "total": len(item_list),
             "metadata": metadata_json,
             "created": now,
+            "run_after": run_after,
             "started_at": started_at,
         },
     )
@@ -300,7 +307,7 @@ async def create_job_in_session(
                 """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       run_after, started_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE id = :job_id
                 """
@@ -593,6 +600,7 @@ async def mark_processing(job_id: str) -> bool:
                     )
                 WHERE id = :job_id
                   AND status = 'queued'
+                  AND (run_after IS NULL OR run_after <= :now)
                 """
             ),
             {"job_id": job_id, "now": now, "lease_at": now.isoformat()},
@@ -736,10 +744,18 @@ async def mark_failed(job_id: str, error: str) -> bool:
         return (result.rowcount or 0) > 0
 
 
-async def retry_processing_job(job_id: str, error: str, *, max_attempts: int) -> bool:
+async def retry_processing_job(
+    job_id: str,
+    error: str,
+    *,
+    max_attempts: int,
+    retry_backoff_seconds: int | None = None,
+) -> bool:
     """Move a processing job back to queued when it still has retry budget."""
     if max_attempts <= 1:
         return False
+    if retry_backoff_seconds is not None and retry_backoff_seconds <= 0:
+        raise ValueError("retry_backoff_seconds must be positive")
     db = await get_database()
     now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session:
@@ -751,6 +767,14 @@ async def retry_processing_job(job_id: str, error: str, *, max_attempts: int) ->
                     started_at = NULL,
                     completed_at = NULL,
                     error = :error,
+                    run_after = CASE
+                        WHEN :retry_backoff_seconds IS NULL THEN run_after
+                        ELSE :retry_at
+                            + (
+                                :retry_backoff_seconds
+                                * (COALESCE((metadata->>'failed_attempts')::int, 0) + 1)
+                            ) * INTERVAL '1 second'
+                    END,
                     metadata = jsonb_set(
                         COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at',
                         '{failed_attempts}',
@@ -762,7 +786,13 @@ async def retry_processing_job(job_id: str, error: str, *, max_attempts: int) ->
                   AND COALESCE((metadata->>'failed_attempts')::int, 0) + 1 < :max_attempts
                 """
             ),
-            {"job_id": job_id, "error": error, "max_attempts": max_attempts, "retry_at": now.isoformat()},
+            {
+                "job_id": job_id,
+                "error": error,
+                "max_attempts": max_attempts,
+                "retry_at": now,
+                "retry_backoff_seconds": retry_backoff_seconds,
+            },
         )
         await session.commit()
         return (result.rowcount or 0) > 0
@@ -1215,8 +1245,8 @@ async def get_pending_jobs(
     Returns:
         List of pending job dicts
     """
-    clauses = ["status = 'queued'"]
-    params: dict[str, Any] = {"limit": limit}
+    clauses = ["status = 'queued'", "(run_after IS NULL OR run_after <= :now)"]
+    params: dict[str, Any] = {"limit": limit, "now": datetime.now(timezone.utc)}
     if tenant_id is not None:
         clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
         params["tenant_id"] = tenant_id
@@ -1229,7 +1259,7 @@ async def get_pending_jobs(
                 f"""
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       run_after, started_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE {where_clause}
                 ORDER BY created_at ASC

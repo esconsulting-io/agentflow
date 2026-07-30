@@ -82,9 +82,11 @@ async def test_get_pending_jobs_omits_tenant_predicate_when_unscoped(monkeypatch
     assert len(session.calls) == 1
     sql = str(session.calls[0]["stmt"])
     assert "WHERE status = 'queued'" in sql
+    assert "run_after IS NULL OR run_after <= :now" in sql
     assert "metadata->>'tenant_id'" not in sql
     assert ":tenant_id IS NULL" not in sql
-    assert session.calls[0]["params"] == {"limit": 25}
+    assert session.calls[0]["params"]["limit"] == 25
+    assert session.calls[0]["params"]["now"].tzinfo is timezone.utc
 
 
 @pytest.mark.asyncio
@@ -99,7 +101,32 @@ async def test_get_pending_jobs_uses_typed_tenant_predicate_when_scoped(monkeypa
     sql = str(session.calls[0]["stmt"])
     assert "metadata->>'tenant_id' = CAST(:tenant_id AS text)" in sql
     assert ":tenant_id IS NULL" not in sql
-    assert session.calls[0]["params"] == {"tenant_id": "tenant-a", "limit": 10}
+    assert session.calls[0]["params"]["tenant_id"] == "tenant-a"
+    assert session.calls[0]["params"]["limit"] == 10
+    assert session.calls[0]["params"]["now"].tzinfo is timezone.utc
+
+
+@pytest.mark.asyncio
+async def test_retry_processing_job_defers_retries_with_linear_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(results=[_RowcountResult(1)])
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+
+    requeued = await job_store.retry_processing_job(
+        "job-1",
+        "conversation busy",
+        max_attempts=3,
+        retry_backoff_seconds=30,
+    )
+
+    assert requeued is True
+    sql = str(session.calls[0]["stmt"])
+    assert "run_after = CASE" in sql
+    assert "COALESCE((metadata->>'failed_attempts')::int, 0) + 1" in sql
+    assert "INTERVAL '1 second'" in sql
+    assert session.calls[0]["params"]["retry_backoff_seconds"] == 30
+    assert session.calls[0]["params"]["retry_at"].tzinfo is timezone.utc
 
 
 @pytest.mark.asyncio

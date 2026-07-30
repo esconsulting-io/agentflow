@@ -346,6 +346,46 @@ async def test_process_async_job_dispatches_goal_progress_payload():
 
 
 @pytest.mark.asyncio
+async def test_process_async_job_dispatches_system_recheck_with_current_feature_decision():
+    payload = {
+        "operation": "goal_system_recheck",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "continuation_id": "gcont_1",
+        "idempotency_key": "goal_system_recheck:goal_1:root_1",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch(
+            "framework.batch.processor.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1")),
+        ),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.is_goal_feature_enabled", return_value=False) as feature_enabled,
+        patch(
+            "framework.batch.processor.process_goal_system_recheck_job",
+            new=AsyncMock(),
+        ) as process_system_recheck,
+    ):
+        await process_async_job(
+            job_id="job_system_recheck_1",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    feature_enabled.assert_called_once_with("tenant_a")
+    process_system_recheck.assert_awaited_once_with(
+        job_id="job_system_recheck_1",
+        continuation_id="gcont_1",
+        idempotency_key="goal_system_recheck:goal_1:root_1",
+        feature_enabled=False,
+    )
+
+
+@pytest.mark.asyncio
 async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})

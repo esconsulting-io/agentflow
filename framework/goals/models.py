@@ -23,7 +23,7 @@ StrictBool: TypeAlias = Annotated[bool, Field(strict=True)]
 GoalRunStatus: TypeAlias = Literal["in_progress", "waiting", "blocked", "paused", "completed", "cancelled"]
 GoalCriterionStatus: TypeAlias = Literal["pending", "in_progress", "satisfied", "failed", "skipped"]
 GoalContinuationStatus: TypeAlias = Literal["active", "completed", "cancelled", "failed"]
-GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any"]
+GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any", "system_recheck"]
 GoalEventType: TypeAlias = Literal[
     "created",
     "checkpointed",

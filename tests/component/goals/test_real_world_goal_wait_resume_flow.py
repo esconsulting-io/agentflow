@@ -167,6 +167,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         )
     )
     checkpoint_goal = AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", completed_snapshot))
+    enforce_contract = AsyncMock(return_value=completed_snapshot)
     complete_continuation = AsyncMock()
     get_record = AsyncMock(return_value=record)
     mark_processing = AsyncMock(return_value=True)
@@ -193,6 +194,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint_goal)
+    monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
     await processor_module.process_goal_continuation_follow_up_job(
@@ -221,6 +223,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         goal_id="goal_1",
         expected_goal_version=2,
     )
+    enforce_contract.assert_awaited_once_with("goal_1", "root_after_calendar_acceptance")
     complete_continuation.assert_awaited_once_with(record.continuation_id)
     finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     save_results.assert_awaited_once()

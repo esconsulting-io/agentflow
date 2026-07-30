@@ -67,6 +67,7 @@ from framework.context.tool_context import (
 from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -1240,6 +1241,7 @@ async def process_async_job(
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
         "goal_checkpoint_after_run",
+        "goal_system_recheck",
     }:
         _require_async_job_internal_auth_marker(request_payload)
     else:
@@ -1324,6 +1326,14 @@ async def process_async_job(
                 ),
                 root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
                 user_id=resolved_user_id,
+            )
+            return
+        if operation == "goal_system_recheck":
+            await process_goal_system_recheck_job(
+                job_id=job_id,
+                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                feature_enabled=is_goal_feature_enabled(resolved_tenant_id),
             )
             return
         if operation == "goal_checkpoint_after_run":
@@ -1538,9 +1548,7 @@ async def process_goal_continuation_follow_up_job(
             },
         )
     except GoalBackgroundRunInFlightError as exc:
-        from config.settings import GOAL_CONTINUATION_JOB_MAX_ATTEMPTS
-
-        if await retry_processing_job(job_id, str(exc), max_attempts=GOAL_CONTINUATION_JOB_MAX_ATTEMPTS):
+        if await _retry_goal_background_run_conflict(job_id, exc):
             logger.info(
                 "Goal continuation follow-up deferred because another run is in flight",
                 event="goal_continuation_follow_up_deferred",
@@ -1553,6 +1561,11 @@ async def process_goal_continuation_follow_up_job(
                 },
             )
             return
+        from framework.services.goal_continuation_runner import record_goal_continuation_busy_failure
+
+        busy_snapshot = await record_goal_continuation_busy_failure(record)
+        if busy_snapshot is None:
+            raise RuntimeError("Goal continuation busy checkpoint was not recorded") from exc
         with contextlib.suppress(Exception):
             await save_results(
                 job_id,
@@ -1654,6 +1667,26 @@ async def process_goal_progress_follow_up_job(
         }
         await save_results(job_id, _single_result(True, result))
         await mark_completed(job_id)
+    except GoalBackgroundRunInFlightError as exc:
+        if await _retry_goal_background_run_conflict(job_id, exc):
+            return
+        from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure
+
+        busy_snapshot = await record_goal_progress_busy_failure(
+            snapshot,
+            idempotency_key=f"goal_progress_busy:{job_id}",
+        )
+        if busy_snapshot is None:
+            raise RuntimeError("Goal progress busy checkpoint was not recorded") from exc
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
+                ),
+            )
+        await mark_failed(job_id, str(exc))
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         logger.error(
             "Goal progress follow-up job failed",
@@ -1721,6 +1754,30 @@ async def process_goal_start_follow_up_job(
         }
         await save_results(job_id, _single_result(True, result))
         await mark_completed(job_id)
+    except GoalBackgroundRunInFlightError as exc:
+        if await _retry_goal_background_run_conflict(job_id, exc):
+            return
+        from framework.services.goal_start_follow_up import record_goal_start_busy_failure
+
+        busy_snapshot = await record_goal_start_busy_failure(snapshot)
+        if busy_snapshot is None:
+            raise RuntimeError("Goal start busy checkpoint was not recorded") from exc
+        from framework.services.agent_chat_runtime import finish_conversation_run_best_effort
+
+        await finish_conversation_run_best_effort(
+            run_id=conversation_run_id,
+            status="failed",
+            error_info={"error_type": type(exc).__name__, "error_message": str(exc)},
+        )
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
+                ),
+            )
+        await mark_failed(job_id, str(exc))
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         logger.error(
             "Goal start follow-up job failed",
@@ -1741,6 +1798,82 @@ async def process_goal_start_follow_up_job(
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat_task
+
+
+async def process_goal_system_recheck_job(
+    *,
+    job_id: str,
+    continuation_id: str,
+    idempotency_key: str,
+    feature_enabled: bool,
+) -> None:
+    """Convert a due system recheck into the standard continuation follow-up."""
+    if not await mark_processing(job_id):
+        return
+    try:
+        from framework.goals.models import GoalContinuationRequest
+        from framework.services.goal_service import GoalService
+        from framework.services.goal_turn_contract import SYSTEM_RECHECK_SUMMARY
+
+        await GoalService.record_continuation_request_and_enqueue_follow_up(
+            continuation_id,
+            GoalContinuationRequest(
+                actor_type="system",
+                actor_id="turn_contract",
+                summary=SYSTEM_RECHECK_SUMMARY,
+                idempotency_key=idempotency_key,
+                metadata={"system_recheck": True},
+            ),
+            feature_enabled=feature_enabled,
+        )
+        await save_results(
+            job_id,
+            _single_result(True, {"status": "completed", "continuation_id": continuation_id}),
+        )
+        await mark_completed(job_id)
+    except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
+        from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
+
+        if await retry_processing_job(
+            job_id,
+            str(exc),
+            max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+            retry_backoff_seconds=30,
+        ):
+            logger.warning(
+                "Goal system recheck job failed and was requeued",
+                event="goal_system_recheck_job_requeued",
+                data={
+                    "job_id": job_id,
+                    "continuation_id": continuation_id,
+                    "error_type": type(exc).__name__,
+                },
+                exc_info=True,
+            )
+            return
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {
+                        "error_message": str(exc),
+                        "error_type": type(exc).__name__,
+                        "continuation_id": continuation_id,
+                    },
+                ),
+            )
+        logger.error(
+            "Goal system recheck job failed",
+            event="goal_system_recheck_job_failed",
+            data={
+                "job_id": job_id,
+                "continuation_id": continuation_id,
+                "error_type": type(exc).__name__,
+            },
+            exc_info=True,
+        )
+        await mark_failed(job_id, str(exc))
 
 
 async def process_goal_checkpoint_after_run_job(
@@ -1768,7 +1901,6 @@ async def process_goal_checkpoint_after_run_job(
     )
     try:
         from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
-        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 
         result = await checkpoint_active_goal_after_completed_run_result(
             conversation_id=conversation_id,
@@ -1776,8 +1908,6 @@ async def process_goal_checkpoint_after_run_job(
             goal_id=goal_id,
             expected_goal_version=expected_goal_version,
         )
-        if result.checkpointed and result.snapshot is not None and result.snapshot.goal.status == "in_progress":
-            await run_goal_progress_follow_up(result.snapshot)
         await save_results(
             job_id,
             _single_result(
@@ -1848,6 +1978,17 @@ def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
     goal_owner_user_id = record.snapshot.goal.created_by_user_id
     if goal_owner_user_id is not None and goal_owner_user_id != user_id:
         raise ValueError("Goal continuation follow-up job user does not match the goal owner")
+
+
+async def _retry_goal_background_run_conflict(job_id: str, error: GoalBackgroundRunInFlightError) -> bool:
+    from config.settings import GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
+
+    return await retry_processing_job(
+        job_id,
+        str(error),
+        max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
+        retry_backoff_seconds=30,
+    )
 
 
 async def process_artifact_goal_follow_up_job(
@@ -1930,6 +2071,22 @@ async def process_artifact_goal_follow_up_job(
                     "current_status": current.get("status") if current else None,
                 },
             )
+    except GoalBackgroundRunInFlightError as exc:
+        if await _retry_goal_background_run_conflict(job_id, exc):
+            return
+        if operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
+            from framework.artifacts.follow_up import record_artifact_goal_progress_busy_failure
+
+            busy_snapshot = await record_artifact_goal_progress_busy_failure(
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                artifact_action_part_id=require_non_empty_str(
+                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
+                    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+                ),
+            )
+            if busy_snapshot is None:
+                raise RuntimeError("Artifact goal progress busy checkpoint was not recorded") from exc
+        await mark_failed(job_id, str(exc))
     except Exception as exc:
         logger.error(
             "Artifact goal follow-up job failed",
@@ -2056,20 +2213,15 @@ async def _trigger_agent_background_follow_up(
         return
     if goal_context is not None and follow_up.root_call_id is not None:
         from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
-        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+        from framework.services.goal_turn_contract import enforce_goal_turn_contract
 
-        checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+        await checkpoint_active_goal_after_completed_run_result(
             conversation_id=conversation_id,
             root_call_id=follow_up.root_call_id,
             goal_id=goal_context.snapshot.goal.id,
             expected_goal_version=goal_context.snapshot.goal.version,
         )
-        if (
-            checkpoint_result.checkpointed
-            and checkpoint_result.snapshot is not None
-            and checkpoint_result.snapshot.goal.status == "in_progress"
-        ):
-            await run_goal_progress_follow_up(checkpoint_result.snapshot)
+        await enforce_goal_turn_contract(goal_context.snapshot.goal.id, follow_up.root_call_id)
 
 
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
@@ -3588,6 +3740,7 @@ __all__ = [
     "process_async_job",
     "process_goal_continuation_follow_up_job",
     "process_goal_start_follow_up_job",
+    "process_goal_system_recheck_job",
     "process_goal_checkpoint_after_run_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",

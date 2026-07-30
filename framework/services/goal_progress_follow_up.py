@@ -10,9 +10,11 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
+from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
@@ -24,157 +26,126 @@ _FAILURE_TRIGGER_ID = "goal_progress_follow_up"
 _MISSING_CHECKPOINT_STATUS_MESSAGE = (
     "I made progress but couldn't update the goal state automatically. Send a message to continue."
 )
-_MAX_STEPS_STATUS_MESSAGE = (
-    "I paused automatic goal work after several steps. Review the latest progress and send a message to continue."
-)
-_MAX_AUTOMATIC_STEPS = 5
+_BUSY_STATUS_MESSAGE = "I couldn't continue work because the conversation stayed busy; send a message to continue."
 
 
 async def run_goal_progress_follow_up(
     snapshot: GoalSnapshot,
     *,
-    max_steps: int = _MAX_AUTOMATIC_STEPS,
     reason_key: str | None = None,
     allow_waiting_start: bool = False,
     run_user_id: str | None = None,
 ) -> GoalSnapshot | None:
-    """Run bounded hidden follow-up turns while a goal still needs agent work."""
+    """Run one hidden follow-up turn for an active goal."""
     current = snapshot
-    for step in range(max_steps):
-        if current.goal.status != "in_progress" and not (
-            allow_waiting_start and step == 0 and current.goal.status == "waiting"
-        ):
-            return current
+    if current.goal.status != "in_progress" and not (allow_waiting_start and current.goal.status == "waiting"):
+        return current
 
-        conversation_run_id: str | None = None
+    context = await load_goal_follow_up_context(
+        conversation_id=current.goal.conversation_id,
+        goal_id=current.goal.id,
+    )
+    if context is None:
+        return current
+    current = context.snapshot
+    if current.goal.status != "in_progress" and not (allow_waiting_start and current.goal.status == "waiting"):
+        return current
 
-        try:
-            context = await load_goal_follow_up_context(
-                conversation_id=current.goal.conversation_id,
-                goal_id=current.goal.id,
-            )
-            if context is None:
-                return current
-            current = context.snapshot
-            if current.goal.status != "in_progress" and not (
-                allow_waiting_start and step == 0 and current.goal.status == "waiting"
-            ):
-                return current
-            root_call_id = goal_progress_follow_up_call_id(
-                current.goal.id,
-                current.goal.version,
-                reason_key=reason_key,
-            )
-            seed_part_id = goal_progress_follow_up_part_id(
-                current.goal.id,
-                current.goal.version,
-                reason_key=reason_key,
-            )
-            effective_run_user_id = current.goal.created_by_user_id if run_user_id is None else run_user_id
-            if effective_run_user_id is None:
-                raise ValueError("Goal progress follow-up requires a run user.")
-            conversation_run_id = await _create_progress_run(
-                current,
-                root_call_id=root_call_id,
-                seed_part_id=seed_part_id,
-                run_user_id=effective_run_user_id,
-            )
-            follow_up = await trigger_agent_follow_up(
-                conversation_id=current.goal.conversation_id,
-                prompt=goal_progress_follow_up_prompt(current),
-                seed_part_id=seed_part_id,
-                trigger_type=_TRIGGER_TYPE,
-                trigger_display=_TRIGGER_DISPLAY,
-                call_id_prefix=_CALL_ID_PREFIX,
-                root_call_id=root_call_id,
-                extra_metadata={
-                    "goal_id": current.goal.id,
-                    "goal_version": current.goal.version,
-                    **({"reason_key": reason_key} if reason_key else {}),
-                },
-                run_on_duplicate_seed=True,
-                run_kwargs={"request_context": context.request_context},
-                conversation_run_id=conversation_run_id,
-                run_user_id=effective_run_user_id,
-            )
-        except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
-            error = error_payload_from_exception(exc)
-            logger.warning(
-                f"Goal progress follow-up failed for goal_id={current.goal.id}: {redact_text(str(exc))}",
-                exc_info=True,
-            )
-            if conversation_run_id is not None:
-                await finish_conversation_run_best_effort(
-                    run_id=conversation_run_id,
-                    status="failed",
-                    error_info=error,
-                )
-            return await _record_progress_failure(current, error)
-
-        if follow_up.failed:
+    root_call_id = goal_progress_follow_up_call_id(
+        current.goal.id,
+        current.goal.version,
+        reason_key=reason_key,
+    )
+    seed_part_id = goal_progress_follow_up_part_id(
+        current.goal.id,
+        current.goal.version,
+        reason_key=reason_key,
+    )
+    await ensure_goal_background_run_slot(
+        conversation_id=current.goal.conversation_id,
+        root_call_id=root_call_id,
+    )
+    conversation_run_id: str | None = None
+    try:
+        effective_run_user_id = current.goal.created_by_user_id if run_user_id is None else run_user_id
+        if effective_run_user_id is None:
+            raise ValueError("Goal progress follow-up requires a run user.")
+        conversation_run_id = await _create_progress_run(
+            current,
+            root_call_id=root_call_id,
+            seed_part_id=seed_part_id,
+            run_user_id=effective_run_user_id,
+        )
+        follow_up = await trigger_agent_follow_up(
+            conversation_id=current.goal.conversation_id,
+            prompt=goal_progress_follow_up_prompt(current),
+            seed_part_id=seed_part_id,
+            trigger_type=_TRIGGER_TYPE,
+            trigger_display=_TRIGGER_DISPLAY,
+            call_id_prefix=_CALL_ID_PREFIX,
+            root_call_id=root_call_id,
+            extra_metadata={
+                "goal_id": current.goal.id,
+                "goal_version": current.goal.version,
+                **({"reason_key": reason_key} if reason_key else {}),
+            },
+            run_on_duplicate_seed=True,
+            run_kwargs={"request_context": context.request_context},
+            conversation_run_id=conversation_run_id,
+            run_user_id=effective_run_user_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
+        error = error_payload_from_exception(exc)
+        logger.warning(
+            "Goal progress follow-up failed",
+            event="goal_progress_follow_up_failed",
+            data={"goal_id": current.goal.id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        if conversation_run_id is not None:
             await finish_conversation_run_best_effort(
                 run_id=conversation_run_id,
                 status="failed",
-                error_info=follow_up.error,
+                error_info=error,
             )
-            return await _record_progress_failure(current, follow_up.error)
+        return await _record_progress_failure(current, error)
 
-        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-        if follow_up.skipped:
-            return current
-        if follow_up.root_call_id is None:
-            return await _record_progress_failure(
-                current,
-                {
-                    "error_type": "MissingRootCallId",
-                    "error_message": "Goal progress follow-up did not produce a root call id.",
-                },
-            )
-
-        checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
-            conversation_id=current.goal.conversation_id,
-            root_call_id=follow_up.root_call_id,
-            goal_id=current.goal.id,
-            expected_goal_version=current.goal.version,
+    if follow_up.failed:
+        await finish_conversation_run_best_effort(
+            run_id=conversation_run_id,
+            status="failed",
+            error_info=follow_up.error,
         )
-        checkpoint = checkpoint_result.snapshot
-        if checkpoint is None or not checkpoint_result.checkpointed:
-            changed = await _fresh_snapshot_if_goal_changed(current)
-            if changed is not None:
-                current = changed
-                continue
-            return await _record_progress_failure(
-                current,
-                {
-                    "error_type": "MissingGoalCheckpoint",
-                    "error_message": "Goal progress follow-up did not produce a goal checkpoint.",
-                    "checkpoint_outcome": checkpoint_result.outcome,
-                },
-            )
-        current = checkpoint
+        return await _record_progress_failure(current, follow_up.error)
 
-    if current.goal.status == "in_progress":
-        logger.warning(
-            "Goal reached max automatic progress steps without completion",
-            data={"goal_id": current.goal.id, "conversation_id": current.goal.conversation_id, "max_steps": max_steps},
-        )
-        return await _record_blocked_checkpoint(
+    await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
+    if follow_up.skipped:
+        contract_root_call_id = root_call_id
+    elif follow_up.root_call_id is None:
+        return await _record_progress_failure(
             current,
-            summary="Automatic goal progress reached its step limit.",
-            status_message=_MAX_STEPS_STATUS_MESSAGE,
-            idempotency_key=f"goal_progress_step_limit:{current.goal.id}:{current.goal.version}",
-            metadata={"max_steps": max_steps},
+            {
+                "error_type": "MissingRootCallId",
+                "error_message": "Goal progress follow-up did not produce a root call id.",
+            },
         )
-    return current
+    else:
+        contract_root_call_id = follow_up.root_call_id
+        try:
+            checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+                conversation_id=current.goal.conversation_id,
+                root_call_id=contract_root_call_id,
+                goal_id=current.goal.id,
+                expected_goal_version=current.goal.version,
+            )
+            current = checkpoint_result.snapshot or current
+        except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+            return await _record_progress_failure(current, error_payload_from_exception(exc))
 
-
-async def _fresh_snapshot_if_goal_changed(snapshot: GoalSnapshot) -> GoalSnapshot | None:
-    latest = await GoalService.get_goal(snapshot.goal.id)
-    if latest is None:
-        return None
-    if latest.goal.version == snapshot.goal.version:
-        return None
-    return latest
+    try:
+        return await enforce_goal_turn_contract(current.goal.id, contract_root_call_id)
+    except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+        return await _record_progress_failure(current, error_payload_from_exception(exc))
 
 
 async def _create_progress_run(
@@ -232,10 +203,12 @@ def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:
         [
             "Continue working on the active goal.",
             "",
-            "Use the current durable goal state and conversation history to take the next concrete step, including a "
+            "Use the current durable goal state and conversation history to take the next useful step if one is "
+            "timely, including a "
             "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
-            "system state is the real blocker. Do not wait for another user message unless you need information, "
-            "approval, review, or an external event.",
+            "system state is the real blocker.",
+            "End this turn in a declared state: a durable wait, a user request, a block, completion with evidence, "
+            "or cancellation. Waiting is a valid and often correct ending.",
             "If this run started from a check-in, timeout, or stale external wait and waiting is still the right "
             "professional move, re-arm the durable wait with delay, wait_until, or wait_for_any. If waiting is no "
             "longer right, checkpoint the user-owned, blocked, complete, cancelled, or immediately actionable state "
@@ -259,6 +232,15 @@ async def _record_progress_failure(snapshot: GoalSnapshot, error: dict[str, Any]
         status_message=_MISSING_CHECKPOINT_STATUS_MESSAGE,
         idempotency_key=f"goal_progress_failure:{snapshot.goal.id}:{snapshot.goal.version}",
         metadata={"error": redact_value(error or {})},
+    )
+
+
+async def record_goal_progress_busy_failure(snapshot: GoalSnapshot, *, idempotency_key: str) -> GoalSnapshot | None:
+    return await _record_blocked_checkpoint(
+        snapshot,
+        summary="Goal progress deferred too many times.",
+        status_message=_BUSY_STATUS_MESSAGE,
+        idempotency_key=idempotency_key,
     )
 
 
@@ -297,5 +279,6 @@ __all__ = [
     "goal_progress_follow_up_call_id",
     "goal_progress_follow_up_part_id",
     "goal_progress_follow_up_prompt",
+    "record_goal_progress_busy_failure",
     "run_goal_progress_follow_up",
 ]

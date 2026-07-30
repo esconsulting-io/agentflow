@@ -281,6 +281,8 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
         "duplicate wait",
         "Blocked goals",
         "artifact",
+        "declared state",
+        "hourly re-check",
     ):
         assert required_term in prompt
     assert all("list_goal_continuation_options" not in line for line in lines)
