@@ -108,6 +108,7 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from framework.workflow_output import materialize_workflow_output
 
 logger = get_logger()
 
@@ -2309,9 +2310,20 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
     assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
     if not assistant_message:
         return {}
+    final_response_parts = [
+        part
+        for part in assistant_parts
+        if isinstance(getattr(part, "extra_metadata", None), dict) and part.extra_metadata.get("final_response") is True
+    ]
+    final_response_part = final_response_parts[-1] if final_response_parts else assistant_parts[-1]
     return {
         "assistant_message": assistant_message,
         "assistant_part_id": assistant_parts[-1].id if assistant_parts else None,
+        "_workflow_output": materialize_workflow_output(
+            assistant_message=assistant_message,
+            final_response_content=final_response_part.content or "",
+            final_response_metadata=getattr(final_response_part, "extra_metadata", None),
+        ),
     }
 
 
@@ -2476,28 +2488,34 @@ def _workflow_updated_context_from_events(
     events: list[dict[str, Any]],
     origin_metadata: dict[str, Any] | None,
     assistant_payload: dict[str, Any],
+    run_status: str = "completed",
 ) -> dict[str, Any]:
     node_key = _workflow_node_key_from_origin_metadata(origin_metadata)
-    assistant_message = assistant_payload.get("assistant_message")
-    if not node_key:
+    if not node_key or run_status != "completed":
         return {}
 
     action_handles = _workflow_action_handles_from_events(events)
     step_output: dict[str, Any] = {}
+    if "_workflow_output" in assistant_payload:
+        step_output["output"] = assistant_payload["_workflow_output"]
+    else:
+        assistant_message = assistant_payload.get("assistant_message")
+        if isinstance(assistant_message, str) and assistant_message:
+            step_output["output"] = assistant_message
 
     if action_handles:
         step_output.update(action_handles[0])
         step_output["action"] = action_handles[0]
         step_output["actions"] = action_handles
-    if isinstance(assistant_message, str) and assistant_message:
-        if action_handles:
-            step_output["assistant_message"] = assistant_message
-        else:
-            step_output["output"] = assistant_message
-
     if not step_output:
         return {}
     return {"steps": {node_key: step_output}}
+
+
+def _public_agent_text_response_payload(assistant_payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: assistant_payload[key] for key in ("assistant_message", "assistant_part_id") if key in assistant_payload
+    }
 
 
 async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
@@ -2534,7 +2552,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         "run_status": run_status,
         "error": error_info,
         **terminal_error_response_flags(error_info),
-        **assistant_payload,
+        **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
     }
     if not in_progress:
@@ -2542,6 +2560,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
             events=[],
             origin_metadata=getattr(conversation, "origin_metadata", None),
             assistant_payload=assistant_payload,
+            run_status=run_status,
         )
         if updated_context:
             response["updatedContext"] = updated_context

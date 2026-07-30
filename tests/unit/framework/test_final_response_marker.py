@@ -44,12 +44,19 @@ def _turn_result(content: str = "final answer") -> ChatTurnResult:
     )
 
 
-def _run_state() -> _RunState:
+def _run_state(
+    *,
+    origin_type: str | None = None,
+    response_format: dict | None = None,
+) -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(origin_type=origin_type),
         response_chain=MagicMock(),
         executor=MagicMock(),
-        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        params=LLMCallOverrides(
+            model="openai/gpt-5.4",
+            response_format=response_format,
+        ),
         system_messages=[],
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
@@ -102,6 +109,66 @@ async def test_final_phase_sets_final_response_marker_in_extra_metadata():
     )
 
     assert captured_metadata.get("final_response") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response_format", "expected_kind"),
+    [
+        (None, "text"),
+        ({"type": "json_object"}, "json"),
+        (
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "classification",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {"type": {"type": "string"}},
+                        "required": ["type"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "json",
+        ),
+    ],
+)
+async def test_final_workflow_response_persists_output_contract(response_format, expected_kind):
+    agent, captured_metadata = _capture_agent()
+
+    await agent._persist_final_assistant_turn(
+        context=_context(),
+        run_state=_run_state(origin_type="workflow_chat", response_format=response_format),
+        turn_result=_turn_result(),
+        will_reflect=False,
+        phase_text="final",
+        phase_reasoning="final_reasoning",
+        is_final=True,
+    )
+
+    assert captured_metadata["workflow_output"] == {
+        "version": 1,
+        "kind": expected_kind,
+    }
+
+
+@pytest.mark.asyncio
+async def test_final_user_chat_response_does_not_persist_workflow_output_contract():
+    agent, captured_metadata = _capture_agent()
+
+    await agent._persist_final_assistant_turn(
+        context=_context(),
+        run_state=_run_state(origin_type="user_chat", response_format={"type": "json_object"}),
+        turn_result=_turn_result(),
+        will_reflect=False,
+        phase_text="final",
+        phase_reasoning="final_reasoning",
+        is_final=True,
+    )
+
+    assert "workflow_output" not in captured_metadata
 
 
 @pytest.mark.asyncio

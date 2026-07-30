@@ -283,9 +283,30 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
         captured["conversation_id"] = conversation_id
         captured.update(kwargs)
         return [
-            SimpleNamespace(id="seg_2", seq=2, part_type=AGENT_TEXT_PART_TYPE, call_id="root_1", content="second"),
-            SimpleNamespace(id="seg_child", seq=3, part_type=AGENT_TEXT_PART_TYPE, call_id="child_1", content="child"),
-            SimpleNamespace(id="seg_1", seq=1, part_type=AGENT_TEXT_PART_TYPE, call_id="root_1", content="first"),
+            SimpleNamespace(
+                id="seg_2",
+                seq=2,
+                part_type=AGENT_TEXT_PART_TYPE,
+                call_id="root_1",
+                content="second",
+                extra_metadata={"final_response": True},
+            ),
+            SimpleNamespace(
+                id="seg_child",
+                seq=3,
+                part_type=AGENT_TEXT_PART_TYPE,
+                call_id="child_1",
+                content="child",
+                extra_metadata={},
+            ),
+            SimpleNamespace(
+                id="seg_1",
+                seq=1,
+                part_type=AGENT_TEXT_PART_TYPE,
+                call_id="root_1",
+                content="first",
+                extra_metadata={},
+            ),
         ]
 
     monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", _fake_get_conversation_parts)
@@ -298,7 +319,79 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
     assert payload == {
         "assistant_message": "first\n\nsecond",
         "assistant_part_id": "seg_2",
+        "_workflow_output": "first\n\nsecond",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "workflow_output_metadata",
+    [
+        {"version": 1, "kind": "json"},
+    ],
+)
+async def test_agent_text_response_payload_materializes_json_workflow_output(
+    monkeypatch,
+    workflow_output_metadata,
+):
+    from app.endpoints import execution as exec_mod
+
+    async def _fake_get_conversation_parts(*args: Any, **kwargs: Any):
+        return [
+            SimpleNamespace(
+                id="seg_1",
+                seq=1,
+                part_type=AGENT_TEXT_PART_TYPE,
+                call_id="root_1",
+                content='{"type":"a","customer":{"category":"enterprise"}}',
+                extra_metadata={
+                    "final_response": True,
+                    "workflow_output": workflow_output_metadata,
+                },
+            )
+        ]
+
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", _fake_get_conversation_parts)
+
+    payload = await exec_mod._agent_text_response_payload("conv_1", "root_1")
+
+    assert payload["_workflow_output"] == {
+        "type": "a",
+        "customer": {"category": "enterprise"},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        '["a","b"]',
+        '{"score":NaN}',
+    ],
+)
+async def test_agent_text_response_payload_rejects_invalid_marked_json_output(monkeypatch, content):
+    from app.endpoints import execution as exec_mod
+
+    async def _fake_get_conversation_parts(*args: Any, **kwargs: Any):
+        return [
+            SimpleNamespace(
+                id="seg_1",
+                seq=1,
+                part_type=AGENT_TEXT_PART_TYPE,
+                call_id="root_1",
+                content=content,
+                extra_metadata={
+                    "final_response": True,
+                    "workflow_output": {"version": 1, "kind": "json"},
+                },
+            )
+        ]
+
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", _fake_get_conversation_parts)
+
+    with pytest.raises(ValueError, match="workflow output"):
+        await exec_mod._agent_text_response_payload("conv_1", "root_1")
 
 
 def _build_request(
@@ -1625,7 +1718,13 @@ async def test_existing_chat_response_payload_replays_workflow_updated_context(m
     monkeypatch.setattr(
         shared_mod,
         "_agent_text_response_payload",
-        AsyncMock(return_value={"assistant_message": "triage complete", "assistant_part_id": "part-9"}),
+        AsyncMock(
+            return_value={
+                "assistant_message": '{"type":"a"}',
+                "assistant_part_id": "part-9",
+                "_workflow_output": {"type": "a"},
+            }
+        ),
     )
     monkeypatch.setattr(
         exec_mod.ConversationService,
@@ -1645,7 +1744,86 @@ async def test_existing_chat_response_payload_replays_workflow_updated_context(m
 
     payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
 
-    assert payload["updatedContext"] == {"steps": {"n_3_agentflow_chat": {"output": "triage complete"}}}
+    assert payload["updatedContext"] == {"steps": {"n_3_agentflow_chat": {"output": {"type": "a"}}}}
+    assert "_workflow_output" not in payload
+
+
+@pytest.mark.asyncio
+async def test_chat_response_payload_keeps_action_handles_next_to_output(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    monkeypatch.setattr(
+        exec_mod,
+        "_agent_text_response_payload",
+        AsyncMock(
+            return_value={
+                "assistant_message": '{"type":"a"}',
+                "assistant_part_id": "part-9",
+                "_workflow_output": {"type": "a"},
+            }
+        ),
+    )
+    monkeypatch.setattr(exec_mod, "_presented_artifacts_payload", AsyncMock(return_value={}))
+
+    payload = await exec_mod._chat_response_payload(
+        events=[
+            {
+                "type": "tool_result",
+                "content": {
+                    "action_handle": {
+                        "kind": "email_message",
+                        "message_id": "message-1",
+                    }
+                },
+            }
+        ],
+        conversation_id="conv-1",
+        message_id="msg-1",
+        root_call_id="rc-1",
+        run_status="completed",
+        error_info=None,
+        origin_metadata={"node_key": "n_3_agentflow_chat"},
+    )
+
+    step_output = payload["updatedContext"]["steps"]["n_3_agentflow_chat"]
+    assert step_output["output"] == {"type": "a"}
+    assert step_output["action"] == {
+        "kind": "email_message",
+        "origin": "agent",
+        "message_id": "message-1",
+    }
+    assert "assistant_message" not in step_output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_status", ["failed", "cancelled", "running"])
+async def test_chat_response_payload_only_publishes_workflow_output_after_success(monkeypatch, run_status):
+    from app.endpoints import execution as exec_mod
+
+    monkeypatch.setattr(
+        exec_mod,
+        "_agent_text_response_payload",
+        AsyncMock(
+            return_value={
+                "assistant_message": "partial",
+                "assistant_part_id": "part-9",
+                "_workflow_output": "partial",
+            }
+        ),
+    )
+    monkeypatch.setattr(exec_mod, "_presented_artifacts_payload", AsyncMock(return_value={}))
+
+    payload = await exec_mod._chat_response_payload(
+        events=[],
+        conversation_id="conv-1",
+        message_id="msg-1",
+        root_call_id="rc-1",
+        run_status=run_status,
+        error_info={"error_type": "Failure"} if run_status == "failed" else None,
+        origin_metadata={"node_key": "n_3_agentflow_chat"},
+    )
+
+    assert "updatedContext" not in payload
 
 
 @pytest.mark.asyncio

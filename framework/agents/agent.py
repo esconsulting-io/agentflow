@@ -71,6 +71,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
+from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import (
@@ -143,6 +144,10 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.vision.content_parts import extract_text_from_content
+from framework.workflow_output import (
+    WORKFLOW_OUTPUT_METADATA_KEY,
+    build_workflow_output_metadata,
+)
 
 logger = get_logger()
 
@@ -4738,6 +4743,10 @@ class Agent(PromptMixin, Executable):
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
+                if run_state.request_context.origin_type == WORKFLOW_CHAT_ORIGIN_TYPE:
+                    extra_metadata[WORKFLOW_OUTPUT_METADATA_KEY] = build_workflow_output_metadata(
+                        run_state.params.response_format
+                    )
                 if turn_result.finish_reason == "length":
                     extra_metadata["truncated"] = True
             persistence_tasks.append(

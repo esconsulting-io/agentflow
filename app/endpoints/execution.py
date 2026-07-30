@@ -66,6 +66,7 @@ from app.endpoints.shared import (
     _existing_chat_stream_event,
     _persist_error_assistant_message,
     _presented_artifacts_payload,
+    _public_agent_text_response_payload,
     _resolve_agent_db_id,
     _workflow_updated_context_from_events,
     conflict_error,
@@ -881,13 +882,14 @@ async def _chat_response_payload(
         "run_status": run_status,
         "error": error_info or None,
         **agent_chat_runtime.terminal_error_response_flags(error_info),
-        **assistant_payload,
+        **_public_agent_text_response_payload(assistant_payload),
         **artifacts_payload,
     }
     updated_context = _workflow_updated_context_from_events(
         events=events,
         origin_metadata=origin_metadata,
         assistant_payload=assistant_payload,
+        run_status=run_status,
     )
     if updated_context:
         response["updatedContext"] = updated_context

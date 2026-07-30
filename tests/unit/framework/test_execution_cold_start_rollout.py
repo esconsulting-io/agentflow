@@ -162,7 +162,7 @@ def test_workflow_updated_context_uses_public_tool_result_events():
                         "thread_id": "thread-1",
                     }
                 ],
-                "assistant_message": "Sent.",
+                "output": "Sent.",
             }
         }
     }
@@ -228,7 +228,7 @@ def test_workflow_updated_context_accepts_email_action_handle_without_thread_id(
                         "message_id": "msg-1",
                     }
                 ],
-                "assistant_message": "Sent.",
+                "output": "Sent.",
             }
         }
     }
