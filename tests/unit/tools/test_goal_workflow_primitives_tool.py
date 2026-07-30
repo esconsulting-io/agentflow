@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -73,6 +75,30 @@ def _result(summary: str = "Waiting for Justin to accept the meeting") -> GoalWo
     )
 
 
+def _wait_for_any_signature(*, object_id: str) -> dict[str, Any]:
+    return {
+        "config": {
+            "branches": [
+                {
+                    "id": "original_acceptance_id",
+                    "label": "Original acceptance label",
+                    "waitType": "event",
+                    "source": "calendar",
+                    "eventType": "event_updated",
+                    "eventFilter": {"filters": [{"field": "objectId", "operator": "equals", "value": object_id}]},
+                },
+                {
+                    "id": "original_timeout_id",
+                    "label": "Original timeout label",
+                    "waitType": "timer",
+                    "durationValue": 2,
+                    "durationUnit": "hours",
+                },
+            ]
+        }
+    }
+
+
 def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
     return {
         "runtime": build_tool_runtime_context(
@@ -85,6 +111,8 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
 
 @pytest.fixture(autouse=True)
 def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(primitives, "_wait_event_catalog_cache", None, raising=False)
+    monkeypatch.setattr(primitives, "_wait_event_catalog_lock", asyncio.Lock(), raising=False)
     monkeypatch.setattr(
         primitives,
         "fetch_workflow_event_catalog_via_api",
@@ -194,6 +222,75 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     assert "Copy event_id and wait_filter_fields.id exactly" in result["event_filter_contract"]
     assert "meeting_id" in result["event_filter_contract"]
     assert "Filter values must be literal" in result["event_filter_contract"]
+
+
+async def test_goal_wait_event_catalog_cache_single_flights_and_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    fetch_started = asyncio.Event()
+    release_fetch = asyncio.Event()
+
+    async def _fetch_catalog(*, tool_name: str) -> dict[str, Any]:
+        assert tool_name in {"list_goal_wait_events", "wait_until"}
+        fetch_started.set()
+        await release_fetch.wait()
+        return catalog_response
+
+    fetch_catalog = AsyncMock(side_effect=_fetch_catalog)
+    clock = [100.0]
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "monotonic", lambda: clock[0], raising=False)
+
+    config = {
+        "waitType": "event",
+        "source": "mail",
+        "eventType": "email_received",
+        "eventFilter": {"filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}]},
+    }
+    first = asyncio.create_task(primitives._validate_event_wait_fields(config, tool_name="wait_until"))
+    second = asyncio.create_task(primitives._validate_event_wait_fields(config, tool_name="wait_until"))
+    await fetch_started.wait()
+    assert fetch_catalog.await_count == 1
+
+    release_fetch.set()
+    await asyncio.gather(first, second)
+    await list_goal_wait_events()
+    assert fetch_catalog.await_count == 1
+
+    clock[0] += 61
+    await list_goal_wait_events()
+    assert fetch_catalog.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("invalid_field", "expected_error"),
+    [
+        ({"name": "threadId"}, "event.waitFilterFields.id"),
+        (
+            {"id": "objectId", "allowedValues": [" accepted "]},
+            "invalid allowedValues for calendar.event_updated.objectId",
+        ),
+    ],
+    ids=["missing-field-id", "invalid-allowed-values"],
+)
+async def test_goal_wait_event_catalog_cache_does_not_store_invalid_responses(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_field: dict[str, Any],
+    expected_error: str,
+) -> None:
+    valid_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    invalid_response = json.loads(json.dumps(valid_response))
+    invalid_response["journeyEventCatalog"]["sources"][0]["events"][0]["waitFilterFields"] = [invalid_field]
+    fetch_catalog = AsyncMock(side_effect=[invalid_response, valid_response])
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+
+    with pytest.raises(ToolError, match=expected_error):
+        await list_goal_wait_events()
+
+    assert (await list_goal_wait_events())["result"] == "ok"
+    await list_goal_wait_events()
+    assert fetch_catalog.await_count == 2
 
 
 async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,7 +433,9 @@ async def test_wait_until_event_maps_semantic_fields(monkeypatch: pytest.MonkeyP
         purpose="Waiting for Justin to accept the meeting",
         wait_type="event",
         event_id="calendar.event_updated",
-        event_filter={"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]},
+        event_filter={
+            "filterGroups": [{"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]}]
+        },
         metadata={"meetingId": "meeting_1"},
         **_runtime_kwargs(),
     )
@@ -346,16 +445,20 @@ async def test_wait_until_event_maps_semantic_fields(monkeypatch: pytest.MonkeyP
     assert payload.expected_fire_at is not None
     assert payload.health_check_at is not None
     assert payload.expected_event == {
-        "waitType": "race",
         "branches": [
             {"id": "condition_met", "waitType": "event"},
             {"id": "check_in", "waitType": "timer"},
         ],
     }
-    assert payload.metadata["primitive"] == "wait_until"
+    assert payload.metadata["primitive"] == "wait_for_any"
+    assert payload.metadata["requestedPrimitive"] == "wait_until"
     assert payload.metadata["autoCheckIn"] is True
     assert payload.metadata["autoCheckInSeconds"] == primitives.GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS
     assert payload.metadata["waitSignature"]["config"] == request_primitive.await_args.kwargs["config"]
+    assert '"race"' not in json.dumps(
+        {"expected_event": payload.expected_event, "metadata": payload.metadata},
+        sort_keys=True,
+    )
     assert request_primitive.await_args.kwargs == {
         "primitive": "wait_for_any",
         "config": {
@@ -366,7 +469,11 @@ async def test_wait_until_event_maps_semantic_fields(monkeypatch: pytest.MonkeyP
                     "waitType": "event",
                     "source": "calendar",
                     "eventType": "event_updated",
-                    "eventFilter": {"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]},
+                    "eventFilter": {
+                        "filterGroups": [
+                            {"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]}
+                        ]
+                    },
                 },
                 {
                     "id": "check_in",
@@ -439,7 +546,8 @@ async def test_wait_until_uses_agent_selected_check_in_after_seconds(monkeypatch
     )
 
     payload = request_primitive.await_args.args[0]
-    assert payload.metadata["primitive"] == "wait_until"
+    assert payload.metadata["primitive"] == "wait_for_any"
+    assert payload.metadata["requestedPrimitive"] == "wait_until"
     assert payload.metadata["autoCheckIn"] is True
     assert payload.metadata["autoCheckInSeconds"] == 7200
     assert request_primitive.await_args.kwargs["config"]["branches"][-1]["durationValue"] == 7200
@@ -496,6 +604,31 @@ async def test_wait_until_event_rejects_non_catalog_filter_shape(monkeypatch: py
             **_runtime_kwargs(),
         )
 
+    request_primitive.assert_not_awaited()
+
+
+async def test_wait_until_event_rejects_malformed_filter_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetch_catalog = AsyncMock()
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(ToolError, match=r"event_filter\.filters\[1\] must be a JSON object"):
+        await wait_until(
+            purpose="Waiting for a reply",
+            wait_type="event",
+            event_id="mail.email_received",
+            event_filter={
+                "filters": [
+                    {"field": "threadId", "operator": "eq", "value": "thread_1"},
+                    "malformed",
+                ]
+            },
+            **_runtime_kwargs(),
+        )
+
+    fetch_catalog.assert_not_awaited()
     request_primitive.assert_not_awaited()
 
 
@@ -655,7 +788,6 @@ async def test_wait_for_any_maps_branches_without_workflow_routing(monkeypatch: 
 
     payload = request_primitive.await_args.args[0]
     assert payload.expected_event == {
-        "waitType": "race",
         "branches": [
             {"id": "accepted", "waitType": "event"},
             {"id": "timeout", "waitType": "timer"},
@@ -681,7 +813,101 @@ async def test_wait_for_any_maps_branches_without_workflow_routing(monkeypatch: 
             },
         ]
     }
+    assert payload.metadata["waitSignature"]["config"] == config
     assert all("to" not in branch for branch in config["branches"])
+
+
+async def test_wait_for_any_rejects_duplicate_with_different_branch_cosmetics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("waiting")))
+    monkeypatch.setattr(
+        primitives.GoalService,
+        "list_continuations",
+        AsyncMock(
+            return_value=[
+                _continuation(extra_metadata={"waitSignature": _wait_for_any_signature(object_id="meeting_1")})
+            ]
+        ),
+    )
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(ToolError, match="already owns this wait"):
+        await wait_for_any(
+            purpose="Wait for acceptance or timeout",
+            branches=[
+                WaitBranchInput(
+                    id="new_acceptance_id",
+                    label="A different label",
+                    wait_type="event",
+                    event_id="calendar.event_updated",
+                    event_filter={"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]},
+                ),
+                WaitBranchInput(
+                    id="new_timeout_id",
+                    label="Another label",
+                    wait_type="timer",
+                    duration_value=2,
+                    duration_unit="hours",
+                ),
+            ],
+            **_runtime_kwargs(),
+        )
+
+    request_primitive.assert_not_awaited()
+
+
+async def test_wait_rejects_invalid_active_wait_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("waiting")))
+    monkeypatch.setattr(
+        primitives.GoalService,
+        "list_continuations",
+        AsyncMock(return_value=[_continuation(extra_metadata={"waitSignature": {}})]),
+    )
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(ToolError, match="invalid waitSignature.config"):
+        await delay(
+            purpose="Wait before retrying",
+            duration_value=5,
+            duration_unit="minutes",
+            **_runtime_kwargs(),
+        )
+
+    request_primitive.assert_not_awaited()
+
+
+async def test_wait_for_any_allows_different_event_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    request_primitive = AsyncMock(return_value=_result())
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("waiting")))
+    monkeypatch.setattr(
+        primitives.GoalService,
+        "list_continuations",
+        AsyncMock(
+            return_value=[
+                _continuation(extra_metadata={"waitSignature": _wait_for_any_signature(object_id="meeting_1")})
+            ]
+        ),
+    )
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    await wait_for_any(
+        purpose="Wait for a different meeting or timeout",
+        branches=[
+            WaitBranchInput(
+                id="accepted",
+                wait_type="event",
+                event_id="calendar.event_updated",
+                event_filter={"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_2"}]},
+            ),
+            WaitBranchInput(id="timeout", wait_type="timer", duration_value=2, duration_unit="hours"),
+        ],
+        **_runtime_kwargs(),
+    )
+
+    request_primitive.assert_awaited_once()
 
 
 async def test_wait_for_any_accepts_plain_json_branch_objects(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -819,7 +1045,6 @@ async def test_wait_for_any_adds_check_in_branch_for_pure_external_races(
     assert payload.metadata["autoCheckIn"] is True
     assert payload.metadata["autoCheckInSeconds"] == primitives.GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS
     assert payload.expected_event == {
-        "waitType": "race",
         "branches": [
             {"id": "reply_received", "waitType": "event"},
             {"id": "accepted", "waitType": "event"},

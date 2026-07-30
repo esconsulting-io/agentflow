@@ -17,6 +17,7 @@ from framework.goals.models import (
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance
 from framework.utils.graphql_helper import execute_graphql
+from framework.utils.validation import validate_exact_string
 
 GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
 
@@ -54,7 +55,12 @@ async def request_goal_workflow_primitive(
     """Create an active goal continuation and run its workflow primitive."""
     primitive_value = _primitive(primitive)
     config_payload = _json_object(config, "config")
-    user_id_value = _canonical_string(user_id, "user_id")
+    user_id_value = validate_exact_string(
+        user_id,
+        field_name="user_id",
+        tool_name=_TOOL_NAME,
+        max_length=255,
+    )
     continuation = await GoalService.create_continuation(payload)
     workflow_entry: dict[str, Any] | None = None
     updated_continuation = continuation
@@ -133,13 +139,30 @@ async def request_goal_workflow_primitive_via_api(
     """Ask the Workflow API to compile/start a primitive for the goal continuation."""
     input_payload: dict[str, Any] = {
         "primitive": _primitive(primitive),
-        "continuationId": _canonical_string(continuation.id, "continuation.id"),
-        "idempotencyKey": _canonical_string(
-            continuation.idempotency_key or continuation.id,
-            "continuation.idempotency_key",
+        "continuationId": validate_exact_string(
+            continuation.id,
+            field_name="continuation.id",
+            tool_name=_TOOL_NAME,
+            max_length=255,
         ),
-        "userId": _canonical_string(user_id, "user_id"),
-        "summary": _canonical_string(continuation.summary, "continuation.summary", 4000),
+        "idempotencyKey": validate_exact_string(
+            continuation.idempotency_key or continuation.id,
+            field_name="continuation.idempotency_key",
+            tool_name=_TOOL_NAME,
+            max_length=255,
+        ),
+        "userId": validate_exact_string(
+            user_id,
+            field_name="user_id",
+            tool_name=_TOOL_NAME,
+            max_length=255,
+        ),
+        "summary": validate_exact_string(
+            continuation.summary,
+            field_name="continuation.summary",
+            tool_name=_TOOL_NAME,
+            max_length=4000,
+        ),
         "config": _json_object(config, "config"),
         "metadata": _continuation_metadata(continuation, primitive=primitive),
     }
@@ -174,7 +197,12 @@ def _continuation_metadata(
 
 
 def _workflow_entry_from_continuation(continuation: GoalContinuationData) -> dict[str, Any]:
-    workflow_run_id = _canonical_string(continuation.workflow_run_id, "continuation.workflow_run_id")
+    workflow_run_id = validate_exact_string(
+        continuation.workflow_run_id,
+        field_name="continuation.workflow_run_id",
+        tool_name=_TOOL_NAME,
+        max_length=255,
+    )
     payload: dict[str, Any] = {
         "entered": True,
         "reason": "existing_continuation",
@@ -191,8 +219,6 @@ def _required_entry_result(response: dict[str, Any]) -> dict[str, Any]:
         raise ToolError("Goal workflow primitive response missing result", tool_name=_TOOL_NAME)
 
     if payload.get("entered") is True or payload.get("reason") == _ACCEPTED_DUPLICATE_REASON:
-        _required_entry_workflow_run_id(payload)
-        _required_entry_workflow_id(payload)
         return payload
 
     reason = payload.get("reason")
@@ -205,11 +231,21 @@ def _required_entry_result(response: dict[str, Any]) -> dict[str, Any]:
 
 
 def _required_entry_workflow_run_id(payload: dict[str, Any]) -> str:
-    return _canonical_string(payload.get("instanceUuid"), "requestAgentflowGoalWorkflowPrimitive.instanceUuid")
+    return validate_exact_string(
+        payload.get("instanceUuid"),
+        field_name="requestAgentflowGoalWorkflowPrimitive.instanceUuid",
+        tool_name=_TOOL_NAME,
+        max_length=255,
+    )
 
 
 def _required_entry_workflow_id(payload: dict[str, Any]) -> str:
-    return _canonical_string(payload.get("journeyUuid"), "requestAgentflowGoalWorkflowPrimitive.journeyUuid")
+    return validate_exact_string(
+        payload.get("journeyUuid"),
+        field_name="requestAgentflowGoalWorkflowPrimitive.journeyUuid",
+        tool_name=_TOOL_NAME,
+        max_length=255,
+    )
 
 
 async def _close_failed_primitive_request(
@@ -248,21 +284,3 @@ def _json_object(value: Any, field_name: str) -> dict[str, Any]:
             error_type="VALIDATION_ERROR",
         )
     return dict(value)
-
-
-def _canonical_string(value: Any, field_name: str, max_chars: int = 255) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise ToolError(
-            f"{field_name} must be a non-empty exact string",
-            tool_name=_TOOL_NAME,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if len(value) > max_chars:
-        raise ToolError(
-            f"{field_name} cannot exceed {max_chars} characters",
-            tool_name=_TOOL_NAME,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    return value

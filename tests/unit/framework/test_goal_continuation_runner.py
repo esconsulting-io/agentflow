@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.database.base import ConversationPartData
+from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
@@ -164,6 +165,80 @@ def test_continuation_trigger_display_generalizes_event_labels() -> None:
     )
 
     assert goal_continuation_runner._continuation_trigger_display(record) == "Slack message posted"
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected_error"),
+    [
+        (
+            {
+                "wakeResult": {"branchId": "reply_received", "waitType": "event"},
+                "waitSignature": {
+                    "config": {
+                        "branches": [
+                            {
+                                "id": "reply_received",
+                                "waitType": "event",
+                                "source": " mail ",
+                                "eventType": "email_received",
+                            }
+                        ]
+                    }
+                },
+            },
+            "waitSignature.config.source cannot contain surrounding whitespace",
+        ),
+        (
+            {
+                "wakeResult": {"branchId": "unknown_branch", "waitType": "event"},
+                "waitSignature": {
+                    "config": {
+                        "branches": [
+                            {
+                                "id": "reply_received",
+                                "waitType": "event",
+                                "source": "mail",
+                                "eventType": "email_received",
+                            }
+                        ]
+                    }
+                },
+            },
+            "wakeResult.branchId 'unknown_branch' does not match any stored wait branch",
+        ),
+        (
+            {"wakeResult": {"branchId": "reply_received", "waitType": "event"}},
+            "wakeResult.branchId requires waitSignature.config",
+        ),
+    ],
+    ids=["malformed-event-identity", "unknown-branch-id", "missing-wait-config"],
+)
+async def test_run_goal_continuation_follow_up_records_invalid_persisted_wait_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, object],
+    expected_error: str,
+) -> None:
+    from framework.services import goal_continuation_runner
+
+    record = _callback_record(metadata=metadata)
+    trigger_follow_up = AsyncMock()
+    finish_run = AsyncMock()
+    record_failure = AsyncMock()
+    monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_continuation_runner, "_record_follow_up_failure", record_failure)
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", AsyncMock())
+    _stub_follow_up_context(monkeypatch, goal_continuation_runner, record.snapshot)
+    monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", AsyncMock(return_value="run_1"))
+
+    with pytest.raises(GoalContinuationFollowUpError) as exc_info:
+        await run_goal_continuation_follow_up(record)
+
+    assert isinstance(exc_info.value.__cause__, ToolError)
+    trigger_follow_up.assert_not_awaited()
+    error = record_failure.await_args.args[1]
+    finish_run.assert_awaited_once_with(run_id="run_1", status="failed", error_info=error)
+    assert expected_error in error["error_message"]
 
 
 def _stub_follow_up_context(

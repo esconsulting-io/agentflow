@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import re
-from typing import Annotated, Any, Literal
+from time import monotonic
+from typing import Annotated, Any, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -25,6 +27,7 @@ from framework.services.goal_workflow_primitives import (
 )
 from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
@@ -34,6 +37,7 @@ _MAX_WAIT_BRANCHES = 8
 _MAX_WAIT_BRANCHES_WITH_CHECK_IN = _MAX_WAIT_BRANCHES + 1
 _MAX_DURATION_MS = 366 * 24 * 60 * 60 * 1000
 _WAIT_SIGNATURE_METADATA_KEY = "waitSignature"
+_WAIT_EVENT_CATALOG_TTL_SECONDS = 60
 _RFC3339_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 _DURATION_UNIT_TO_MS = {
     "seconds": 1000,
@@ -41,6 +45,8 @@ _DURATION_UNIT_TO_MS = {
     "hours": 3_600_000,
     "days": 86_400_000,
 }
+_wait_event_catalog_cache: tuple[float, dict[str, Any]] | None = None
+_wait_event_catalog_lock = asyncio.Lock()
 Purpose = Annotated[
     str,
     Field(
@@ -179,20 +185,12 @@ WaitBranchList = Annotated[
 ]
 
 
-def _optional_exact_string(value: str | None, field_name: str, tool_name: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise _tool_error(tool_name, f"{field_name} must be a non-empty exact string")
-    return value
-
-
 def _event_id_pair(value: str | None, *, field_name: str, tool_name: str, required: bool) -> tuple[str, str] | None:
-    exact = _optional_exact_string(value, field_name, tool_name)
-    if exact is None:
+    if value is None:
         if required:
             raise _tool_error(tool_name, f"{field_name} is required for event waits")
         return None
+    exact = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
     parts = exact.split(".")
     if len(parts) != 2 or any(not part or part == "*" for part in parts):
         raise _tool_error(
@@ -217,57 +215,39 @@ def _non_empty_json_object(value: dict[str, Any] | None, field_name: str, tool_n
     return payload
 
 
-def _has_filter_rule(value: Any) -> bool:
+def _iter_filter_rules(
+    value: Any,
+    *,
+    path: str,
+    tool_name: str,
+) -> Iterator[dict[str, Any]]:
     if not isinstance(value, dict):
-        return False
+        raise _tool_error(tool_name, f"{path} must be a JSON object")
+
     filters = value.get("filters")
-    if isinstance(filters, list):
-        for item in filters:
+    if filters is not None:
+        if not isinstance(filters, list):
+            raise _tool_error(tool_name, f"{path}.filters must be a list")
+        for index, item in enumerate(filters):
+            item_path = f"{path}.filters[{index}]"
             if not isinstance(item, dict):
-                continue
-            if (
-                isinstance(item.get("field"), str)
-                and item["field"]
-                and isinstance(item.get("operator"), str)
-                and item["operator"]
-            ):
-                return True
-            if _has_filter_rule(item):
-                return True
+                raise _tool_error(tool_name, f"{item_path} must be a JSON object")
+            if "field" in item or "operator" in item:
+                validate_exact_string(item.get("field"), field_name=f"{item_path}.field", tool_name=tool_name)
+                validate_exact_string(item.get("operator"), field_name=f"{item_path}.operator", tool_name=tool_name)
+                yield item
+            else:
+                yield from _iter_filter_rules(item, path=item_path, tool_name=tool_name)
+
     groups = value.get("filterGroups")
-    if isinstance(groups, list):
-        return any(_has_filter_rule(item) for item in groups)
-    return False
-
-
-def _event_filter(value: dict[str, Any] | None, field_name: str, tool_name: str) -> dict[str, Any]:
-    payload = _non_empty_json_object(value, field_name, tool_name)
-    if not _has_filter_rule(payload):
-        raise _tool_error(
-            tool_name,
-            f"{field_name} must use the catalog filter shape with filters/filterGroups and at least one rule",
-        )
-    return payload
-
-
-def _filter_rule_fields(value: Any) -> set[str]:
-    if not isinstance(value, dict):
-        return set()
-    fields: set[str] = set()
-    filters = value.get("filters")
-    if isinstance(filters, list):
-        for item in filters:
+    if groups is not None:
+        if not isinstance(groups, list):
+            raise _tool_error(tool_name, f"{path}.filterGroups must be a list")
+        for index, item in enumerate(groups):
+            item_path = f"{path}.filterGroups[{index}]"
             if not isinstance(item, dict):
-                continue
-            field = item.get("field")
-            if isinstance(field, str) and field:
-                fields.add(field)
-            fields.update(_filter_rule_fields(item))
-    groups = value.get("filterGroups")
-    if isinstance(groups, list):
-        for item in groups:
-            fields.update(_filter_rule_fields(item))
-    return fields
+                raise _tool_error(tool_name, f"{item_path} must be a JSON object")
+            yield from _iter_filter_rules(item, path=item_path, tool_name=tool_name)
 
 
 def _wait_branch_input(value: WaitBranchInput | dict[str, Any], *, index: int, tool_name: str) -> WaitBranchInput:
@@ -296,22 +276,40 @@ async def _wait_event_catalog(
     *,
     event_id: str | None = None,
 ) -> dict[str, Any]:
-    exact_event_id = _optional_exact_string(event_id, "event_id", tool_name)
+    exact_event_id = (
+        validate_exact_string(event_id, field_name="event_id", tool_name=tool_name) if event_id is not None else None
+    )
     if exact_event_id is not None:
         _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name, required=True)
-    response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
-    return _wait_event_catalog_response(response, event_id_filter=exact_event_id)
+    catalog = await _cached_wait_event_catalog(tool_name)
+    return _filter_wait_event_catalog(catalog, exact_event_id)
+
+
+async def _cached_wait_event_catalog(tool_name: str) -> dict[str, Any]:
+    global _wait_event_catalog_cache
+
+    now = monotonic()
+    if _wait_event_catalog_cache is not None and now - _wait_event_catalog_cache[0] < _WAIT_EVENT_CATALOG_TTL_SECONDS:
+        return _wait_event_catalog_cache[1]
+
+    async with _wait_event_catalog_lock:
+        now = monotonic()
+        if (
+            _wait_event_catalog_cache is not None
+            and now - _wait_event_catalog_cache[0] < _WAIT_EVENT_CATALOG_TTL_SECONDS
+        ):
+            return _wait_event_catalog_cache[1]
+        response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
+        catalog = _wait_event_catalog_response(response)
+        _wait_event_catalog_cache = (monotonic(), catalog)
+        return catalog
 
 
 def _catalog_event_field_lookup(catalog: dict[str, Any]) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
     lookup: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for source in catalog["sources"]:
         for event in source["events"]:
-            fields = {
-                field["id"]: field
-                for field in event["wait_filter_fields"]
-                if isinstance(field, dict) and isinstance(field.get("id"), str) and field["id"]
-            }
+            fields = {field["id"]: field for field in event["wait_filter_fields"]}
             lookup[(event["source"], event["event_type"])] = fields
     return lookup
 
@@ -326,30 +324,6 @@ def _event_wait_configs(config: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(branch, dict):
                 configs.extend(_event_wait_configs(branch))
     return configs
-
-
-def _filter_rule_entries(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, dict):
-        return []
-    entries: list[dict[str, Any]] = []
-    filters = value.get("filters")
-    if isinstance(filters, list):
-        for item in filters:
-            if not isinstance(item, dict):
-                continue
-            if (
-                isinstance(item.get("field"), str)
-                and item["field"]
-                and isinstance(item.get("operator"), str)
-                and item["operator"]
-            ):
-                entries.append(item)
-            entries.extend(_filter_rule_entries(item))
-    groups = value.get("filterGroups")
-    if isinstance(groups, list):
-        for item in groups:
-            entries.extend(_filter_rule_entries(item))
-    return entries
 
 
 def _catalog_allowed_values(field: dict[str, Any], *, source: str, event_type: str, tool_name: str) -> set[str] | None:
@@ -370,19 +344,23 @@ def _catalog_allowed_values(field: dict[str, Any], *, source: str, event_type: s
     return set(raw_values)
 
 
-def _rule_values(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return value
-    return [value]
-
-
 async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str) -> None:
     event_waits = _event_wait_configs(config)
     if not event_waits:
         return
+    rules_by_wait: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for event_wait in event_waits:
+        rules = list(_iter_filter_rules(event_wait["eventFilter"], path="event_filter", tool_name=tool_name))
+        if not rules:
+            raise _tool_error(
+                tool_name,
+                "event_filter must use the catalog filter shape with filters/filterGroups and at least one rule",
+            )
+        rules_by_wait.append((event_wait, rules))
+
     catalog = await _wait_event_catalog(tool_name)
     lookup = _catalog_event_field_lookup(catalog)
-    for event_wait in event_waits:
+    for event_wait, rules in rules_by_wait:
         source = event_wait["source"]
         event_type = event_wait["eventType"]
         allowed_field_defs = lookup.get((source, event_type))
@@ -391,7 +369,7 @@ async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str)
                 tool_name,
                 f"{source}.{event_type} is not in the goal wait event catalog; call list_goal_wait_events",
             )
-        used_fields = _filter_rule_fields(event_wait["eventFilter"])
+        used_fields = {rule["field"] for rule in rules}
         invalid_fields = sorted(used_fields - set(allowed_field_defs))
         if invalid_fields:
             raise _tool_error(
@@ -400,7 +378,7 @@ async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str)
                 f"{', '.join(invalid_fields)}. Use only wait_filter_fields: "
                 f"{', '.join(sorted(allowed_field_defs))}",
             )
-        for rule in _filter_rule_entries(event_wait["eventFilter"]):
+        for rule in rules:
             field = rule["field"]
             allowed_values = _catalog_allowed_values(
                 allowed_field_defs[field],
@@ -410,7 +388,9 @@ async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str)
             )
             if allowed_values is None or "value" not in rule:
                 continue
-            invalid_values = [value for value in _rule_values(rule["value"]) if value not in allowed_values]
+            rule_value = rule["value"]
+            values = rule_value if isinstance(rule_value, list) else [rule_value]
+            invalid_values = [value for value in values if value not in allowed_values]
             if invalid_values:
                 rendered_allowed = ", ".join(sorted(allowed_values))
                 rendered_invalid = ", ".join(repr(value) for value in invalid_values)
@@ -451,9 +431,9 @@ def _duration_pair(
 
 
 def _future_rfc3339_datetime(value: str | None, field_name: str, tool_name: str) -> str:
-    exact = _optional_exact_string(value, field_name, tool_name)
-    if exact is None:
+    if value is None:
         raise _tool_error(tool_name, f"{field_name} is required for date waits")
+    exact = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
     if not _RFC3339_DATETIME_RE.match(exact):
         raise _tool_error(tool_name, f"{field_name} must be an RFC3339 datetime with timezone")
     parse_value = f"{exact[:-1]}+00:00" if exact.endswith("Z") else exact
@@ -487,11 +467,19 @@ async def _reject_duplicate_active_wait(
     signature: dict[str, Any],
     tool_name: str,
 ) -> None:
+    candidate_config = signature["config"]
+    candidate_config_for_comparison = _wait_config_for_comparison(candidate_config)
     continuations = await GoalService.list_continuations(goal_id, limit=20)
     for continuation in continuations:
         if continuation.status != "active":
             continue
-        if continuation.extra_metadata.get(_WAIT_SIGNATURE_METADATA_KEY) == signature:
+        existing_signature = continuation.extra_metadata.get(_WAIT_SIGNATURE_METADATA_KEY)
+        if not isinstance(existing_signature, dict):
+            continue
+        existing_config = existing_signature.get("config")
+        if not isinstance(existing_config, dict):
+            raise _tool_error(tool_name, "Active continuation has invalid waitSignature.config")
+        if _wait_config_for_comparison(existing_config) == candidate_config_for_comparison:
             raise _tool_error(
                 tool_name,
                 "An active continuation already owns this wait; do not schedule a duplicate wait for the same "
@@ -527,7 +515,7 @@ def _datetime_from_rfc3339(value: str) -> datetime:
     return datetime.fromisoformat(parse_value).astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _fire_at_for_wait_config(config: dict[str, Any]) -> datetime | None:
+def _fire_at_for_wait_config(config: dict[str, Any], *, tool_name: str) -> datetime | None:
     wait_type = config.get("waitType")
     if wait_type == "timer":
         return utc_now_naive() + timedelta(
@@ -535,7 +523,7 @@ def _fire_at_for_wait_config(config: dict[str, Any]) -> datetime | None:
                 config["durationValue"],
                 config["durationUnit"],
                 field_name="duration",
-                tool_name="wait",
+                tool_name=tool_name,
             )
         )
     if wait_type == "date":
@@ -546,15 +534,19 @@ def _fire_at_for_wait_config(config: dict[str, Any]) -> datetime | None:
 def _expected_fire_at_for_primitive(
     primitive: GoalWorkflowPrimitiveType,
     config: dict[str, Any],
+    *,
+    tool_name: str,
 ) -> datetime | None:
     if primitive == "delay":
         return utc_now_naive() + timedelta(milliseconds=int(config["durationMs"]))
     if primitive == "wait_until":
-        return _fire_at_for_wait_config(config)
+        return _fire_at_for_wait_config(config, tool_name=tool_name)
     if primitive == "wait_for_any":
         candidates = [
             value
-            for value in (_fire_at_for_wait_config(branch) for branch in config.get("branches", []))
+            for value in (
+                _fire_at_for_wait_config(branch, tool_name=tool_name) for branch in config.get("branches", [])
+            )
             if value is not None
         ]
         return min(candidates) if candidates else None
@@ -586,17 +578,6 @@ def _tool_response(
     return response
 
 
-def _exact_catalog_string(value: Any, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise ToolError(
-            f"journeyEventCatalog returned invalid {field_name}",
-            tool_name="list_goal_wait_events",
-            is_retryable=False,
-            error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
-        )
-    return value
-
-
 def _required_catalog_list(value: Any, field_name: str) -> list[Any]:
     if not isinstance(value, list):
         raise ToolError(
@@ -620,8 +601,6 @@ def _contains_template_placeholder(value: Any) -> bool:
 
 def _wait_event_catalog_response(
     response: dict[str, Any],
-    *,
-    event_id_filter: str | None = None,
 ) -> dict[str, Any]:
     catalog = response.get("journeyEventCatalog") if isinstance(response, dict) else None
     if not isinstance(catalog, dict):
@@ -634,7 +613,6 @@ def _wait_event_catalog_response(
 
     sources: list[dict[str, Any]] = []
     event_ids: list[str] = []
-    matched_events: list[dict[str, Any]] = []
     for raw_source in _required_catalog_list(catalog.get("sources"), "sources"):
         if not isinstance(raw_source, dict):
             raise ToolError(
@@ -643,7 +621,12 @@ def _wait_event_catalog_response(
                 is_retryable=False,
                 error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
             )
-        source_id = _exact_catalog_string(raw_source.get("id"), "source.id")
+        source_id = validate_exact_string(
+            raw_source.get("id"),
+            field_name="source.id",
+            tool_name="list_goal_wait_events",
+            error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+        )
         source_events: list[dict[str, Any]] = []
         for raw_event in _required_catalog_list(raw_source.get("events"), f"{source_id}.events"):
             if not isinstance(raw_event, dict):
@@ -659,23 +642,63 @@ def _wait_event_catalog_response(
             )
             if "wait_until" not in supported_surfaces and "wait_for_any" not in supported_surfaces:
                 continue
-            event_source = _exact_catalog_string(raw_event.get("source"), "event.source")
-            event_type = _exact_catalog_string(raw_event.get("eventType"), "event.eventType")
+            event_source = validate_exact_string(
+                raw_event.get("source"),
+                field_name="event.source",
+                tool_name="list_goal_wait_events",
+                error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+            )
+            event_type = validate_exact_string(
+                raw_event.get("eventType"),
+                field_name="event.eventType",
+                tool_name="list_goal_wait_events",
+                error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+            )
+            wait_filter_fields: list[dict[str, Any]] = []
+            for raw_field in _required_catalog_list(
+                raw_event.get("waitFilterFields"),
+                "event.waitFilterFields",
+            ):
+                if not isinstance(raw_field, dict):
+                    raise ToolError(
+                        "journeyEventCatalog returned invalid wait filter field",
+                        tool_name="list_goal_wait_events",
+                        is_retryable=False,
+                        error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+                    )
+                validate_exact_string(
+                    raw_field.get("id"),
+                    field_name="event.waitFilterFields.id",
+                    tool_name="list_goal_wait_events",
+                    error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+                )
+                _catalog_allowed_values(
+                    raw_field,
+                    source=event_source,
+                    event_type=event_type,
+                    tool_name="list_goal_wait_events",
+                )
+                wait_filter_fields.append(dict(raw_field))
             event_id = f"{event_source}.{event_type}"
             event_ids.append(event_id)
-            if event_id_filter is not None and event_id != event_id_filter:
-                continue
             event_payload: dict[str, Any] = {
                 "event_id": event_id,
                 "source": event_source,
                 "event_type": event_type,
-                "label": _exact_catalog_string(raw_event.get("label"), "event.label"),
-                "description": _exact_catalog_string(raw_event.get("description"), "event.description"),
-                "object_types": _required_catalog_list(raw_event.get("objectTypes"), "event.objectTypes"),
-                "wait_filter_fields": _required_catalog_list(
-                    raw_event.get("waitFilterFields"),
-                    "event.waitFilterFields",
+                "label": validate_exact_string(
+                    raw_event.get("label"),
+                    field_name="event.label",
+                    tool_name="list_goal_wait_events",
+                    error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
                 ),
+                "description": validate_exact_string(
+                    raw_event.get("description"),
+                    field_name="event.description",
+                    tool_name="list_goal_wait_events",
+                    error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+                ),
+                "object_types": _required_catalog_list(raw_event.get("objectTypes"), "event.objectTypes"),
+                "wait_filter_fields": wait_filter_fields,
                 "event_filter_shape": {
                     "filters": [{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}]
                 },
@@ -683,18 +706,22 @@ def _wait_event_catalog_response(
             default_wait_filter = raw_event.get("defaultWaitFilter")
             if default_wait_filter is not None and not _contains_template_placeholder(default_wait_filter):
                 event_payload["default_wait_filter"] = default_wait_filter
-            matched_events.append(event_payload)
             source_events.append(event_payload)
         if source_events:
             sources.append(
                 {
                     "source": source_id,
-                    "label": _exact_catalog_string(raw_source.get("label"), "source.label"),
+                    "label": validate_exact_string(
+                        raw_source.get("label"),
+                        field_name="source.label",
+                        tool_name="list_goal_wait_events",
+                        error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+                    ),
                     "events": source_events,
                 }
             )
 
-    result: dict[str, Any] = {
+    return {
         "result": "ok",
         "event_ids": event_ids,
         "event_filter_contract": (
@@ -707,20 +734,28 @@ def _wait_event_catalog_response(
         ),
         "sources": sources,
     }
-    if event_id_filter is not None:
-        result["filtered_by"] = {"event_id": event_id_filter}
-        if not matched_events:
-            raise ToolError(
-                f"No goal wait event matches {event_id_filter}; valid event_ids: {', '.join(event_ids)}",
-                tool_name="list_goal_wait_events",
-                is_retryable=False,
-                error_type="GOAL_WAIT_EVENT_NOT_FOUND",
-            )
-        if len(matched_events) == 1:
-            result["event"] = matched_events[0]
-        else:
-            result["events"] = matched_events
-    return result
+
+
+def _filter_wait_event_catalog(catalog: dict[str, Any], event_id: str | None) -> dict[str, Any]:
+    if event_id is None:
+        return catalog
+
+    for source in catalog["sources"]:
+        for event in source["events"]:
+            if event["event_id"] == event_id:
+                return {
+                    **catalog,
+                    "sources": [{**source, "events": [event]}],
+                    "filtered_by": {"event_id": event_id},
+                    "event": event,
+                }
+
+    raise ToolError(
+        f"No goal wait event matches {event_id}; valid event_ids: {', '.join(catalog['event_ids'])}",
+        tool_name="list_goal_wait_events",
+        is_retryable=False,
+        error_type="GOAL_WAIT_EVENT_NOT_FOUND",
+    )
 
 
 @tool(
@@ -767,7 +802,7 @@ def _wait_config(
         )
         config["source"] = exact_source
         config["eventType"] = exact_event_type
-        config["eventFilter"] = _event_filter(event_filter, "event_filter", tool_name)
+        config["eventFilter"] = _non_empty_json_object(event_filter, "event_filter", tool_name)
     else:
         raise _tool_error(tool_name, "wait_type must be one of timer, date, event")
     return config
@@ -824,14 +859,14 @@ def _branch_has_scheduled_fire(config: dict[str, Any]) -> bool:
     return config.get("waitType") in {"timer", "date"}
 
 
-def _check_in_branch_id(existing_ids: set[str]) -> str:
+def _check_in_branch_id(existing_ids: set[str], *, tool_name: str) -> str:
     if "check_in" not in existing_ids:
         return "check_in"
     for index in range(2, 10):
         candidate = f"check_in_{index}"
         if candidate not in existing_ids:
             return candidate
-    raise ValueError("could not allocate check-in branch id")
+    raise _tool_error(tool_name, "could not allocate an automatic check-in branch id")
 
 
 def _ensure_check_in_branch(
@@ -847,7 +882,7 @@ def _ensure_check_in_branch(
             tool_name,
             "wait_for_any needs room for an automatic check-in branch when all branches wait on external events",
         )
-    branch_id = _check_in_branch_id({branch["id"] for branch in branch_configs})
+    branch_id = _check_in_branch_id({branch["id"] for branch in branch_configs}, tool_name=tool_name)
     return [
         *branch_configs,
         _check_in_branch_config(branch_id=branch_id, check_in_after_seconds=check_in_after_seconds),
@@ -856,7 +891,6 @@ def _ensure_check_in_branch(
 
 def _expected_event_for_branches(branch_configs: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "waitType": "race",
         "branches": [{"id": branch["id"], "waitType": branch["waitType"]} for branch in branch_configs],
     }
 
@@ -865,6 +899,22 @@ def _expected_event_for_config(config: dict[str, Any]) -> dict[str, Any]:
     if config["waitType"] == "event":
         return {"waitType": "event", "source": config["source"], "eventType": config["eventType"]}
     return {"waitType": config["waitType"]}
+
+
+def _wait_config_for_comparison(config: dict[str, Any]) -> dict[str, Any]:
+    branches = config.get("branches")
+    if isinstance(branches, list):
+        return {"branches": [_wait_config_for_comparison(branch) for branch in branches]}
+    if "durationMs" in config:
+        return {"durationMs": config["durationMs"]}
+
+    wait_type = config["waitType"]
+    fields = {
+        "timer": ("waitType", "durationValue", "durationUnit"),
+        "date": ("waitType", "targetDate"),
+        "event": ("waitType", "source", "eventType", "eventFilter"),
+    }[wait_type]
+    return {field: config[field] for field in fields}
 
 
 async def _request_primitive(
@@ -879,14 +929,13 @@ async def _request_primitive(
     snapshot: Any,
     metadata: dict[str, Any] | None,
     expected_event: dict[str, Any] | None = None,
-    metadata_primitive: str | None = None,
     notices: list[str] | None = None,
 ) -> dict[str, Any]:
-    expected_fire_at = _expected_fire_at_for_primitive(primitive, config)
+    expected_fire_at = _expected_fire_at_for_primitive(primitive, config, tool_name=tool_name)
     health_check_at = _health_check_at(expected_fire_at)
     metadata_payload = _base_metadata(
         metadata,
-        primitive=metadata_primitive or primitive,
+        primitive=primitive,
         conversation_id=conversation_id,
         tool_name=tool_name,
     )
@@ -1010,6 +1059,7 @@ async def wait_until(
         )
         request_config = {"branches": branch_configs}
         expected_event = _expected_event_for_branches(branch_configs)
+        request_metadata["requestedPrimitive"] = tool_name
         request_metadata["autoCheckIn"] = True
         request_metadata["autoCheckInSeconds"] = check_in_seconds
     elif check_in_after_seconds is not None:
@@ -1028,7 +1078,6 @@ async def wait_until(
         snapshot=snapshot,
         metadata=request_metadata,
         expected_event=expected_event,
-        metadata_primitive=tool_name,
         notices=notices,
     )
 
@@ -1092,6 +1141,5 @@ async def wait_for_any(
         snapshot=snapshot,
         metadata=request_metadata,
         expected_event=expected_event,
-        metadata_primitive=tool_name,
         notices=notices,
     )

@@ -81,6 +81,7 @@ def validate_exact_string(
     field_name: str,
     tool_name: str,
     max_length: int | None = None,
+    error_type: str = "VALIDATION_ERROR",
 ) -> str:
     """Validate a non-empty string with no surrounding whitespace."""
     if not isinstance(value, str):
@@ -88,28 +89,28 @@ def validate_exact_string(
             f"{field_name} must be a string",
             tool_name=tool_name,
             is_retryable=False,
-            error_type="VALIDATION_ERROR",
+            error_type=error_type,
         )
     if not value.strip():
         raise ToolError(
             f"{field_name} is required",
             tool_name=tool_name,
             is_retryable=False,
-            error_type="VALIDATION_ERROR",
+            error_type=error_type,
         )
     if value != value.strip():
         raise ToolError(
             f"{field_name} cannot contain surrounding whitespace",
             tool_name=tool_name,
             is_retryable=False,
-            error_type="VALIDATION_ERROR",
+            error_type=error_type,
         )
     if max_length is not None and len(value) > max_length:
         raise ToolError(
             f"{field_name} cannot exceed {max_length} characters",
             tool_name=tool_name,
             is_retryable=False,
-            error_type="VALIDATION_ERROR",
+            error_type=error_type,
         )
     return value
 

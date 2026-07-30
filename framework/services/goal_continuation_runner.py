@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from framework.exceptions import ToolError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger
@@ -17,6 +18,7 @@ from framework.services.goal_follow_up_context import load_goal_follow_up_contex
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
+from framework.utils.validation import validate_exact_string
 
 logger = get_logger()
 
@@ -34,6 +36,7 @@ _SYSTEM_RECHECK_TEACHING = (
     "turn by arming a durable wait, requesting the user, blocking with a reason, completing with evidence, or "
     "cancelling."
 )
+_TOOL_NAME = "goal_continuation_runner"
 
 
 class GoalContinuationFollowUpError(RuntimeError):
@@ -58,10 +61,10 @@ async def run_goal_continuation_follow_up(record: GoalContinuationRequestRecord)
     if context is None:
         return None
     conversation_run_id = await _create_continuation_run(context.snapshot, record, root_call_id=root_call_id)
-    trigger_display = _continuation_trigger_display(record)
-    trigger_metadata = _continuation_trigger_metadata(record)
 
     try:
+        trigger_display = _continuation_trigger_display(record)
+        trigger_metadata = _continuation_trigger_metadata(record)
         follow_up = await trigger_agent_follow_up(
             conversation_id=context.snapshot.goal.conversation_id,
             prompt=_continuation_prompt(record),
@@ -221,17 +224,21 @@ def _event_label_from_metadata(metadata: dict[str, Any] | None) -> str | None:
     winner = _winning_wait_config(metadata)
     if winner is not None:
         wait_type = winner.get("waitType")
-        if wait_type == "event":
-            source = _exact_metadata_string(winner.get("source"))
-            event_type = _exact_metadata_string(winner.get("eventType"))
-            if source is not None and event_type is not None:
-                return _event_label(source, event_type)
         if wait_type == "property_change":
             return "Field changed"
         if wait_type == "date":
             return "Scheduled time reached"
         if wait_type == "timer":
-            return _exact_metadata_string(winner.get("label")) or "Timer fired"
+            label = winner.get("label")
+            return (
+                validate_exact_string(
+                    label,
+                    field_name="waitSignature.config.label",
+                    tool_name=_TOOL_NAME,
+                )
+                if label is not None
+                else "Timer fired"
+            )
 
     event_id = _event_id_from_metadata(metadata)
     if event_id is None:
@@ -243,38 +250,75 @@ def _event_label_from_metadata(metadata: dict[str, Any] | None) -> str | None:
 def _event_id_from_metadata(metadata: dict[str, Any] | None) -> str | None:
     winner = _winning_wait_config(metadata)
     if winner is not None and winner.get("waitType") == "event":
-        source = _exact_metadata_string(winner.get("source"))
-        event_type = _exact_metadata_string(winner.get("eventType"))
-        if source is not None and event_type is not None:
-            return f"{source}.{event_type}"
+        source = validate_exact_string(
+            winner.get("source"),
+            field_name="waitSignature.config.source",
+            tool_name=_TOOL_NAME,
+        )
+        event_type = validate_exact_string(
+            winner.get("eventType"),
+            field_name="waitSignature.config.eventType",
+            tool_name=_TOOL_NAME,
+        )
+        return f"{source}.{event_type}"
 
     expected = metadata.get("expectedEvent") if isinstance(metadata, dict) else None
     if not isinstance(expected, dict) or expected.get("waitType") != "event":
         return None
-    source = _exact_metadata_string(expected.get("source"))
-    event_type = _exact_metadata_string(expected.get("eventType"))
-    if source is None or event_type is None:
-        return None
+    source = validate_exact_string(
+        expected.get("source"),
+        field_name="expectedEvent.source",
+        tool_name=_TOOL_NAME,
+    )
+    event_type = validate_exact_string(
+        expected.get("eventType"),
+        field_name="expectedEvent.eventType",
+        tool_name=_TOOL_NAME,
+    )
     return f"{source}.{event_type}"
 
 
 def _winning_wait_config(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(metadata, dict):
         return None
-    signature = metadata.get("waitSignature")
-    if not isinstance(signature, dict):
-        return None
-    config = signature.get("config")
-    if not isinstance(config, dict):
-        return None
     wake_result = metadata.get("wakeResult")
-    branch_id = _exact_metadata_string(wake_result.get("branchId")) if isinstance(wake_result, dict) else None
+    raw_branch_id = wake_result.get("branchId") if isinstance(wake_result, dict) else None
+    branch_id = (
+        validate_exact_string(
+            raw_branch_id,
+            field_name="wakeResult.branchId",
+            tool_name=_TOOL_NAME,
+        )
+        if raw_branch_id is not None
+        else None
+    )
+    signature = metadata.get("waitSignature")
+    config = signature.get("config") if isinstance(signature, dict) else None
+    if not isinstance(config, dict):
+        if branch_id is not None:
+            raise ToolError(
+                "wakeResult.branchId requires waitSignature.config",
+                tool_name=_TOOL_NAME,
+                is_retryable=False,
+            )
+        return None
     branches = config.get("branches")
-    if branch_id is not None and isinstance(branches, list):
-        for branch in branches:
-            if isinstance(branch, dict) and branch.get("id") == branch_id:
-                return branch
-    return config
+    if branch_id is None:
+        return config
+    if not isinstance(branches, list):
+        raise ToolError(
+            "wakeResult.branchId requires waitSignature.config.branches",
+            tool_name=_TOOL_NAME,
+            is_retryable=False,
+        )
+    for branch in branches:
+        if isinstance(branch, dict) and branch.get("id") == branch_id:
+            return branch
+    raise ToolError(
+        f"wakeResult.branchId {branch_id!r} does not match any stored wait branch",
+        tool_name=_TOOL_NAME,
+        is_retryable=False,
+    )
 
 
 def _event_label(source: str, event_type: str) -> str:
@@ -293,20 +337,24 @@ def _humanize_identifier(value: str) -> str:
     return " ".join(word for word in words if word).capitalize()
 
 
-def _exact_metadata_string(value: Any) -> str | None:
-    return value if isinstance(value, str) and value and value.strip() == value else None
-
-
 def _trigger_link_from_metadata(metadata: dict[str, Any] | None) -> dict[str, str] | None:
     if not isinstance(metadata, dict):
         return None
     trigger_link = metadata.get("trigger_link")
     if not isinstance(trigger_link, dict):
         return None
-    url = _exact_metadata_string(trigger_link.get("url"))
-    if url is None or not _is_safe_user_link(url):
+    raw_url = trigger_link.get("url")
+    if raw_url is None:
         return None
-    label = _exact_metadata_string(trigger_link.get("label")) or "Open source"
+    url = validate_exact_string(raw_url, field_name="trigger_link.url", tool_name=_TOOL_NAME)
+    if not _is_safe_user_link(url):
+        return None
+    raw_label = trigger_link.get("label")
+    label = (
+        validate_exact_string(raw_label, field_name="trigger_link.label", tool_name=_TOOL_NAME)
+        if raw_label is not None
+        else "Open source"
+    )
     return {"url": url, "label": label}
 
 
