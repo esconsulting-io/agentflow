@@ -113,6 +113,15 @@ def goal_action_instruction_lines() -> list[str]:
         "completion-grade evidence.",
         "After material progress, evidence, user-attention requests, blocker discovery, criteria changes, journal "
         "changes, or completion, persist the right goal state before ending; prose alone is not durable state.",
+        "An outbound touch is any email, calendar invite, chat message, task, or scheduled message you send or draft. "
+        "After an outbound touch, the professional default is to arm one durable wait and stop; do not send or draft "
+        "a second related touch in the same turn unless an immediate-follow-up exception below applies.",
+        "Outbound actions are irreversible and visible to real people. Sending is not success; success is the "
+        "response or outcome the goal actually needs.",
+        "People need hours or days to respond. A pending reply, unaccepted invite, or unreviewed draft is not a "
+        "reason to act again; it is the reason to wait.",
+        "Immediate follow-up is justified only when the prior action failed or bounced, the recipient asked for it, "
+        "the user explicitly requested it, or an imminent deadline makes waiting harmful.",
         "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
         "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",
         "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "
@@ -168,7 +177,6 @@ def build_goal_reminder_prompt(
                 if isinstance(continuation.get("summary"), str)
             )
         )
-    lines.append("Focus on the next bounded step and keep the user oriented on progress or blockers.")
     lines.append(
         "Persist material progress, evidence, status, criteria, or journal changes with goal tools before ending."
     )

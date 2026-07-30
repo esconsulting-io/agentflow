@@ -240,11 +240,30 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
     assert "sleep" not in prompt
 
 
+def test_goal_mode_prompt_contains_outbound_touch_pacing() -> None:
+    prompt = build_goal_mode_prompt()
+
+    pacing_lines = [
+        "An outbound touch is any email, calendar invite, chat message, task, or scheduled message you send or draft. "
+        "After an outbound touch, the professional default is to arm one durable wait and stop; do not send or draft "
+        "a second related touch in the same turn unless an immediate-follow-up exception below applies.",
+        "Outbound actions are irreversible and visible to real people. Sending is not success; success is the "
+        "response or outcome the goal actually needs.",
+        "People need hours or days to respond. A pending reply, unaccepted invite, or unreviewed draft is not a "
+        "reason to act again; it is the reason to wait.",
+        "Immediate follow-up is justified only when the prior action failed or bounced, the recipient asked for it, "
+        "the user explicitly requested it, or an imminent deadline makes waiting harmful.",
+    ]
+
+    assert all(line in prompt for line in pacing_lines)
+    assert [prompt.index(line) for line in pacing_lines] == sorted(prompt.index(line) for line in pacing_lines)
+
+
 def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     lines = goal_action_instruction_lines()
     prompt = "\n".join(lines)
 
-    assert len(lines) <= 14
+    assert len(lines) <= 18
     for required_term in (
         "goal-management",
         "update_goal",
@@ -280,6 +299,23 @@ def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> No
     assert "Needs attention: needs_reply" in prompt
     assert "Active wait: Waiting for Contact A to reply" in prompt
     assert '"criteria"' not in prompt
+
+
+def test_goal_reminder_prompt_excludes_goal_mode_behavior_rules() -> None:
+    prompt = build_goal_reminder_prompt(_snapshot())
+
+    assert prompt == "\n".join(
+        [
+            f"<{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>",
+            "Current goal: Book a meeting with Contact A at Account 1",
+            "Status: in_progress (version 3)",
+            "Progress: 1/2 criteria satisfied",
+            "Current status message: Waiting on a reply from Contact A.",
+            "Current summary: Drafted outreach and waiting on availability.",
+            "Persist material progress, evidence, status, criteria, or journal changes with goal tools before ending.",
+            f"</{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>",
+        ]
+    )
 
 
 def test_goal_runtime_prompt_block_is_user_turn_context() -> None:
