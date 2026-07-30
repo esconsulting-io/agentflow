@@ -99,6 +99,21 @@ async def test_response_format_reaches_provider_and_disables_model_fallback():
 
 
 @pytest.mark.asyncio
+async def test_json_object_response_format_reaches_provider():
+    response_format = {"type": "json_object"}
+    service = _RecordingLLMService(responses=['{"answer":"ok"}'])
+    agent = Agent(
+        name="JsonAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+    )
+
+    await _run_chat(agent, response_format=response_format)
+
+    assert service.create_response_calls[0]["response_format"] is response_format
+
+
+@pytest.mark.asyncio
 async def test_agent_response_format_applies_when_run_has_no_override():
     response_format = strict_json_schema("agent_response", properties={"answer": {"type": "string"}})
     service = _RecordingLLMService(responses=['{"answer":"ok"}'])

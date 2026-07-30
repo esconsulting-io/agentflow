@@ -95,9 +95,9 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.response_formats import (
-    JsonSchemaResponseValidationError,
-    validate_json_schema_response,
-    validate_strict_json_schema_response_format,
+    ResponseFormatValidationError,
+    validate_response,
+    validate_response_format,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -323,7 +323,7 @@ def _is_client_visible_content_delta(event: Event) -> bool:
 
 def _response_format_validation_error_event(
     context: ExecutionContext,
-    error: JsonSchemaResponseValidationError,
+    error: ResponseFormatValidationError,
 ) -> Event:
     return Event.error(
         call_id=context.call_id,
@@ -2993,9 +2993,10 @@ class Agent(PromptMixin, Executable):
         configured_response_format = self.config.llm_config.get("response_format")
         effective_response_format = response_format if response_format is not None else configured_response_format
         validated_response_format = (
-            validate_strict_json_schema_response_format(effective_response_format)
-            if effective_response_format is not None
-            else None
+            validate_response_format(effective_response_format) if effective_response_format is not None else None
+        )
+        requires_json_schema = (
+            validated_response_format is not None and validated_response_format["type"] == "json_schema"
         )
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for
@@ -3018,7 +3019,7 @@ class Agent(PromptMixin, Executable):
                     get_tenant_id(),
                     current_model,
                     allow_fallback=normalized_model is None and validated_response_format is None,
-                    require_json_schema=validated_response_format is not None,
+                    require_json_schema=requires_json_schema,
                 )
                 model_policy_result["requested_model"] = current_model
                 model_policy_result["effective_model"] = resolved_tenant_model.model
@@ -4314,8 +4315,8 @@ class Agent(PromptMixin, Executable):
         """Run every blocking final-response check before a draft is published."""
         if response_format is not None:
             try:
-                validate_json_schema_response(turn_result.content, response_format)
-            except JsonSchemaResponseValidationError as exc:
+                validate_response(turn_result.content, response_format)
+            except ResponseFormatValidationError as exc:
                 await self._discard_candidate_response(
                     context=context,
                     run_state=run_state,

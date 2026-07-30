@@ -61,7 +61,7 @@ from framework.llm.model_registry import (
     supports_json_schema_response_format,
     validate_llm_config_update,
 )
-from framework.llm.response_formats import validate_strict_json_schema_response_format
+from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ArchivalRecallMatch,
@@ -990,19 +990,20 @@ class AgentRuntimeOverrides(BaseModel):
     reasoning_summary: Literal["auto", "concise", "detailed"] | None = None
     enable_reflection: StrictBool | None = None
     memory_policy: MemoryPolicy | None = None
-    response_format: dict[str, Any] | None = None
+    response_format: ResponseFormat | None = None
 
     @field_validator("response_format")
     @classmethod
-    def validate_response_format(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def validate_response_format(cls, value: ResponseFormat | None) -> ResponseFormat | None:
         if value is None:
             return None
-        return validate_strict_json_schema_response_format(value)
+        return validate_response_format(value)
 
     @model_validator(mode="after")
     def validate_response_format_model(self) -> Self:
         if (
             self.response_format is not None
+            and self.response_format["type"] == "json_schema"
             and self.model is not None
             and not supports_json_schema_response_format(self.model)
         ):

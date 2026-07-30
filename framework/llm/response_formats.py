@@ -2,13 +2,15 @@
 
 import json
 import re
-from typing import Any
+from typing import Annotated, Any, Literal, cast
 
 from jsonschema.exceptions import SchemaError, ValidationError
 from jsonschema.validators import Draft202012Validator
+from pydantic import ConfigDict, Field, with_config
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
+from typing_extensions import TypedDict
 
 _RESPONSE_FORMAT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _OBJECT_SCHEMA_KEYWORDS = ("properties", "required", "additionalProperties")
@@ -50,8 +52,46 @@ _SCHEMA_ARRAY_KEYS = ("anyOf",)
 _SCHEMA_MAP_KEYS = ("$defs", "properties")
 
 
-class JsonSchemaResponseValidationError(ValueError):
+class ResponseFormatValidationError(ValueError):
+    """A completed assistant response did not satisfy its response format."""
+
+
+class JsonObjectResponseValidationError(ResponseFormatValidationError):
+    """A completed assistant response was not a valid JSON object."""
+
+
+class JsonSchemaResponseValidationError(ResponseFormatValidationError):
     """A completed assistant response did not satisfy its requested schema."""
+
+
+@with_config(ConfigDict(extra="forbid"))
+class JsonObjectResponseFormat(TypedDict):
+    """Request contract for any valid JSON object."""
+
+    type: Literal["json_object"]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class StrictJsonSchemaDefinition(TypedDict):
+    """Named strict JSON Schema supplied to the model provider."""
+
+    name: str
+    strict: Literal[True]
+    schema: dict[str, Any]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class JsonSchemaResponseFormat(TypedDict):
+    """Request contract for provider-enforced strict structured output."""
+
+    type: Literal["json_schema"]
+    json_schema: StrictJsonSchemaDefinition
+
+
+ResponseFormat = Annotated[
+    JsonObjectResponseFormat | JsonSchemaResponseFormat,
+    Field(discriminator="type"),
+]
 
 
 def _validate_response_schema(schema: dict[str, Any], path: str) -> None:
@@ -154,13 +194,11 @@ def _validate_response_schema(schema: dict[str, Any], path: str) -> None:
 
 
 def validate_strict_json_schema_response_format(value: Any) -> dict[str, Any]:
-    """Validate the one structured-output contract accepted by agent runs.
+    """Validate a strict JSON Schema response format.
 
-    Agent chat intentionally accepts only strict JSON Schema, not the looser
-    ``json_object`` mode. The outer wrapper is exact, and every object schema
-    follows the strict native-output requirements. Regex constraints are
-    excluded because the local validator cannot execute untrusted patterns
-    with a time bound.
+    The outer wrapper is exact, and every object schema follows the strict
+    native-output requirements. Regex constraints are excluded because the
+    local validator cannot execute untrusted patterns with a time bound.
     """
     if not isinstance(value, dict):
         raise ValueError("'response_format' must be an object")
@@ -195,16 +233,44 @@ def validate_strict_json_schema_response_format(value: Any) -> dict[str, Any]:
     return value
 
 
+def validate_response_format(value: Any) -> ResponseFormat:
+    """Validate an agent response format without repairing malformed values."""
+    if not isinstance(value, dict):
+        raise ValueError("'response_format' must be an object")
+    response_type = value.get("type")
+    if response_type == "json_object":
+        if set(value) != {"type"}:
+            raise ValueError("'response_format' for 'json_object' must contain exactly 'type'")
+        return cast(ResponseFormat, value)
+    if response_type == "json_schema":
+        return cast(ResponseFormat, validate_strict_json_schema_response_format(value))
+    raise ValueError("'response_format.type' must be 'json_object' or 'json_schema'")
+
+
 def _reject_non_json_constant(_: str) -> None:
     raise ValueError
 
 
+def _load_json_response(
+    content: str,
+    error_type: type[ResponseFormatValidationError],
+) -> Any:
+    try:
+        return json.loads(content, parse_constant=_reject_non_json_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise error_type("Response is not valid JSON.") from exc
+
+
+def validate_json_object_response(content: str) -> None:
+    """Fail unless ``content`` is a valid JSON object."""
+    payload = _load_json_response(content, JsonObjectResponseValidationError)
+    if not isinstance(payload, dict):
+        raise JsonObjectResponseValidationError("Response is not a JSON object.")
+
+
 def validate_json_schema_response(content: str, response_format: dict[str, Any]) -> None:
     """Fail unless ``content`` is JSON that satisfies ``response_format``."""
-    try:
-        payload = json.loads(content, parse_constant=_reject_non_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise JsonSchemaResponseValidationError("Response is not valid JSON.") from exc
+    payload = _load_json_response(content, JsonSchemaResponseValidationError)
 
     schema = response_format["json_schema"]["schema"]
     try:
@@ -217,6 +283,17 @@ def validate_json_schema_response(content: str, response_format: dict[str, Any])
         raise JsonSchemaResponseValidationError(f"Response does not match the JSON schema ({keyword}).") from exc
     except RecursionError as exc:
         raise JsonSchemaResponseValidationError("Response schema validation exceeded its recursion limit.") from exc
+
+
+def validate_response(content: str, response_format: dict[str, Any]) -> None:
+    """Fail unless ``content`` satisfies the requested response format."""
+    if response_format.get("type") == "json_object":
+        validate_json_object_response(content)
+        return
+    if response_format.get("type") == "json_schema":
+        validate_json_schema_response(content, response_format)
+        return
+    raise ResponseFormatValidationError("Response format is unsupported.")
 
 
 def strict_json_schema(

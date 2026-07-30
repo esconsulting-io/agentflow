@@ -5,9 +5,12 @@ import json
 import pytest
 
 from framework.llm.response_formats import (
+    JsonObjectResponseValidationError,
     JsonSchemaResponseValidationError,
     strict_json_schema,
+    validate_json_object_response,
     validate_json_schema_response,
+    validate_response_format,
     validate_strict_json_schema_response_format,
 )
 
@@ -50,6 +53,24 @@ def test_validate_strict_json_schema_response_format_accepts_exact_contract() ->
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
 
     assert validate_strict_json_schema_response_format(response_format) is response_format
+
+
+def test_validate_response_format_accepts_json_object_contract() -> None:
+    response_format = {"type": "json_object"}
+
+    assert validate_response_format(response_format) is response_format
+
+
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        {"type": "json_object", "extra": True},
+        {"type": "json"},
+    ],
+)
+def test_validate_response_format_rejects_invalid_json_object_contract(response_format: dict) -> None:
+    with pytest.raises(ValueError, match="response_format"):
+        validate_response_format(response_format)
 
 
 @pytest.mark.parametrize(
@@ -209,6 +230,16 @@ def test_validate_json_schema_response_accepts_matching_json() -> None:
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
 
     validate_json_schema_response('{"answer":"done"}', response_format)
+
+
+def test_validate_json_object_response_accepts_json_object() -> None:
+    validate_json_object_response('{"answer":"done"}')
+
+
+@pytest.mark.parametrize("content", ["not json", "[1,2,3]", '"answer"', "NaN"])
+def test_validate_json_object_response_rejects_invalid_candidates(content: str) -> None:
+    with pytest.raises(JsonObjectResponseValidationError):
+        validate_json_object_response(content)
 
 
 @pytest.mark.parametrize(

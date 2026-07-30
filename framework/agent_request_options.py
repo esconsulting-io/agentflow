@@ -8,7 +8,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from framework.llm.model_registry import REASONING_EFFORT_VALUES, ReasoningEffortValue, SupportedModelId
-from framework.llm.response_formats import validate_strict_json_schema_response_format
+from framework.llm.response_formats import ResponseFormat, validate_response_format
+from framework.models.memory_policy import MemoryPolicy
+from framework.personalization import validate_style, validate_verbosity, validate_voice
 
 AGENT_REQUEST_ID_LIST_MAX_ITEMS = 50
 AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000
@@ -192,12 +194,19 @@ class AgentRequestOptions(BaseModel):
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     model: SupportedModelId | None = None
-    response_format: dict[str, Any] | None = Field(default=None, alias="responseFormat")
+    response_format: ResponseFormat | None = Field(default=None, alias="responseFormat")
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1, alias="maxTokens")
+    top_p: float | None = Field(default=None, ge=0, le=1, alias="topP")
+    frequency_penalty: float | None = Field(default=None, ge=-2, le=2, alias="frequencyPenalty")
+    presence_penalty: float | None = Field(default=None, ge=-2, le=2, alias="presencePenalty")
     max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
     enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
     reasoning_effort: ReasoningEffortValue | None = Field(default=None, alias="reasoningEffort")
+    memory_policy: MemoryPolicy | None = Field(default=None, alias="memoryPolicy")
+    voice: str | None = None
+    style: str | None = None
+    verbosity: str | None = None
     verbose: StrictBool | None = None
 
     @field_validator("instructions", "title")
@@ -215,13 +224,13 @@ class AgentRequestOptions(BaseModel):
     def validate_agent_request_selected_tools(cls, value: list[str] | None, info):
         return validate_selected_tools(value, info.field_name)
 
-    @field_validator("temperature", mode="before")
+    @field_validator("temperature", "top_p", "frequency_penalty", "presence_penalty", mode="before")
     @classmethod
-    def validate_agent_request_temperature_type(cls, value: Any) -> Any:
+    def validate_agent_request_number_type(cls, value: Any, info) -> Any:
         if value is None:
             return None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("'temperature' must be a number")
+            raise ValueError(f"'{info.field_name}' must be a number")
         return value
 
     @field_validator("max_tokens", "max_turns", mode="before")
@@ -240,10 +249,25 @@ class AgentRequestOptions(BaseModel):
 
     @field_validator("response_format")
     @classmethod
-    def validate_agent_request_response_format(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def validate_agent_request_response_format(cls, value: ResponseFormat | None) -> ResponseFormat | None:
         if value is None:
             return None
-        return validate_strict_json_schema_response_format(value)
+        return validate_response_format(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_agent_request_verbosity(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
+
+    @field_validator("voice")
+    @classmethod
+    def validate_agent_request_voice(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def validate_agent_request_style(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
 
     @model_validator(mode="after")
     def validate_agent_request_tool_approval_policies_match_selected_tools(self) -> AgentRequestOptions:

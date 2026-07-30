@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.llm.response_formats import validate_strict_json_schema_response_format
+from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
 
 
@@ -1538,9 +1538,13 @@ def _validate_llm_config_values(config: Mapping[str, Any], field_name: str) -> N
     _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
     response_format = config.get("response_format")
     if response_format is not None:
-        validate_strict_json_schema_response_format(response_format)
+        validate_response_format(response_format)
         model = config.get("model")
-        if isinstance(model, str) and not supports_json_schema_response_format(model):
+        if (
+            response_format["type"] == "json_schema"
+            and isinstance(model, str)
+            and not supports_json_schema_response_format(model)
+        ):
             raise ValueError(f"{field_name}.model '{model}' does not support strict JSON Schema response_format")
 
 

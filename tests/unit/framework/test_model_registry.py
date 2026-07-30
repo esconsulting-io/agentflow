@@ -491,6 +491,16 @@ def test_build_llm_config_validates_agent_response_format(
             }
         )
 
+    assert build_llm_config(
+        {
+            "model": "openai/gpt-5.4-mini",
+            "response_format": {"type": "json_object"},
+        }
+    ) == {
+        "model": "openai/gpt-5.4-mini",
+        "response_format": {"type": "json_object"},
+    }
+
 
 def test_apply_llm_config_update_enforces_partial_patch_contract() -> None:
     response_format = strict_json_schema(
