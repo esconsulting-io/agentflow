@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from scripts.eval import run as eval_run, upload as eval_upload
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit]
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 class _FakeResponse:
@@ -222,9 +229,11 @@ def test_extract_conversation_run_id_from_stream_run_started() -> None:
     assert eval_run._extract_conversation_run_id(events) == "run_abc123"
 
 
-def test_trace_record_includes_run_context() -> None:
+def test_trace_record_includes_run_and_goal_state() -> None:
     from scripts.eval.models import EvalRunResult
 
+    goal_id = RealTestDataFactory.create_unique_id("goal")
+    continuation_id = RealTestDataFactory.create_unique_id("gcont")
     result = EvalRunResult(
         eval_id="scenario",
         turn_index=0,
@@ -235,10 +244,178 @@ def test_trace_record_includes_run_context() -> None:
             "status": "cancelled",
             "guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}},
         },
+        goal_state={"goal": {"id": goal_id, "status": "waiting"}},
+        goal_continuations=[{"id": continuation_id, "status": "active"}],
     )
     record = eval_run._trace_record(result)
     assert record["conversation_run_id"] == "run_abc123"
     assert record["run_context"]["guardrails"]["evaluations"]["prompt:background"]["status"] == "blocked"
+    assert record["goal_state"]["goal"]["status"] == "waiting"
+    assert record["goal_continuations"] == [{"id": continuation_id, "status": "active"}]
+
+
+@pytest.mark.asyncio
+async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoint(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    conversation_id = RealTestDataFactory.create_unique_id("conv")
+    conversation_run_id = RealTestDataFactory.create_unique_id("run")
+    root_call_id = RealTestDataFactory.create_unique_id("goal_start")
+    goal_id = RealTestDataFactory.create_unique_id("goal")
+    continuation_id = RealTestDataFactory.create_unique_id("gcont")
+    client = AsyncMock()
+    client.post = AsyncMock(
+        return_value=_FakeResponse(
+            200,
+            {
+                "conversation_id": conversation_id,
+                "conversation_run_id": conversation_run_id,
+                "root_call_id": root_call_id,
+                "transcript": [
+                    {
+                        "id": RealTestDataFactory.create_unique_id("msg"),
+                        "conversation_id": conversation_id,
+                        "part_type": "user",
+                        "seq": 1,
+                        "content": "hidden goal seed",
+                        "parent_call_id": None,
+                        "tool_name": None,
+                    },
+                    {
+                        "id": RealTestDataFactory.create_unique_id("part"),
+                        "conversation_id": conversation_id,
+                        "part_type": "tool_request",
+                        "seq": 2,
+                        "content": None,
+                        "parent_call_id": None,
+                        "tool_name": "search_records",
+                    },
+                    {
+                        "id": RealTestDataFactory.create_unique_id("msg"),
+                        "conversation_id": conversation_id,
+                        "part_type": "agent_text",
+                        "seq": 3,
+                        "content": "I prepared the next step and am waiting for review.",
+                        "parent_call_id": None,
+                        "tool_name": None,
+                    },
+                ],
+                "goal": {
+                    "goal": {
+                        "id": goal_id,
+                        "conversation_id": conversation_id,
+                        "objective": "Prepare the next useful step for the Acme renewal.",
+                        "status": "waiting",
+                        "version": 2,
+                        "created_at": "2026-07-30T12:00:00",
+                        "updated_at": "2026-07-30T12:00:00",
+                    }
+                },
+                "continuations": [
+                    {
+                        "id": continuation_id,
+                        "goal_id": goal_id,
+                        "conversation_id": conversation_id,
+                        "goal_version": 2,
+                        "summary": "Wait for the renewal owner to review the next step.",
+                        "wait_kind": "delay",
+                        "status": "active",
+                        "created_at": "2026-07-30T12:00:00",
+                        "updated_at": "2026-07-30T12:00:00",
+                    }
+                ],
+            },
+        )
+    )
+    monkeypatch.setattr(eval_run, "_check_server", AsyncMock(return_value=True))
+    dataset = eval_run.load_local_eval_scenarios(
+        str(PROJECT_ROOT / "eval_datasets" / "local" / "goal_unattended_self_test.json")
+    )[0]
+    args = SimpleNamespace(
+        base_url="https://agent.example",
+        repeat=1,
+        agent_selection="dataset",
+        tag="test",
+        model=None,
+        temperature=None,
+        client_timezone="UTC",
+        timeout=30,
+        output=str(tmp_path / "results.tsv"),
+    )
+    root_target = eval_run.AgentTarget(id="agent-123", name="MainAgent")
+    trace_path = tmp_path / "results.traces.jsonl"
+
+    replay = await eval_run._replay_work_item(
+        client=client,
+        args=args,
+        auth_context=eval_run.AuthContext(
+            mode="m2m",
+            endpoint_prefix="/internal/evals",
+            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+        ),
+        by_id={root_target.id: root_target},
+        by_name={root_target.name.casefold(): root_target},
+        item=eval_run._ReplayWorkItem(dataset=dataset, root_target=root_target, run_index=0),
+        run_log_path=str(tmp_path / "results.log"),
+        trace_jsonl_path=str(trace_path),
+        semaphore=asyncio.Semaphore(1),
+        write_lock=asyncio.Lock(),
+        print_lock=asyncio.Lock(),
+        abort_event=asyncio.Event(),
+        abort_state=eval_run._RunAbortState(),
+    )
+
+    assert replay.total_turns == 1
+    assert replay.total_errors == 0
+    assert client.post.await_args.args[0] == "https://agent.example/internal/evals/agent-123/goal-turn"
+    assert client.post.await_args.kwargs["json"] == {
+        "trigger": "start",
+        "goal": {
+            "objective": "Prepare the next useful step for the Acme renewal.",
+            "criteria": [{"title": "The next step is ready for review."}],
+        },
+    }
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert trace["final_response"] == "I prepared the next step and am waiting for review."
+    assert trace["direct_tool_calls"] == ["search_records"]
+    assert trace["conversation_id"] == conversation_id
+    assert trace["conversation_run_id"] == conversation_run_id
+    assert trace["goal_state"]["goal"]["status"] == "waiting"
+    assert trace["goal_continuations"][0]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -> None:
+    client = AsyncMock()
+    client.post = AsyncMock(return_value=_FakeResponse(200, {"conversation_id": "conv-only"}))
+
+    scenario_id = "local/goal_unattended_self_test/goal_unattended_start_self_test"
+    result = await eval_run._replay_unattended_goal_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=eval_run.AuthContext(
+            mode="m2m",
+            endpoint_prefix="/internal/evals",
+            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+        ),
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="Start the seeded Acme goal.",
+        eval_id=scenario_id,
+        fixture_scenario_id=scenario_id,
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        timeout_s=30,
+    )
+
+    assert result.status == "crash"
+    assert result.goal_state is None
+    assert result.error is not None
+    assert "Field required" in result.error
 
 
 @pytest.mark.asyncio

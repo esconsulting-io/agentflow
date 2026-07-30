@@ -1,0 +1,13 @@
+[
+  {
+    "id": "goal_unattended_start_self_test",
+    "source_conversation_id": "goal_unattended_self_test",
+    "agent": "MainAgent",
+    "tags": ["goal-mode"],
+    "turns": [
+      {
+        "user_message": "Start the seeded Acme renewal goal."
+      }
+    ]
+  }
+]

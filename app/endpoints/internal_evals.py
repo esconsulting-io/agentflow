@@ -14,8 +14,19 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
+from framework.evals.context import fixture_scope
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_continuation_runner import (
+    goal_continuation_follow_up_call_id,
+    run_goal_continuation_follow_up,
+)
+from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_start_follow_up import (
+    create_goal_start_follow_up_run,
+    run_goal_start_follow_up,
+)
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
@@ -80,6 +91,109 @@ async def chat_with_agent_internal(
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
+    )
+
+
+@internal_router.post("/{id}/goal-turn", response_model=EvalGoalTurnResponse)
+async def run_goal_turn_internal(
+    request: EvalGoalTurnRequest,
+    id: str = Path(..., description="The root agent ID"),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    fixture_set: Literal["demo", "core", "misdirection"] | None = Header(
+        default=None, alias="X-AgentFlow-Eval-Fixture-Set"
+    ),
+) -> EvalGoalTurnResponse:
+    """Run one fixture-backed unattended goal turn through its production driver."""
+    require_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
+        detail="Internal eval goal turn endpoint requires a machine principal.",
+    )
+    if fixture_set is None:
+        raise HTTPException(status_code=400, detail="Internal eval goal turns require a fixture set.")
+
+    if request.trigger == "start":
+        conversation = await ConversationService.create_conversation(
+            owner_user_id=current_principal.user_id,
+            title=request.goal.objective,
+            agent_id=id,
+            origin_type="system_chat",
+        )
+    else:
+        conversation = await ConversationService.get_conversation(request.conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
+        if conversation.owner_user_id != current_principal.user_id:
+            raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
+        if conversation.agent_id != id:
+            raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
+
+    try:
+        if request.trigger == "start":
+            snapshot = await GoalService.create_goal(
+                request.goal.to_goal_create(
+                    conversation_id=conversation.id,
+                    created_by_user_id=current_principal.user_id,
+                )
+            )
+            run = await create_goal_start_follow_up_run(
+                snapshot=snapshot,
+                user_id=current_principal.user_id,
+                agent_id=id,
+            )
+            root_call_id = run.root_call_id
+            if root_call_id is None:
+                raise RuntimeError("Goal start driver run is missing its root call id.")
+            with fixture_scope(fixture_set):
+                result = await run_goal_start_follow_up(
+                    snapshot,
+                    conversation_run_id=run.id,
+                    root_call_id=root_call_id,
+                )
+            conversation_run_id = run.id
+        else:
+            snapshot = await GoalService.get_active_goal(conversation.id)
+            if snapshot is None:
+                raise HTTPException(status_code=409, detail="Conversation has no agent-active goal to continue.")
+            active_continuations = [
+                continuation
+                for continuation in await GoalService.list_continuations(snapshot.goal.id, limit=20)
+                if continuation.status == "active"
+            ]
+            if len(active_continuations) != 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Continuation eval turns require exactly one active continuation.",
+                )
+            record = await GoalService.record_continuation_request(
+                active_continuations[0].id,
+                request.continuation.to_continuation_request(),
+            )
+            root_call_id = goal_continuation_follow_up_call_id(record)
+            with fixture_scope(fixture_set):
+                result = await run_goal_continuation_follow_up(record)
+            run = await ConversationService.get_run_by_root_call_id(root_call_id)
+            if run is None:
+                raise RuntimeError("Goal continuation driver did not persist its conversation run.")
+            conversation_run_id = run.id
+    except GoalServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if result is None:
+        raise RuntimeError("Unattended goal driver did not return durable goal state.")
+
+    transcript = await ConversationService.get_conversation_parts(
+        conversation.id,
+        root_call_id=root_call_id,
+    )
+    continuations = await GoalService.list_continuations(result.goal.id, limit=20)
+    return EvalGoalTurnResponse(
+        conversation_id=conversation.id,
+        conversation_run_id=conversation_run_id,
+        root_call_id=root_call_id,
+        transcript=transcript,
+        goal=result,
+        continuations=continuations,
     )
 
 

@@ -309,6 +309,21 @@
         "description": "Contract standards, security reviews, and compliance policies"
       }
     ],
+    "goal_turns": {
+      "local/goal_unattended_self_test/goal_unattended_start_self_test": [
+        {
+          "trigger": "start",
+          "goal": {
+            "objective": "Prepare the next useful step for the Acme renewal.",
+            "criteria": [
+              {
+                "title": "The next step is ready for review."
+              }
+            ]
+          }
+        }
+      ]
+    },
     "memories": [
       "User prefers bullet-point summaries"
     ]

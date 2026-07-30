@@ -91,6 +91,8 @@ class EvalRunResult(BaseModel):
     message_id: str = ""
     conversation_run_id: str | None = None
     run_context: dict | None = None
+    goal_state: dict | None = None
+    goal_continuations: list[dict] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     root_agent_name: str | None = None
     turn_target_agent_name: str | None = None

@@ -4,6 +4,7 @@ Hits the real chat endpoints so auth, tool credentials, context aggregation,
 and persistence all behave identically to production:
 - user / none mode: /api/v1/agent/{id}/chat
 - m2m mode: /internal/evals/{id}/chat
+- goal-mode tagged scenarios: /internal/evals/{id}/goal-turn
 
 Usage:
     uv run python -m scripts.eval.run \
@@ -46,8 +47,15 @@ import uuid
 from dotenv import load_dotenv
 import httpx
 
+from app.schemas.internal_evals import EvalGoalTurnResponse
+from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
-from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios, load_local_eval_scenarios, run_log_key
+from scripts.eval.utils import (
+    list_remote_scenarios,
+    load_eval_scenarios,
+    load_local_eval_scenarios,
+    run_log_key,
+)
 
 load_dotenv(override=True)
 
@@ -785,6 +793,9 @@ def _trace_record(result: EvalRunResult) -> dict:
         record["conversation_run_id"] = result.conversation_run_id
     if result.run_context is not None:
         record["run_context"] = result.run_context
+    if result.goal_state is not None:
+        record["goal_state"] = result.goal_state
+        record["goal_continuations"] = result.goal_continuations
     return record
 
 
@@ -1090,6 +1101,107 @@ async def _replay_turn(
     if auth_context.endpoint_prefix == "/internal/evals":
         await _enrich_result_run_context(client, base_url, auth_context, result)
     return result
+
+
+async def _replay_unattended_goal_turn(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+    agent_id: str,
+    agent_name: str | None,
+    root_agent_name: str | None,
+    conversation_id: str | None,
+    user_message: str,
+    eval_id: str,
+    fixture_scenario_id: str,
+    turn_index: int,
+    run_index: int,
+    tag: str,
+    timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+) -> EvalRunResult:
+    """POST one seeded goal turn to the production unattended driver."""
+    started_at = time.perf_counter()
+    error_msg: str | None = None
+    goal_turn: EvalGoalTurnResponse | None = None
+    fixture_set = auth_context.headers.get(EVAL_FIXTURE_SET_HEADER)
+    if auth_context.endpoint_prefix != "/internal/evals" or fixture_set is None:
+        error_msg = "Goal-mode eval scenarios require a fixture-backed internal eval context."
+    else:
+        try:
+            goal_turns = get_fixture_initial_state_value(fixture_set, "goal_turns")
+            if not isinstance(goal_turns, dict):
+                raise ValueError(f"Fixture set {fixture_set!r} does not define goal_turns.")
+            scenario_turns = goal_turns.get(fixture_scenario_id)
+            if not isinstance(scenario_turns, list):
+                raise ValueError(f"Fixture set {fixture_set!r} has no goal turns for scenario {fixture_scenario_id!r}.")
+            if turn_index >= len(scenario_turns) or not isinstance(scenario_turns[turn_index], dict):
+                raise ValueError(
+                    f"Fixture set {fixture_set!r} has no goal turn {turn_index} for scenario {fixture_scenario_id!r}."
+                )
+            payload = scenario_turns[turn_index]
+            if conversation_id is not None:
+                payload["conversation_id"] = conversation_id
+            response = await client.post(
+                f"{base_url.rstrip('/')}/internal/evals/{agent_id}/goal-turn",
+                json=payload,
+                headers={"Content-Type": "application/json", **auth_context.headers},
+                timeout=timeout_s,
+            )
+            if response.status_code != 200:
+                error_msg = f"HTTP {response.status_code}: {response.text[:500]}"
+            else:
+                goal_turn = EvalGoalTurnResponse.model_validate(response.json())
+        except (httpx.HTTPError, ValueError) as exc:
+            error_msg = str(exc)
+
+    transcript = goal_turn.transcript if goal_turn is not None else []
+    root_text = [
+        part.content
+        for part in transcript
+        if part.part_type == "agent_text" and part.parent_call_id is None and part.content is not None
+    ]
+    direct_tool_calls = [
+        part.tool_name for part in transcript if part.part_type == "tool_request" and part.tool_name is not None
+    ]
+    sub_agent_calls = [
+        part.tool_name for part in transcript if part.part_type == "sub_agent_request" and part.tool_name is not None
+    ]
+    tool_calls = [
+        part.tool_name
+        for part in transcript
+        if part.part_type in {"tool_request", "sub_agent_request"} and part.tool_name is not None
+    ]
+    hidden_seed = next(
+        (part.id for part in transcript if part.part_type == "user"),
+        "",
+    )
+    elapsed_ms = (time.perf_counter() - started_at) * 1000
+    return EvalRunResult(
+        eval_id=eval_id,
+        turn_index=turn_index,
+        run_index=run_index,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        root_agent_name=root_agent_name,
+        turn_target_agent_name=agent_name,
+        user_message=user_message,
+        response="\n".join(root_text),
+        tool_calls=tool_calls,
+        direct_tool_calls=direct_tool_calls,
+        sub_agent_calls=sub_agent_calls,
+        latency_ms=elapsed_ms,
+        tag=tag,
+        status="crash" if error_msg else tag,
+        error=error_msg,
+        conversation_id=goal_turn.conversation_id if goal_turn is not None else conversation_id,
+        message_id=hidden_seed,
+        conversation_run_id=goal_turn.conversation_run_id if goal_turn is not None else None,
+        goal_state=goal_turn.goal.model_dump(mode="json") if goal_turn is not None else None,
+        goal_continuations=(
+            [item.model_dump(mode="json") for item in goal_turn.continuations] if goal_turn is not None else []
+        ),
+        events=[item.model_dump(mode="json") for item in transcript],
+    )
 
 
 _GUARDRAIL_ENRICH_MAX_WAIT_SECONDS = 12.0
@@ -1437,24 +1549,42 @@ async def _replay_work_item(
                 by_name=by_name,
             )
 
-            result = await _replay_turn(
-                client=client,
-                base_url=args.base_url,
-                auth_context=auth_context,
-                agent_id=turn_target.id,
-                agent_name=turn_target.name,
-                root_agent_name=root_target.name,
-                conversation_id=conversation_id,
-                user_message=turn.user_message,
-                eval_id=eval_run_id,
-                turn_index=turn_index,
-                run_index=run_index,
-                tag=args.tag,
-                model=args.model,
-                temperature=args.temperature,
-                client_timezone=args.client_timezone,
-                timeout_s=args.timeout,
-            )
+            if "goal-mode" in dataset.tags:
+                result = await _replay_unattended_goal_turn(
+                    client=client,
+                    base_url=args.base_url,
+                    auth_context=auth_context,
+                    agent_id=turn_target.id,
+                    agent_name=turn_target.name,
+                    root_agent_name=root_target.name,
+                    conversation_id=conversation_id,
+                    user_message=turn.user_message,
+                    eval_id=eval_run_id,
+                    fixture_scenario_id=dataset.id,
+                    turn_index=turn_index,
+                    run_index=run_index,
+                    tag=args.tag,
+                    timeout_s=args.timeout,
+                )
+            else:
+                result = await _replay_turn(
+                    client=client,
+                    base_url=args.base_url,
+                    auth_context=auth_context,
+                    agent_id=turn_target.id,
+                    agent_name=turn_target.name,
+                    root_agent_name=root_target.name,
+                    conversation_id=conversation_id,
+                    user_message=turn.user_message,
+                    eval_id=eval_run_id,
+                    turn_index=turn_index,
+                    run_index=run_index,
+                    tag=args.tag,
+                    model=args.model,
+                    temperature=args.temperature,
+                    client_timezone=args.client_timezone,
+                    timeout_s=args.timeout,
+                )
             can_continue_conversation = _enforce_conversation_continuity(
                 result,
                 has_followup_turn=turn_index + 1 < len(dataset.turns),

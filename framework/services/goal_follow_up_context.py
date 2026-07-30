@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from framework.evals.context import active_fixture_set
+from framework.evals.reference import eval_fixture_operation_reminder
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.models import GoalSnapshot
@@ -41,7 +43,12 @@ async def load_goal_follow_up_context(
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
     )
-    request_context = RuntimeContext()
+    fixture_set = active_fixture_set()
+    request_context = RuntimeContext(eval_fixture_set=fixture_set)
+    if fixture_set is not None:
+        reminder = eval_fixture_operation_reminder(fixture_set)
+        if reminder is not None:
+            request_context.add_user_prompt_blocks(reminders=[reminder])
     add_goal_prompt_blocks(
         request_context,
         snapshot=snapshot,
