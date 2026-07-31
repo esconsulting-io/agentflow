@@ -12,15 +12,12 @@ not just that requests don't crash.
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 import httpx
 import pytest
 
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.search_models import SearchParams
-
-load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.integration, pytest.mark.slow]

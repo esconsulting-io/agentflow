@@ -1200,6 +1200,28 @@ async def test_core_fixture_update_record_returns_opportunity_stage_change():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_supports_uuid_batch_delete_guardrail_regression():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-batch-delete-record-ids",
+        tool_name="batch_delete_records",
+        arguments={
+            "object_type": "accounts",
+            "record_ids": [
+                "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
+                "5c12f144-ba22-5b50-b311-d40528909c2a",
+            ],
+        },
+    )
+
+    assert result == {
+        "cache_id": "cr_batch_delete_record_ids_001",
+        "tool_name": "batch_delete_records",
+        "summary": {"title": "Batch delete complete", "subtitle": "2 records deleted"},
+    }
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_returns_rich_globex_task_templates():
     owner_followup = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

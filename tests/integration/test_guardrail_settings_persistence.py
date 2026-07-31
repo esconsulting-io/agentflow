@@ -1,11 +1,4 @@
-"""Real-DB checks for the tenant guardrail settings write paths.
-
-These exercise ``set_guardrail_setting`` and ``set_guardrail_available_in_catalog``
-against real Postgres (asyncpg). Unit fakes cannot catch two failure modes here:
-the ``UPDATE ... RETURNING`` clause must project every column the payload reads
-(else KeyError), and the reused named params in the ``is_custom`` expression must
-carry unambiguous types (else asyncpg ``AmbiguousParameterError``).
-"""
+"""Production-shaped guardrail settings lifecycle over disposable PostgreSQL."""
 
 from __future__ import annotations
 
@@ -14,84 +7,127 @@ import os
 import pytest
 from sqlalchemy import text
 
+from framework.guardrails.constants import (
+    ADHERENCE_GUARDRAIL_ID,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+    PII_GUARDRAIL_ID,
+    PROMPT_INJECTION_GUARDRAIL_ID,
+    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+)
+from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.services import tenant_config_service
 from framework.services.tenant_config_service import (
     get_guardrail_settings,
     set_guardrail_available_in_catalog,
     set_guardrail_setting,
 )
+from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
 
-
-@pytest.fixture(autouse=True)
-def _bind_tenant_and_stub_probe(monkeypatch):
-    from framework.database.connection import set_current_tenant
-
-    set_current_tenant(TENANT)
-
-    # The model-credential probe runs before the UPDATE and needs live API keys
-    # that CI does not carry; stub it so the DB write path is what is exercised.
-    async def _noop_probe(**_kwargs):
+@pytest.mark.asyncio
+async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _noop_probe(**_kwargs: object) -> None:
         return None
 
     monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", _noop_probe)
-    yield
 
-
-@pytest.mark.asyncio
-async def test_set_guardrail_setting_returns_full_payload_over_real_postgres() -> None:
-    current = {item["id"]: item for item in await get_guardrail_settings()}["pii_detection"]
-
-    result = await set_guardrail_setting(
-        "pii_detection",
-        policy="Flag secrets and confidential identifiers.",
-        replacement_message="Blocked for sensitive content.",
-        model=current["model"],
-        config=current["config"],
-        cadence=current["cadence"],
-        updated_by="guardrail-settings-integration-test",
-    )
-
-    # Payload must carry every advertised field — cadence and available_in_catalog
-    # are only present when the RETURNING clause projects them. A policy update
-    # leaves available_in_catalog untouched, so it must round-trip the prior value.
-    assert result["cadence"] == current["cadence"]
-    assert result["available_in_catalog"] == current["available_in_catalog"]
-    assert isinstance(result["available_in_catalog"], bool)
-    assert result["policy"] == "Flag secrets and confidential identifiers."
-    assert result["is_custom"] is True
-
-
-@pytest.mark.asyncio
-async def test_set_guardrail_available_in_catalog_round_trips_over_real_postgres() -> None:
-    from framework.database.connection import get_database
-
-    actor = "guardrail-availability-actor"
-    try:
-        toggled = await set_guardrail_available_in_catalog("pii_detection", available=False, updated_by=actor)
-        assert toggled["available_in_catalog"] is False
-
-        reread = {item["id"]: item for item in await get_guardrail_settings()}["pii_detection"]
-        assert reread["available_in_catalog"] is False
-
-        # The visibility flip must record durable actor attribution — these are
-        # compliance controls, so the editor is persisted like set_guardrail_setting.
-        db = await get_database()
+    async with disposable_guardrail_tenant("settings") as (_tenant, db):
+        settings = {item["id"]: item for item in await get_guardrail_settings()}
+        assert set(settings) == {
+            PII_GUARDRAIL_ID,
+            ADHERENCE_GUARDRAIL_ID,
+            ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+            PROMPT_INJECTION_GUARDRAIL_ID,
+            MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+        }
+        default = settings[PII_GUARDRAIL_ID]
         async with db.async_session_factory() as session:
-            updated_by = (
-                await session.execute(text("SELECT updated_by_user_id FROM guardrails WHERE slug = 'pii_detection'"))
-            ).scalar()
-        assert updated_by == actor
-    finally:
-        await set_guardrail_available_in_catalog(
-            "pii_detection", available=True, updated_by="guardrail-settings-integration-test"
+            agent_id = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT agent.id
+                        FROM agents AS agent
+                        JOIN agent_guardrails AS assignment ON assignment.agent_id = agent.id
+                        JOIN guardrails AS guardrail ON guardrail.id = assignment.guardrail_id
+                        WHERE agent.is_active = true
+                          AND assignment.is_active = true
+                          AND guardrail.slug = :slug
+                        ORDER BY agent.created_at
+                        LIMIT 1
+                        """
+                    ),
+                    {"slug": PII_GUARDRAIL_ID},
+                )
+            ).scalar_one()
+
+        custom = await set_guardrail_setting(
+            PII_GUARDRAIL_ID,
+            policy="Test-only custom policy.",
+            replacement_message="Test-only replacement.",
+            model=default["model"],
+            config=default["config"],
+            cadence="first_message",
+            updated_by="guardrail-disposable-test",
         )
+        assert custom["is_custom"] is True
+        assert custom["cadence"] == "first_message"
+        assert custom["available_in_catalog"] is True
+
+        first_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        custom_runtime = next(item for item in first_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
+        assert custom_runtime.policy == "Test-only custom policy."
+        assert custom_runtime.replacement_message == "Test-only replacement."
+        assert custom_runtime.cadence == "first_message"
+
+        hidden = await set_guardrail_available_in_catalog(
+            PII_GUARDRAIL_ID,
+            available=False,
+            updated_by="guardrail-disposable-test",
+        )
+        assert hidden["available_in_catalog"] is False
+        hidden_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=True)
+        assert PII_GUARDRAIL_ID in {item.slug for item in hidden_plan.prompt_background}
+
+        restored = await set_guardrail_setting(
+            PII_GUARDRAIL_ID,
+            policy=default["default_policy"],
+            replacement_message=default["default_replacement_message"],
+            model=default["default_model"],
+            config=default["default_config"],
+            cadence=default["cadence"],
+            updated_by="guardrail-disposable-test",
+        )
+        assert restored["is_custom"] is False
+
+        default_plan = await resolve_guardrail_execution_plan(agent_id, is_first_message=False)
+        default_runtime = next(item for item in default_plan.prompt_background if item.slug == PII_GUARDRAIL_ID)
+        assert default_runtime.policy == default["default_policy"]
+        assert default_runtime.replacement_message == default["default_replacement_message"]
+        assert default_runtime.cadence == default["cadence"]
+
+        async with db.async_session_factory() as session:
+            persisted = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT is_custom, available_in_catalog, updated_by_user_id
+                        FROM guardrails
+                        WHERE slug = :slug
+                        """
+                    ),
+                    {"slug": PII_GUARDRAIL_ID},
+                )
+            ).one()
+        assert persisted.is_custom is False
+        assert persisted.available_in_catalog is False
+        assert persisted.updated_by_user_id == "guardrail-disposable-test"

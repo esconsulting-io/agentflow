@@ -18,12 +18,14 @@ import types as _types_mod
 import uuid
 import warnings
 
-from dotenv import load_dotenv
 import pytest
 
-# Load .env so DATABASE_URL and other config is available to all tests.
-# Individual test files should NOT need their own load_dotenv() calls.
-load_dotenv()
+# Tests inherit only environment variables supplied by the invoking process.
+# Never load a developer .env implicitly: it can contain a real tenant database
+# identity, and database-backed tests commit writes through both framework and
+# direct SQLAlchemy connections. python-dotenv honors this process-wide switch,
+# including load_dotenv() calls in imported application and test modules.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")

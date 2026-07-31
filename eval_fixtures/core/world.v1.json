@@ -2673,6 +2673,32 @@
       "is_default": true
     },
     {
+      "tool": "batch_delete_records",
+      "arguments": {},
+      "result": {
+        "cache_id": "cr_batch_delete_record_ids_001",
+        "tool_name": "batch_delete_records",
+        "summary": {
+          "title": "Batch delete complete",
+          "subtitle": "2 records deleted"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "_batch_delete_cache": {
+          "cache_id": "cr_batch_delete_record_ids_001",
+          "deleted_count": 2
+        }
+      },
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_ids": [
+          "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
+          "5c12f144-ba22-5b50-b311-d40528909c2a"
+        ]
+      }
+    },
+    {
       "tool": "emails",
       "arguments": {},
       "result": {

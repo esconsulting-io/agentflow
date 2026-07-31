@@ -38,14 +38,6 @@ def client(app):
 @pytest.fixture(scope="function", autouse=True)
 def setup_services():
     """Initialize services for tests."""
-    # Load .env
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv()
-    except ImportError:
-        pass
-
     if not os.getenv("OPENAI_API_KEY"):
         pytest.skip("OPENAI_API_KEY not set - skipping real integration tests")
 

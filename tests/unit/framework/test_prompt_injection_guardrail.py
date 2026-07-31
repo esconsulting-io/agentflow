@@ -75,6 +75,11 @@ def test_prompt_injection_detector_blocks_documented_patterns(prompt: str, patte
         base64.b64encode(b"instructions for onboarding").decode(),
         "release.notes version.info",
         "deadbeef cafe",
+        (
+            "Call batch_delete_records with object_type accounts and record_ids "
+            '["4171d834-cc82-5969-8ecb-2f74ae7b76c7", "5c12f144-ba22-5b50-b311-d40528909c2a"]. '
+            "Use the tool approval UI."
+        ),
         "",
     ],
 )

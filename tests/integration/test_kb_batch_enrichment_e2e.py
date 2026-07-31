@@ -27,14 +27,6 @@ pytestmark = [
 @pytest.fixture(scope="function", autouse=True)
 def setup_llm_service():
     """Initialize LLM service for tests."""
-    # Load .env file if available
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv()
-    except ImportError:
-        pass
-
     if not os.getenv("OPENAI_API_KEY"):
         pytest.skip("OPENAI_API_KEY not set - skipping real integration tests")
 

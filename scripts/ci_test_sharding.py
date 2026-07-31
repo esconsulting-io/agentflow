@@ -15,7 +15,6 @@ SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration", "security",
 SERIAL_MODULES = frozenset(
     {
         PurePath("tests/unit/endpoints/test_llm_endpoint_agent_attribution.py"),
-        PurePath("tests/unit/framework/test_guardrail_catalog_upsert_refresh.py"),
         PurePath("tests/unit/tools/test_background_sub_agents.py"),
     }
 )

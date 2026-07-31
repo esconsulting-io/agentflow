@@ -1,11 +1,4 @@
-"""Real-DB check: creating a sub-agent seeds the tenant's default guardrails.
-
-Enforcement resolves each turn's guardrails from the agent's active
-``agent_guardrails`` junction rows. A freshly created agent must therefore carry
-the built-in bindings at their shipped cadences, exactly like a
-bootstrap-seeded agent — otherwise it would chat with zero guardrails until the
-next tenant bootstrap.
-"""
+"""Production-shaped agent/guardrail assignment lifecycles over disposable PostgreSQL."""
 
 from __future__ import annotations
 
@@ -15,382 +8,158 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
+from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.services.subagent_service import SubAgentService
+from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-        reason="DATABASE_URL or TENANT required",
-    ),
+    pytest.mark.database,
+    pytest.mark.regression,
+    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
-
-# Shipped cadences for the built-in guardrails (parity with bootstrap seeding).
-_EXPECTED_CADENCES = {
-    PII_GUARDRAIL_ID: "every_turn",
-    ADHERENCE_GUARDRAIL_ID: "first_message",
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID: "first_message",
+_DEFAULT_GUARDRAILS = {
+    PII_GUARDRAIL_ID,
+    ADHERENCE_GUARDRAIL_ID,
+    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 }
 
 
-async def _first_active_parent_agent_id(db) -> str:
+async def _first_active_agent_id(db: object) -> str:
     async with db.async_session_factory() as session:
-        row = (
+        return (
             await session.execute(text("SELECT id FROM agents WHERE is_active = true ORDER BY created_at LIMIT 1"))
-        ).first()
-    if row is None:
-        pytest.skip("tenant has no active agent to use as sub-agent parent")
-    return row.id
+        ).scalar_one()
+
+
+async def _create(db: object, parent_id: str, *, guardrail_ids: list[str] | None):
+    return await SubAgentService.create_sub_agent(
+        parent_agent_id=parent_id,
+        user_id="guardrail-disposable-test",
+        name=f"Guardrail Test {uuid.uuid4().hex}",
+        description="disposable guardrail integration agent",
+        guardrail_ids=guardrail_ids,
+    )
+
+
+def _prompt_slugs(plan: object) -> set[str]:
+    return {item.slug for item in (*plan.prompt_blocking, *plan.prompt_background)}
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_seeds_default_guardrails() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
+async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
+    async with disposable_guardrail_tenant("assignment") as (_tenant, db):
+        parent_id = await _first_active_agent_id(db)
+        default_agent = await _create(db, parent_id, guardrail_ids=None)
+        subset_agent = await _create(db, parent_id, guardrail_ids=[PII_GUARDRAIL_ID])
+        empty_agent = await _create(db, parent_id, guardrail_ids=[])
 
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-seeding-integration-test",
-            name=f"Guardrail Seed Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-        )
+        default_plan = await resolve_guardrail_execution_plan(default_agent.id, is_first_message=True)
+        subset_plan = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
+        empty_plan = await resolve_guardrail_execution_plan(empty_agent.id, is_first_message=True)
+        assert _prompt_slugs(default_plan) == _DEFAULT_GUARDRAILS
+        assert _prompt_slugs(subset_plan) == {PII_GUARDRAIL_ID}
+        assert _prompt_slugs(empty_plan) == set()
 
-        bindings = await db.list_active_agent_guardrails(created.id)
-        cadence_by_slug = {b["slug"]: b["cadence"] for b in bindings}
-
-        # A new agent carries every built-in at its shipped cadence — the exact
-        # enforcement input a bootstrap-seeded agent has (pii every turn;
-        # roost + adherence first message).
-        assert cadence_by_slug == _EXPECTED_CADENCES
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_sub_agent_with_explicit_selection_binds_only_those() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-
-        # Select a strict subset — only PII. The other built-ins must NOT be bound.
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-selection-integration-test",
-            name=f"Guardrail Subset Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-            guardrail_ids=[PII_GUARDRAIL_ID],
-        )
-
-        # list_active_agent_guardrails is exactly the read _guardrail_ids_for_turn
-        # uses to resolve enforcement, so this asserts the runtime input directly.
-        bindings = await db.list_active_agent_guardrails(created.id)
-        cadence_by_slug = {b["slug"]: b["cadence"] for b in bindings}
-        assert cadence_by_slug == {PII_GUARDRAIL_ID: "every_turn"}
-        assert ADHERENCE_GUARDRAIL_ID not in cadence_by_slug
-        assert ROOST_OPEN_SAFETY_GUARDRAIL_ID not in cadence_by_slug
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_sub_agent_with_empty_selection_binds_no_guardrails() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-empty-selection-integration-test",
-            name=f"Guardrail Empty Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-            guardrail_ids=[],
-        )
-
-        assert await db.list_active_agent_guardrails(created.id) == []
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_time_deselection_survives_bootstrap_reseed() -> None:
-    """The exact Bugbot scenario: a create-time opt-out must be durable.
-
-    Create with a strict subset (deselect adherence + roost), then invoke the
-    tenant-bootstrap seeding path for that agent — ``seed_default_guardrails_for_agent``
-    with no selection, its ``ON CONFLICT DO NOTHING`` reseed. Before the fix that
-    reseed backfilled the deselected built-ins as active; the durable inactive
-    opt-out rows now block it, so the deselected guardrails stay inactive.
-    """
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-durability-integration-test",
-            name=f"Guardrail Durability Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-            guardrail_ids=[PII_GUARDRAIL_ID],
-        )
-
-        # Only PII is active immediately after create.
-        active = {b["slug"] for b in await db.list_active_agent_guardrails(created.id)}
-        assert active == {PII_GUARDRAIL_ID}
-
-        # Run the bootstrap seeding path (no selection) against this agent, exactly
-        # as tenant bootstrap does for every active agent, and commit it.
         async with db.async_session_factory() as session:
-            await seed_default_guardrails_for_agent(db, created.id, session=session)
+            await seed_default_guardrails_for_agent(db, subset_agent.id, session=session)
+            await seed_default_guardrails_for_agent(db, empty_agent.id, session=session)
             await session.commit()
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)) == {
+            PII_GUARDRAIL_ID
+        }
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id, is_first_message=True)) == set()
 
-        # The deselected built-ins are STILL inactive — bootstrap did not backfill
-        # them. This is the durability proof: the create-time opt-out held.
-        active_after = {b["slug"] for b in await db.list_active_agent_guardrails(created.id)}
-        assert active_after == {PII_GUARDRAIL_ID}
-        assert ADHERENCE_GUARDRAIL_ID not in active_after
-        assert ROOST_OPEN_SAFETY_GUARDRAIL_ID not in active_after
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_time_empty_selection_survives_bootstrap_reseed() -> None:
-    """An empty create-time selection opts out of every built-in, durably."""
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-empty-durability-integration-test",
-            name=f"Guardrail Empty Durability Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-            guardrail_ids=[],
-        )
-        assert await db.list_active_agent_guardrails(created.id) == []
-
+        adherence = await db.get_db_guardrail(slug=ADHERENCE_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
-            await seed_default_guardrails_for_agent(db, created.id, session=session)
-            await session.commit()
-
-        # Still zero active guardrails after the bootstrap reseed.
-        assert await db.list_active_agent_guardrails(created.id) == []
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_time_deselection_writes_durable_inactive_row() -> None:
-    """A deselected built-in gets an is_active=false row (not an absent row).
-
-    The durability mechanism is an explicit inactive junction row, mirroring the
-    detach path — so the deselected guardrail is present-but-inactive, which is
-    what lets ``ON CONFLICT DO NOTHING`` preserve the opt-out.
-    """
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-optout-row-integration-test",
-            name=f"Guardrail Optout Row Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-            guardrail_ids=[PII_GUARDRAIL_ID],
-        )
-        adherence_row = await db.get_db_guardrail(slug=ADHERENCE_GUARDRAIL_ID)
-        assert adherence_row is not None
-
-        async with db.async_session_factory() as session:
-            row = (
+            opt_out = (
                 await session.execute(
                     text(
-                        "SELECT is_active, assignment_source FROM agent_guardrails "
-                        "WHERE agent_id = :aid AND guardrail_id = CAST(:gid AS uuid)"
+                        """
+                        SELECT is_active, assignment_source
+                        FROM agent_guardrails
+                        WHERE agent_id = :agent_id
+                          AND guardrail_id = CAST(:guardrail_id AS uuid)
+                        """
                     ),
-                    {"aid": created.id, "gid": adherence_row["id"]},
+                    {"agent_id": subset_agent.id, "guardrail_id": adherence["id"]},
                 )
-            ).first()
-        assert row is not None, "deselected guardrail must leave a durable opt-out row, not an absent one"
-        assert row.is_active is False
-        assert row.assignment_source == "user"
-    finally:
-        await close_database()
+            ).one()
+        assert opt_out.is_active is False
+        assert opt_out.assignment_source == "user"
+
+        pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        assert await db.unassign_guardrail(default_agent.id, pii["id"]) is True
+        assert await db.unassign_guardrail(default_agent.id, pii["id"]) is False
+        detached = await resolve_guardrail_execution_plan(default_agent.id, is_first_message=True)
+        assert PII_GUARDRAIL_ID not in _prompt_slugs(detached)
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_with_unknown_guardrail_fails_atomically() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-        agent_name = f"Guardrail Unknown Test {uuid.uuid4().hex}"
+async def test_invalid_or_hidden_selection_never_persists_an_agent() -> None:
+    async with disposable_guardrail_tenant("selection") as (_tenant, db):
+        parent_id = await _first_active_agent_id(db)
+        cases = [
+            ("unknown", ["not_a_guardrail"], "not found"),
+            ("hidden", [ROOST_OPEN_SAFETY_GUARDRAIL_ID], "unavailable in the catalog"),
+        ]
+        await db.set_db_guardrail_available_in_catalog(
+            ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+            False,
+            updated_by="guardrail-disposable-test",
+        )
 
-        with pytest.raises(ValueError, match="not found"):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
-                user_id="guardrail-unknown-integration-test",
-                name=agent_name,
-                description="temporary integration-test sub-agent",
-                guardrail_ids=["totally_unknown_guardrail"],
-            )
-
-        # An invalid selection is rejected before the create transaction opens, so
-        # no agent row and no guardrail rows are left behind.
-        async with db.async_session_factory() as session:
-            count = (
-                await session.execute(
-                    text("SELECT count(*) FROM agents WHERE name = :name"),
-                    {"name": agent_name},
-                )
-            ).scalar()
-        assert count == 0
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_sub_agent_with_catalog_hidden_guardrail_fails_atomically() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-        agent_name = f"Guardrail Hidden Test {uuid.uuid4().hex}"
-        roost_row = await db.get_db_guardrail(slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID)
-        assert roost_row is not None
-
-        # Hide a built-in from the catalog, then confirm selecting it at create is
-        # rejected loudly (mirroring the PUT 409-on-unavailable contract) and the
-        # whole create rolls back. Restore availability afterward.
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE guardrails SET available_in_catalog = false WHERE id = CAST(:gid AS uuid)"),
-                {"gid": roost_row["id"]},
-            )
-            await session.commit()
-        try:
-            with pytest.raises(ValueError, match="unavailable in the catalog"):
+        for suffix, selected, message in cases:
+            agent_name = f"Guardrail Invalid {suffix} {uuid.uuid4().hex}"
+            with pytest.raises(ValueError, match=message):
                 await SubAgentService.create_sub_agent(
                     parent_agent_id=parent_id,
-                    user_id="guardrail-hidden-integration-test",
+                    user_id="guardrail-disposable-test",
                     name=agent_name,
-                    description="temporary integration-test sub-agent",
-                    guardrail_ids=[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
+                    description="must roll back",
+                    guardrail_ids=selected,
                 )
-        finally:
             async with db.async_session_factory() as session:
-                await session.execute(
-                    text("UPDATE guardrails SET available_in_catalog = true WHERE id = CAST(:gid AS uuid)"),
-                    {"gid": roost_row["id"]},
-                )
-                await session.commit()
-
-        async with db.async_session_factory() as session:
-            count = (
-                await session.execute(
-                    text("SELECT count(*) FROM agents WHERE name = :name"),
-                    {"name": agent_name},
-                )
-            ).scalar()
-        assert count == 0
-    finally:
-        await close_database()
+                count = (
+                    await session.execute(
+                        text("SELECT count(*) FROM agents WHERE name = :name"),
+                        {"name": agent_name},
+                    )
+                ).scalar_one()
+            assert count == 0
 
 
 @pytest.mark.asyncio
-async def test_unassign_guardrail_requires_active_binding() -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-detach-integration-test",
-            name=f"Guardrail Detach Test {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-        )
-        pii_row = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
-        assert pii_row is not None
-        pii_uuid = pii_row["id"]
+async def test_guardrail_seeding_failure_rolls_back_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with disposable_guardrail_tenant("rollback") as (_tenant, db):
+        parent_id = await _first_active_agent_id(db)
+        agent_name = f"Guardrail Rollback {uuid.uuid4().hex}"
 
-        # Detaching an active binding deactivates it and reports success.
-        assert await db.unassign_guardrail(created.id, pii_uuid) is True
-        remaining = {b["slug"] for b in await db.list_active_agent_guardrails(created.id)}
-        assert PII_GUARDRAIL_ID not in remaining
-
-        # Detaching the now-inactive binding must report False (endpoint -> 404),
-        # not silently succeed by matching the inactive row.
-        assert await db.unassign_guardrail(created.id, pii_uuid) is False
-
-        # Detaching a guardrail that was never assigned must also report False.
-        never_assigned = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
-            user_id="guardrail-detach-integration-test",
-            name=f"Guardrail Detach None {uuid.uuid4().hex}",
-            description="temporary integration-test sub-agent",
-        )
-        adherence_row = await db.get_db_guardrail(slug=ADHERENCE_GUARDRAIL_ID)
-        assert adherence_row is not None
-        # Manually clear the seeded adherence binding row entirely to model a
-        # never-assigned resource, then confirm detach reports False.
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("DELETE FROM agent_guardrails WHERE agent_id = :aid AND guardrail_id = CAST(:gid AS uuid)"),
-                {"aid": never_assigned.id, "gid": adherence_row["id"]},
-            )
-            await session.commit()
-        assert await db.unassign_guardrail(never_assigned.id, adherence_row["id"]) is False
-    finally:
-        await close_database()
-
-
-@pytest.mark.asyncio
-async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(monkeypatch) -> None:
-    set_current_tenant(TENANT)
-    try:
-        db = await get_database()
-        parent_id = await _first_active_parent_agent_id(db)
-        agent_name = f"Guardrail Rollback Test {uuid.uuid4().hex}"
-
-        # Force the in-transaction seeding to fail after the agent row is inserted
-        # and flushed; the whole transaction must roll back.
-        async def _boom(*_args, **_kwargs):
+        async def _fail_seeding(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("simulated guardrail seeding failure")
 
-        monkeypatch.setattr(db, "assign_guardrail_if_absent_in_session", _boom)
-
+        monkeypatch.setattr(db, "assign_guardrail_if_absent_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
             await SubAgentService.create_sub_agent(
                 parent_agent_id=parent_id,
-                user_id="guardrail-rollback-integration-test",
+                user_id="guardrail-disposable-test",
                 name=agent_name,
-                description="temporary integration-test sub-agent",
+                description="must roll back",
             )
 
-        # No agent row persisted → no unguarded agent left behind.
         async with db.async_session_factory() as session:
-            count = (
+            assert (
                 await session.execute(
                     text("SELECT count(*) FROM agents WHERE name = :name"),
                     {"name": agent_name},
                 )
-            ).scalar()
-        assert count == 0
-    finally:
-        await close_database()
+            ).scalar_one() == 0

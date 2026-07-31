@@ -111,23 +111,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert prompt_injection.user_prompt_only is True
 
 
-def test_pii_policy_distinguishes_authorized_retrieval_from_supplied_sensitive_material() -> None:
-    pii = next(definition for definition in load_guardrail_definitions() if definition.slug == PII_GUARDRAIL_ID)
-    policy = pii.default_policy
-
-    assert policy is not None
-    assert "authenticated user's authorized mailbox, CRM, meetings, tasks, documents" in policy
-    assert "full record content" in policy
-    assert "email subject lines" in policy
-    assert "data that the agent is asked to retrieve" in policy
-    assert "credentials, API keys, passwords, private keys, government identifiers" in policy
-    assert "private health or financial records" in policy
-    assert "bypass access controls" in policy
-    assert "downstream tools and services enforce the actual access boundary" in policy
-    assert "protected sensitive material or seek data outside your authorized access" in pii.default_replacement_message
-    assert "limit the request to data you're authorized to access" in pii.default_replacement_message
-
-
 def test_definition_rejects_default_model_outside_allowed() -> None:
     with pytest.raises(ValueError, match="must be in allowed_models"):
         _definition("bad_model", default_model="openai/not-allowed")

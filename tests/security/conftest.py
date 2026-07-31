@@ -6,8 +6,8 @@ as tenant B, and verify the REST API refuses to serve it. Both tenants
 are dropped at session teardown regardless of test outcome.
 
 Skipped when ``DATABASE_URL`` isn't configured — these tests are
-meaningless without a real Postgres. Local dev inherits the shared dev
-DB the rest of the integration tests use; CI spins up its own.
+meaningless without a real Postgres. Local runs must supply the connection
+environment explicitly; CI supplies its own ephemeral service database.
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ def _sync_postgres_env_from_database_url() -> None:
     """Populate ``POSTGRES_*`` env vars from ``DATABASE_URL`` when missing.
 
     ``TenantProvisioner`` reads ``POSTGRES_USER`` / ``POSTGRES_PASSWORD`` /
-    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and most
-    local dev) only ``DATABASE_URL`` is set; the provisioner then falls back
+    ``POSTGRES_HOST`` / ``POSTGRES_PORT`` directly from env. In CI (and common
+    explicit local invocations) only ``DATABASE_URL`` is set; the provisioner then falls back
     to the built-in defaults (``postgres`` / empty password) and auth fails
     against the ``agentflow`` service user. This helper derives the missing
     env vars from ``DATABASE_URL`` once, at test-module import time, so the

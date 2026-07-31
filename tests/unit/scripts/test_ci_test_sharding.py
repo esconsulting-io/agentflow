@@ -54,7 +54,6 @@ def test_parallel_partition_is_stable_and_keeps_a_module_together() -> None:
 def test_service_backed_unit_modules_are_explicitly_reserved_for_serial_execution() -> None:
     assert {
         PurePath("tests/unit/endpoints/test_llm_endpoint_agent_attribution.py"),
-        PurePath("tests/unit/framework/test_guardrail_catalog_upsert_refresh.py"),
         PurePath("tests/unit/tools/test_background_sub_agents.py"),
     } == SERIAL_MODULES
 

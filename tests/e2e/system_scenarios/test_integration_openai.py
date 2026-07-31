@@ -26,7 +26,6 @@ from typing import Literal
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dotenv import load_dotenv
 import pytest
 
 from framework.agents.agent import Agent
@@ -34,8 +33,6 @@ from framework.agents.sub_agent import SubAgent
 from framework.decorators.sub_agent import sub_agent
 from framework.decorators.tool import tool
 from framework.models.executable import Event, EventType
-
-load_dotenv()
 
 # Mark all tests in this module
 pytestmark = [

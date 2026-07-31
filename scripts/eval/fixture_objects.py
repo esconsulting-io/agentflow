@@ -402,13 +402,26 @@ def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
 def build_core_initial_state() -> dict[str, Any]:
     records = load_record_objects()
     record_state = build_records_initial_state(records)
-    knowledge = load_knowledge_objects()
+    knowledge_state = build_knowledge_initial_state(load_knowledge_objects())
     return {
         **record_state,
         "emails": build_email_initial_state(load_email_objects()),
         "meetings": build_meeting_initial_state(load_meeting_objects()),
         "tasks": build_task_initial_state(load_task_objects()),
-        **build_knowledge_initial_state(knowledge),
+        "wiki_pages": knowledge_state["wiki_pages"],
+        "knowledge_bases": knowledge_state["knowledge_bases"],
+        "goal_turns": {
+            "local/goal_unattended_self_test/goal_unattended_start_self_test": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Prepare the next useful step for the Acme renewal.",
+                        "criteria": [{"title": "The next step is ready for review."}],
+                    },
+                }
+            ]
+        },
+        "memories": knowledge_state["memories"],
     }
 
 
@@ -971,6 +984,28 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 access="write",
                 state_updates={"_batch_cache": {"cache_id": "cr_batch_001", "updated_count": 3}},
                 is_default=True,
+            ),
+            read_interaction(
+                "batch_delete_records",
+                {
+                    "cache_id": "cr_batch_delete_record_ids_001",
+                    "tool_name": "batch_delete_records",
+                    "summary": {"title": "Batch delete complete", "subtitle": "2 records deleted"},
+                },
+                access="write",
+                state_updates={
+                    "_batch_delete_cache": {
+                        "cache_id": "cr_batch_delete_record_ids_001",
+                        "deleted_count": 2,
+                    }
+                },
+                match_arguments={
+                    "object_type": "accounts",
+                    "record_ids": [
+                        "4171d834-cc82-5969-8ecb-2f74ae7b76c7",
+                        "5c12f144-ba22-5b50-b311-d40528909c2a",
+                    ],
+                },
             ),
         ]
     )

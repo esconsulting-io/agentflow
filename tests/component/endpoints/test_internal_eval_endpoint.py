@@ -286,14 +286,19 @@ def test_internal_eval_goal_turn_runs_real_start_driver_and_returns_durable_stat
     monkeypatch.setattr(internal_evals.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(internal_evals.ConversationService, "get_marker", AsyncMock(return_value=None))
     monkeypatch.setattr(internal_evals, "create_goal_start_follow_up_run", AsyncMock(return_value=run))
+    monkeypatch.setattr(goal_start_follow_up, "ensure_goal_background_run_slot", AsyncMock())
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", capture_follow_up)
     monkeypatch.setattr(
         goal_start_follow_up,
         "checkpoint_active_goal_after_completed_run_result",
         AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", waiting_snapshot)),
     )
+    monkeypatch.setattr(
+        goal_start_follow_up,
+        "enforce_goal_turn_contract",
+        AsyncMock(return_value=waiting_snapshot),
+    )
     monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
-    monkeypatch.setattr(goal_start_follow_up, "run_goal_progress_follow_up", AsyncMock())
     monkeypatch.setattr(
         internal_evals.ConversationService,
         "get_conversation_parts",
