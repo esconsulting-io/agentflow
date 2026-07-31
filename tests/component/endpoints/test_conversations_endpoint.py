@@ -4191,7 +4191,7 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
     assert create_payload.created_by_user_id == canonical_test_user_id("auth0|user_test")
     assert create_payload.objective == "Book a meeting with Contact A at Account 1"
     assert create_payload.criteria[0].title == "Confirm Contact A's availability"
-    assert create_payload.metadata == {}
+    assert create_payload.metadata == {"autonomy": "supervised"}
     create_follow_up_mock.assert_awaited_once_with(
         snapshot=snapshot,
         user_id=canonical_test_user_id("auth0|user_test"),
@@ -4295,7 +4295,10 @@ def test_update_conversation_goal_returns_panel_ready_response():
     updated_snapshot = snapshot.model_copy(
         update={
             "goal": snapshot.goal.model_copy(
-                update={"objective": "Book a meeting with Contact A and send the prep note"}
+                update={
+                    "objective": "Book a meeting with Contact A and send the prep note",
+                    "extra_metadata": {"autonomy": "autonomous"},
+                }
             )
         }
     )
@@ -4333,6 +4336,7 @@ def test_update_conversation_goal_returns_panel_ready_response():
                 "expected_version": 3,
                 "summary": "The user expanded the scope.",
                 "objective": "Book a meeting with Contact A and send the prep note",
+                "autonomy": "autonomous",
             },
         )
 
@@ -4351,6 +4355,7 @@ def test_update_conversation_goal_returns_panel_ready_response():
     assert payload.actor_id == canonical_test_user_id("auth0|user_test")
     assert payload.summary == "The user expanded the scope."
     assert payload.objective == "Book a meeting with Contact A and send the prep note"
+    assert payload.metadata == {"autonomy": "autonomous"}
 
 
 @pytest.mark.parametrize(
@@ -4449,6 +4454,7 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
         "id": "goal_1",
         "conversation_id": "conv_goal",
         "objective": "Book a meeting with Contact A at Account 1",
+        "autonomy": "supervised",
         "status": "waiting",
         "version": 3,
         "created_by_user_id": canonical_test_user_id("auth0|user_test"),

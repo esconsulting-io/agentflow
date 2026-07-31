@@ -17,6 +17,7 @@ from app.endpoints import (
     artifacts,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.artifacts import follow_up
 from framework.artifacts.tool_action_execution import (
     ArtifactToolActionClaim,
     ArtifactToolActionCompletion,
@@ -24,7 +25,10 @@ from framework.artifacts.tool_action_execution import (
 )
 from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError
+from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tools.goals.artifact_response import wait_for_artifact_response
 
 
 def _build_test_app(current_user_dependency):
@@ -294,6 +298,115 @@ def test_update_artifact_state_uses_user_state_service():
         conversation_id="conv_123",
         user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_state_sent_sent",
+    )
+
+
+async def test_supervised_email_draft_wait_send_resumes_goal_progress():
+    now = datetime(2026, 7, 26, 12, 0, 0)
+    initial = GoalSnapshot(
+        goal=GoalRunData(
+            id="goal_1",
+            conversation_id="conv_123",
+            objective="Send the customer a launch update",
+            status="in_progress",
+            version=3,
+            extra_metadata={"autonomy": "supervised"},
+            created_by_user_id=canonical_test_user_id("auth0|user_123"),
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    draft = _artifact(
+        artifact_id="art_email_1",
+        content={"to": "customer@example.com", "subject": "Launch update", "body": "We are live."},
+    )
+    waiting_snapshot: GoalSnapshot | None = None
+
+    async def record_checkpoint(_goal_id, checkpoint):
+        nonlocal waiting_snapshot
+        assert checkpoint.outcome == "ask_user"
+        assert checkpoint.attention_marker_kind == "needs_review"
+        waiting_snapshot = initial.model_copy(
+            update={
+                "goal": initial.goal.model_copy(
+                    update={
+                        "status": "waiting",
+                        "version": 4,
+                        "extra_metadata": checkpoint.metadata,
+                    }
+                )
+            }
+        )
+        return waiting_snapshot
+
+    with (
+        patch("tools.goals.artifact_response.GoalService.get_active_goal", new=AsyncMock(return_value=initial)),
+        patch(
+            "tools.goals.artifact_response.GoalService.record_checkpoint", new=AsyncMock(side_effect=record_checkpoint)
+        ),
+        patch("tools.goals.artifact_response.ArtifactService.get_artifact", new=AsyncMock(return_value=draft)),
+    ):
+        wait_result = await wait_for_artifact_response(
+            artifact_id=draft.id,
+            summary="Review the email draft and send it or reply with edits.",
+            runtime=build_tool_runtime_context(
+                call_id="call_wait_email",
+                conversation_id="conv_123",
+                user_id=canonical_test_user_id("auth0|user_123"),
+            ),
+        )
+
+    assert wait_result["status"] == "waiting"
+    assert wait_result["artifact_ids"] == ["art_email_1"]
+    assert waiting_snapshot is not None
+    assert waiting_snapshot.goal.status == "waiting"
+
+    updated = _artifact(
+        artifact_id="art_email_1",
+        content=draft.content,
+        state={"sent": True, "sent_at": "2026-07-26T12:05:00Z"},
+    )
+    run_goal_progress = AsyncMock(return_value=initial)
+
+    async def enqueue_and_run(*, conversation_id, user_id, artifact_action_part_id):
+        assert user_id == canonical_test_user_id("auth0|user_123")
+        await follow_up.trigger_goal_progress_after_artifact_action(
+            conversation_id=conversation_id,
+            artifact_action_part_id=artifact_action_part_id,
+        )
+
+    app = _build_test_app(_test_user)
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "update_artifact_state_for_user_with_action_events",
+            new=AsyncMock(
+                return_value=(
+                    *_artifact_action_result(updated, "ctx_action_art_email_1_sent"),
+                    SimpleNamespace(id="cm_review_1", state="resolved"),
+                )
+            ),
+        ),
+        patch.object(
+            _artifact_action_helpers,
+            "queue_goal_progress_after_artifact_action",
+            new=AsyncMock(side_effect=enqueue_and_run),
+        ) as queue_goal_progress,
+        patch.object(follow_up.GoalService, "get_active_goal", new=AsyncMock(return_value=waiting_snapshot)),
+        patch.object(follow_up, "run_goal_progress_follow_up", run_goal_progress),
+    ):
+        response = TestClient(app).patch(
+            "/artifacts/art_email_1/state",
+            json={"state": {"sent": True, "sent_at": "2026-07-26T12:05:00Z"}},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["resolved_review_marker_id"] == "cm_review_1"
+    queue_goal_progress.assert_awaited_once()
+    run_goal_progress.assert_awaited_once_with(
+        waiting_snapshot,
+        reason_key="artifact_action:ctx_action_art_email_1_sent",
+        allow_waiting_start=True,
     )
 
 

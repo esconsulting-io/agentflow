@@ -28,6 +28,7 @@ from framework.goals.models import (
     GoalEvidenceSourceType,
     StrictBool,
 )
+from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
@@ -286,7 +287,11 @@ async def start_goal(
     user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
     call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     _require_goal_feature(tool_name)
-    metadata: dict[str, Any] = {"created_by": "agent_tool", "tool_call_id": call_id}
+    metadata: dict[str, Any] = {
+        GOAL_AUTONOMY_METADATA_KEY: DEFAULT_GOAL_AUTONOMY,
+        "created_by": "agent_tool",
+        "tool_call_id": call_id,
+    }
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
     if boundaries is not None:
         metadata["operating_boundaries"] = boundaries

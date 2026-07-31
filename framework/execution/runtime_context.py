@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, fields
 from datetime import date, datetime
 from typing import Any
 
+from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+
 
 @dataclass
 class RuntimeContext:
@@ -46,6 +48,8 @@ class RuntimeContext:
     preparation_timings_ms: dict[str, float] = field(default_factory=dict)
     latency_timings_ms: dict[str, float] = field(default_factory=dict)
     goal_mode_active: bool = False
+    goal_unattended: bool = False
+    goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -95,6 +99,8 @@ class RuntimeContext:
             "latency_timings_ms",
         )
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
+        self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
+        self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
 
     @classmethod
@@ -155,6 +161,10 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
+        if context.goal_unattended:
+            payload["goal_unattended"] = True
+        if context.goal_autonomy is not None:
+            payload["goal_autonomy"] = context.goal_autonomy
         if not context.memory_enabled:
             payload["memory_enabled"] = False
         if context.automated:
@@ -371,6 +381,12 @@ def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:
         return default
     parsed = _optional_bool(value, field_name)
     return default if parsed is None else parsed
+
+
+def _optional_goal_autonomy(value: Any) -> GoalAutonomy | None:
+    if value is None:
+        return None
+    return validate_goal_autonomy(value, field_name="Runtime context field 'goal_autonomy'")
 
 
 def _mapping_copy(value: Any, field_name: str) -> dict[str, Any]:

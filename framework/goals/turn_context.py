@@ -9,6 +9,7 @@ from framework.database.base import ConversationMarkerData
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalSnapshot
+from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.runtime_block_names import (
@@ -84,16 +85,33 @@ def build_goal_runtime_prompt(
     )
 
 
-def build_goal_mode_prompt() -> str:
+def build_goal_mode_prompt(autonomy: GoalAutonomy = "supervised") -> str:
     """Render stable goal-mode behavior guidance as a late user-turn reminder."""
     return wrap_prompt_block(
         GOAL_MODE_PROMPT_BLOCK_NAME,
         "\n".join(
             [
                 "This conversation has an active user goal.",
+                _autonomy_instruction(autonomy),
                 *goal_action_instruction_lines(),
             ]
         ),
+    )
+
+
+def _autonomy_instruction(autonomy: GoalAutonomy) -> str:
+    control_instruction = (
+        "Autonomy is user-controlled from the goal panel: you may suggest changing it, but you cannot set it."
+    )
+    if autonomy == "supervised":
+        return (
+            "This goal is supervised: outbound touches ship as draft artifacts for the user to review and send "
+            "(`wait_for_artifact_response`). Direct sends are blocked in background work — this is normal, not an "
+            f"error. {control_instruction}"
+        )
+    return (
+        "The user pre-approved direct outbound actions for this goal. That is trust, not license — the courtesy "
+        f"and pacing rules apply in full. {control_instruction}"
     )
 
 
@@ -214,8 +232,14 @@ def add_goal_prompt_blocks(
     include_progress_reminder: bool = False,
 ) -> None:
     """Attach all active-goal prompt blocks for this turn."""
+    autonomy = goal_autonomy(snapshot.goal.extra_metadata)
     request_context.goal_mode_active = True
-    _add_unique_user_reminder_block(request_context, GOAL_MODE_PROMPT_BLOCK_NAME, build_goal_mode_prompt())
+    request_context.goal_autonomy = autonomy
+    _add_unique_user_reminder_block(
+        request_context,
+        GOAL_MODE_PROMPT_BLOCK_NAME,
+        build_goal_mode_prompt(autonomy),
+    )
     _add_goal_runtime_prompt_block(
         request_context,
         snapshot=snapshot,

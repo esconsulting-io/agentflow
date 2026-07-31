@@ -21,7 +21,7 @@ from framework.decorators.tool import tool
 from framework.evals.context import active_fixture_set
 from framework.exceptions import ToolError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
-from framework.services.goal_service import GoalService
+from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
@@ -960,12 +960,15 @@ async def _request_primitive(
         expected_fire_at=expected_fire_at,
         health_check_at=health_check_at,
     )
-    result = await request_goal_workflow_primitive(
-        payload,
-        primitive=primitive,
-        config=config,
-        user_id=user_id,
-    )
+    try:
+        result = await request_goal_workflow_primitive(
+            payload,
+            primitive=primitive,
+            config=config,
+            user_id=user_id,
+        )
+    except (ValueError, GoalServiceError) as exc:
+        raise _tool_error(tool_name, str(exc)) from exc
     return _tool_response(result, primitive=primitive, notices=notices)
 
 

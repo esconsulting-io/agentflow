@@ -22,6 +22,7 @@ from framework.context.tool_context import (
 )
 from framework.evals.context import fixture_scope
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals.outbound_actions import GoalAutonomy
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +69,8 @@ class ToolClientContext:
     automated: bool = False
     origin_type: str | None = None
     goal_mode_active: bool = False
+    goal_unattended: bool = False
+    goal_autonomy: GoalAutonomy | None = None
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
@@ -144,6 +147,8 @@ class ToolRuntimeSnapshot:
             origin_type=self.client.origin_type,
             eval_fixture_set=self.client.eval_fixture_set,
             goal_mode_active=self.client.goal_mode_active,
+            goal_unattended=self.client.goal_unattended,
+            goal_autonomy=self.client.goal_autonomy,
             browser_location=(
                 copy.deepcopy(dict(self.client.browser_location)) if self.client.browser_location is not None else None
             ),
@@ -163,6 +168,8 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "origin_type",
         "eval_fixture_set",
         "goal_mode_active",
+        "goal_unattended",
+        "goal_autonomy",
         "browser_location",
         "tool_approval_policies",
         "mcp_use_user_credential",
@@ -228,6 +235,8 @@ def _project_request_context(
             origin_type=request.origin_type,
             eval_fixture_set=request.eval_fixture_set,
             goal_mode_active=request.goal_mode_active,
+            goal_unattended=request.goal_unattended,
+            goal_autonomy=request.goal_autonomy,
             browser_location=browser_location,
             tool_approval_policies=approval_policies,
             mcp_use_user_credential=mcp_use_user_credential,

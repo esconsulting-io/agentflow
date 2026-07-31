@@ -39,6 +39,7 @@ from framework.exceptions import (
     ToolExecutionError,
     ToolValidationError,
 )
+from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -2006,6 +2007,13 @@ class Tool(Executable):
         validated_args = self._parse_and_validate_input(
             input,
             eval_fixture_set=runtime.client.eval_fixture_set,
+        )
+
+        enforce_unattended_goal_outbound_policy(
+            tool_name=self.name,
+            goal_mode_active=runtime.client.goal_mode_active,
+            goal_unattended=runtime.client.goal_unattended,
+            goal_autonomy_value=runtime.client.goal_autonomy,
         )
 
         # Optional pre-approval gate (e.g. Linear OAuth). Runs under a short

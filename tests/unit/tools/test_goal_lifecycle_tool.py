@@ -52,7 +52,11 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
     payload = create_goal.await_args.args[0]
     assert payload.conversation_id == "conv_1"
     assert payload.created_by_user_id == "auth0|user_1"
-    assert payload.metadata == {"created_by": "agent_tool", "tool_call_id": "call_1"}
+    assert payload.metadata == {
+        "autonomy": "supervised",
+        "created_by": "agent_tool",
+        "tool_call_id": "call_1",
+    }
     assert result == {
         "result": "created",
         "follow_up_status": "current_turn",
@@ -83,6 +87,7 @@ async def test_start_goal_tool_records_operating_boundaries(monkeypatch: pytest.
 
     payload = create_goal.await_args.args[0]
     assert payload.metadata == {
+        "autonomy": "supervised",
         "created_by": "agent_tool",
         "tool_call_id": "call_1",
         "operating_boundaries": "Draft customer-facing messages for review before sending.",

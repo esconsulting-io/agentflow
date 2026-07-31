@@ -37,6 +37,7 @@ from framework.goals.models import (
     StrictBool,
     StrictPositiveInt,
 )
+from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.utils.datetime_utils import seconds_between, utc_now_naive
 
 _MISSING = object()
@@ -66,6 +67,7 @@ class GoalStartRequest(BaseModel):
 
     objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
     deadline_at: datetime | None = None
+    autonomy: GoalAutonomy = "supervised"
     operating_boundaries: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
     criteria: list[GoalStartCriterionRequest] = Field(default_factory=list, max_length=50)
 
@@ -96,6 +98,7 @@ class GoalStartRequest(BaseModel):
         metadata: dict[str, object] | None = None,
     ) -> GoalCreate:
         goal_metadata: dict[str, object] = {} if metadata is None else dict(metadata)
+        goal_metadata["autonomy"] = self.autonomy
         if self.operating_boundaries is not None:
             goal_metadata["operating_boundaries"] = self.operating_boundaries
         return GoalCreate(
@@ -135,6 +138,7 @@ class GoalUpdateRequest(BaseModel):
     objective: str | None = Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)
     deadline_at: datetime | None = None
     clear_deadline: StrictBool = False
+    autonomy: GoalAutonomy | None = None
     operating_boundaries: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
 
     @field_validator("summary", "objective", "operating_boundaries")
@@ -174,9 +178,12 @@ class GoalUpdateRequest(BaseModel):
         )
 
     def _metadata(self) -> dict[str, object]:
-        if self.operating_boundaries is None:
-            return {}
-        return {"operating_boundaries": self.operating_boundaries}
+        metadata: dict[str, object] = {}
+        if self.autonomy is not None:
+            metadata["autonomy"] = self.autonomy
+        if self.operating_boundaries is not None:
+            metadata["operating_boundaries"] = self.operating_boundaries
+        return metadata
 
 
 class GoalContinuationCallbackRequest(BaseModel):
@@ -227,6 +234,7 @@ class GoalOverviewGoalResponse(BaseModel):
     id: str
     conversation_id: str
     objective: str
+    autonomy: GoalAutonomy
     status: GoalRunStatus
     version: int
     created_by_user_id: str | None = None
@@ -363,6 +371,7 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
         id=goal.id,
         conversation_id=goal.conversation_id,
         objective=goal.objective,
+        autonomy=goal_autonomy(goal.extra_metadata),
         status=goal.status,
         version=goal.version,
         created_by_user_id=goal.created_by_user_id,

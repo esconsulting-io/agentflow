@@ -60,6 +60,7 @@ from framework.goals.models import (
     validate_completed_checkpoint,
     validate_goal_transition,
 )
+from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.system_events import OpenConversationGoalSystemEventAction, SystemEventKind, write_system_event
@@ -776,6 +777,8 @@ class GoalService:
     @staticmethod
     async def update_goal_details(goal_id: str, payload: GoalDetailsUpdate) -> GoalSnapshot:
         """Update objective, deadline, or definition metadata without changing lifecycle status."""
+        if payload.actor_type != "user":
+            reject_reserved_goal_autonomy_metadata(payload.metadata)
         now = utc_now_naive()
         db = await get_database()
         try:
@@ -1166,6 +1169,7 @@ class GoalService:
 
     @staticmethod
     async def create_continuation(payload: GoalContinuationCreate) -> GoalContinuationData:
+        reject_reserved_goal_autonomy_metadata(payload.metadata)
         now = utc_now_naive()
         continuation_id = _new_id(_CONTINUATION_ID_PREFIX)
         db = await get_database()
@@ -1812,6 +1816,8 @@ class GoalService:
 
     @staticmethod
     async def record_checkpoint(goal_id: str, payload: GoalCheckpoint) -> GoalSnapshot:
+        if payload.actor_type != "user":
+            reject_reserved_goal_autonomy_metadata(payload.metadata)
         now = utc_now_naive()
         closed_continuations: list[GoalContinuationData] = []
         db = await get_database()

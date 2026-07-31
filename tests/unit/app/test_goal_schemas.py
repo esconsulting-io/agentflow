@@ -211,7 +211,10 @@ def test_goal_start_request_builds_domain_create_payload() -> None:
     assert payload.created_by_user_id == "auth0|user_test"
     assert payload.objective == "Book a meeting with Contact A at Account 1"
     assert payload.criteria[0].title == "Confirm Contact A's availability"
-    assert payload.metadata == {"operating_boundaries": "Draft external messages for review before sending."}
+    assert payload.metadata == {
+        "autonomy": "supervised",
+        "operating_boundaries": "Draft external messages for review before sending.",
+    }
 
 
 def test_goal_start_request_rejects_noncanonical_objective() -> None:

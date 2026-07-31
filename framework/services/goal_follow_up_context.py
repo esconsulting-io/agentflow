@@ -10,6 +10,7 @@ from framework.evals.reference import eval_fixture_operation_reminder
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.models import GoalSnapshot
+from framework.goals.outbound_actions import OUTBOUND_ACTION_TOOL_NAMES, goal_autonomy
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
@@ -61,6 +62,9 @@ async def load_goal_follow_up_context(
         continuations=continuations,
         include_progress_reminder=include_progress_reminder,
     )
+    request_context.goal_unattended = True
+    if goal_autonomy(snapshot.goal.extra_metadata) == "autonomous":
+        request_context.tool_approval_policies = {"never": sorted(OUTBOUND_ACTION_TOOL_NAMES)}
     return GoalFollowUpContext(
         snapshot=snapshot,
         request_context=request_context,
