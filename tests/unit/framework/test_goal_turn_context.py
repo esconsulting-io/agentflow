@@ -235,7 +235,7 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
     assert "call list_goal_wait_events before event waits" in prompt
     assert "copy catalog event_id/filter fields exactly" in prompt
     assert "wait_for_any with an external branch plus a scheduled branch for races" in prompt
-    assert "deadline_at is only a true goal due date" in prompt
+    assert "deadline_at" not in prompt
     assert "After scheduling a wait, stop" in prompt
     assert "active_continuations already shows that wait" in prompt
     assert "list_goal_continuation_options" not in prompt
@@ -275,7 +275,6 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
         "complete_goal",
         "cancel_wait",
         "list_goal_wait_events",
-        "deadline_at",
         "active_continuations",
         "durable wait",
         "duplicate wait",

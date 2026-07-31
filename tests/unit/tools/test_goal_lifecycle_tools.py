@@ -186,13 +186,18 @@ async def test_start_goal_rejects_timezone_deadline_with_wait_guidance(monkeypat
     create_goal.assert_not_awaited()
 
 
-def test_start_goal_deadline_schema_warns_against_short_wait_timers() -> None:
-    tool = start_goal.get()
-    deadline_schema = tool.input_schema_openai["properties"]["deadline_at"]
+def test_goal_deadline_guidance_lives_in_the_field_schema() -> None:
+    for tool_func in (start_goal, update_goal):
+        definition = tool_func.get().get_tool_definition()["function"]
+        assert "deadline_at" not in definition["description"]
+        deadline_description = definition["parameters"]["properties"]["deadline_at"]["description"]
+        assert "true goal due date" in deadline_description
+        assert "Leave null for reply-or-timeout races" in deadline_description
 
-    assert "reply-or-timeout timers" in tool.description
-    assert "true goal due date" in deadline_schema["description"]
-    assert "Leave null for reply-or-timeout races" in deadline_schema["description"]
+
+def test_checkpoint_goal_description_teaches_how_to_leave_an_active_wait() -> None:
+    description = checkpoint_goal.get().get_tool_definition()["function"]["description"]
+    assert "While a durable continuation is active, `continue` is not a valid outcome" in description
 
 
 async def test_update_goal_criteria_accepts_nested_json_objects(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -148,8 +148,8 @@ def goal_action_instruction_lines() -> list[str]:
         "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "
         "artifact review; call list_goal_wait_events before event waits and copy catalog event_id/filter fields "
         "exactly; "
-        "use wait_for_any with an external branch plus a scheduled branch for races; deadline_at is only a true goal "
-        "due date, not a short timer. Do not claim monitoring or future continuation unless the wait tool succeeded "
+        "use wait_for_any with an external branch plus a scheduled branch for races. Do not claim monitoring or "
+        "future continuation unless the wait tool succeeded "
         "or active_continuations already shows that wait.",
         "Active continuations already own their waits; do not schedule a duplicate wait for the same outside "
         "condition.",

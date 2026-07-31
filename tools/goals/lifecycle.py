@@ -260,8 +260,7 @@ def _snapshot_response(snapshot: Any) -> dict[str, Any]:
     label="Start Goal",
     description=(
         "Create and activate a durable goal when the user asks you to own, track, or follow up on ongoing work, "
-        "or after confirming a multi-day or external-dependency responsibility. Do not put short waits or "
-        "reply-or-timeout timers in deadline_at; start the goal first, then use delay, wait_until, or wait_for_any."
+        "or after confirming a multi-day or external-dependency responsibility."
     ),
     tags=["goal", "lifecycle"],
     group="Goals",
@@ -276,12 +275,7 @@ async def start_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Start a conversation goal from inside the agent turn.
-
-    Args:
-        deadline_at: Optional true goal due date as a UTC-naive datetime. Leave null for reply-or-timeout races and
-            short wait timers; use delay, wait_until, or wait_for_any after the goal is active.
-    """
+    """Start a conversation goal from inside the agent turn."""
     tool_name = "start_goal"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
     user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
@@ -374,12 +368,7 @@ async def update_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Update the active goal definition from inside an agent turn.
-
-    Args:
-        deadline_at: Optional true goal due date as a UTC-naive datetime. Do not use for short reply/time waits; use
-            delay, wait_until, or wait_for_any.
-    """
+    """Update the active goal definition from inside an agent turn."""
     tool_name = "update_goal"
     conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
@@ -498,7 +487,11 @@ async def cancel_wait(
 @tool(
     name="checkpoint_goal",
     label="Checkpoint Goal",
-    description=("Record an explicit progress, block, ask-user, cancel, or completion checkpoint for the active goal."),
+    description=(
+        "Record an explicit progress, block, ask-user, cancel, or completion checkpoint for the active goal. "
+        "While a durable continuation is active, `continue` is not a valid outcome — let the wait fire, or "
+        "`cancel_wait` first."
+    ),
     tags=["goal", "checkpoint"],
     group="Goals",
     icon="agentic-playbook",

@@ -975,7 +975,12 @@ async def _request_primitive(
 @tool(
     name="delay",
     label="Delay Goal",
-    description="Pause the active goal and resume it after a fixed duration. Requires an active goal.",
+    description=(
+        "Pause the active goal and resume it after a fixed duration. Requires an active goal. If no open goal exists, "
+        "call `start_goal` first; if the goal is paused, tell the user — only they can resume it. For a plain "
+        "conversation pause use sleep. If an equivalent wait is already active, do not schedule another; the "
+        "existing continuation owns it."
+    ),
     tags=["goal", "wait", "delay"],
     group="Goals",
     icon="clock",
@@ -1018,7 +1023,12 @@ async def delay(
 @tool(
     name="wait_until",
     label="Wait Until",
-    description=("Pause the active goal until one timer, date, or catalogued workflow event signal is satisfied."),
+    description=(
+        "Pause the active goal until one timer, date, or catalogued workflow event signal is satisfied. Requires an "
+        "active goal. If no open goal exists, call `start_goal` first; if the goal is paused, tell the user — only "
+        "they can resume it. If an equivalent wait is already active, do not schedule another; the existing "
+        "continuation owns it."
+    ),
     tags=["goal", "wait", "event"],
     group="Goals",
     icon="agentic-playbook",
@@ -1091,7 +1101,10 @@ async def wait_until(
     name="wait_for_any",
     label="Wait For Any",
     description=(
-        "Pause the active goal until the first of several timer, date, or catalogued workflow event branches wins."
+        "Pause the active goal until the first of several timer, date, or catalogued workflow event branches wins. "
+        "Requires an active goal. If no open goal exists, call `start_goal` first; if the goal is paused, tell the "
+        "user — only they can resume it. If an equivalent wait is already active, do not schedule another; the "
+        "existing continuation owns it."
     ),
     tags=["goal", "wait", "race"],
     group="Goals",

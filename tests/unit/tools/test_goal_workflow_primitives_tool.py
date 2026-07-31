@@ -1134,6 +1134,19 @@ def test_goal_runtime_wait_tools_are_available_for_start_goal_turns() -> None:
         assert tool_instance.approval_config is None
 
 
+def test_goal_wait_tool_definitions_teach_only_valid_next_steps() -> None:
+    catalog_description = list_goal_wait_events.get().get_tool_definition()["function"]["description"]
+    assert "API-owned catalog" in catalog_description
+    assert "Requires an active goal" not in catalog_description
+
+    for tool_func in (delay, wait_until, wait_for_any):
+        description = tool_func.get().get_tool_definition()["function"]["description"]
+        assert "Requires an active goal" in description
+        assert "If no open goal exists, call `start_goal` first" in description
+        assert "if the goal is paused, tell the user — only they can resume it" in description
+        assert "existing continuation owns it" in description
+
+
 def test_goal_event_wait_tools_expose_event_id_not_split_event_fields() -> None:
     list_schema = list_goal_wait_events.get().input_schema_openai["properties"]
     wait_schema = wait_until.get().input_schema_openai["properties"]
