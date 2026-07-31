@@ -65,6 +65,7 @@ from framework.context.tool_context import (
     set_full_context,
 )
 from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
+from framework.evals.context import optional_fixture_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.feature_policy import is_goal_feature_enabled
@@ -1308,12 +1309,16 @@ async def process_async_job(
             goal_version = request_payload.get("goal_version")
             if isinstance(goal_version, bool) or not isinstance(goal_version, int) or goal_version <= 0:
                 raise ValueError("goal_version must be a positive integer")
+            eval_fixture_set = request_payload.get("eval_fixture_set")
+            if eval_fixture_set is not None:
+                eval_fixture_set = require_non_empty_str(eval_fixture_set, "eval_fixture_set")
             await process_goal_progress_follow_up_job(
                 job_id=job_id,
                 goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
                 goal_version=goal_version,
                 reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
                 user_id=resolved_user_id,
+                eval_fixture_set=eval_fixture_set,
             )
             return
         if operation == "goal_start_follow_up":
@@ -1612,6 +1617,7 @@ async def process_goal_progress_follow_up_job(
     goal_version: int,
     reason_key: str,
     user_id: str,
+    eval_fixture_set: str | None = None,
 ) -> None:
     """Run a persisted goal progress reassessment from the async worker."""
     try:
@@ -1651,11 +1657,12 @@ async def process_goal_progress_follow_up_job(
         ):
             raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
 
-        handled_snapshot = await run_goal_progress_follow_up(
-            snapshot,
-            reason_key=reason_key,
-            run_user_id=user_id,
-        )
+        with optional_fixture_scope(eval_fixture_set):
+            handled_snapshot = await run_goal_progress_follow_up(
+                snapshot,
+                reason_key=reason_key,
+                run_user_id=user_id,
+            )
         if handled_snapshot is None:
             raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
         result = {

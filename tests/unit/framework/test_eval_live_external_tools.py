@@ -11,7 +11,7 @@ import pytest
 from framework.evals import dispatcher
 from framework.evals.context import fixture_scope, live_external_tool_scope
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid, normalize_eval_tool_args
-from framework.evals.graphql_bridge import maybe_serve_fixture_graphql_for_live_tool
+from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS, is_live_external_tool
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -155,7 +155,7 @@ async def test_company_news_graphql_bridge_resolves_fixture_account():
         request_context=RuntimeContext(eval_fixture_set="core"),
     )
     with fixture_scope("core"), live_external_tool_scope("company_news"), tool_runtime_scope(runtime):
-        result = await maybe_serve_fixture_graphql_for_live_tool(
+        result = await maybe_serve_fixture_graphql(
             "GetAccountResearchContext",
             {"accountId": "acc-nvidia-001"},
             tool_name="company_news",
@@ -173,17 +173,17 @@ async def test_company_news_graphql_bridge_resolves_fixture_account():
 @pytest.mark.asyncio
 async def test_company_news_graphql_bridge_noops_cache_and_writeback():
     with fixture_scope("core"), live_external_tool_scope("company_news"):
-        field_lookup = await maybe_serve_fixture_graphql_for_live_tool(
+        field_lookup = await maybe_serve_fixture_graphql(
             "FieldByName",
             {"name": "company_news", "objectType": "accounts"},
             tool_name="company_news",
         )
-        field_value = await maybe_serve_fixture_graphql_for_live_tool(
+        field_value = await maybe_serve_fixture_graphql(
             "GetFieldObjectValue",
             {"input": {"fieldUuid": "field-1", "objectType": "accounts", "objectUuid": "acc-acme-001"}},
             tool_name="company_news",
         )
-        writeback = await maybe_serve_fixture_graphql_for_live_tool(
+        writeback = await maybe_serve_fixture_graphql(
             "UpsertGeneratedAccountField",
             {
                 "input": {
@@ -373,7 +373,7 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
 
     def streaming_company_news(account_id: str, force_refresh: bool = False) -> AwaitableToolStream:
         async def _stream():
-            bridge_result = await maybe_serve_fixture_graphql_for_live_tool(
+            bridge_result = await maybe_serve_fixture_graphql(
                 "GetAccountResearchContext",
                 {"accountId": account_id},
                 tool_name="company_news",

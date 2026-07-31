@@ -1,26 +1,32 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import execution, internal_evals
 from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from app.schemas.internal_evals import EvalGoalContinuationTurnRequest
-from framework.database.base import ConversationPartData
+from app.schemas.internal_evals import (
+    EvalGoalContinuationTurnRequest,
+    EvalGoalTurnResponse,
+)
+from framework.database.connection import get_database
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.identity.principal import PrincipalRef
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
+from framework.services import ServiceRegistry, goal_checkpoint_controller
+from framework.services.goal_checkpoint_controller import GoalControllerDecision
 from framework.services.goal_service import GoalContinuationRequestRecord
-from framework.services.goal_start_follow_up import goal_start_follow_up_call_id, goal_start_follow_up_part_id
-from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from framework.services.goal_turn_contract import goal_turn_is_declared
+from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
@@ -232,125 +238,127 @@ def test_internal_eval_goal_turn_rejects_mismatched_trigger_payload(monkeypatch)
     create_conversation.assert_not_awaited()
 
 
-def test_internal_eval_goal_turn_runs_real_start_driver_and_returns_durable_state(monkeypatch):
-    from framework.services import goal_start_follow_up
+@pytest.mark.database
+async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_runtime_catalog_modules()
+    scripted_judge = AsyncMock(
+        return_value=GoalControllerDecision(
+            should_checkpoint=False,
+            outcome="none",
+            summary="",
+            status_message="",
+            attention_marker_kind="none",
+        )
+    )
+    monkeypatch.setattr(goal_checkpoint_controller, "evaluate_goal_checkpoint", scripted_judge)
+    db = await get_database()
+    agent = await db.get_agent_by_name("MainAgent")
+    assert agent is not None
+
+    delay_call = SimpleNamespace(
+        id="eval_delay_call",
+        function=SimpleNamespace(
+            name="delay",
+            arguments=json.dumps(
+                {
+                    "purpose": "Wait briefly before checking the renewal again.",
+                    "duration_value": 1,
+                    "duration_unit": "seconds",
+                }
+            ),
+        ),
+    )
+
+    class ScriptedGoalLLM(MockLLMService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.delay_issued = False
+
+        def _get_intelligent_response(self, messages, tools):
+            tool_names = {tool["function"]["name"] for tool in tools}
+            if "delay" not in tool_names:
+                return "{}", None
+            continuation_turn = any(
+                message.get("role") == "user"
+                and "external workflow requested continuation" in str(message.get("content")).lower()
+                for message in messages
+            )
+            if continuation_turn:
+                return "The delay fired and I resumed the goal for review.", None
+            if not self.delay_issued:
+                self.delay_issued = True
+                return None, [delay_call]
+            return "I set a durable delay for the next renewal check.", None
+
+    ServiceRegistry.register("llm_service", ScriptedGoalLLM())
 
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
-    client = TestClient(app)
-
-    created_at = datetime(2026, 7, 30, 12, 0, 0)
-    goal_id = RealTestDataFactory.create_unique_id("goal")
-    conversation_id = RealTestDataFactory.create_unique_id("conv")
-    run_id = RealTestDataFactory.create_unique_id("run")
-    created_snapshot = GoalSnapshot(
-        goal=GoalRunData(
-            id=goal_id,
-            conversation_id=conversation_id,
-            objective="Prepare the next useful step for the Acme renewal.",
-            status="in_progress",
-            version=1,
-            created_by_user_id=canonical_test_user_id("svc|syncly-api-client"),
-            created_at=created_at,
-            updated_at=created_at,
-        )
-    )
-    waiting_snapshot = created_snapshot.model_copy(
-        update={"goal": created_snapshot.goal.model_copy(update={"status": "waiting", "version": 2})}
-    )
-    root_call_id = goal_start_follow_up_call_id(created_snapshot.goal.id)
-    run = SimpleNamespace(id=run_id, root_call_id=root_call_id)
-    captured_context = {}
-
-    async def capture_follow_up(**kwargs):
-        captured_context["request_context"] = kwargs["run_kwargs"]["request_context"]
-        return AgentFollowUpResult(
-            seed_part_id=goal_start_follow_up_part_id(created_snapshot.goal.id),
-            skipped=False,
-            root_call_id=root_call_id,
-        )
-
-    monkeypatch.setattr(
-        internal_evals.ConversationService,
-        "create_conversation",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                id=created_snapshot.goal.conversation_id,
-                owner_user_id=created_snapshot.goal.created_by_user_id,
-                agent_id="agent-123",
-            )
-        ),
-    )
-    monkeypatch.setattr(internal_evals.GoalService, "create_goal", AsyncMock(return_value=created_snapshot))
-    monkeypatch.setattr(internal_evals.GoalService, "get_goal", AsyncMock(return_value=created_snapshot))
-    monkeypatch.setattr(internal_evals.GoalService, "list_continuations", AsyncMock(return_value=[]))
-    monkeypatch.setattr(internal_evals.ConversationService, "get_marker", AsyncMock(return_value=None))
-    monkeypatch.setattr(internal_evals, "create_goal_start_follow_up_run", AsyncMock(return_value=run))
-    monkeypatch.setattr(goal_start_follow_up, "ensure_goal_background_run_slot", AsyncMock())
-    monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", capture_follow_up)
-    monkeypatch.setattr(
-        goal_start_follow_up,
-        "checkpoint_active_goal_after_completed_run_result",
-        AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", waiting_snapshot)),
-    )
-    monkeypatch.setattr(
-        goal_start_follow_up,
-        "enforce_goal_turn_contract",
-        AsyncMock(return_value=waiting_snapshot),
-    )
-    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
-    monkeypatch.setattr(
-        internal_evals.ConversationService,
-        "get_conversation_parts",
-        AsyncMock(
-            return_value=[
-                ConversationPartData(
-                    id=goal_start_follow_up_part_id(created_snapshot.goal.id),
-                    conversation_id=created_snapshot.goal.conversation_id,
-                    part_type="user",
-                    seq=1,
-                    content="hidden goal seed",
-                    root_call_id=root_call_id,
-                    extra_metadata={"ui_hidden": True},
-                ),
-                ConversationPartData(
-                    id=RealTestDataFactory.create_unique_id("msg"),
-                    conversation_id=created_snapshot.goal.conversation_id,
-                    part_type="agent_text",
-                    seq=2,
-                    content="I prepared the next step and am waiting for review.",
-                    root_call_id=root_call_id,
-                    status="completed",
-                ),
-            ]
-        ),
-    )
-
-    response = client.post(
-        "/internal/evals/agent-123/goal-turn",
-        headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
-        json={
-            "trigger": "start",
-            "goal": {
-                "objective": created_snapshot.goal.objective,
-                "criteria": [{"title": "The next step is ready for review."}],
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        start_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "trigger": "start",
+                "goal": {
+                    "objective": (
+                        f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."
+                    ),
+                    "criteria": [{"title": "The next step is ready for review."}],
+                },
             },
-        },
-    )
+        )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["conversation_id"] == created_snapshot.goal.conversation_id
-    assert payload["conversation_run_id"] == run.id
-    assert payload["goal"]["goal"]["status"] == "waiting"
-    assert payload["transcript"][1]["content"] == "I prepared the next step and am waiting for review."
+    assert start_response.status_code == 200, start_response.text
+    start = EvalGoalTurnResponse.model_validate(start_response.json())
 
-    request_context = captured_context["request_context"]
-    assert request_context.eval_fixture_set == "core"
-    assert request_context.goal_mode_active is True
-    assert any(
-        block.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") for block in request_context.user_prompt_reminder_blocks
-    )
+    assert start.goal.goal.status == "waiting"
+    active = [continuation for continuation in start.continuations if continuation.status == "active"]
+    assert len(active) == 1
+    continuation = active[0]
+    assert continuation.wait_kind == "delay"
+    assert continuation.workflow_id is not None
+    assert continuation.workflow_run_id is not None
+
+    events = await internal_evals.GoalService.list_recent_events(start.goal.goal.id, limit=20)
+    wait_checkpoints = [
+        event for event in events if event.event_type == "checkpointed" and event.payload.get("outcome") == "wait"
+    ]
+    assert len(wait_checkpoints) == 1
+    declaration = await goal_turn_is_declared(start.goal.goal.id)
+    assert declaration.declared is True
+    assert declaration.reason == "active_continuation"
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resumed_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "trigger": "continuation",
+                "conversation_id": start.conversation_id,
+                "continuation": {
+                    "actor_id": continuation.workflow_run_id,
+                    "summary": "The fixture delay elapsed.",
+                    "source_event_id": continuation.workflow_run_id,
+                    "idempotency_key": f"eval_wake:{continuation.id}",
+                    "metadata": {"wakeResult": {"terminalState": "completed"}},
+                },
+            },
+        )
+
+    assert resumed_response.status_code == 200, resumed_response.text
+    resumed = EvalGoalTurnResponse.model_validate(resumed_response.json())
+
+    assert resumed.conversation_run_id != start.conversation_run_id
+    assert resumed.goal.goal.status == "waiting"
+    scripted_judge.assert_awaited_once()
+    assert any(part.part_type == "agent_text" and "resumed the goal" in part.content for part in resumed.transcript)
+    completed = [item for item in resumed.continuations if item.id == continuation.id]
+    assert len(completed) == 1
+    assert completed[0].status == "completed"
 
 
 @pytest.mark.asyncio

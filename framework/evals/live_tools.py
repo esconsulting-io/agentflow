@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tools.goals import GOAL_STATE_TOOL_NAMES
+
 EVAL_LIVE_EXTERNAL_TOOLS: frozenset[str] = frozenset(
     {
         "search_web",
@@ -23,4 +25,8 @@ def is_live_external_tool(tool_name: str) -> bool:
     return tool_name in EVAL_LIVE_EXTERNAL_TOOLS
 
 
-__all__ = ["EVAL_LIVE_EXTERNAL_TOOLS", "is_live_external_tool"]
+def should_execute_real_tool(tool_name: str) -> bool:
+    return tool_name in GOAL_STATE_TOOL_NAMES or is_live_external_tool(tool_name)
+
+
+__all__ = ["EVAL_LIVE_EXTERNAL_TOOLS", "is_live_external_tool", "should_execute_real_tool"]

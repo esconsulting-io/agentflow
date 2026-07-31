@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.batch import processor
+from framework.evals.context import active_fixture_set, fixture_scope
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_progress_follow_up, goal_progress_jobs
 from framework.services.goal_service import GoalService
@@ -82,6 +83,58 @@ async def test_enqueue_goal_progress_follow_up_creates_one_versioned_job(
             "user_id": _USER_ID,
         },
     )
+
+
+async def test_eval_goal_progress_job_preserves_fixture_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_job = AsyncMock()
+    monkeypatch.setattr(goal_progress_jobs, "create_job", create_job)
+    monkeypatch.setattr(goal_progress_jobs, "get_current_tenant", lambda: "tenant_a")
+
+    with fixture_scope("core"):
+        await goal_progress_jobs.enqueue_goal_progress_follow_up(
+            snapshot=_snapshot(),
+            reason_key="reopened",
+            run_user_id=_USER_ID,
+        )
+
+    metadata = create_job.await_args.args[3]
+    assert metadata.config["eval_fixture_set"] == "core"
+
+    async def _run_progress(
+        snapshot: GoalSnapshot,
+        *,
+        reason_key: str,
+        run_user_id: str,
+    ) -> GoalSnapshot:
+        assert active_fixture_set() == "core"
+        assert reason_key == "reopened"
+        assert run_user_id == _USER_ID
+        return snapshot
+
+    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
+        await stop_event.wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
+    monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "save_results", AsyncMock())
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", _run_progress)
+
+    await processor.process_goal_progress_follow_up_job(
+        job_id=_JOB_ID,
+        goal_id=_GOAL_ID,
+        goal_version=4,
+        reason_key="reopened",
+        user_id=_USER_ID,
+        eval_fixture_set=metadata.config["eval_fixture_set"],
+    )
+
+    assert active_fixture_set() is None
 
 
 async def test_process_goal_progress_follow_up_job_runs_reassessment(

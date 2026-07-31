@@ -16,6 +16,7 @@ from framework.models.executable import EventType
 from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
+from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -36,6 +37,24 @@ def test_fixture_initial_state_value_returns_only_an_independent_catalog_snapsho
     unchanged = dispatcher.get_fixture_initial_state_value("core", "knowledge_bases")
     assert isinstance(unchanged, list)
     assert unchanged
+
+
+def test_goal_state_tool_classification_is_explicit_and_complete():
+    assert {
+        "start_goal",
+        "update_goal",
+        "update_goal_criteria",
+        "update_goal_journal",
+        "checkpoint_goal",
+        "complete_goal",
+        "cancel_wait",
+        "reopen_goal",
+        "delay",
+        "wait_until",
+        "wait_for_any",
+        "wait_for_artifact_response",
+        "list_goal_wait_events",
+    } == GOAL_STATE_TOOL_NAMES
 
 
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
@@ -101,6 +120,27 @@ async def test_unknown_fixture_tool_fails_closed_without_live_fallback():
     assert called is False
     assert [event.type for event in events] == [EventType.START, EventType.ERROR]
     assert events[-1].content["error_type"] == "EVAL_FIXTURE_UNKNOWN_TOOL"
+
+
+@pytest.mark.asyncio
+async def test_goal_state_tool_executes_real_implementation_in_fixture_eval():
+    called = False
+
+    async def live_delay() -> dict[str, bool]:
+        nonlocal called
+        called = True
+        return {"waiting": True}
+
+    tool = Tool(name="delay", description="test", func=live_delay, strict_runtime_contract=True)
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="fixture-goal-delay",
+        input={},
+    )
+
+    assert called is True
+    assert events[1].content == {"waiting": True}
 
 
 @pytest.mark.asyncio

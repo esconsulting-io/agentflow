@@ -7,7 +7,7 @@ Normal agent entries compose the shared tiers below with agent-specific
 additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 ``_DEFAULT_SUB_AGENT_TOOLS`` layers the sub-agent-only tools on top, and
 ``_DOMAIN_AGENT_TOOLS`` removes general web/wiki access from specialists.
-``_GOAL_TOOLS`` carries the goal lifecycle/wait surface. Internal execution
+``GOAL_STATE_TOOL_NAMES`` carries the goal lifecycle/wait surface. Internal execution
 agents with narrower contracts declare their exact tools instead.
 """
 
@@ -15,6 +15,7 @@ from collections.abc import Iterable
 
 from config.settings import MAIN_AGENT_NAME
 from framework.tools.catalog import PLANNING_TOOL_NAMES
+from tools.goals import GOAL_STATE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
     {
@@ -57,28 +58,10 @@ _WEB_WIKI_TOOL_NAMES = frozenset(
 
 _DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
-_GOAL_TOOLS = frozenset(
-    {
-        "cancel_wait",
-        "checkpoint_goal",
-        "complete_goal",
-        "delay",
-        "list_goal_wait_events",
-        "reopen_goal",
-        "start_goal",
-        "update_goal",
-        "update_goal_criteria",
-        "update_goal_journal",
-        "wait_for_any",
-        "wait_for_artifact_response",
-        "wait_until",
-    }
-)
-
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
     | frozenset(PLANNING_TOOL_NAMES)
-    | _GOAL_TOOLS
+    | GOAL_STATE_TOOL_NAMES
     | {
         "account_summary",
         "add_slack_reaction",

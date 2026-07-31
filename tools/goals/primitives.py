@@ -18,6 +18,7 @@ from config.settings import (
 )
 from framework import ToolRuntimeContext
 from framework.decorators.tool import tool
+from framework.evals.context import active_fixture_set
 from framework.exceptions import ToolError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
 from framework.services.goal_service import GoalService
@@ -281,7 +282,11 @@ async def _wait_event_catalog(
     )
     if exact_event_id is not None:
         _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name, required=True)
-    catalog = await _cached_wait_event_catalog(tool_name)
+    catalog = (
+        _wait_event_catalog_response(await fetch_workflow_event_catalog_via_api(tool_name=tool_name))
+        if active_fixture_set() is not None
+        else await _cached_wait_event_catalog(tool_name)
+    )
     return _filter_wait_event_catalog(catalog, exact_event_id)
 
 

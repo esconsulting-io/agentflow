@@ -1112,11 +1112,10 @@ class Tool(Executable):
     ) -> Any:
         """Dispatch fixtures before any concrete tool implementation can perform I/O."""
         if runtime.client.eval_fixture_set is not None:
-            from framework.evals.live_tools import is_live_external_tool
+            from framework.evals.live_tools import should_execute_real_tool
 
             fixture_set = runtime.client.eval_fixture_set
-            use_live_external = is_live_external_tool(self.name)
-            if use_live_external:
+            if should_execute_real_tool(self.name):
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,

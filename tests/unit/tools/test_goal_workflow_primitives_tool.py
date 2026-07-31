@@ -3,16 +3,20 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 from pydantic import ValidationError
 import pytest
 
+from framework.evals.context import fixture_scope
 from framework.exceptions import ToolError, ToolValidationError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from framework.services import workflow_event_catalog_api_client
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from framework.utils import graphql_helper
 from tools.goals import primitives
 from tools.goals.primitives import WaitBranchInput, delay, list_goal_wait_events, wait_for_any, wait_until
 
@@ -222,6 +226,40 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     assert "Copy event_id and wait_filter_fields.id exactly" in result["event_filter_contract"]
     assert "meeting_id" in result["event_filter_contract"]
     assert "Filter values must be literal" in result["event_filter_contract"]
+
+
+async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    execute = AsyncMock(return_value=live_response)
+    get_graphql_client = AsyncMock(return_value=SimpleNamespace(execute=execute))
+    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
+    monkeypatch.setattr(
+        primitives,
+        "fetch_workflow_event_catalog_via_api",
+        workflow_event_catalog_api_client.fetch_workflow_event_catalog_via_api,
+    )
+
+    with fixture_scope("core"):
+        fixture_result = await list_goal_wait_events()
+
+    get_graphql_client.assert_not_awaited()
+    assert fixture_result["event_ids"] == ["mail.email_received"]
+    fixture_result["sources"][0]["events"][0]["object_types"].append("polluted")
+
+    live_result = await list_goal_wait_events()
+
+    get_graphql_client.assert_awaited_once()
+    execute.assert_awaited_once()
+    assert "calendar.event_updated" in live_result["event_ids"]
+
+    with fixture_scope("core"):
+        fixture_result_after_live_cache = await list_goal_wait_events()
+
+    assert fixture_result_after_live_cache["event_ids"] == ["mail.email_received"]
+    assert fixture_result_after_live_cache["sources"][0]["events"][0]["object_types"] == ["emails"]
+    assert get_graphql_client.await_count == 1
 
 
 async def test_goal_wait_event_catalog_cache_single_flights_and_expires(

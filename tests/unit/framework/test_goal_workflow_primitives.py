@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
+from framework.context.tool_context import set_conversation_id
+from framework.evals.context import fixture_scope
 from framework.exceptions import ToolError
 from framework.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services import goal_workflow_primitives
@@ -15,6 +17,7 @@ from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
     request_goal_workflow_primitive_via_api,
 )
+from framework.utils import graphql_helper
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -112,6 +115,63 @@ async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
             "primitive": "wait_until",
         },
     }
+
+
+async def test_eval_wait_compile_uses_boundary_fixture_without_graphql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_graphql_client = AsyncMock(side_effect=AssertionError("eval wait must not acquire a live GraphQL client"))
+    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
+
+    set_conversation_id("conv_1")
+    try:
+        with fixture_scope("core"):
+            first = await request_goal_workflow_primitive_via_api(
+                _continuation(),
+                primitive="wait_until",
+                config=_event_wait_config(),
+                user_id="auth0|user_1",
+            )
+            second = await request_goal_workflow_primitive_via_api(
+                _continuation(),
+                primitive="wait_until",
+                config=_event_wait_config(),
+                user_id="auth0|user_1",
+            )
+            other = await request_goal_workflow_primitive_via_api(
+                _continuation(id="gcont_2"),
+                primitive="wait_until",
+                config=_event_wait_config(),
+                user_id="auth0|user_1",
+            )
+    finally:
+        set_conversation_id(None)
+
+    assert first == second
+    assert first["instanceUuid"] != other["instanceUuid"]
+    assert first["journeyUuid"] != other["journeyUuid"]
+    assert first["entered"] is True
+    assert first["reason"] == "entry_success"
+    assert first["instanceUuid"] != first["journeyUuid"]
+    get_graphql_client.assert_not_awaited()
+
+
+async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_graphql_client = AsyncMock(side_effect=AssertionError("eval wait must not acquire a live GraphQL client"))
+    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
+
+    with fixture_scope("demo"), pytest.raises(ToolError) as exc_info:
+        await request_goal_workflow_primitive_via_api(
+            _continuation(),
+            primitive="wait_until",
+            config=_event_wait_config(),
+            user_id="auth0|user_1",
+        )
+
+    assert exc_info.value.error_type == "EVAL_GOAL_WORKFLOW_BOUNDARY_MISSING"
+    get_graphql_client.assert_not_awaited()
 
 
 async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wait_checkpoint(

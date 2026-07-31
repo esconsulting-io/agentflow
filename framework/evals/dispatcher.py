@@ -66,6 +66,7 @@ class FixtureWorld:
 class _FixtureSession:
     state: dict[str, Any]
     next_interaction: int = 0
+    workflow_instance_ids: set[str] = field(default_factory=set)
     last_access_at: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -215,6 +216,28 @@ async def get_fixture_account_snapshot(
         snapshot = copy.deepcopy(account)
         snapshot["_fixture_account_key"] = account_key
         return snapshot
+
+
+async def register_fixture_workflow_instance(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    workflow_instance_id: str,
+) -> None:
+    session = await _session_for(_load_world(fixture_set), conversation_id)
+    async with session.lock:
+        session.workflow_instance_ids.add(workflow_instance_id)
+
+
+async def fixture_workflow_instance_exists(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    workflow_instance_id: str,
+) -> bool:
+    session = await _session_for(_load_world(fixture_set), conversation_id)
+    async with session.lock:
+        return workflow_instance_id in session.workflow_instance_ids
 
 
 def _argument_text(value: Any) -> str:
@@ -757,7 +780,9 @@ __all__ = [
     "FixtureWorld",
     "dispatch_fixture_tool",
     "fixture_state_snapshot",
+    "fixture_workflow_instance_exists",
     "get_fixture_initial_state_value",
+    "register_fixture_workflow_instance",
     "get_fixture_account_snapshot",
     "reset_fixture_runtime_for_testing",
 ]

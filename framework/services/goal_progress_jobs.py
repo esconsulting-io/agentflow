@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
+from framework.evals.context import active_fixture_set
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 
@@ -40,6 +41,9 @@ async def enqueue_goal_progress_follow_up(
         "goal_version": snapshot.goal.version,
         "reason_key": reason_key,
     }
+    fixture_set = active_fixture_set()
+    if fixture_set is not None:
+        request_payload["eval_fixture_set"] = fixture_set
     metadata = JobMetadata(
         operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         config=request_payload,
