@@ -40,12 +40,12 @@ def test_metrics_client_does_not_append_tenant_tag_when_caller_provides_one():
     client, statsd = _enabled_client()
     set_tenant_context("tenant-a")
 
-    client.gauge("depth", 3, tags=["tenant:tenant-b", "queue:scheduled_wakeups"])
+    client.gauge("depth", 3, tags=["tenant:tenant-b", "queue:batch_jobs"])
 
     statsd.gauge.assert_called_once_with(
         "depth",
         3,
-        tags=["tenant:tenant-b", "queue:scheduled_wakeups"],
+        tags=["tenant:tenant-b", "queue:batch_jobs"],
     )
 
 

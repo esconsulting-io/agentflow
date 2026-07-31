@@ -688,7 +688,7 @@ def _apply_tenant_context(tenant_name: str, *, invalid_detail: str) -> str:
 
     Endpoints that route through ``set_request_tool_context`` bind both, but the
     ``conversations.py`` cached-result GET and DELETE handlers (and the
-    scheduled-wake worker) do not, so binding the tool-context tenant here — the
+    background workers) do not, so binding the tool-context tenant here — the
     single point every authenticated principal already passes through for DB
     tenant binding — keeps the two vars consistent on every authenticated path.
     The per-endpoint ``set_request_tool_context`` call remains valid and

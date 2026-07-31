@@ -105,17 +105,6 @@ from framework.guardrails.review import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
-from framework.scheduling.store import (
-    SCHEDULED_WAKEUP_STATUS_CANCELLED,
-    SCHEDULED_WAKEUP_STATUS_COMPLETED,
-    SCHEDULED_WAKEUP_STATUS_FAILED,
-    SCHEDULED_WAKEUP_STATUS_PROCESSING,
-    SCHEDULED_WAKEUP_STATUS_SCHEDULED,
-    cancel_scheduled_wakeup,
-    get_scheduled_wakeup,
-    list_scheduled_wakeups_for_conversation,
-    update_scheduled_wakeup_due_at,
-)
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_info_service import get_conversation_info
@@ -287,40 +276,6 @@ def _conversation_context_ref_filter(
     if validated_relationship is not None:
         context_ref_filter["relationship"] = validated_relationship
     return context_ref_filter
-
-
-class ScheduledWakeupResponse(BaseModel):
-    """API response model for scheduled wake-up rows."""
-
-    id: str
-    conversation_id: str
-    tool_call_id: str
-    note: str
-    scheduled_seconds: int
-    run_at: str
-    status: str
-    attempts: int
-    max_attempts: int
-    claimed_at: str | None = None
-    completed_at: str | None = None
-    last_error: str | None = None
-    created_at: str
-    updated_at: str
-
-
-class ScheduledWakeupCancelResponse(BaseModel):
-    """Response model for scheduled wake-up cancellation."""
-
-    success: bool
-    id: str
-    status: str
-    message: str
-
-
-class ScheduledWakeupRescheduleRequest(BaseModel):
-    """Request body for moving a scheduled wake-up."""
-
-    due_at: datetime
 
 
 ConversationPartFeedbackValue = Literal["thumbs_up", "thumbs_down"]
@@ -976,25 +931,6 @@ async def _goal_overview_for_snapshot(
         events=events,
         continuations=continuations,
         attention_marker=marker,
-    )
-
-
-def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
-    return ScheduledWakeupResponse(
-        id=str(record["id"]),
-        conversation_id=str(record["conversation_id"]),
-        tool_call_id=str(record["tool_call_id"]),
-        note=str(record["note"]),
-        scheduled_seconds=int(record["scheduled_seconds"]),
-        run_at=_to_iso(record.get("run_at")) or "",
-        status=str(record["status"]),
-        attempts=int(record["attempts"]),
-        max_attempts=int(record["max_attempts"]),
-        claimed_at=_to_iso(record.get("claimed_at")),
-        completed_at=_to_iso(record.get("completed_at")),
-        last_error=(str(record["last_error"]) if record.get("last_error") is not None else None),
-        created_at=_to_iso(record.get("created_at")) or "",
-        updated_at=_to_iso(record.get("updated_at")) or "",
     )
 
 
@@ -3341,173 +3277,6 @@ async def get_conversation_context_usage_detail(
         summary=ConversationContextUsageSummaryResponse(**summary),
         detail=ConversationContextUsageDetailPayloadResponse(**detail),
     )
-
-
-@router.get(
-    "/{conversation_id}/scheduled-wakeups",
-    response_model=list[ScheduledWakeupResponse],
-)
-async def list_conversation_scheduled_wakeups(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    include_terminal: bool = Query(
-        default=False,
-        description="Include completed/failed/cancelled wake-ups in results.",
-    ),
-    limit: int = Query(50, ge=1, le=200, description="Number of wake-ups to return"),
-    offset: int = Query(0, ge=0, description="Number of wake-ups to skip"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-) -> list[ScheduledWakeupResponse]:
-    """List scheduled wake-ups for a conversation."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
-    wakeups = await list_scheduled_wakeups_for_conversation(
-        conversation_id=conversation_id,
-        include_terminal=include_terminal,
-        limit=limit,
-        offset=offset,
-    )
-    return [_scheduled_wakeup_to_response(record) for record in wakeups]
-
-
-@router.post(
-    "/{conversation_id}/scheduled-wakeups/{wakeup_id}/cancel",
-    response_model=ScheduledWakeupCancelResponse,
-)
-async def cancel_conversation_scheduled_wakeup(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-) -> ScheduledWakeupCancelResponse:
-    """Cancel a scheduled wake-up for a conversation."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="editor",
-    )
-
-    wakeup = await get_scheduled_wakeup(
-        wakeup_id=wakeup_id,
-        conversation_id=conversation_id,
-    )
-    if not wakeup:
-        raise HTTPException(status_code=404, detail=f"Scheduled wake-up {wakeup_id} not found")
-
-    current_status = str(wakeup.get("status") or "")
-    if current_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
-        return ScheduledWakeupCancelResponse(
-            success=True,
-            id=wakeup_id,
-            status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
-            message="Scheduled wake-up already cancelled",
-        )
-    if current_status in {
-        SCHEDULED_WAKEUP_STATUS_COMPLETED,
-        SCHEDULED_WAKEUP_STATUS_FAILED,
-    }:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot cancel scheduled wake-up in terminal state '{current_status}'",
-        )
-    if current_status == SCHEDULED_WAKEUP_STATUS_PROCESSING:
-        raise HTTPException(status_code=409, detail="Cannot cancel scheduled wake-up after processing has started")
-
-    cancelled = await cancel_scheduled_wakeup(
-        wakeup_id=wakeup_id,
-        conversation_id=conversation_id,
-        reason=f"Cancelled by user request ({current_user.user_id})",
-    )
-    if not cancelled:
-        refreshed = await get_scheduled_wakeup(
-            wakeup_id=wakeup_id,
-            conversation_id=conversation_id,
-        )
-        refreshed_status = str((refreshed or {}).get("status") or "unknown")
-        if refreshed_status == SCHEDULED_WAKEUP_STATUS_CANCELLED:
-            return ScheduledWakeupCancelResponse(
-                success=True,
-                id=wakeup_id,
-                status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
-                message="Scheduled wake-up already cancelled",
-            )
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot cancel scheduled wake-up in state '{refreshed_status}'",
-        )
-
-    logger.info(
-        "Cancelled scheduled wake-up",
-        data={
-            "conversation_id": conversation_id,
-            "wakeup_id": wakeup_id,
-            "user_id": current_user.user_id,
-        },
-    )
-    return ScheduledWakeupCancelResponse(
-        success=True,
-        id=wakeup_id,
-        status=SCHEDULED_WAKEUP_STATUS_CANCELLED,
-        message="Scheduled wake-up cancelled",
-    )
-
-
-@router.post(
-    "/{conversation_id}/scheduled-wakeups/{wakeup_id}/reschedule",
-    response_model=ScheduledWakeupResponse,
-)
-async def reschedule_conversation_scheduled_wakeup(
-    request: ScheduledWakeupRescheduleRequest,
-    conversation_id: str = Path(..., description="The conversation ID"),
-    wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-) -> ScheduledWakeupResponse:
-    """Move a scheduled wake-up that has not started processing."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="editor",
-    )
-
-    wakeup = await get_scheduled_wakeup(
-        wakeup_id=wakeup_id,
-        conversation_id=conversation_id,
-    )
-    if not wakeup:
-        raise HTTPException(status_code=404, detail=f"Scheduled wake-up {wakeup_id} not found")
-    current_status = str(wakeup.get("status") or "")
-    if current_status != SCHEDULED_WAKEUP_STATUS_SCHEDULED:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot reschedule scheduled wake-up in state '{current_status}'",
-        )
-
-    try:
-        moved = await update_scheduled_wakeup_due_at(
-            wakeup_id=wakeup_id,
-            conversation_id=conversation_id,
-            due_at=request.due_at,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not moved:
-        refreshed = await get_scheduled_wakeup(
-            wakeup_id=wakeup_id,
-            conversation_id=conversation_id,
-        )
-        refreshed_status = str((refreshed or {}).get("status") or "unknown")
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot reschedule scheduled wake-up in state '{refreshed_status}'",
-        )
-
-    refreshed = await get_scheduled_wakeup(
-        wakeup_id=wakeup_id,
-        conversation_id=conversation_id,
-    )
-    if refreshed is None:
-        raise HTTPException(status_code=404, detail=f"Scheduled wake-up {wakeup_id} not found")
-    return _scheduled_wakeup_to_response(refreshed)
 
 
 @router.delete("/{conversation_id}", response_model=ConversationDeleteResponse)

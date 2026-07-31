@@ -48,7 +48,7 @@ framework/                 # Core framework
   services/                # Service registry, approval manager, conversation/agent persistence, usage/budget helpers
   streaming/               # Artifact middleware, parsers, context builder, plan payloads
   observability/           # DataDog APM metrics and tracing
-  workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_wake_worker, scheduled_job_handlers
+  workers/                 # Background: base, batch_worker, scheduled_job_worker, scheduled_job_handlers
   batch/                   # Batch processing: job store, processor
   context/                 # Context assembly: CRM, knowledge, personalization, Slack/email/meeting mention resolvers
   vision/                  # Image analysis and processing
@@ -111,9 +111,10 @@ knowledge_bases/           # Top-level KB data files
 **Factory pattern** — `agents/__init__.py` discovers decorated agent modules and registers them via `AgentFactory.register_implementation()`. This replaces the old decorator-only registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities, parents), but discovery/factory registration is what makes a class available at runtime.
 
 ### Deployment (Production)
-- **AWS ECS** — two services: API + Scheduled Wake Worker
+- **AWS ECS** — two services: API + Slack Socket Mode worker
 - **Fargate migration task** — deploy workflow registers a migration task revision and runs tenant-aware migrations
-  before ECS services deploy
+  before ECS services deploy. Its default `strict-maintenance` mode stops both services first; use `compatible`
+  only for migrations proven safe against the running revision.
 - **Startup DB policy** — production requires `DATABASE_URL` or the complete `AURORA_*` set; non-production or
   `AGENTFLOW_ALLOW_NO_DATABASE=true` can boot in health/docs-only mode with readiness reporting unhealthy.
 - **Tenant pre-warm** — `PREWARM_TENANTS` (comma/whitespace separated) or `TENANT` controls optional startup tenant

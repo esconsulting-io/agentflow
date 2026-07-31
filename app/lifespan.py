@@ -131,9 +131,6 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_job_worker()))
         logger.info("Scheduled job worker started")
 
-        app.state.worker_tasks.append(asyncio.create_task(_run_scheduled_wake_worker()))
-        logger.info("Scheduled wake worker started")
-
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
 
@@ -558,46 +555,6 @@ async def _run_scheduled_job_worker() -> None:
             logger.error("Scheduled job worker poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
-
-
-async def _run_scheduled_wake_worker() -> None:
-    """Poll due sleep wake-ups across all known tenants concurrently."""
-    from framework.workers.scheduled_wake_worker import ScheduledWakeWorker
-
-    workers: dict[str, ScheduledWakeWorker] = {}
-    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
-
-    while True:
-        try:
-            tenant_names = _get_all_tenant_names()
-
-            async def _poll_tenant(name: str) -> None:
-                async with sem:
-                    worker = workers.get(name)
-                    if worker is None:
-                        worker = ScheduledWakeWorker(tenant=name)
-                        workers[name] = worker
-
-                    setup_complete = False
-                    try:
-                        await worker.setup()
-                        setup_complete = True
-                        await worker.poll()
-                    except Exception:
-                        logger.error(f"Scheduled wake worker poll failed for tenant {name}", exc_info=True)
-                    finally:
-                        if setup_complete:
-                            await worker.teardown()
-
-            if tenant_names:
-                await asyncio.gather(*[_poll_tenant(t) for t in sorted(tenant_names)])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.error("Scheduled wake worker poll error", exc_info=True)
-
-        poll_interval = min((worker.poll_interval for worker in workers.values()), default=5)
-        await asyncio.sleep(poll_interval)
 
 
 async def _run_outbox_worker() -> None:

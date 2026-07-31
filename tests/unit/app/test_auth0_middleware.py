@@ -2005,7 +2005,7 @@ def test_principal_ids_do_not_collide_across_issuer_or_kind():
 # ``get_tenant_id``). Tenant-scoped reads (``ResultCache.get`` /
 # ``clear_conversation``) resolve through the latter and fail closed when it
 # is unset. The ``conversations.py`` cached-result GET/DELETE handlers and the
-# scheduled-wake worker never call ``set_request_tool_context``, so the auth
+# background workers never call ``set_request_tool_context``, so the auth
 # dependency itself must bind the tool-context tenant on every authenticated
 # path or artifact/cached-result expansion 404s and conversation deletes
 # orphan cached rows. ``set_current_tenant`` is stubbed (DB-routing side) so

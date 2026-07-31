@@ -21,7 +21,6 @@ import aiohttp
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.batch.background_follow_up import (
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
@@ -117,7 +116,6 @@ from framework.tools.clean_validation import (
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -2148,8 +2146,7 @@ async def _trigger_agent_background_follow_up(
     This follow-up asks the main agent to produce the user-facing update, avoiding
     direct raw-output injection into the timeline.
 
-    Callers may supply follow_up_prompt to override the default template (e.g. sleep
-    wake-ups use a different prompt structure than tool/sub-agent completions).
+    Callers may supply follow_up_prompt to override the default template.
     """
     if follow_up_prompt is None:
         status = "cancelled" if _is_cancelled_result(result) else ("completed" if success else "failed")
@@ -2421,284 +2418,6 @@ async def process_child_message_wake_job(
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat_task
-
-
-async def _resolve_scheduled_sleep_origin(
-    *,
-    conversation_id: str,
-    tool_call_id: str,
-) -> str | None:
-    """
-    Resolve whether a scheduled sleep originated from root agent or sub-agent.
-
-    Returns the sub-agent name if the sleep was called inside a sub-agent,
-    or None if it was called by the root agent.
-
-    Uses persisted call graph in conversation_parts:
-    - sleep tool request part id == tool_call_id
-    - parent marker part id == parent_call_id (if present)
-    - parent marker part_type == "sub_agent_request" => sub-agent-origin sleep
-    """
-    db = await get_database()
-
-    sleep_parts = await db.get_parts_by_call_id(tool_call_id)
-    sleep_marker = next((p for p in sleep_parts if p.id == tool_call_id), None)
-    if not sleep_marker:
-        raise ValueError(
-            f"Invariant violation: missing scheduled sleep execution part '{tool_call_id}' "
-            f"(conversation_id={conversation_id})."
-        )
-    if sleep_marker.conversation_id != conversation_id:
-        raise ValueError(
-            "Invariant violation: scheduled sleep execution part belongs to a different conversation "
-            f"(tool_call_id={tool_call_id}, expected_conversation_id={conversation_id}, "
-            f"actual_conversation_id={sleep_marker.conversation_id})."
-        )
-
-    parent_call_id = sleep_marker.parent_call_id
-    if not isinstance(parent_call_id, str) or not parent_call_id.strip():
-        return None
-    parent_call_id = parent_call_id.strip()
-
-    parent_parts = await db.get_parts_by_call_id(parent_call_id)
-    parent_marker = next((p for p in parent_parts if p.id == parent_call_id), None)
-    if not parent_marker:
-        return None
-
-    if parent_marker.conversation_id != conversation_id:
-        raise ValueError(
-            "Invariant violation: parent marker part belongs to a different conversation "
-            f"(parent_call_id={parent_call_id}, expected_conversation_id={conversation_id}, "
-            f"actual_conversation_id={parent_marker.conversation_id})."
-        )
-    if parent_marker.part_type != "sub_agent_request":
-        return None
-
-    sub_agent_name = str(parent_marker.tool_name or "").strip()
-    if not sub_agent_name:
-        raise ValueError(
-            "Invariant violation: sub-agent marker part missing tool_name "
-            f"(parent_call_id={parent_call_id}, conversation_id={conversation_id})."
-        )
-    return sub_agent_name
-
-
-def _result_text_for_background_message(result: Any, *, fallback: str) -> str:
-    """Convert sub-agent result into visible assistant text."""
-    if isinstance(result, str):
-        text = result.strip()
-        return text or fallback
-    if isinstance(result, dict):
-        for key in ("result", "content", "message"):
-            value = result.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    if result is None:
-        return fallback
-    text = str(result).strip()
-    return text or fallback
-
-
-async def _trigger_sub_agent_scheduled_sleep_follow_up(
-    *,
-    job_id: str,
-    conversation_id: str,
-    tool_call_id: str,
-    sub_agent_name: str,
-    follow_up_prompt: str,
-    trigger_display: str,
-) -> None:
-    """
-    Resume a sub-agent sleep in sub-agent scope and persist a background response.
-
-    This preserves sub-agent scoped memory while still producing a root-level
-    assistant message for the chat timeline.
-    """
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation or not conversation.agent_id:
-        raise ValueError(
-            f"Conversation '{conversation_id}' is missing an agent_id required for scheduled sleep follow-up."
-        )
-
-    from framework.agents.agent_factory import AgentFactory
-
-    main_agent = await AgentFactory.create_from_db(conversation.agent_id)
-    available_sub_agents = main_agent.list_sub_agents()
-    if sub_agent_name not in available_sub_agents:
-        raise ValueError(
-            f"Invariant violation: sub-agent '{sub_agent_name}' is not registered on root agent "
-            f"'{main_agent.name}' for conversation '{conversation_id}'. "
-            f"Available sub-agents: {available_sub_agents}"
-        )
-
-    # Access by name after registration check above.
-    sub_agent = main_agent.sub_agents.get(sub_agent_name)
-    if sub_agent is None:
-        raise ValueError(
-            f"Invariant violation: sub-agent '{sub_agent_name}' missing instance after registration check."
-        )
-
-    start_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-    root_call_id = build_call_id("scheduled_sleep_parent")
-    sub_agent_call_id = build_call_id("scheduled_sleep_subagent")
-
-    await ExecutionService.start_execution_part(
-        call_id=sub_agent_call_id,
-        conversation_id=conversation_id,
-        tool_name=sub_agent_name,
-        part_type="sub_agent_request",
-        input_data={"message": follow_up_prompt, "source": "scheduled_sleep"},
-        parent_call_id=root_call_id,
-        root_call_id=root_call_id,
-        seq=start_seq,
-    )
-    delegated_part = await ExecutionService.record_delegated_query(
-        conversation_id=conversation_id,
-        parent_call_id=sub_agent_call_id,
-        root_call_id=root_call_id,
-        content=follow_up_prompt,
-        seq=start_seq + 1,
-    )
-
-    scoped_history = await get_sub_agent_scoped_history_cached(
-        conversation_id=conversation_id,
-        tool_name=sub_agent_name,
-        before_seq=start_seq,
-    )
-
-    part_completed = False
-    try:
-        runner = _sub_agent_runner(
-            sub_agent,
-            message=follow_up_prompt,
-            call_id=sub_agent_call_id,
-            parent_call_id=root_call_id,
-            root_call_id=root_call_id,
-            stream=False,
-            verbose=False,
-            conversation_id=conversation_id,
-            message_id=delegated_part.id,
-            conversation_history=scoped_history,
-            initial_seq=start_seq + 2,
-            selected_tools=[],
-            enable_reflection=False,
-        )
-        sub_agent_result, sub_agent_status = await _consume_background_runner_events(
-            runner=runner,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            job_id=job_id,
-            role="sub-agent",
-            tool_call_id=sub_agent_call_id,
-        )
-
-        parent_result = sub_agent_result_for_parent(sub_agent_result)
-        tool_result_artifact_ids(parent_result)
-        output_data = background_result_output_data(parent_result)
-        if sub_agent_status != "completed":
-            terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
-            await ExecutionService.complete_execution_part(
-                part_id=sub_agent_call_id,
-                output_data=output_data,
-                error_info=None if sub_agent_status == "cancelled" else output_data,
-                status=sub_agent_status,
-                seq=terminal_seq,
-            )
-            part_completed = True
-            raise RuntimeError(
-                "Scheduled sleep sub-agent resume failed "
-                f"(conversation_id={conversation_id}, tool_call_id={tool_call_id}, "
-                f"sub_agent={sub_agent_name}): {sub_agent_result}"
-            )
-
-        terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-        await ExecutionService.complete_execution_part(
-            part_id=sub_agent_call_id,
-            output_data=output_data,
-            error_info=None,
-            status="completed",
-            seq=terminal_seq,
-        )
-        part_completed = True
-
-        response_text = _result_text_for_background_message(sub_agent_result, fallback=follow_up_prompt)
-        await ExecutionService.record_agent_text_segment(
-            conversation_id=conversation_id,
-            call_id=root_call_id,
-            parent_call_id=None,
-            root_call_id=root_call_id,
-            content=response_text,
-            seq=terminal_seq + 1,
-            extra_metadata={
-                "background": True,
-                "trigger_type": "scheduled_sleep",
-                "trigger_display": trigger_display,
-                "sub_agent_name": sub_agent_name,
-                "source": "scheduled_sleep_sub_agent_resume",
-                "job_id": job_id,
-            },
-        )
-    except Exception:
-        if not part_completed:
-            with contextlib.suppress(Exception):
-                terminal_seq = await ConversationService.reserve_conversation_part_seq_block(
-                    conversation_id, block_size=1
-                )
-                await ExecutionService.complete_execution_part(
-                    part_id=sub_agent_call_id,
-                    output_data={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
-                    error_info={"error_message": "Unhandled exception during scheduled sleep sub-agent resume"},
-                    status="failed",
-                    seq=terminal_seq,
-                )
-        raise
-
-
-async def _trigger_scheduled_sleep_follow_up(
-    *,
-    job_id: str,
-    conversation_id: str,
-    tool_call_id: str,
-    scheduled_seconds: int,
-    elapsed_seconds: int,
-    note: str,
-    follow_up_prompt: str,
-    trigger_display: str,
-) -> None:
-    """Route scheduled sleep wake-up follow-up to root agent or sub-agent origin."""
-    sub_agent_name = await _resolve_scheduled_sleep_origin(
-        conversation_id=conversation_id,
-        tool_call_id=tool_call_id,
-    )
-
-    if sub_agent_name is not None:
-        await _trigger_sub_agent_scheduled_sleep_follow_up(
-            job_id=job_id,
-            conversation_id=conversation_id,
-            tool_call_id=tool_call_id,
-            sub_agent_name=sub_agent_name,
-            follow_up_prompt=follow_up_prompt,
-            trigger_display=trigger_display,
-        )
-        return
-
-    await _trigger_agent_background_follow_up(
-        job_id=job_id,
-        conversation_id=conversation_id,
-        role="sleep",
-        tool_name="sleep",
-        tool_call_id=tool_call_id,
-        success=True,
-        result={
-            "status": "sleep_elapsed",
-            "scheduled_seconds": scheduled_seconds,
-            "elapsed_seconds": elapsed_seconds,
-            "note": note,
-        },
-        trigger_type="scheduled_sleep",
-        trigger_display=trigger_display,
-        follow_up_prompt=follow_up_prompt,
-    )
 
 
 async def _persist_background_interaction_event(
@@ -3755,5 +3474,4 @@ __all__ = [
     "process_kb_ingest_job",
     "process_kb_refresh_job",
     "wake_parent_with_child_message",
-    "_trigger_scheduled_sleep_follow_up",
 ]

@@ -975,10 +975,7 @@ async def _request_primitive(
 @tool(
     name="delay",
     label="Delay Goal",
-    description=(
-        "Pause the active goal and resume it after a fixed duration. Requires an active goal; for a plain "
-        "conversation pause use sleep."
-    ),
+    description="Pause the active goal and resume it after a fixed duration. Requires an active goal.",
     tags=["goal", "wait", "delay"],
     group="Goals",
     icon="clock",
@@ -994,7 +991,7 @@ async def delay(
 ) -> dict[str, Any]:
     """Pause the active goal for a fixed duration.
 
-    Requires an active goal; for a plain conversation pause use sleep.
+    Requires an active goal.
 
     Args:
         purpose: User-visible reason the active goal is pausing.

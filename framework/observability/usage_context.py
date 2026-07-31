@@ -11,7 +11,7 @@ Without an authenticated principal, usage resolves to the explicit background
 state: no user ID and principal kind ``system``.
 
 This is the shape of any code path that runs outside a request — a
-scheduled wakeup, an eval harness, a worker cron. LLM calls from those
+background job, an eval harness, a worker cron. LLM calls from those
 paths still get a row in ``llm_usage_events``; they're just stamped as
 ``principal_type="system"`` with no user attribution.
 

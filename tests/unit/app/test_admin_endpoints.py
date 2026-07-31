@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,6 +12,30 @@ from framework.services.admin_audit_log_service import AdminAuditEvent
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+async def test_queue_depths_report_only_live_queue_subsystems(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(admin, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(
+        admin,
+        "get_outbox_queue_depth",
+        AsyncMock(return_value={"pending": 2, "oldest_pending_at": None}),
+    )
+    monkeypatch.setattr(
+        admin,
+        "get_batch_queue_depth",
+        AsyncMock(return_value={"pending": 3, "oldest_pending_at": None}),
+    )
+
+    response = await admin.get_queue_depths(
+        current_user=authenticated_principal_fixture(user_id="user-1", tenant_name="tenant_a")
+    )
+
+    assert response.model_dump() == {
+        "outbox": {"pending": 2, "oldest_pending_at": None},
+        "batch_jobs": {"pending": 3, "oldest_pending_at": None},
+    }
 
 
 @pytest.mark.asyncio

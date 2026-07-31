@@ -90,7 +90,6 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_table("persistence_outbox", "transactional outbox DDL is intentionally raw SQL"),
     _migration_table("scheduled_job_executions", "scheduler execution storage is migration-defined"),
     _migration_table("scheduled_jobs", "scheduler definition storage is migration-defined"),
-    _migration_table("scheduled_wakeups", "scheduled wake storage is migration-defined"),
     _migration_column(
         "kb_documents",
         "embedding",

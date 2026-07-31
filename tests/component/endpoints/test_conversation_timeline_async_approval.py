@@ -583,8 +583,8 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
             content="synthetic follow-up prompt",
             extra_metadata={
                 "ui_hidden": True,
-                "trigger_type": "scheduled_sleep",
-                "trigger_display": "Scheduled wake-up after 5 minutes",
+                "trigger_type": "artifact_action_follow_up",
+                "trigger_display": "Automation: create",
             },
         ),
         _part("agent_text", 1, content="Waking up now.", call_id="a_event"),
@@ -596,8 +596,8 @@ def test_timeline_projects_ui_hidden_user_part_as_event():
     event_message = messages[0]
     assert event_message.get("type") == "event"
     assert event_message.get("role") == "event"
-    assert event_message.get("content") == "Scheduled wake-up after 5 minutes"
-    assert event_message.get("metadata", {}).get("trigger_type") == "scheduled_sleep"
+    assert event_message.get("content") == "Automation: create"
+    assert event_message.get("metadata", {}).get("trigger_type") == "artifact_action_follow_up"
 
     assistant_message = messages[1]
     assert assistant_message.get("type") == "message"

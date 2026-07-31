@@ -47,10 +47,9 @@ historical strings. Deploy the Syncly API user-exchange change and AgentFlow in
 one coordinated window, then verify that newly issued tokens and persisted rows
 use the same canonical ID.
 
-The same migration handles scheduled wakeups separately. Historical wakeups
-are explicitly marked `system` funded because
-their initiating identity was not persisted and cannot be reconstructed.
-Every new principal-funded wakeup stores the complete principal snapshot.
+Migration `0123` also marked its then-existing scheduled wakeups `system`
+funded because their initiating identity was not persisted and could not be
+reconstructed. Migration `0167` removes that retired table.
 
 ## Required Token Claims
 
