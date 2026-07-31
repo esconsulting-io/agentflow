@@ -161,6 +161,40 @@ jobs:
             fi
           done
 
+          GOAL_DATASET="eval_datasets/local/goal_behavior.json"
+          GOAL_RESULTS="${{ steps.prep.outputs.results_dir }}/results_${{ steps.prep.outputs.tag }}_goal_behavior.tsv"
+          GOAL_SCORED="${{ steps.prep.outputs.results_dir }}/scored_${{ steps.prep.outputs.tag }}_goal_behavior.tsv"
+
+          if ! uv run python -m scripts.eval.run \
+            --dataset-file "$GOAL_DATASET" \
+            --fixture-set core \
+            --tag "${{ steps.prep.outputs.tag }}_goal_behavior" \
+            --output "$GOAL_RESULTS" \
+            --base-url "$BASE_URL" \
+            --agent-selection dataset \
+            --auth-mode m2m \
+            --m2m-tenant "$TENANT" \
+            --m2m-user-id "$USER_ID" \
+            --m2m-scope "agentflow:evals:agents agentflow:evals:chat agentflow:conversations"; then
+            echo "::error::Replay failed for goal behavior evals"
+            OVERALL_EXIT=1
+          elif ! uv run python -m scripts.eval.judge \
+            --dataset-file "$GOAL_DATASET" \
+            --results "$GOAL_RESULTS" \
+            --output "$GOAL_SCORED"; then
+            echo "::error::Judge failed for goal behavior evals"
+            OVERALL_EXIT=1
+          elif ! uv run python -m scripts.eval.report \
+            --results "$GOAL_SCORED" \
+            --quality-gate '${{ env.EVAL_QUALITY_GATE }}' \
+            --history '${{ steps.prep.outputs.results_dir }}/history.tsv' \
+            --commit '${{ github.sha }}' \
+            --description "scheduled goal behavior eval run ${{ github.run_id }}" \
+            --warn-only; then
+            echo "::error::Report generation failed for goal behavior evals"
+            OVERALL_EXIT=1
+          fi
+
           exit "$OVERALL_EXIT"
 
       - name: Upload eval artifacts

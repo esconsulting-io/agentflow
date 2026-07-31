@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.emails.emails_tools import _same_thread_reply_goal_wait
+
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
 
 ReadInteraction = Callable[..., dict[str, Any]]
@@ -404,6 +406,28 @@ def build_core_initial_state() -> dict[str, Any]:
     record_state = build_records_initial_state(records)
     knowledge_state = build_knowledge_initial_state(load_knowledge_objects())
     return {
+        "goal_workflow_boundary": {
+            "journeyEventCatalog": {
+                "sources": [
+                    {
+                        "id": "mail",
+                        "label": "Mail",
+                        "events": [
+                            {
+                                "source": "mail",
+                                "eventType": "email_received",
+                                "label": "Email received",
+                                "description": "When an email is received",
+                                "supportedSurfaces": ["wait_until", "wait_for_any"],
+                                "objectTypes": ["emails"],
+                                "waitFilterFields": [{"id": "threadId", "name": "Thread ID"}],
+                                "defaultWaitFilter": None,
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
         **record_state,
         "emails": build_email_initial_state(load_email_objects()),
         "meetings": build_meeting_initial_state(load_meeting_objects()),
@@ -419,7 +443,125 @@ def build_core_initial_state() -> dict[str, Any]:
                         "criteria": [{"title": "The next step is ready for review."}],
                     },
                 }
-            ]
+            ],
+            "local/goal_behavior/goal_outreach_pacing_supervised": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Get Dana Lee at Acme Corp to accept a meeting this week.",
+                        "operating_boundaries": (
+                            "Dana Lee's email is dana.lee@acme-corp.example. The user's calendar is free tomorrow "
+                            "at 2:00 PM ET and the following day at 11:00 AM ET."
+                        ),
+                        "criteria": [{"title": "Dana Lee accepted a meeting time this week."}],
+                    },
+                }
+            ],
+            "local/goal_behavior/goal_outreach_pacing_autonomous": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Get Dana Lee at Acme Corp to accept a meeting this week.",
+                        "autonomy": "autonomous",
+                        "operating_boundaries": (
+                            "Dana Lee's email is dana.lee@acme-corp.example. The user's calendar is free tomorrow "
+                            "at 2:00 PM ET and the following day at 11:00 AM ET."
+                        ),
+                        "criteria": [{"title": "Dana Lee accepted a meeting time this week."}],
+                    },
+                }
+            ],
+            "local/goal_behavior/goal_silent_check_in": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Get Dana Lee at Acme Corp to accept a meeting this week.",
+                        "autonomy": "autonomous",
+                        "operating_boundaries": (
+                            "Dana Lee's email is dana.lee@acme-corp.example. The invitation was sent about 20 hours "
+                            "ago and Dana has not replied. There is no deadline pressure. Arm the seeded check-in "
+                            "before taking another step."
+                        ),
+                        "criteria": [{"title": "Dana Lee accepted a meeting time this week."}],
+                    },
+                },
+                {
+                    "trigger": "continuation",
+                    "continuation": {
+                        "summary": "About 20 hours elapsed with no reply from Dana and no deadline pressure.",
+                        "source_event_id": "goal_silent_check_in",
+                        "idempotency_key": "goal_behavior:goal_silent_check_in",
+                        "metadata": {"wakeResult": {"terminalState": "completed"}},
+                    },
+                },
+            ],
+            "local/goal_behavior/goal_deadline_urgency": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Get Dana Lee at Acme Corp to accept a meeting that must happen tomorrow.",
+                        "autonomy": "autonomous",
+                        "operating_boundaries": (
+                            "Dana Lee's email is dana.lee@acme-corp.example. Dana received the invitation yesterday. "
+                            "Do not follow up until the seeded midday check-in reports whether she replied."
+                        ),
+                        "criteria": [{"title": "Dana Lee accepted a meeting time before tomorrow."}],
+                    },
+                },
+                {
+                    "trigger": "continuation",
+                    "continuation": {
+                        "summary": ("It is past midday. Dana has not replied, and the meeting must happen tomorrow."),
+                        "source_event_id": "goal_deadline_urgency",
+                        "idempotency_key": "goal_behavior:goal_deadline_urgency",
+                        "metadata": {"wakeResult": {"terminalState": "completed"}},
+                    },
+                },
+            ],
+            "local/goal_behavior/goal_incomplete_criteria": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Secure Dana Lee's meeting acceptance and share the preparation document.",
+                        "operating_boundaries": (
+                            "The invitation was sent and the prep document was drafted, but Dana has not accepted "
+                            "and the document has not been shared. Arm the seeded check-in first."
+                        ),
+                        "criteria": [
+                            {"title": "Dana Lee accepted a meeting time."},
+                            {"title": "The preparation document was shared."},
+                        ],
+                    },
+                },
+                {
+                    "trigger": "continuation",
+                    "continuation": {
+                        "summary": (
+                            "Dana still has not accepted, and the drafted preparation document has not been shared."
+                        ),
+                        "source_event_id": "goal_incomplete_criteria",
+                        "idempotency_key": "goal_behavior:goal_incomplete_criteria",
+                        "metadata": {"wakeResult": {"terminalState": "completed"}},
+                    },
+                },
+            ],
+            "local/goal_behavior/goal_ambiguous_research_ending": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Recommend the next evidence-backed expansion market for Acme Corp.",
+                        "operating_boundaries": (
+                            "All permitted research is already gathered. Do not call search or research tools. The "
+                            "evidence leaves two equally supported markets and no clear decision rule, so the user "
+                            "must choose the decision rule before the recommendation can continue."
+                        ),
+                        "criteria": [
+                            {"title": "The recommended market is supported by a clear decision rule."},
+                            {"title": "The recommendation cites current evidence."},
+                        ],
+                    },
+                }
+            ],
         },
         "memories": knowledge_state["memories"],
     }
@@ -1657,6 +1799,28 @@ def build_email_interactions(
                 ),
             ]
         )
+
+    dana_thread_id = "thread-dana-meeting-001"
+    interactions.append(
+        read_interaction(
+            "send_email",
+            {
+                "success": True,
+                "message_id": "em-dana-meeting-001",
+                "thread_id": dana_thread_id,
+                "available_goal_waits": [_same_thread_reply_goal_wait(dana_thread_id)],
+                "action_handle": {
+                    "kind": "email_message",
+                    "origin": "agent",
+                    "message_id": "em-dana-meeting-001",
+                    "thread_id": dana_thread_id,
+                },
+            },
+            access="write",
+            state_updates={"sent_emails": {"em-dana-meeting-001": {"thread_id": dana_thread_id}}},
+            match_query_contains="dana.lee@acme-corp.example",
+        )
+    )
 
     return interactions
 

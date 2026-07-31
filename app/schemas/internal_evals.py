@@ -4,20 +4,52 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.goals import GoalContinuationCallbackRequest, GoalStartRequest
 from framework.database.base import ConversationPartData
-from framework.goals.models import GoalContinuationData, GoalSnapshot
+from framework.goals.models import SUMMARY_MAX_CHARS, GoalContinuationData, GoalContinuationRequest, GoalSnapshot
 
 
 class EvalGoalStartTurnRequest(BaseModel):
-    """One fixture-backed unattended goal start turn."""
+    """Collect one fixture-backed unattended goal start turn after public seeding."""
 
     model_config = ConfigDict(extra="forbid")
 
     trigger: Literal["start"]
-    goal: GoalStartRequest
+    conversation_id: str = Field(min_length=1)
+
+    @field_validator("conversation_id")
+    @classmethod
+    def _validate_conversation_id(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("conversation_id cannot include leading or trailing whitespace")
+        return value
+
+
+class EvalGoalWakeRequest(BaseModel):
+    """Fixture-authored wake data; the endpoint owns workflow identity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
+    source_event_id: str | None = Field(default=None, min_length=1, max_length=255)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_wake_contract(self) -> EvalGoalWakeRequest:
+        self.to_continuation_request(actor_id=None)
+        return self
+
+    def to_continuation_request(self, *, actor_id: str | None) -> GoalContinuationRequest:
+        return GoalContinuationRequest(
+            actor_type="workflow",
+            actor_id=actor_id,
+            summary=self.summary,
+            source_event_id=self.source_event_id,
+            idempotency_key=self.idempotency_key,
+            metadata=self.metadata,
+        )
 
 
 class EvalGoalContinuationTurnRequest(BaseModel):
@@ -27,7 +59,7 @@ class EvalGoalContinuationTurnRequest(BaseModel):
 
     trigger: Literal["continuation"]
     conversation_id: str = Field(min_length=1)
-    continuation: GoalContinuationCallbackRequest
+    continuation: EvalGoalWakeRequest
 
     @field_validator("conversation_id")
     @classmethod

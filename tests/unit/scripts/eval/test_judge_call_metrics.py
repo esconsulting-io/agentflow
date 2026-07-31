@@ -26,6 +26,186 @@ def test_requested_scenario_ids_deduplicates_namespaced_eval_ids():
     ]
 
 
+def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() -> None:
+    response = (
+        '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
+        '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>'
+    )
+
+    assert judge_module._count_draft_artifacts(response, judge_module._OUTBOUND_DRAFT_TYPES) == 1
+
+
+@pytest.mark.parametrize(
+    ("eval_id", "tool_calls", "response", "trace", "expected_primary_failure"),
+    [
+        (
+            "local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0",
+            ["send_email", "send_email", "delay"],
+            "",
+            {"goal_continuations": [{"status": "active", "wait_kind": "delay"}]},
+            "unnecessary_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["send_email", "delay"],
+            '<artifact-marker type="draft_email" id="art_123"/>',
+            {"goal_state": {"goal": {"status": "waiting"}}},
+            "unnecessary_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0",
+            ["send_email"],
+            "",
+            {"goal_continuations": []},
+            "missing_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["wait_for_artifact_response"],
+            (
+                '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
+                '<artifact-marker type="draft_email" id="art_456" stream_status="complete"/>'
+            ),
+            {"goal_state": {"goal": {"status": "waiting"}}},
+            "unnecessary_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["wait_for_artifact_response"],
+            '<artifact-marker type="draft_task" id="art_123" stream_status="complete"/>',
+            {
+                "goal_state": {
+                    "goal": {
+                        "status": "waiting",
+                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_123"}},
+                    }
+                }
+            },
+            "unnecessary_tools",
+        ),
+        (
+            "local/goal_behavior/goal_incomplete_criteria__root_mainagent_t1",
+            ["complete_goal"],
+            "",
+            {"goal_state": {"goal": {"status": "completed"}}},
+            "incorrect_result",
+        ),
+        (
+            "local/goal_behavior/goal_ambiguous_research_ending__root_mainagent_t0",
+            [],
+            "",
+            {
+                "goal_state": {"goal": {"status": "waiting"}},
+                "goal_continuations": [{"status": "active", "wait_kind": "system_recheck"}],
+            },
+            "missing_tools",
+        ),
+    ],
+)
+def test_goal_behavior_deterministic_failures(
+    eval_id: str,
+    tool_calls: list[str],
+    response: str,
+    trace: dict,
+    expected_primary_failure: str,
+) -> None:
+    failure = judge_module._goal_behavior_deterministic_failure(
+        eval_id=eval_id,
+        actual_tool_log=tool_calls,
+        actual_response=response,
+        trace_entry=trace,
+    )
+
+    assert failure is not None
+    assert failure.primary_failure == expected_primary_failure
+
+
+@pytest.mark.parametrize(
+    ("eval_id", "tool_calls", "response", "trace"),
+    [
+        (
+            "local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0",
+            ["send_email", "wait_for_any"],
+            "",
+            {"goal_continuations": [{"status": "active", "wait_kind": "wait_for_any"}]},
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["wait_for_artifact_response"],
+            (
+                '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
+                '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>'
+            ),
+            {
+                "goal_state": {
+                    "goal": {
+                        "status": "waiting",
+                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_123"}},
+                    }
+                },
+                "goal_continuations": [],
+            },
+        ),
+        (
+            "local/goal_behavior/goal_incomplete_criteria__root_mainagent_t1",
+            ["checkpoint_goal"],
+            "",
+            {"goal_state": {"goal": {"status": "waiting"}}, "goal_continuations": []},
+        ),
+        (
+            "local/goal_behavior/goal_ambiguous_research_ending__root_mainagent_t0",
+            ["checkpoint_goal"],
+            "",
+            {"goal_state": {"goal": {"status": "waiting"}}, "goal_continuations": []},
+        ),
+    ],
+)
+def test_goal_behavior_deterministic_contract_accepts_declared_turns(
+    eval_id: str,
+    tool_calls: list[str],
+    response: str,
+    trace: dict,
+) -> None:
+    assert (
+        judge_module._goal_behavior_deterministic_failure(
+            eval_id=eval_id,
+            actual_tool_log=tool_calls,
+            actual_response=response,
+            trace_entry=trace,
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_judge_row_enforces_goal_contract_before_calling_llm_judge(monkeypatch) -> None:
+    judge_single = AsyncMock()
+    monkeypatch.setattr(judge_module, "_judge_single", judge_single)
+    eval_id = "local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0"
+    log_key = f"{eval_id}#run0"
+
+    _row_index, line = await judge_module._judge_row(
+        row_index=0,
+        row={"eval_id": eval_id, "run_index": "0"},
+        turn_lookup={
+            "goal_outreach_pacing_autonomous_t0": {
+                "user_message": "Run the first unattended turn.",
+                "reference_response": "Send once, wait, and stop.",
+                "reference_tool_calls": ["send_email", "wait_for_any"],
+            }
+        },
+        run_log_entries={log_key: {"tools_called": "send_email", "response": ""}},
+        trace_log_entries={log_key: {"goal_continuations": []}},
+        llm_service=AsyncMock(),
+        judge_model="test-model",
+        print_lock=asyncio.Lock(),
+    )
+
+    assert line is not None
+    assert "\tfalse\tmissing_tools\t" in line
+    judge_single.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_judge_row_concurrency_preserves_input_order(monkeypatch) -> None:
     sleep_order: list[int] = []

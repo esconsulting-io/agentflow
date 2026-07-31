@@ -28,8 +28,10 @@ from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
     MACHINE_CONVERSATIONS_SCOPE,
+    MACHINE_EVAL_CHAT_SCOPE,
     is_tenant_admin_principal,
     principal_has_scope,
+    require_scoped_machine_principal,
     require_tenant_admin_principal,
     require_user_or_scoped_machine_principal,
 )
@@ -86,6 +88,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.evals.context import fixture_scope
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.metadata import (
@@ -129,7 +132,9 @@ from framework.services.goal_service import (
 )
 from framework.services.goal_start_follow_up import (
     create_and_enqueue_goal_start_follow_up,
+    create_goal_start_follow_up_run,
     record_goal_start_follow_up_failure,
+    run_goal_start_follow_up,
 )
 from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
@@ -2430,6 +2435,10 @@ async def start_conversation_goal(
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+    eval_fixture_set: Annotated[
+        Literal["demo", "core", "misdirection"] | None,
+        Header(alias="X-AgentFlow-Eval-Fixture-Set"),
+    ] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
     _require_goal_feature_tenant(current_user)
@@ -2444,6 +2453,12 @@ async def start_conversation_goal(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
     if not conversation.agent_id:
         raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
+    if eval_fixture_set is not None:
+        require_scoped_machine_principal(
+            current_user,
+            required_scope=MACHINE_EVAL_CHAT_SCOPE,
+            detail="Fixture-backed goal seed requires a machine eval principal.",
+        )
 
     try:
         snapshot = await GoalService.create_goal(
@@ -2457,21 +2472,40 @@ async def start_conversation_goal(
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    fire_and_forget(
-        _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
-        description="generate conversation title",
-        on_error=_log_title_generation_error(conversation_id),
-    )
+    if eval_fixture_set is None:
+        fire_and_forget(
+            _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
+            description="generate conversation title",
+            on_error=_log_title_generation_error(conversation_id),
+        )
 
     try:
-        await create_and_enqueue_goal_start_follow_up(
-            snapshot=snapshot,
-            user_id=current_user.user_id,
-            agent_id=conversation.agent_id,
-        )
+        if eval_fixture_set is None:
+            await create_and_enqueue_goal_start_follow_up(
+                snapshot=snapshot,
+                user_id=current_user.user_id,
+                agent_id=conversation.agent_id,
+            )
+        else:
+            run = await create_goal_start_follow_up_run(
+                snapshot=snapshot,
+                user_id=current_user.user_id,
+                agent_id=conversation.agent_id,
+            )
+            if run.root_call_id is None:
+                raise RuntimeError("Goal start driver run is missing its root call id.")
+            with fixture_scope(eval_fixture_set):
+                result = await run_goal_start_follow_up(
+                    snapshot,
+                    conversation_run_id=run.id,
+                    root_call_id=run.root_call_id,
+                )
+            if result is None:
+                raise RuntimeError("Goal start driver did not return durable goal state.")
+            snapshot = result
     except Exception as exc:  # noqa: BLE001 - goal already exists; surface the failed automation in goal state.
         logger.error(
-            "Failed to enqueue goal start follow-up",
+            "Goal start follow-up failed",
             event="goal_start_follow_up_enqueue_failed",
             data={"conversation_id": conversation_id, "goal_id": snapshot.goal.id, "error_type": type(exc).__name__},
             exc_info=True,
@@ -2482,6 +2516,8 @@ async def start_conversation_goal(
         )
         if failure_snapshot is not None:
             snapshot = failure_snapshot
+        if eval_fixture_set is not None:
+            raise
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,

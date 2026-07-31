@@ -5,6 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints import conversations
@@ -125,6 +126,67 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
             "agent_id": "MainAgent",
         }
     ]
+
+
+async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    create_goal = AsyncMock()
+    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        conversations.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
+    )
+    monkeypatch.setattr(conversations.GoalService, "create_goal", create_goal)
+
+    with pytest.raises(HTTPException, match="Fixture-backed goal seed requires a machine eval principal"):
+        await conversations.start_conversation_goal(
+            GoalStartRequest(objective="Book a meeting with Contact A"),
+            conversation_id="conv_1",
+            current_user=_user(),
+            eval_fixture_set="core",
+        )
+
+    create_goal.assert_not_awaited()
+
+
+async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot()
+    driver_failure = RuntimeError("scripted goal turn failed")
+    record_failure = AsyncMock(return_value=snapshot)
+    overview = AsyncMock()
+    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
+    monkeypatch.setattr(conversations, "require_scoped_machine_principal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        conversations.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(id="conv_1", agent_id="MainAgent")),
+    )
+    monkeypatch.setattr(conversations.GoalService, "create_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(
+        conversations,
+        "create_goal_start_follow_up_run",
+        AsyncMock(return_value=SimpleNamespace(id="run_1", root_call_id="goal_start:goal_1")),
+    )
+    monkeypatch.setattr(conversations, "run_goal_start_follow_up", AsyncMock(side_effect=driver_failure))
+    monkeypatch.setattr(conversations, "record_goal_start_follow_up_failure", record_failure)
+    monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", overview)
+
+    with pytest.raises(RuntimeError, match="scripted goal turn failed") as raised:
+        await conversations.start_conversation_goal(
+            GoalStartRequest(objective="Book a meeting with Contact A"),
+            conversation_id="conv_1",
+            current_user=_user(),
+            eval_fixture_set="core",
+        )
+
+    assert raised.value is driver_failure
+    record_failure.assert_awaited_once_with(
+        snapshot,
+        {"error_type": "RuntimeError", "error_message": "scripted goal turn failed"},
+    )
+    overview.assert_not_awaited()
 
 
 async def test_generate_title_background_logs_success(monkeypatch: pytest.MonkeyPatch) -> None:

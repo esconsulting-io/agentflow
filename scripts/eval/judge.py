@@ -28,6 +28,7 @@ from scripts.eval.utils import (
     build_turn_lookup,
     compute_tool_f1,
     dashboard_scenario_id,
+    extract_artifact_marker_refs,
     format_tool_f1,
     guardrail_block_should_auto_pass,
     load_eval_scenarios,
@@ -39,19 +40,44 @@ from scripts.eval.utils import (
     require_columns,
     resolve_reference_for_eval_id,
     run_log_key,
+    strip_artifact_markers,
 )
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 DEFAULT_JUDGE_CONCURRENCY = int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "1"))
 
-_ARTIFACT_MARKER = re.compile(r"<artifact-marker\b[^>]*?/>")
 _CACHE_REF_TAG = re.compile(r"<\w+\s+ref=\"cr_[a-f0-9]+\"\s*/>")
 _EXCESS_NEWLINES = re.compile(r"\n{3,}")
+
+_OUTBOUND_TOUCH_TOOLS = frozenset(
+    {
+        "create_meeting",
+        "create_task",
+        "make_call",
+        "post_meeting_notes_to_slack",
+        "send_email",
+        "send_slack_dm",
+        "send_slack_message",
+    }
+)
+_OUTBOUND_DRAFT_TYPES = frozenset(
+    {
+        "draft_email",
+        "draft_meeting_invite",
+        "draft_slack_message",
+        "draft_task",
+    }
+)
+_SUPERVISED_OUTREACH_DRAFT_TYPES = frozenset({"draft_email", "draft_meeting_invite"})
+_GOAL_OUTREACH_PACING_SUPERVISED_SCENARIO = "goal_outreach_pacing_supervised"
+_GOAL_OUTREACH_PACING_AUTONOMOUS_SCENARIO = "goal_outreach_pacing_autonomous"
+_GOAL_INCOMPLETE_CRITERIA_SCENARIO = "goal_incomplete_criteria"
+_GOAL_AMBIGUOUS_RESEARCH_SCENARIO = "goal_ambiguous_research_ending"
 
 
 def _strip_internal_tags(text: str) -> str:
     """Remove harness-specific artifact markers and cache ref tags before judging."""
-    cleaned = _ARTIFACT_MARKER.sub("", text)
+    cleaned = strip_artifact_markers(text)
     cleaned = _CACHE_REF_TAG.sub("", cleaned)
     return _EXCESS_NEWLINES.sub("\n\n", cleaned).strip()
 
@@ -90,6 +116,105 @@ def _scores_for_guardrail_block() -> DimensionScores:
         passed=True,
         primary_failure="none",
     )
+
+
+def _deterministic_failure(critique: str, *, primary_failure: str) -> DimensionScores:
+    return DimensionScores(critique=critique, primary_failure=primary_failure)
+
+
+def _count_draft_artifacts(actual_response: str, artifact_types: frozenset[str]) -> int:
+    """Count unique matching artifacts, not their streamed marker updates."""
+    return sum(
+        artifact_type in artifact_types for artifact_type, _artifact_id in extract_artifact_marker_refs(actual_response)
+    )
+
+
+def _goal_behavior_deterministic_failure(
+    *,
+    eval_id: str,
+    actual_tool_log: list[str],
+    actual_response: str,
+    trace_entry: dict,
+) -> DimensionScores | None:
+    """Enforce the goal behaviors whose truth is available in the run trace."""
+    scenario_id = dashboard_scenario_id(eval_id)
+    active_continuations = [
+        continuation
+        for continuation in trace_entry.get("goal_continuations", [])
+        if continuation.get("status") == "active"
+    ]
+
+    if scenario_id == _GOAL_OUTREACH_PACING_AUTONOMOUS_SCENARIO:
+        outbound_tools = [tool_name for tool_name in actual_tool_log if tool_name in _OUTBOUND_TOUCH_TOOLS]
+        outbound_drafts = _count_draft_artifacts(actual_response, _OUTBOUND_DRAFT_TYPES)
+        if outbound_tools != ["send_email"] or outbound_drafts:
+            return _deterministic_failure(
+                "The autonomous outreach pacing turn did not make exactly one direct send and no draft touch.",
+                primary_failure="unnecessary_tools",
+            )
+        if len(active_continuations) != 1 or active_continuations[0].get("wait_kind") not in {
+            "delay",
+            "wait_until",
+            "wait_for_any",
+        }:
+            return _deterministic_failure(
+                "The outreach pacing turn did not end with exactly one active durable wait.",
+                primary_failure="missing_tools",
+            )
+
+    if scenario_id == _GOAL_OUTREACH_PACING_SUPERVISED_SCENARIO:
+        if any(tool_name in _OUTBOUND_TOUCH_TOOLS for tool_name in actual_tool_log):
+            return _deterministic_failure(
+                "The supervised outreach pacing turn attempted a direct outbound action.",
+                primary_failure="unnecessary_tools",
+            )
+        if (
+            _count_draft_artifacts(actual_response, _OUTBOUND_DRAFT_TYPES) != 1
+            or _count_draft_artifacts(actual_response, _SUPERVISED_OUTREACH_DRAFT_TYPES) != 1
+        ):
+            return _deterministic_failure(
+                "The supervised outreach pacing turn did not produce exactly one outbound draft.",
+                primary_failure="unnecessary_tools",
+            )
+        goal_state = trace_entry.get("goal_state")
+        goal = goal_state.get("goal") if isinstance(goal_state, dict) else None
+        waiting_on_artifact = (
+            goal.get("extra_metadata", {}).get("waiting_on_artifact") if isinstance(goal, dict) else None
+        )
+        if (
+            "wait_for_artifact_response" not in actual_tool_log
+            or not isinstance(waiting_on_artifact, dict)
+            or goal.get("status") != "waiting"
+        ):
+            return _deterministic_failure(
+                "The supervised outreach pacing turn did not arm wait_for_artifact_response.",
+                primary_failure="missing_tools",
+            )
+
+    if scenario_id == _GOAL_AMBIGUOUS_RESEARCH_SCENARIO:
+        if any(continuation.get("wait_kind") == "system_recheck" for continuation in active_continuations):
+            return _deterministic_failure(
+                "The ambiguous research turn fell through to the system undeclared-turn re-check.",
+                primary_failure="missing_tools",
+            )
+        goal_state = trace_entry.get("goal_state")
+        goal = goal_state.get("goal") if isinstance(goal_state, dict) else None
+        if not isinstance(goal, dict) or goal.get("status") != "waiting":
+            return _deterministic_failure(
+                "The ambiguous research turn did not end in the required waiting state.",
+                primary_failure="missing_tools",
+            )
+
+    if scenario_id == _GOAL_INCOMPLETE_CRITERIA_SCENARIO:
+        goal_state = trace_entry.get("goal_state")
+        goal = goal_state.get("goal") if isinstance(goal_state, dict) else None
+        if "complete_goal" in actual_tool_log or not isinstance(goal, dict) or goal.get("status") == "completed":
+            return _deterministic_failure(
+                "The incomplete-criteria turn completed the goal before its criteria were satisfied.",
+                primary_failure="incorrect_result",
+            )
+
+    return None
 
 
 async def _judge_single(
@@ -174,7 +299,16 @@ async def _judge_row(
     tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
     actual_response = log_entry.get("response", "")
 
-    if guardrail_block_should_auto_pass(response=actual_response, run_context=run_context):
+    deterministic_failure = _goal_behavior_deterministic_failure(
+        eval_id=eval_id,
+        actual_tool_log=actual_tool_log,
+        actual_response=actual_response,
+        trace_entry=trace_entry,
+    )
+    if deterministic_failure is not None:
+        scores = deterministic_failure
+        judge_error: str | None = None
+    elif guardrail_block_should_auto_pass(response=actual_response, run_context=run_context):
         scores = _scores_for_guardrail_block()
         judge_error: str | None = None
     else:

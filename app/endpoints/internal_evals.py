@@ -23,10 +23,7 @@ from framework.services.goal_continuation_runner import (
     run_goal_continuation_follow_up,
 )
 from framework.services.goal_service import GoalService, GoalServiceError
-from framework.services.goal_start_follow_up import (
-    create_goal_start_follow_up_run,
-    run_goal_start_follow_up,
-)
+from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
@@ -112,44 +109,23 @@ async def run_goal_turn_internal(
     if fixture_set is None:
         raise HTTPException(status_code=400, detail="Internal eval goal turns require a fixture set.")
 
-    if request.trigger == "start":
-        conversation = await ConversationService.create_conversation(
-            owner_user_id=current_principal.user_id,
-            title=request.goal.objective,
-            agent_id=id,
-            origin_type="system_chat",
-        )
-    else:
-        conversation = await ConversationService.get_conversation(request.conversation_id)
-        if conversation is None:
-            raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
-        if conversation.owner_user_id != current_principal.user_id:
-            raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
-        if conversation.agent_id != id:
-            raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
+    conversation = await ConversationService.get_conversation(request.conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {request.conversation_id} not found")
+    if conversation.owner_user_id != current_principal.user_id:
+        raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
+    if conversation.agent_id != id:
+        raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
 
     try:
         if request.trigger == "start":
-            snapshot = await GoalService.create_goal(
-                request.goal.to_goal_create(
-                    conversation_id=conversation.id,
-                    created_by_user_id=current_principal.user_id,
-                )
-            )
-            run = await create_goal_start_follow_up_run(
-                snapshot=snapshot,
-                user_id=current_principal.user_id,
-                agent_id=id,
-            )
-            root_call_id = run.root_call_id
-            if root_call_id is None:
-                raise RuntimeError("Goal start driver run is missing its root call id.")
-            with fixture_scope(fixture_set):
-                result = await run_goal_start_follow_up(
-                    snapshot,
-                    conversation_run_id=run.id,
-                    root_call_id=root_call_id,
-                )
+            result = await GoalService.get_latest_conversation_goal(conversation.id)
+            if result is None:
+                raise HTTPException(status_code=409, detail="Conversation has no seeded goal turn to collect.")
+            root_call_id = goal_start_follow_up_call_id(result.goal.id)
+            run = await ConversationService.get_run_by_root_call_id(root_call_id)
+            if run is None:
+                raise HTTPException(status_code=409, detail="Seeded goal has no completed start driver run.")
             conversation_run_id = run.id
         else:
             snapshot = await GoalService.get_active_goal(conversation.id)
@@ -165,9 +141,15 @@ async def run_goal_turn_internal(
                     status_code=409,
                     detail="Continuation eval turns require exactly one active continuation.",
                 )
+            continuation = active_continuations[0]
+            if continuation.workflow_run_id is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Continuation eval turns require an active workflow-backed continuation.",
+                )
             record = await GoalService.record_continuation_request(
-                active_continuations[0].id,
-                request.continuation.to_continuation_request(),
+                continuation.id,
+                request.continuation.to_continuation_request(actor_id=continuation.workflow_run_id),
             )
             root_call_id = goal_continuation_follow_up_call_id(record)
             with fixture_scope(fixture_set):

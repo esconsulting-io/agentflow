@@ -47,14 +47,17 @@ import uuid
 from dotenv import load_dotenv
 import httpx
 
+from app.schemas.goals import GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
+    extract_artifact_marker_refs,
     list_remote_scenarios,
     load_eval_scenarios,
     load_local_eval_scenarios,
     run_log_key,
+    strip_artifact_markers,
 )
 
 load_dotenv(override=True)
@@ -824,33 +827,6 @@ def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn
     return False
 
 
-_ARTIFACT_MARKER_RE = re.compile(r"<artifact-marker\b[^>]*?/>")
-_ARTIFACT_MARKER_TYPE_RE = re.compile(r'\btype="([^"]+)"')
-_ARTIFACT_MARKER_ID_RE = re.compile(r'\bid="([^"]+)"')
-
-
-def _strip_artifact_markers(text: str) -> str:
-    """Remove all artifact marker tags from text, leaving any surrounding prose."""
-    return _ARTIFACT_MARKER_RE.sub("", text).strip()
-
-
-def _extract_artifact_ids(text: str) -> list[tuple[str, str]]:
-    """Extract (artifact_type, artifact_id) pairs from artifact markers in text."""
-    seen: set[str] = set()
-    results: list[tuple[str, str]] = []
-    for match in _ARTIFACT_MARKER_RE.finditer(text):
-        marker = match.group(0)
-        type_match = _ARTIFACT_MARKER_TYPE_RE.search(marker)
-        id_match = _ARTIFACT_MARKER_ID_RE.search(marker)
-        if not type_match or not id_match:
-            continue
-        artifact_type, artifact_id = type_match.group(1), id_match.group(1)
-        if artifact_id not in seen:
-            seen.add(artifact_id)
-            results.append((artifact_type, artifact_id))
-    return results
-
-
 def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
     """Build a human-readable summary from artifact content for eval scoring."""
     if artifact_type == "draft_email":
@@ -901,7 +877,7 @@ async def _fetch_artifact_summaries(
     headers: dict[str, str],
 ) -> str:
     """Extract artifact IDs from response text, fetch their content, and return a readable summary."""
-    artifact_refs = _extract_artifact_ids(text)
+    artifact_refs = extract_artifact_marker_refs(text)
     if not artifact_refs:
         return text
 
@@ -916,7 +892,7 @@ async def _fetch_artifact_summaries(
         except (httpx.HTTPError, KeyError, ValueError):
             summaries.append(f"[{artifact_type}] (fetch failed)")
 
-    prose = _strip_artifact_markers(text)
+    prose = strip_artifact_markers(text)
     parts = [prose] if prose else []
     parts.extend(summaries)
     return "\n\n".join(parts) if parts else text
@@ -1063,7 +1039,7 @@ async def _replay_turn(
     if not response_text and root_delta_chunks:
         response_text = "".join(root_delta_chunks)
 
-    if response_text and _ARTIFACT_MARKER_RE.search(response_text):
+    if response_text and extract_artifact_marker_refs(response_text):
         import contextlib
 
         with contextlib.suppress(Exception):
@@ -1138,13 +1114,50 @@ async def _replay_unattended_goal_turn(
                 raise ValueError(
                     f"Fixture set {fixture_set!r} has no goal turn {turn_index} for scenario {fixture_scenario_id!r}."
                 )
-            payload = scenario_turns[turn_index]
-            if conversation_id is not None:
+            payload = dict(scenario_turns[turn_index])
+            headers = {"Content-Type": "application/json", **auth_context.headers}
+            if payload.get("trigger") == "start":
+                if conversation_id is not None:
+                    raise ValueError("Goal start eval turns cannot reuse an existing conversation.")
+                if set(payload) != {"trigger", "goal"}:
+                    raise ValueError("Goal start fixture turns require exactly trigger and goal.")
+                goal_payload = payload["goal"]
+                goal = GoalStartRequest.model_validate(goal_payload)
+                create_response = await client.post(
+                    f"{base_url.rstrip('/')}/api/v1/conversations",
+                    json={
+                        "agent_id": agent_id,
+                        "title": goal.objective,
+                        "origin_type": "system_chat",
+                    },
+                    headers=headers,
+                    timeout=timeout_s,
+                )
+                if create_response.status_code != 200:
+                    raise ValueError(
+                        f"Conversation seed failed: HTTP {create_response.status_code}: {create_response.text[:500]}"
+                    )
+                created_conversation = create_response.json().get("conversation")
+                if not isinstance(created_conversation, dict):
+                    raise ValueError("Conversation seed response is missing conversation.")
+                seeded_conversation_id = created_conversation.get("id")
+                if not isinstance(seeded_conversation_id, str) or not seeded_conversation_id:
+                    raise ValueError("Conversation seed response is missing conversation.id.")
+                goal_response = await client.post(
+                    f"{base_url.rstrip('/')}/api/v1/conversations/{seeded_conversation_id}/goal",
+                    json=goal_payload,
+                    headers=headers,
+                    timeout=timeout_s,
+                )
+                if goal_response.status_code != 201:
+                    raise ValueError(f"Goal seed failed: HTTP {goal_response.status_code}: {goal_response.text[:500]}")
+                payload = {"trigger": "start", "conversation_id": seeded_conversation_id}
+            elif conversation_id is not None:
                 payload["conversation_id"] = conversation_id
             response = await client.post(
                 f"{base_url.rstrip('/')}/internal/evals/{agent_id}/goal-turn",
                 json=payload,
-                headers={"Content-Type": "application/json", **auth_context.headers},
+                headers=headers,
                 timeout=timeout_s,
             )
             if response.status_code != 200:

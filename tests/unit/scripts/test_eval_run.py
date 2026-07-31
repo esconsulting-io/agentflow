@@ -254,6 +254,22 @@ def test_trace_record_includes_run_and_goal_state() -> None:
     assert record["goal_continuations"] == [{"id": continuation_id, "status": "active"}]
 
 
+def test_goal_behavior_dataset_matches_fixture_turns() -> None:
+    datasets = eval_run.load_local_eval_scenarios(str(PROJECT_ROOT / "eval_datasets" / "local" / "goal_behavior.json"))
+    goal_turns = eval_run.get_fixture_initial_state_value("core", "goal_turns")
+    dataset_turn_counts = {dataset.id: len(dataset.turns) for dataset in datasets}
+    fixture_turn_counts = {
+        scenario_id: len(turns)
+        for scenario_id, turns in goal_turns.items()
+        if scenario_id.startswith("local/goal_behavior/")
+    }
+
+    assert fixture_turn_counts == dataset_turn_counts
+    for scenario_id, turn_count in dataset_turn_counts.items():
+        triggers = [turn["trigger"] for turn in goal_turns[scenario_id]]
+        assert triggers == ["start"] + ["continuation"] * (turn_count - 1)
+
+
 @pytest.mark.asyncio
 async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoint(
     monkeypatch,
@@ -266,67 +282,83 @@ async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoi
     continuation_id = RealTestDataFactory.create_unique_id("gcont")
     client = AsyncMock()
     client.post = AsyncMock(
-        return_value=_FakeResponse(
-            200,
-            {
-                "conversation_id": conversation_id,
-                "conversation_run_id": conversation_run_id,
-                "root_call_id": root_call_id,
-                "transcript": [
-                    {
-                        "id": RealTestDataFactory.create_unique_id("msg"),
-                        "conversation_id": conversation_id,
-                        "part_type": "user",
-                        "seq": 1,
-                        "content": "hidden goal seed",
-                        "parent_call_id": None,
-                        "tool_name": None,
-                    },
-                    {
-                        "id": RealTestDataFactory.create_unique_id("part"),
-                        "conversation_id": conversation_id,
-                        "part_type": "tool_request",
-                        "seq": 2,
-                        "content": None,
-                        "parent_call_id": None,
-                        "tool_name": "search_records",
-                    },
-                    {
-                        "id": RealTestDataFactory.create_unique_id("msg"),
-                        "conversation_id": conversation_id,
-                        "part_type": "agent_text",
-                        "seq": 3,
-                        "content": "I prepared the next step and am waiting for review.",
-                        "parent_call_id": None,
-                        "tool_name": None,
-                    },
-                ],
-                "goal": {
-                    "goal": {
-                        "id": goal_id,
-                        "conversation_id": conversation_id,
-                        "objective": "Prepare the next useful step for the Acme renewal.",
-                        "status": "waiting",
-                        "version": 2,
+        side_effect=[
+            _FakeResponse(
+                200,
+                {
+                    "conversation": {
+                        "id": conversation_id,
                         "created_at": "2026-07-30T12:00:00",
                         "updated_at": "2026-07-30T12:00:00",
-                    }
+                        "is_active": True,
+                        "metadata": {},
+                    },
+                    "created": True,
                 },
-                "continuations": [
-                    {
-                        "id": continuation_id,
-                        "goal_id": goal_id,
-                        "conversation_id": conversation_id,
-                        "goal_version": 2,
-                        "summary": "Wait for the renewal owner to review the next step.",
-                        "wait_kind": "delay",
-                        "status": "active",
-                        "created_at": "2026-07-30T12:00:00",
-                        "updated_at": "2026-07-30T12:00:00",
-                    }
-                ],
-            },
-        )
+            ),
+            _FakeResponse(201, {"goal": {"id": goal_id}}),
+            _FakeResponse(
+                200,
+                {
+                    "conversation_id": conversation_id,
+                    "conversation_run_id": conversation_run_id,
+                    "root_call_id": root_call_id,
+                    "transcript": [
+                        {
+                            "id": RealTestDataFactory.create_unique_id("msg"),
+                            "conversation_id": conversation_id,
+                            "part_type": "user",
+                            "seq": 1,
+                            "content": "hidden goal seed",
+                            "parent_call_id": None,
+                            "tool_name": None,
+                        },
+                        {
+                            "id": RealTestDataFactory.create_unique_id("part"),
+                            "conversation_id": conversation_id,
+                            "part_type": "tool_request",
+                            "seq": 2,
+                            "content": None,
+                            "parent_call_id": None,
+                            "tool_name": "search_records",
+                        },
+                        {
+                            "id": RealTestDataFactory.create_unique_id("msg"),
+                            "conversation_id": conversation_id,
+                            "part_type": "agent_text",
+                            "seq": 3,
+                            "content": "I prepared the next step and am waiting for review.",
+                            "parent_call_id": None,
+                            "tool_name": None,
+                        },
+                    ],
+                    "goal": {
+                        "goal": {
+                            "id": goal_id,
+                            "conversation_id": conversation_id,
+                            "objective": "Prepare the next useful step for the Acme renewal.",
+                            "status": "waiting",
+                            "version": 2,
+                            "created_at": "2026-07-30T12:00:00",
+                            "updated_at": "2026-07-30T12:00:00",
+                        }
+                    },
+                    "continuations": [
+                        {
+                            "id": continuation_id,
+                            "goal_id": goal_id,
+                            "conversation_id": conversation_id,
+                            "goal_version": 2,
+                            "summary": "Wait for the renewal owner to review the next step.",
+                            "wait_kind": "delay",
+                            "status": "active",
+                            "created_at": "2026-07-30T12:00:00",
+                            "updated_at": "2026-07-30T12:00:00",
+                        }
+                    ],
+                },
+            ),
+        ]
     )
     monkeypatch.setattr(eval_run, "_check_server", AsyncMock(return_value=True))
     dataset = eval_run.load_local_eval_scenarios(
@@ -368,14 +400,26 @@ async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoi
 
     assert replay.total_turns == 1
     assert replay.total_errors == 0
-    assert client.post.await_args.args[0] == "https://agent.example/internal/evals/agent-123/goal-turn"
-    assert client.post.await_args.kwargs["json"] == {
-        "trigger": "start",
-        "goal": {
-            "objective": "Prepare the next useful step for the Acme renewal.",
-            "criteria": [{"title": "The next step is ready for review."}],
-        },
+    assert [call.args[0] for call in client.post.await_args_list] == [
+        "https://agent.example/api/v1/conversations",
+        f"https://agent.example/api/v1/conversations/{conversation_id}/goal",
+        "https://agent.example/internal/evals/agent-123/goal-turn",
+    ]
+    assert client.post.await_args_list[0].kwargs["json"] == {
+        "agent_id": "agent-123",
+        "title": "Prepare the next useful step for the Acme renewal.",
+        "origin_type": "system_chat",
     }
+    assert client.post.await_args_list[1].kwargs["json"] == {
+        "objective": "Prepare the next useful step for the Acme renewal.",
+        "criteria": [{"title": "The next step is ready for review."}],
+    }
+    assert client.post.await_args_list[2].kwargs["json"] == {
+        "trigger": "start",
+        "conversation_id": conversation_id,
+    }
+    assert client.post.await_args_list[1].kwargs["headers"][eval_run.EVAL_FIXTURE_SET_HEADER] == "core"
+    assert client.post.await_args_list[1].kwargs["json"].get("autonomy") is None
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["final_response"] == "I prepared the next step and am waiting for review."
     assert trace["direct_tool_calls"] == ["search_records"]
@@ -386,9 +430,60 @@ async def test_local_goal_mode_dataset_replays_fixture_through_unattended_endpoi
 
 
 @pytest.mark.asyncio
-async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -> None:
+async def test_autonomous_goal_eval_grants_autonomy_only_through_public_goal_seed() -> None:
+    conversation_id = RealTestDataFactory.create_unique_id("conv")
     client = AsyncMock()
-    client.post = AsyncMock(return_value=_FakeResponse(200, {"conversation_id": "conv-only"}))
+    client.post = AsyncMock(
+        side_effect=[
+            _FakeResponse(200, {"conversation": {"id": conversation_id}, "created": True}),
+            _FakeResponse(201, {"goal": {"id": RealTestDataFactory.create_unique_id("goal")}}),
+            _FakeResponse(500, {"detail": "stop after seed assertions"}),
+        ]
+    )
+
+    result = await eval_run._replay_unattended_goal_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=eval_run.AuthContext(
+            mode="m2m",
+            endpoint_prefix="/internal/evals",
+            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+        ),
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id=None,
+        user_message="Start the autonomous goal.",
+        eval_id="local/goal_behavior/goal_outreach_pacing_autonomous__root_mainagent_t0",
+        fixture_scenario_id="local/goal_behavior/goal_outreach_pacing_autonomous",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+        timeout_s=30,
+    )
+
+    assert result.status == "crash"
+    assert client.post.await_args_list[1].args[0] == (
+        f"https://agent.example/api/v1/conversations/{conversation_id}/goal"
+    )
+    assert client.post.await_args_list[1].kwargs["json"]["autonomy"] == "autonomous"
+    assert client.post.await_args_list[2].kwargs["json"] == {
+        "trigger": "start",
+        "conversation_id": conversation_id,
+    }
+
+
+@pytest.mark.asyncio
+async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -> None:
+    conversation_id = RealTestDataFactory.create_unique_id("conv")
+    client = AsyncMock()
+    client.post = AsyncMock(
+        side_effect=[
+            _FakeResponse(200, {"conversation": {"id": conversation_id}, "created": True}),
+            _FakeResponse(201, {"goal": {"id": RealTestDataFactory.create_unique_id("goal")}}),
+            _FakeResponse(200, {"conversation_id": "conv-only"}),
+        ]
+    )
 
     scenario_id = "local/goal_unattended_self_test/goal_unattended_start_self_test"
     result = await eval_run._replay_unattended_goal_turn(
@@ -416,6 +511,44 @@ async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -
     assert result.goal_state is None
     assert result.error is not None
     assert "Field required" in result.error
+
+
+@pytest.mark.asyncio
+async def test_replay_unattended_goal_turn_does_not_mutate_shared_fixture_turn(monkeypatch) -> None:
+    fixture_turn = {
+        "trigger": "continuation",
+        "continuation": {"idempotency_key": "wake-1"},
+    }
+    monkeypatch.setattr(
+        eval_run,
+        "get_fixture_initial_state_value",
+        lambda _fixture_set, _key: {"scenario": [fixture_turn]},
+    )
+    client = AsyncMock()
+    client.post = AsyncMock(return_value=_FakeResponse(200, {"conversation_id": "conv-only"}))
+
+    await eval_run._replay_unattended_goal_turn(
+        client=client,
+        base_url="https://agent.example",
+        auth_context=eval_run.AuthContext(
+            mode="m2m",
+            endpoint_prefix="/internal/evals",
+            headers={eval_run.EVAL_FIXTURE_SET_HEADER: "core"},
+        ),
+        agent_id="agent-123",
+        agent_name="MainAgent",
+        root_agent_name="MainAgent",
+        conversation_id="conv-123",
+        user_message="Continue the goal.",
+        eval_id="scenario_t1",
+        fixture_scenario_id="scenario",
+        turn_index=0,
+        run_index=0,
+        tag="test",
+    )
+
+    assert "conversation_id" not in fixture_turn
+    assert client.post.await_args.kwargs["json"]["conversation_id"] == "conv-123"
 
 
 @pytest.mark.asyncio

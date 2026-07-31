@@ -47,6 +47,30 @@ _RUN_LOG_FIELDS = {
 
 _EVAL_ROOT_SUFFIX_RE = re.compile(r"__root_[a-zA-Z0-9-]+$")
 _EVAL_TURN_SUFFIX_RE = re.compile(r"(?<!__root)_t(?P<turn_index>\d+)$")
+_ARTIFACT_MARKER_RE = re.compile(r"<artifact-marker\b[^>]*?/>")
+_ARTIFACT_MARKER_TYPE_RE = re.compile(r'\btype="([^"]+)"')
+_ARTIFACT_MARKER_ID_RE = re.compile(r'\bid="([^"]+)"')
+
+
+def extract_artifact_marker_refs(text: str) -> list[tuple[str, str]]:
+    """Return unique ``(type, id)`` pairs from artifact markers."""
+    seen: set[str] = set()
+    refs: list[tuple[str, str]] = []
+    for match in _ARTIFACT_MARKER_RE.finditer(text):
+        marker = match.group(0)
+        type_match = _ARTIFACT_MARKER_TYPE_RE.search(marker)
+        id_match = _ARTIFACT_MARKER_ID_RE.search(marker)
+        if type_match is None or id_match is None or id_match.group(1) in seen:
+            continue
+        artifact_id = id_match.group(1)
+        seen.add(artifact_id)
+        refs.append((type_match.group(1), artifact_id))
+    return refs
+
+
+def strip_artifact_markers(text: str) -> str:
+    """Remove artifact marker tags while preserving surrounding prose."""
+    return _ARTIFACT_MARKER_RE.sub("", text).strip()
 
 
 def strip_eval_root_suffix(scenario_id: str) -> str:

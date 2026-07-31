@@ -10,8 +10,12 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import execution, internal_evals
-from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
+from app.endpoints import conversations, execution, internal_evals
+from app.endpoints.principal_guards import (
+    MACHINE_CONVERSATIONS_SCOPE,
+    MACHINE_EVAL_AGENTS_SCOPE,
+    MACHINE_EVAL_CHAT_SCOPE,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.internal_evals import (
     EvalGoalContinuationTurnRequest,
@@ -36,6 +40,13 @@ def _build_test_app() -> FastAPI:
     return app
 
 
+def _build_goal_eval_app() -> FastAPI:
+    app = _build_test_app()
+    app.include_router(conversations.router, prefix="/api/v1")
+    app.dependency_overrides[conversations.get_conversation_principal] = _machine_principal
+    return app
+
+
 async def _machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
@@ -50,7 +61,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         tenant_name="syncly",
         name="syncly-api",
         auth0_client_id="syncly-api-client",
-        token_scopes=[MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
+        token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
     )
 
 
@@ -201,41 +212,55 @@ def test_internal_eval_goal_turn_requires_machine_fixture_context(
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = principal_factory
     client = TestClient(app)
-    create_conversation = AsyncMock()
-    monkeypatch.setattr(internal_evals.ConversationService, "create_conversation", create_conversation)
+    get_conversation = AsyncMock()
+    monkeypatch.setattr(internal_evals.ConversationService, "get_conversation", get_conversation)
 
     response = client.post(
         "/internal/evals/agent-123/goal-turn",
         headers=headers,
         json={
             "trigger": "start",
-            "goal": {"objective": "Prepare the next useful step for the Acme renewal."},
+            "conversation_id": RealTestDataFactory.create_unique_id("conv"),
         },
     )
 
     assert response.status_code == expected_status
-    create_conversation.assert_not_awaited()
+    get_conversation.assert_not_awaited()
 
 
-def test_internal_eval_goal_turn_rejects_mismatched_trigger_payload(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "trigger": "start",
+            "conversation_id": "conv-123",
+            "goal": {"objective": "Prepare the next useful step for the Acme renewal."},
+        },
+        {
+            "trigger": "continuation",
+            "conversation_id": "conv-123",
+            "continuation": {
+                "actor_id": "caller-selected-workflow-instance",
+                "idempotency_key": "wake-123",
+            },
+        },
+    ],
+)
+def test_internal_eval_goal_turn_rejects_invalid_payload(monkeypatch, payload: dict[str, object]) -> None:
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
-    create_conversation = AsyncMock()
-    monkeypatch.setattr(internal_evals.ConversationService, "create_conversation", create_conversation)
+    get_conversation = AsyncMock()
+    monkeypatch.setattr(internal_evals.ConversationService, "get_conversation", get_conversation)
 
     response = client.post(
         "/internal/evals/agent-123/goal-turn",
         headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
-        json={
-            "trigger": "start",
-            "conversation_id": RealTestDataFactory.create_unique_id("conv"),
-            "goal": {"objective": "Prepare the next useful step for the Acme renewal."},
-        },
+        json=payload,
     )
 
     assert response.status_code == 422
-    create_conversation.assert_not_awaited()
+    get_conversation.assert_not_awaited()
 
 
 @pytest.mark.database
@@ -256,6 +281,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     db = await get_database()
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
+    monkeypatch.setattr(conversations, "get_agent_by_id", AsyncMock(return_value=agent))
 
     delay_call = SimpleNamespace(
         id="eval_delay_call",
@@ -293,22 +319,41 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
             return "I set a durable delay for the next renewal check.", None
 
     ServiceRegistry.register("llm_service", ScriptedGoalLLM())
+    monkeypatch.setattr(conversations, "_require_goal_feature_tenant", lambda _principal: None)
 
-    app = _build_test_app()
+    app = _build_goal_eval_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        conversation_response = await client.post(
+            "/api/v1/conversations",
+            json={
+                "agent_id": agent.id,
+                "title": "Prepare the next Acme renewal step",
+                "origin_type": "system_chat",
+            },
+        )
+        assert conversation_response.status_code == 200, conversation_response.text
+        conversation_id = conversation_response.json()["conversation"]["id"]
+
+        goal_response = await client.post(
+            f"/api/v1/conversations/{conversation_id}/goal",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={
+                "objective": (f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."),
+                "autonomy": "autonomous",
+                "criteria": [{"title": "The next step is ready for review."}],
+            },
+        )
+        assert goal_response.status_code == 201, goal_response.text
+        assert goal_response.json()["goal"]["autonomy"] == "autonomous"
+
         start_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
             json={
                 "trigger": "start",
-                "goal": {
-                    "objective": (
-                        f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."
-                    ),
-                    "criteria": [{"title": "The next step is ready for review."}],
-                },
+                "conversation_id": conversation_id,
             },
         )
 
@@ -340,7 +385,6 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
                 "trigger": "continuation",
                 "conversation_id": start.conversation_id,
                 "continuation": {
-                    "actor_id": continuation.workflow_run_id,
                     "summary": "The fixture delay elapsed.",
                     "source_event_id": continuation.workflow_run_id,
                     "idempotency_key": f"eval_wake:{continuation.id}",
@@ -387,6 +431,8 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
         status="active",
         summary="Wait for the renewal owner to review the next step.",
         wait_kind="delay",
+        workflow_id=RealTestDataFactory.create_unique_id("journey"),
+        workflow_run_id=RealTestDataFactory.create_unique_id("instance"),
         created_at=now,
         updated_at=now,
     )
@@ -448,6 +494,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
 
     assert response.root_call_id == root_call_id
     callback_payload = record_callback.await_args.args[1]
+    assert callback_payload.actor_id == continuation.workflow_run_id
     assert callback_payload.idempotency_key == record.idempotency_key
     assert callback_payload.summary == "The renewal owner replied."
     run_driver.assert_awaited_once_with(record)
