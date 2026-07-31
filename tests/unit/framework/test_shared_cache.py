@@ -260,31 +260,25 @@ async def test_shared_cache_redis_write_serializes_and_sets_ttl(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_shared_cache_redis_read_error_falls_through_to_local(_mock_metrics_client, monkeypatch):
+async def test_shared_cache_redis_read_error_is_a_cache_miss(_mock_metrics_client, monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379", raising=False)
 
     mock_redis = AsyncMock()
     mock_redis.get.side_effect = ConnectionError("redis down")
-    # Write path must succeed so the local fallback gets populated.
-    mock_redis.set.return_value = None
 
     cache = SharedCache(cache_name="profile", ttl_sec=60)
     cache._redis = mock_redis
     cache._redis_checked = True
 
-    await cache.set("k1", {"value": 1})
-    # Write also goes to local fallback; reset metrics from the set path.
-    _mock_metrics_client.reset_mock()
-
     result = await cache.get("k1")
-    assert result == {"value": 1}
+    assert result is None
+    mock_redis.get.assert_awaited_once()
 
-    # The hit came from the local fallback since Redis raised.
     tags = _mock_metrics_client.increment.call_args.kwargs["tags"]
-    assert "backend:local" in tags
-    assert "outcome:hit" in tags
+    assert "backend:none" in tags
+    assert "outcome:miss" in tags
 
 
 @pytest.mark.asyncio
@@ -305,6 +299,81 @@ async def test_shared_cache_redis_write_error_keeps_local_fallback(monkeypatch):
 
     # Local fallback still has the value.
     assert cache._local.get("k1") == {"value": 1}
+
+
+@pytest.mark.asyncio
+async def test_shared_cache_stalled_redis_operations_preserve_local_contract(monkeypatch):
+    from config import settings as config_settings
+    from framework.utils import shared_cache as shared_cache_module
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379", raising=False)
+    monkeypatch.setattr(shared_cache_module, "_REDIS_OPERATION_TIMEOUT_SECONDS", 0.001)
+
+    class _StalledRedis:
+        async def get(self, _key: str) -> None:
+            await asyncio.Event().wait()
+
+        async def set(self, *_args, **_kwargs) -> None:
+            await asyncio.Event().wait()
+
+        async def delete(self, _key: str) -> None:
+            await asyncio.Event().wait()
+
+        async def scan(self, **_kwargs):
+            await asyncio.Event().wait()
+
+    cache = SharedCache(cache_name="profile", ttl_sec=60)
+    cache._redis = _StalledRedis()
+    cache._redis_checked = True
+
+    assert await cache.get("missing") is None
+    await cache.set("written", {"value": 1})
+    assert cache._local.get("written") == {"value": 1}
+
+    cache._local.set("tenant-a", {"value": 1})
+    cache._local.set("tenant-a:user-1", {"value": 2})
+    await cache.delete("tenant-a")
+    await cache.delete_prefix("tenant-a:")
+
+    assert cache._local.get("tenant-a") is None
+    assert cache._local.get("tenant-a:user-1") is None
+
+
+@pytest.mark.asyncio
+async def test_shared_cache_prefix_invalidation_batches_redis_deletes(monkeypatch):
+    from config import settings as config_settings
+    from framework.utils import shared_cache as shared_cache_module
+
+    monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379", raising=False)
+    first_page = [
+        f"agentflow_cache:profile:tenant-a:user-{index}"
+        for index in range(shared_cache_module._REDIS_DELETE_BATCH_SIZE)
+    ]
+    second_page = ["agentflow_cache:profile:tenant-a:user-last"]
+
+    class _RedisWithManyKeys:
+        def __init__(self) -> None:
+            self.delete = AsyncMock()
+            self.scan_calls: list[int] = []
+
+        async def scan(self, *, cursor: int, match: str, count: int):
+            assert match == "agentflow_cache:profile:tenant-a:*"
+            assert count == shared_cache_module._REDIS_DELETE_BATCH_SIZE
+            self.scan_calls.append(cursor)
+            return (17, first_page) if cursor == 0 else (0, second_page)
+
+    redis = _RedisWithManyKeys()
+    cache = SharedCache(cache_name="profile", ttl_sec=60)
+    cache._redis = redis
+    cache._redis_checked = True
+
+    await cache.delete_prefix("tenant-a:")
+
+    assert redis.scan_calls == [0, 17]
+    assert [delete_call.args for delete_call in redis.delete.await_args_list] == [
+        tuple(first_page),
+        tuple(second_page),
+    ]
 
 
 @pytest.mark.asyncio
@@ -356,10 +425,7 @@ async def test_shared_cache_non_json_value_skips_redis_without_stringifying(monk
 
 
 @pytest.mark.asyncio
-async def test_shared_cache_malformed_redis_json_falls_through_to_local(_mock_metrics_client, monkeypatch):
-    """If Redis returns garbage (unlikely but possible), fall through to
-    the local fallback rather than raising.
-    """
+async def test_shared_cache_malformed_redis_json_is_a_cache_miss(_mock_metrics_client, monkeypatch):
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379", raising=False)
@@ -371,11 +437,12 @@ async def test_shared_cache_malformed_redis_json_falls_through_to_local(_mock_me
     cache._redis = mock_redis
     cache._redis_checked = True
 
-    # Seed local so the fallback has something.
-    cache._local.set("k1", {"value": 99})
-
     result = await cache.get("k1")
-    assert result == {"value": 99}
+    assert result is None
+    mock_redis.get.assert_awaited_once()
+    tags = _mock_metrics_client.increment.call_args.kwargs["tags"]
+    assert "backend:none" in tags
+    assert "outcome:miss" in tags
 
 
 @pytest.mark.asyncio

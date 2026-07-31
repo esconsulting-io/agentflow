@@ -3477,26 +3477,20 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get prompt config for agent_id={agent_id} user_id={user_id}: {e}")
             raise
 
-    async def list_prompt_configs_for_user(self, user_id: str) -> list[PromptConfigData]:
-        """List user-specific prompt configs."""
+    async def list_prompt_configs_with_defaults(self, user_id: str | None) -> list[PromptConfigData]:
+        """List tenant defaults and, when requested, one user's overrides."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(PromptConfig).where(PromptConfig.user_id == user_id)
+                scope = (
+                    PromptConfig.user_id.is_(None)
+                    if user_id is None
+                    else or_(PromptConfig.user_id.is_(None), PromptConfig.user_id == user_id)
+                )
+                stmt = select(PromptConfig).where(scope)
                 result = await session.execute(stmt)
                 return [self._prompt_config_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list prompt configs for user_id={user_id}: {e}")
-            raise
-
-    async def list_prompt_default_configs(self) -> list[PromptConfigData]:
-        """List tenant-default prompt configs."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(PromptConfig).where(PromptConfig.user_id.is_(None))
-                result = await session.execute(stmt)
-                return [self._prompt_config_to_data(row) for row in result.scalars().all()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list tenant-default prompt configs: {e}")
+            logger.error(f"Failed to list prompt configs with defaults for user_id={user_id}: {e}")
             raise
 
     async def seed_agent_prompt_snapshot_in_session(

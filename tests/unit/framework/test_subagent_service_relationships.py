@@ -15,6 +15,7 @@ from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_ui_agents,
 )
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
@@ -527,6 +528,7 @@ def _agent(agent_id: str, name: str) -> AgentConfig:
 
 @pytest.fixture
 def fake_database(monkeypatch):
+    previous_tenant = get_current_tenant()
     db = _FakeDB(
         agents={
             "parent": _agent("parent", "Parent"),
@@ -543,7 +545,11 @@ def fake_database(monkeypatch):
         return db
 
     monkeypatch.setattr("framework.services.subagent_service.get_database", _get_database)
-    return db
+    set_current_tenant("tenant-a")
+    try:
+        yield db
+    finally:
+        set_current_tenant(previous_tenant)
 
 
 async def test_require_sub_agent_enforces_parent_child_relationship(fake_database):
@@ -1034,10 +1040,10 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         "framework.services.subagent_service.expand_required_tool_ids",
         AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
     )
-    invalidate_prompt_state_caches = AsyncMock()
+    invalidate_prompt_block_caches = AsyncMock()
     monkeypatch.setattr(
-        "framework.services.subagent_service.invalidate_prompt_state_caches",
-        invalidate_prompt_state_caches,
+        "framework.services.subagent_service.invalidate_prompt_block_caches",
+        invalidate_prompt_block_caches,
     )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
@@ -1069,8 +1075,9 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert prompt_snapshot["actor_user_id"] == "user-1"
     assert prompt_snapshot["block_ids"]
     assert [block["block_id"] for block in prompt_snapshot["snapshot_blocks"]]
-    invalidate_prompt_state_caches.assert_awaited_once_with(
-        {block["block_id"] for block in prompt_snapshot["snapshot_blocks"]}
+    invalidate_prompt_block_caches.assert_awaited_once_with(
+        {block["block_id"] for block in prompt_snapshot["snapshot_blocks"]},
+        tenant_name="tenant-a",
     )
 
 

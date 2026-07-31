@@ -9,11 +9,22 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
+from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
 import framework.services.prompt_config_service as prompt_config_service_module
 from framework.services.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture
+def tenant_context():
+    previous_tenant = get_current_tenant()
+    set_current_tenant("tenant-a")
+    try:
+        yield
+    finally:
+        set_current_tenant(previous_tenant)
 
 
 class _ScalarResult:
@@ -336,7 +347,7 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
 
 
 @pytest.mark.asyncio
-async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkeypatch) -> None:
+async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkeypatch, tenant_context) -> None:
     """Two publishes with the same expected revision: production code, not a mock, produces the conflict."""
     config = _config(revision=4)
     session = _Session(
@@ -386,7 +397,9 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
 
 
 @pytest.mark.asyncio
-async def test_service_reset_updates_default_shadows_and_deactivates_removed_blocks(monkeypatch) -> None:
+async def test_service_reset_updates_default_shadows_and_deactivates_removed_blocks(
+    monkeypatch, tenant_context
+) -> None:
     config = _config(revision=4)
     owned = _block("role", revision=2, body="Shadow body")
     removed = _block("custom", revision=5, body="Custom body")

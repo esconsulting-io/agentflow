@@ -7,10 +7,11 @@ import pytest
 
 from framework.database.base import PromptBlockData, PromptConfigData, PromptRevisionConflict
 from framework.services.prompt_config_service import (
+    PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
     PromptConfigService,
 )
-from framework.utils.shared_cache import SharedCache
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -19,15 +20,16 @@ def _config(
     *,
     agent_id: str,
     block_ids: list[str],
+    user_id: str | None = None,
     custom_instructions: str | None = None,
     configuration_source: str = "system_default",
     revision: int = 1,
 ) -> PromptConfigData:
     now = datetime(2026, 6, 29, 12, 0, tzinfo=timezone.utc)
     return PromptConfigData(
-        id=f"tenant-default:{agent_id}",
+        id=f"{user_id or 'tenant-default'}:{agent_id}",
         agent_id=agent_id,
-        user_id=None,
+        user_id=user_id,
         block_ids=block_ids,
         custom_instructions=custom_instructions,
         configuration_source=configuration_source,
@@ -71,15 +73,19 @@ def _block(
 class _FakePromptConfigDB:
     def __init__(self) -> None:
         self.default_configs = {"default-agent": _config(agent_id="default-agent", block_ids=["role", "crm_context"])}
+        self.user_configs: dict[str, dict[str, PromptConfigData]] = {}
         self.prompt_blocks: list[PromptBlockData] = []
         self.prompt_block_queries: list[dict[str, object]] = []
-        self.default_list_calls = 0
+        self.effective_list_calls: list[str | None] = []
         self.publish_calls: list[dict[str, Any]] = []
         self.publish_conflict: PromptRevisionConflict | None = None
 
-    async def list_prompt_default_configs(self) -> list[PromptConfigData]:
-        self.default_list_calls += 1
-        return list(self.default_configs.values())
+    async def list_prompt_configs_with_defaults(self, user_id: str | None) -> list[PromptConfigData]:
+        self.effective_list_calls.append(user_id)
+        return [
+            *self.user_configs.get(user_id or "", {}).values(),
+            *self.default_configs.values(),
+        ]
 
     async def list_prompt_blocks(self, **kwargs: object) -> list[PromptBlockData]:
         self.prompt_block_queries.append(kwargs)
@@ -113,113 +119,101 @@ def fake_prompt_config_db(monkeypatch: pytest.MonkeyPatch) -> _FakePromptConfigD
     async def get_fake_database() -> _FakePromptConfigDB:
         return db
 
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(prompt_config_service, "get_database", get_fake_database)
     monkeypatch.setattr(prompt_config_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(
-        prompt_config_service,
-        "_prompt_config_cache",
-        SharedCache(cache_name="prompt_config_service_test", ttl_sec=60),
-    )
     return db
 
 
 @pytest.mark.asyncio
-async def test_list_effective_prompt_configs_uses_tenant_shared_cache(
+async def test_publish_requires_tenant_context_before_database_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_prompt_config_db: _FakePromptConfigDB,
+) -> None:
+    import framework.services.prompt_config_service as prompt_config_service
+
+    monkeypatch.setattr(prompt_config_service, "get_current_tenant", lambda: None)
+
+    with pytest.raises(RuntimeError, match="requires an active tenant context"):
+        await PromptConfigService().publish_tenant_prompt_config(
+            agent_id="agent-a",
+            block_ids=["role"],
+            custom_instructions=None,
+            actor_user_id="admin-1",
+            expected_revision=1,
+            block_mutations=[],
+        )
+
+    assert fake_prompt_config_db.prompt_block_queries == []
+    assert fake_prompt_config_db.publish_calls == []
+
+
+@pytest.mark.asyncio
+async def test_list_effective_prompt_configs_reads_current_database_state_each_time(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
     service = PromptConfigService()
 
     first = await service.list_effective_prompt_configs()
-    first["default-agent"]["block_ids"].append("mutated")
+    fake_prompt_config_db.default_configs["default-agent"] = _config(
+        agent_id="default-agent",
+        block_ids=["role", "current"],
+        revision=2,
+    )
     second = await service.list_effective_prompt_configs()
 
-    assert second == {
-        "default-agent": {
-            "block_ids": ["role", "crm_context"],
-            "custom_instructions": None,
-            "last_updated": "2026-06-29T12:00:00+00:00",
-            "configuration_source": "system",
-            "revision": 1,
-        }
+    assert first["default-agent"]["block_ids"] == ["role", "crm_context"]
+    assert first["default-agent"]["revision"] == 1
+    assert second["default-agent"]["block_ids"] == ["role", "current"]
+    assert second["default-agent"]["revision"] == 2
+    assert fake_prompt_config_db.effective_list_calls == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_list_effective_prompt_configs_resolves_user_override_independent_of_row_order(
+    fake_prompt_config_db: _FakePromptConfigDB,
+) -> None:
+    service = PromptConfigService()
+    user_id = canonical_test_user_id("auth0|prompt-config-override")
+    fake_prompt_config_db.user_configs[user_id] = {
+        "default-agent": _config(
+            agent_id="default-agent",
+            user_id=user_id,
+            block_ids=["role"],
+            custom_instructions="Use the user's preferred tone.",
+            configuration_source="user_override",
+            revision=2,
+        )
     }
-    assert fake_prompt_config_db.default_list_calls == 1
+
+    configs = await service.list_effective_prompt_configs(user_id=user_id)
+
+    assert configs["default-agent"] == {
+        "block_ids": ["role"],
+        "custom_instructions": "Use the user's preferred tone.",
+        "last_updated": "2026-06-29T12:00:00+00:00",
+        "configuration_source": "user",
+        "revision": 2,
+    }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "malformed_payload",
-    [
-        {"default-agent": {"block_ids": []}},
-        {
-            "default-agent": {
-                "block_ids": ["role"],
-                "custom_instructions": None,
-                "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system",
-                "revision": 1,
-                "unexpected_extra": True,
-            }
-        },
-        {
-            "default-agent": {
-                "block_ids": ["role", " role"],
-                "custom_instructions": None,
-                "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system",
-                "revision": 1,
-            }
-        },
-        {
-            "default-agent": {
-                "block_ids": ["role"],
-                "custom_instructions": None,
-                "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system",
-                "revision": True,
-            }
-        },
-    ],
-)
-async def test_list_effective_prompt_configs_treats_malformed_cache_payload_as_miss(
-    fake_prompt_config_db: _FakePromptConfigDB,
-    malformed_payload: dict[str, object],
-) -> None:
-    import framework.services.prompt_config_service as prompt_config_service
-
-    service = PromptConfigService()
-    await prompt_config_service._prompt_config_cache.set("tenant-a", malformed_payload)
-
-    configs = await service.list_effective_prompt_configs()
-
-    assert configs["default-agent"]["block_ids"] == ["role", "crm_context"]
-    assert fake_prompt_config_db.default_list_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_list_effective_prompt_configs_accepts_cached_user_source(
+async def test_list_effective_prompt_configs_times_out_authoritative_database_read(
+    monkeypatch: pytest.MonkeyPatch,
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
+    import asyncio
+
     import framework.services.prompt_config_service as prompt_config_service
 
-    service = PromptConfigService()
-    await prompt_config_service._prompt_config_cache.set(
-        "tenant-a:user-1",
-        {
-            "default-agent": {
-                "block_ids": ["role"],
-                "custom_instructions": "Use the user's preferred tone.",
-                "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "user",
-                "revision": 2,
-            }
-        },
-    )
+    async def stalled_database_read(_user_id: str | None) -> list[PromptConfigData]:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
 
-    configs = await service.list_effective_prompt_configs(user_id="user-1")
+    monkeypatch.setattr(fake_prompt_config_db, "list_prompt_configs_with_defaults", stalled_database_read)
+    monkeypatch.setattr(prompt_config_service, "_PROMPT_CONFIG_READ_TIMEOUT_SECONDS", 0.001)
 
-    assert configs["default-agent"]["configuration_source"] == "user"
-    assert configs["default-agent"]["custom_instructions"] == "Use the user's preferred tone."
+    with pytest.raises(PromptConfigReadTimeout):
+        await PromptConfigService().list_effective_prompt_configs()
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,8 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.request_dedup import RequestLockLease
 from framework.utils.sse import create_sse_response
 
+PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0
+
 
 class _DetachedRunIdleWatchdog:
     """Governs a detached run via inactivity and a wall-clock hard ceiling.
@@ -485,7 +487,6 @@ async def _finish_preflight_detached_stream(
     root_call_id: str,
     lock_lease: RequestLockLease | None,
 ) -> None:
-    cleanup_error: Exception | None = None
     try:
         if lock_lease is not None:
             try:
@@ -497,39 +498,8 @@ async def _finish_preflight_detached_stream(
                     f"message_id={lock_lease.message_id}: {exc}"
                 )
     finally:
-        try:
-            await relay.finish()
-        except Exception as exc:  # noqa: BLE001 - watchdog cleanup still needs to run.
-            cleanup_error = exc
-            logger.warning(
-                "Failed to finish preflight detached relay",
-                event="preflight_detached_stream_cleanup_failed",
-                data={
-                    "cleanup_step": "relay_finish",
-                    "root_call_id": root_call_id,
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-                exc_info=True,
-            )
-        try:
-            await _finish_detached_run_watchdog(root_call_id)
-        except Exception as exc:  # noqa: BLE001 - preserve visibility into terminal cleanup failures.
-            if cleanup_error is None:
-                cleanup_error = exc
-            logger.warning(
-                "Failed to finish preflight detached watchdog",
-                event="preflight_detached_stream_cleanup_failed",
-                data={
-                    "cleanup_step": "watchdog_finish",
-                    "root_call_id": root_call_id,
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-                exc_info=True,
-            )
-        if cleanup_error is not None:
-            raise cleanup_error
+        await relay.finish()
+        await _finish_detached_run_watchdog(root_call_id)
 
 
 async def _fail_preflight_detached_stream(
@@ -539,6 +509,7 @@ async def _fail_preflight_detached_stream(
     root_call_id: str,
     lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
+    user_message_persisted: bool,
     exc: BaseException,
 ) -> None:
     error_info = enrich_error_info(
@@ -550,31 +521,67 @@ async def _fail_preflight_detached_stream(
         exc=exc if isinstance(exc, Exception) else None,
         request_id=root_call_id,
     )
-    try:
-        await _persist_error_assistant_message(
-            conversation_id,
-            error_info.get("error_type", "ExecutionError"),
-            error_info.get("error_message", "Execution failed."),
-            error_info,
-            root_call_id=root_call_id,
-        )
-    except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
-        logger.warning(f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}")
+
+    async def _persist_error() -> None:
+        try:
+            await _persist_error_assistant_message(
+                conversation_id,
+                error_info.get("error_type", "ExecutionError"),
+                error_info.get("error_message", "Execution failed."),
+                error_info,
+                root_call_id=root_call_id,
+            )
+        except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
+            logger.warning(
+                f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}"
+            )
+
     try:
         await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
-    finally:
         try:
+            finalization = [
+                agent_chat_runtime.finish_conversation_run_best_effort(
+                    run_id=conversation_run_id,
+                    status="failed",
+                    error_info=error_info,
+                )
+            ]
+            if user_message_persisted:
+                finalization.append(_persist_error())
+            async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
+                await asyncio.gather(*finalization)
+        except TimeoutError:
+            logger.warning(f"Timed out finalizing preflight stream failure for conversation_id={conversation_id}")
+    finally:
+        await _finish_preflight_detached_stream(
+            relay=relay,
+            root_call_id=root_call_id,
+            lock_lease=lock_lease,
+        )
+
+
+async def _cancel_preflight_detached_stream(
+    *,
+    relay: _DetachedSseRelay,
+    root_call_id: str,
+    lock_lease: RequestLockLease | None,
+    conversation_run_id: str | None,
+) -> None:
+    try:
+        async with asyncio.timeout(PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS):
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=conversation_run_id,
-                status="failed",
-                error_info=error_info,
+                status="cancelled",
+                error_info=None,
             )
-        finally:
-            await _finish_preflight_detached_stream(
-                relay=relay,
-                root_call_id=root_call_id,
-                lock_lease=lock_lease,
-            )
+    except TimeoutError:
+        logger.warning(f"Timed out finalizing cancelled stream preflight root_call_id={root_call_id}")
+    finally:
+        await _finish_preflight_detached_stream(
+            relay=relay,
+            root_call_id=root_call_id,
+            lock_lease=lock_lease,
+        )
 
 
 async def _recover_duplicate_detached_stream(

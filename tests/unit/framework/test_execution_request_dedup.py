@@ -24,7 +24,7 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event
 from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
-from framework.utils.request_dedup import RequestLockLease
+from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
 
@@ -440,6 +440,7 @@ def _patch_common_chat_dependencies(
                 id=resolved_id,
                 agent_id=kwargs.get("agent_id"),
                 origin_type=kwargs.get("origin_type"),
+                title=None,
                 metadata={},
             ),
         )
@@ -596,7 +597,10 @@ def _patch_direct_subagent_lock_dependencies(
             raise resolve_side_effect
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+            conversation=SimpleNamespace(
+                id=kwargs.get("requested_conversation_id") or "conv-server-generated",
+                title=None,
+            ),
         )
 
     try_lock_mock = AsyncMock(return_value=lock_acquired)
@@ -1104,6 +1108,34 @@ async def test_direct_subagent_duplicate_request_returns_409_before_conversation
 
 
 @pytest.mark.asyncio
+async def test_direct_subagent_preserves_request_lock_unavailability(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    try_lock_mock, release_lock_mock, resolve_mock = _patch_direct_subagent_lock_dependencies(
+        monkeypatch,
+        exec_mod,
+    )
+    try_lock_mock.side_effect = RequestLockUnavailable(retry_after_seconds=30)
+
+    with pytest.raises(RequestLockUnavailable):
+        await direct_run_mod.run_sub_agent_directly(
+            direct_run_mod.SubAgentCallRequest(
+                message="Need earlier context",
+                conversation_id="conv-lock",
+                message_id="msg-lock",
+                stream=False,
+            ),
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    resolve_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_direct_subagent_rejects_unknown_selected_tools_before_conversation_resolution(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -1195,7 +1227,10 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
     async def _fake_resolve_or_create_conversation(**kwargs):
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+            conversation=SimpleNamespace(
+                id=kwargs.get("requested_conversation_id") or "conv-server-generated",
+                title=None,
+            ),
         )
 
     async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
@@ -1299,7 +1334,10 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
     async def _fake_resolve_or_create_conversation(**kwargs):
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-server-generated"),
+            conversation=SimpleNamespace(
+                id=kwargs.get("requested_conversation_id") or "conv-server-generated",
+                title=None,
+            ),
         )
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -1358,6 +1396,45 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_preserves_request_lock_unavailability_and_releases_prior_lock(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    conversation = SimpleNamespace(
+        id="conv-lock",
+        agent_id=None,
+        origin_type="user_chat",
+        title=None,
+        metadata={},
+    )
+    try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=conversation,
+        ),
+    )
+    try_lock_mock.side_effect = [True, RequestLockUnavailable()]
+
+    with pytest.raises(RequestLockUnavailable):
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    release_lock_mock.assert_awaited_once_with(
+        "syncly",
+        "conv-lock:agent:AnyAgent",
+        "msg-lock",
+        owner_token=None,
+    )
+    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
+    assert _patch_common_chat_dependencies.last_agent.call_ids == []
+
+
+@pytest.mark.asyncio
 async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -1379,6 +1456,108 @@ async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monke
     assert attachment_task_started.is_set()
     assert attachment_task_cancelled.is_set()
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_wrap_prompt_config_service_with_an_endpoint_timeout(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod)
+    required_timeout = prep_mod._with_required_timeout
+    timeout_labels: list[str] = []
+
+    async def _record_required_timeout(coro, timeout_sec: float, label: str):
+        timeout_labels.append(label)
+        return await required_timeout(coro, timeout_sec, label)
+
+    monkeypatch.setattr(prep_mod, "_with_required_timeout", _record_required_timeout)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert "prompt_configs" not in timeout_labels
+
+
+@pytest.mark.asyncio
+async def test_chat_prompt_config_timeout_releases_lock_before_run_creation(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.services.prompt_config_service import PromptConfigReadTimeout
+
+    fake_agent = _FakeAgent()
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    start_run_mock = AsyncMock(return_value="run-must-not-start")
+
+    async def _prompt_config_timeout(_user_id: str) -> dict[str, dict[str, Any]]:
+        raise PromptConfigReadTimeout
+
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _prompt_config_timeout)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run_best_effort", start_run_mock)
+
+    with pytest.raises(PromptConfigReadTimeout):
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert fake_agent.call_ids == []
+    assert _patch_common_chat_dependencies.last_persist_kwargs == {}
+    start_run_mock.assert_not_awaited()
+    release_lock_mock.assert_awaited_once_with(
+        "syncly",
+        "conv-lock:agent:AnyAgent",
+        "msg-lock",
+        owner_token=None,
+    )
+    exec_mod.agent_chat_runtime.finish_conversation_run_best_effort.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_persists_terminal_error_when_artifact_prime_fails_after_user_message(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    user_message_persisted = asyncio.Event()
+    persist_error_mock = AsyncMock(return_value=None)
+
+    async def _persist_user_message(**kwargs: Any) -> tuple[int, None]:
+        _patch_common_chat_dependencies.last_persist_kwargs = dict(kwargs)
+        user_message_persisted.set()
+        return 0, None
+
+    async def _fail_artifact_prime_after_user_message(_tenant_name: str) -> None:
+        await asyncio.wait_for(user_message_persisted.wait(), timeout=1)
+        raise TypeError("artifact cache programming error")
+
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _persist_user_message)
+    monkeypatch.setattr(
+        exec_mod,
+        "prime_tenant_artifact_types_best_effort",
+        _fail_artifact_prime_after_user_message,
+    )
+    monkeypatch.setattr(exec_mod, "_persist_error_assistant_message", persist_error_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 500
+    assert user_message_persisted.is_set()
+    persist_error_mock.assert_awaited_once()
+    assert persist_error_mock.await_args.args[0] == "conv-lock"
+    assert persist_error_mock.await_args.kwargs["error_type"] == "TypeError"
+    exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1975,6 +2154,7 @@ async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
                 id="conv-lock",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2009,7 +2189,7 @@ async def test_chat_new_conversation_skips_dedup_replay_queries(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", title=None, metadata={}),
         ),
     )
     existing_response_mock = AsyncMock(return_value=None)
@@ -2044,6 +2224,7 @@ async def test_chat_existing_conversation_runs_dedup_replay_query(monkeypatch):
                 id="conv-lock",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2078,6 +2259,7 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
                 id="conv-lock",
                 agent_id="OtherAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2090,6 +2272,7 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
             id="conv-lock",
             agent_id="AnyAgent",
             origin_type="user_chat",
+            title=None,
             metadata={},
         )
     )
@@ -2113,6 +2296,7 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
             id="conv-lock",
             agent_id="OtherAgent",
             origin_type="user_chat",
+            title=None,
             metadata={},
         ),
         agent_id="AnyAgent",
@@ -2136,6 +2320,7 @@ async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
                 id="conv-lock",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2196,6 +2381,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
                 id="conv-lock",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2271,13 +2457,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     release_lock_mock.assert_any_await("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     persist_user_message_mock.assert_awaited_once()
     gather_attachments_mock.assert_awaited_once()
-    start_run_mock.assert_awaited_once()
-    assert any(
-        finish_call.kwargs["run_id"] == "run-duplicate-recovery"
-        and finish_call.kwargs["status"] == "failed"
-        and finish_call.kwargs["error_info"]["error_type"] == "HTTPException"
-        for finish_call in exec_mod.agent_chat_runtime.finish_conversation_run_best_effort.await_args_list
-    )
+    start_run_mock.assert_not_awaited()
     assert events[-1:] == [
         {
             "type": "stream_recovery",
@@ -2313,6 +2493,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
                 id="conv_test",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2415,13 +2596,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         owner_token=None,
     )
     persist_user_message_mock.assert_awaited_once()
-    start_run_mock.assert_awaited_once()
-    assert any(
-        finish_call.kwargs["run_id"] == "run-duplicate-race"
-        and finish_call.kwargs["status"] == "failed"
-        and finish_call.kwargs["error_info"]["error_type"] == "HTTPException"
-        for finish_call in exec_mod.agent_chat_runtime.finish_conversation_run_best_effort.await_args_list
-    )
+    start_run_mock.assert_not_awaited()
     assert events[-1:] == [
         {
             "type": "stream_recovery",
@@ -2761,6 +2936,7 @@ async def test_existing_conversation_origin_controls_day_at_a_glance_side_effect
                 id="conv_test",
                 agent_id="AnyAgent",
                 origin_type="user_chat",
+                title=None,
                 metadata={},
             ),
         ),
@@ -2829,7 +3005,13 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     start_run_mock = AsyncMock(return_value=None)
-    persist_error_mock = AsyncMock(return_value=None)
+    persistence_started = asyncio.Event()
+
+    async def _blocked_error_persistence(*_args: Any, **_kwargs: Any) -> None:
+        persistence_started.set()
+        await asyncio.Event().wait()
+
+    persist_error_mock = AsyncMock(side_effect=_blocked_error_persistence)
     captured: dict[str, Any] = {}
 
     def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
@@ -2841,6 +3023,7 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
+    monkeypatch.setattr(det_mod, "PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS", 0.001)
     scheduled: list[tuple[str, Any]] = []
 
     def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
@@ -2860,6 +3043,7 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     assert [description for description, _ in scheduled] == ["detached chat execution conv-lock"]
     await scheduled[0][1]
+    assert persistence_started.is_set()
     events = await _collect_until_event(captured["event_generator"], "error")
 
     assert events[0]["type"] == "stream_accepted"
@@ -2868,6 +3052,75 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert "conversation run tracking could not start" in events[-1]["content"]["error_message"]
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     persist_error_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_prompt_config_timeout_emits_error_without_orphan_persistence(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.services.prompt_config_service import PromptConfigReadTimeout
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    captured: dict[str, Any] = {}
+    scheduled: list[Any] = []
+    persist_error_mock = AsyncMock(return_value=None)
+
+    async def _stalled_start_run(**_kwargs):
+        await asyncio.Event().wait()
+
+    start_run_mock = AsyncMock(side_effect=_stalled_start_run)
+
+    async def _prompt_config_timeout(_user_id: str) -> dict[str, dict[str, Any]]:
+        raise PromptConfigReadTimeout
+
+    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
+        captured["event_generator"] = event_generator
+        return {"stream": True}
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(coro)
+        return None
+
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _prompt_config_timeout)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
+    monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
+    monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    detached_task = asyncio.create_task(scheduled[0])
+    events: list[dict[str, Any]] = []
+    async with asyncio.timeout(1):
+        async for event in captured["event_generator"]:
+            events.append(event)
+
+    assert events[-1]["type"] == "error"
+    assert events[-1]["content"] == {
+        "error_type": "PromptConfigReadTimeout",
+        "error_message": "Prompt configuration is temporarily unavailable. Retry shortly.",
+        "error_source": "agentflow",
+        "error_category": "required_context",
+        "retryable": True,
+        "retry_after_seconds": 1,
+        "request_id": events[-1]["root_call_id"],
+    }
+    start_run_mock.assert_not_awaited()
+    persist_error_mock.assert_not_awaited()
+    assert _patch_common_chat_dependencies.last_persist_kwargs == {}
+    await asyncio.wait_for(detached_task, timeout=1)
+    release_lock_mock.assert_awaited_once_with(
+        "syncly",
+        "conv-lock:agent:AnyAgent",
+        "msg-lock",
+        owner_token=None,
+    )
 
 
 @pytest.mark.asyncio
@@ -3006,6 +3259,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
             conversation=SimpleNamespace(
                 id=kwargs.get("requested_conversation_id") or "conv_test",
                 origin_type=kwargs.get("origin_type"),
+                title=None,
                 metadata={},
             ),
         )
@@ -3038,6 +3292,102 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
     assert kb_cancelled.is_set()
     assert artifact_cancelled.is_set()
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    finish_run_mock = AsyncMock(return_value=None)
+    release_sse_slot_mock = Mock()
+    guardrail_started = asyncio.Event()
+    scheduled: list[Any] = []
+    try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+    )
+    try_lock_mock.side_effect = [True, True]
+
+    async def _blocked_guardrail_preparation(**_kwargs: Any) -> GuardrailExecutionPlan:
+        guardrail_started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(coro)
+        return None
+
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", _blocked_guardrail_preparation)
+    monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "release_sse_slot", release_sse_slot_mock)
+    monkeypatch.setattr("framework.utils.sse.release_sse_slot", release_sse_slot_mock)
+    monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(
+            exec_mod,
+            stream=True,
+            conversation_id=None,
+            origin_type="user_chat",
+            origin_id="origin-1",
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert len(scheduled) == 1
+    detached_task = asyncio.create_task(scheduled[0])
+    guardrail_wait = asyncio.create_task(guardrail_started.wait())
+    done, _ = await asyncio.wait(
+        {detached_task, guardrail_wait},
+        timeout=1,
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    if detached_task in done or detached_task.done():
+        await detached_task
+    assert guardrail_started.is_set()
+    guardrail_wait.cancel()
+    root_call_id = exec_mod.agent_chat_runtime.start_conversation_run.await_args.kwargs["root_call_id"]
+
+    detached_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await detached_task
+
+    async def _drain_response() -> None:
+        async for _ in response.body_iterator:
+            pass
+
+    await asyncio.wait_for(_drain_response(), timeout=1)
+
+    finish_run_mock.assert_awaited_once_with(
+        run_id="run-chat-test",
+        status="cancelled",
+        error_info=None,
+    )
+    assert (
+        call(
+            "syncly",
+            "conv_test",
+            exec_mod._CONVERSATION_TURN_LOCK_MESSAGE,
+            owner_token=None,
+        )
+        in release_lock_mock.await_args_list
+    )
+    assert (
+        call(
+            "syncly",
+            f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:AnyAgent",
+            "msg-lock",
+            owner_token=None,
+        )
+        in release_lock_mock.await_args_list
+    )
+    assert root_call_id not in det_mod._DETACHED_RUN_IDLE_WATCHDOGS
+    release_sse_slot_mock.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -3153,7 +3503,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
             "total_results": 1,
         }
 
-    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _fake_search_knowledge_bases_by_ids)
     monkeypatch.setattr(
         "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
@@ -3260,7 +3610,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
         return _FakeDb()
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
-    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.chat_with_agent(
@@ -3310,7 +3660,7 @@ async def test_chat_query_rewrite_does_not_read_history_before_conversation_acce
         observed_steps.append("kb_search")
         return {"results": [], "total_results": 0}
 
-    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _deny_conversation_access)
     monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
@@ -3360,6 +3710,7 @@ async def test_chat_overlaps_kb_scope_with_conversation_resolution(monkeypatch):
             conversation=SimpleNamespace(
                 id=kwargs.get("requested_conversation_id") or "conv_test",
                 origin_type=kwargs.get("origin_type"),
+                title=None,
                 metadata={},
             ),
         )
@@ -3414,7 +3765,7 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
         search_started.set()
         return {"results": [], "total_results": 0}
 
-    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
     monkeypatch.setattr(
@@ -3455,7 +3806,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
         return _FakeDb()
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
-    monkeypatch.setattr(exec_mod, "get_database", _fake_get_database)
+    monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", build_runtime_kwargs)
     monkeypatch.setattr(
@@ -3730,6 +4081,25 @@ async def test_prepared_automated_run_returns_conversation_before_first_agent_ev
     release_first_event.set()
     await asyncio.gather(*background_tasks)
     finalize_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_releases_request_lock_when_conversation_lock_release_is_cancelled():
+    from app.endpoints import execution as exec_mod
+
+    conversation_lock = AsyncMock()
+    conversation_lock.release.side_effect = asyncio.CancelledError
+    request_lock = AsyncMock()
+    lifecycle = exec_mod._ExecutionLifecycle(
+        tenant_name="syncly",
+        conversation_turn_lock_lease=conversation_lock,
+        lock_lease=request_lock,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifecycle.release_lock_if_unhanded()
+
+    request_lock.release.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -4086,59 +4456,6 @@ async def test_finish_preflight_detached_stream_does_not_raise_on_lock_release_f
 
 
 @pytest.mark.asyncio
-async def test_finish_preflight_detached_stream_logs_relay_finish_failure(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
-    relay = exec_mod._DetachedSseRelay(root_call_id="root_relay_cleanup", conversation_id="conv_cleanup")
-    relay_finish_mock = AsyncMock(side_effect=RuntimeError("relay finish failed"))
-    finish_watchdog_mock = AsyncMock(return_value=None)
-    warning_mock = Mock()
-    monkeypatch.setattr(relay, "finish", relay_finish_mock)
-    monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog_mock)
-    monkeypatch.setattr(exec_mod.logger, "warning", warning_mock)
-
-    with pytest.raises(RuntimeError, match="relay finish failed"):
-        await det_mod._finish_preflight_detached_stream(
-            relay=relay,
-            root_call_id="root_relay_cleanup",
-            lock_lease=None,
-        )
-
-    relay_finish_mock.assert_awaited_once()
-    finish_watchdog_mock.assert_awaited_once_with("root_relay_cleanup")
-    warning_mock.assert_called_once()
-    assert warning_mock.call_args.kwargs["event"] == "preflight_detached_stream_cleanup_failed"
-    assert warning_mock.call_args.kwargs["data"]["cleanup_step"] == "relay_finish"
-    assert warning_mock.call_args.kwargs["data"]["root_call_id"] == "root_relay_cleanup"
-    assert warning_mock.call_args.kwargs["exc_info"] is True
-
-
-@pytest.mark.asyncio
-async def test_finish_preflight_detached_stream_logs_watchdog_finish_failure(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
-    relay = exec_mod._DetachedSseRelay(root_call_id="root_watchdog_cleanup", conversation_id="conv_cleanup")
-    finish_watchdog_mock = AsyncMock(side_effect=RuntimeError("watchdog finish failed"))
-    warning_mock = Mock()
-    monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog_mock)
-    monkeypatch.setattr(exec_mod.logger, "warning", warning_mock)
-
-    with pytest.raises(RuntimeError, match="watchdog finish failed"):
-        await det_mod._finish_preflight_detached_stream(
-            relay=relay,
-            root_call_id="root_watchdog_cleanup",
-            lock_lease=None,
-        )
-
-    finish_watchdog_mock.assert_awaited_once_with("root_watchdog_cleanup")
-    warning_mock.assert_called_once()
-    assert warning_mock.call_args.kwargs["event"] == "preflight_detached_stream_cleanup_failed"
-    assert warning_mock.call_args.kwargs["data"]["cleanup_step"] == "watchdog_finish"
-    assert warning_mock.call_args.kwargs["data"]["root_call_id"] == "root_watchdog_cleanup"
-    assert warning_mock.call_args.kwargs["exc_info"] is True
-
-
-@pytest.mark.asyncio
 async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -4184,6 +4501,7 @@ def _continuation_conversation_result(exec_mod, *, conversation_id: str = "conv-
             id=conversation_id,
             agent_id="AnyAgent",
             origin_type="user_chat",
+            title=None,
             metadata={},
         ),
     )
@@ -4307,7 +4625,7 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
         resolve_calls += 1
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id="conv-new", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(id="conv-new", origin_type="user_chat", title=None, metadata={}),
         )
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -4435,7 +4753,7 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
         resolved_ids.append(conv_id)
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=conv_id, origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(id=conv_id, origin_type="user_chat", title=None, metadata={}),
         )
 
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve)
@@ -4497,7 +4815,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         # Existing conversation (was_created=False) so the guard engages.
         return exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-existing"),
+            conversation=SimpleNamespace(id="conv-existing", title=None),
         )
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -4559,7 +4877,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-existing"),
+            conversation=SimpleNamespace(id="conv-existing", title=None),
         )
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -4655,7 +4973,10 @@ def _patch_direct_subagent_execution_deps(
     async def _fake_resolve_or_create_conversation(**kwargs):
         return exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id=kwargs.get("requested_conversation_id") or "conv-subagent"),
+            conversation=SimpleNamespace(
+                id=kwargs.get("requested_conversation_id") or "conv-subagent",
+                title=None,
+            ),
         )
 
     async def _fake_resolve_kb_scope(**kwargs):

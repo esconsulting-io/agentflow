@@ -22,6 +22,7 @@ from app.endpoints.chat_configuration_events import (
 )
 from app.endpoints.chat_preparation import (
     _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+    ChatRunPreparation,
     _build_prompt_block_sources_for_agent,
     _cancel_and_drain_tasks,
     _load_child_sub_agents,
@@ -33,6 +34,7 @@ from app.endpoints.chat_preparation import (
 )
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
+    _cancel_preflight_detached_stream,
     _consume_detached_chat_stream,
     _DetachedSseRelay,
     _fail_preflight_detached_stream,
@@ -42,8 +44,6 @@ from app.endpoints.detached_stream import (
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
-    MACHINE_EVAL_CHAT_SCOPE,
-    require_scoped_machine_principal,
     require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
@@ -109,7 +109,6 @@ from framework.database.base import (
     ConversationData,
     conversation_access_satisfies,
 )
-from framework.database.connection import get_database
 from framework.evals.context import fixture_eval_tool_catalog_scope
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
@@ -145,6 +144,7 @@ from framework.services.conversation_service import (
     ConversationService,
 )
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
@@ -160,6 +160,7 @@ from framework.utils.kwargs_utils import (
 )
 from framework.utils.request_dedup import (
     RequestLockLease,
+    RequestLockUnavailable,
     get_request_lock_owner_token,
     try_acquire_request_lock,
 )
@@ -622,14 +623,25 @@ def _bind_tool_approval_policies(
     return resolved_policy
 
 
-def _conversation_needs_auto_title(conversation: Any) -> bool:
-    title = getattr(conversation, "title", None)
+def _conversation_needs_auto_title(conversation: ConversationData) -> bool:
+    title = conversation.title
     if title is None:
         return True
-    if not isinstance(title, str):
-        return False
     normalized = title.strip()
     return not normalized or normalized == _DEFAULT_CONVERSATION_TITLE
+
+
+def _schedule_auto_title_if_needed(
+    prepared_run: ChatRunPreparation,
+    *,
+    conversation: ConversationData,
+) -> None:
+    if not prepared_run.should_auto_title or not _conversation_needs_auto_title(conversation):
+        return
+    fire_and_forget(
+        _generate_title_background(conversation.id, prepared_run.capability_query),
+        description="generate conversation title",
+    )
 
 
 class ConversationResolveResult(NamedTuple):
@@ -1120,12 +1132,14 @@ class _ExecutionLifecycle:
             logger.warning(f"Failed to release conversation-turn lock for {lease.conversation_id}: {exc}")
 
     async def release_lock_if_unhanded(self) -> None:
-        await self.release_conversation_turn_lock()
-        # After handoff the detached consumer / shielded task owns the lease
-        # and releases it once execution finishes — releasing here would free
-        # the dedup slot out from under the still-running turn.
-        if self.lock_lease is not None and not self.handed_off:
-            await self.lock_lease.release()
+        try:
+            await self.release_conversation_turn_lock()
+        finally:
+            # After handoff the detached consumer / shielded task owns the lease
+            # and releases it once execution finishes — releasing here would free
+            # the dedup slot out from under the still-running turn.
+            if self.lock_lease is not None and not self.handed_off:
+                await self.lock_lease.release()
 
     async def fail(self, *, status: str, error_info: dict[str, Any] | None = None) -> None:
         self.release_sse_slot()
@@ -1168,6 +1182,30 @@ async def _prepare_tool_preflight(
         current_user,
         request_context=RuntimeContext(goal_mode_active=state.prepared_active_goal.snapshot is not None),
     )
+
+
+def _tool_preflight_before_conversation_create(
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+) -> Callable[[], Awaitable[None]] | None:
+    if not _request_needs_tool_validation(request):
+        return None
+
+    async def prepare() -> None:
+        await _prepare_tool_preflight(
+            None,
+            state=state,
+            tool_catalog=tool_catalog,
+            request=request,
+            current_user=current_user,
+            surface=surface,
+        )
+
+    return prepare
 
 
 def _stage_existing_origin_sync(
@@ -1908,12 +1946,6 @@ async def _chat_with_agent_impl(
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     chat_setup_tasks: list[asyncio.Task[Any]] = []
-    if eval_fixture_set is not None:
-        require_scoped_machine_principal(
-            current_user,
-            required_scope=MACHINE_EVAL_CHAT_SCOPE,
-            detail="Fixture-backed evaluation requires machine eval chat scope.",
-        )
     try:
         accepted_machine_scopes = (MACHINE_AGENT_CHAT_SCOPE, *(machine_scope_overrides or ()))
         require_user_or_scoped_machine_principal_any(
@@ -1957,14 +1989,11 @@ async def _chat_with_agent_impl(
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
-        _apply_agent_defaults(request, user_settings, agent)
-
         # User identity context must be set before the parallel gather below
         # — the about_user block reads it during prompt assembly. It is always
         # provided; each agent's block assignment decides whether it renders.
-        personalization_data = _extract_personalization(user_settings)
-        if personalization_data is not None:
-            set_personalization(personalization_data)
+        _apply_agent_defaults(request, user_settings, agent)
+        set_personalization(_extract_personalization(user_settings))
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
 
         # Required for the available_<r>s prompt blocks to resolve their
@@ -1974,27 +2003,23 @@ async def _chat_with_agent_impl(
         # a prompt block that runs an LLM completion) attributes to this
         # agent — Agent.run will overwrite both at turn entry, but the
         # gather happens first.
-        if agent._db_agent_id:
-            set_agent_id(agent._db_agent_id)
+        set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
         agent_db_id = _resolve_agent_db_id(agent, id)
 
-        # Per-call allowlist — narrows the catalog rendering.
         if request.skills is not None:
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
 
-        async def _resolve_allowed_kb_ids() -> Any:
-            return await resolve_requested_agent_knowledge_base_scope(
-                db=await get_database() if request.knowledge_bases else None,
+        allowed_kb_ids_task = asyncio.create_task(
+            resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,
                 agent_name=agent.name,
                 requested_kb_ids=request.knowledge_bases,
                 current_user=current_user,
             )
-
-        allowed_kb_ids_task = asyncio.create_task(_resolve_allowed_kb_ids())
+        )
         artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))
         chat_setup_tasks = [allowed_kb_ids_task, artifact_types_task]
 
@@ -2039,21 +2064,6 @@ async def _chat_with_agent_impl(
 
         origin_sync_pending = False
         if requested_conversation_id is None and origin_id is not None:
-            before_origin_create: Callable[[], Awaitable[None]] | None = None
-            if _request_needs_tool_validation(request):
-
-                async def prepare_before_origin_create() -> None:
-                    await _prepare_tool_preflight(
-                        None,
-                        state=tool_preflight,
-                        tool_catalog=agent,
-                        request=request,
-                        current_user=current_user,
-                        surface="chat",
-                    )
-
-                before_origin_create = prepare_before_origin_create
-
             resolve_result = await _resolve_origin_conversation_before_sync(
                 current_user=current_user,
                 agent_id=agent_db_id,
@@ -2065,7 +2075,13 @@ async def _chat_with_agent_impl(
                 access_grants=access_grants,
                 context_refs=context_refs,
                 allow_root_agent_switch=allow_root_agent_switch,
-                before_origin_create=before_origin_create,
+                before_origin_create=_tool_preflight_before_conversation_create(
+                    state=tool_preflight,
+                    tool_catalog=agent,
+                    request=request,
+                    current_user=current_user,
+                    surface="chat",
+                ),
             )
             origin_sync_pending = _stage_existing_origin_sync(
                 resolve_result,
@@ -2209,7 +2225,7 @@ async def _chat_with_agent_impl(
 
             async def _run_stream_after_accepted(relay: _DetachedSseRelay) -> None:
                 conversation_run_id: str | None = None
-                conversation_run_task: asyncio.Task[str] | None = None
+                user_message_persisted = False
                 consume_started = False
 
                 async def _publish_preparation_progress(phase: str, status: str) -> None:
@@ -2225,19 +2241,6 @@ async def _chat_with_agent_impl(
 
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
-                    conversation_run_task = asyncio.create_task(
-                        agent_chat_runtime.start_conversation_run(
-                            conversation_id=conversation_id,
-                            message_id=message_id,
-                            root_call_id=runtime_call_id,
-                            user_id=current_user.user_id,
-                            agent_id=agent_db_id,
-                            stream=True,
-                            origin_type=origin_type,
-                            client_call_id=request.call_id,
-                        ),
-                        name=f"chat_start_conversation_run:{conversation_id}:{runtime_call_id}",
-                    )
                     background_allowed_kb_ids = allowed_kb_ids
                     if not request.knowledge_bases:
                         background_allowed_kb_ids = await allowed_kb_ids_task
@@ -2263,6 +2266,7 @@ async def _chat_with_agent_impl(
                         preflight_started_at=preflight_started_at,
                         eval_fixture_set=eval_fixture_set,
                     )
+                    user_message_persisted = True
                     await persist_applied_chat_configuration_changes_best_effort(
                         request=request,
                         conversation_id=conversation_id,
@@ -2272,20 +2276,27 @@ async def _chat_with_agent_impl(
                         persist_model=True,
                     )
                     await artifact_types_task
-                    if tool_preflight.approval_policy_context is not None:
-                        prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
-                    if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-                        fire_and_forget(
-                            _generate_title_background(conversation_id, prepared_run.capability_query),
-                            description="generate conversation title",
-                        )
+                    prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
+                    _schedule_auto_title_if_needed(
+                        prepared_run,
+                        conversation=conversation,
+                    )
                     kwargs = _build_runtime_kwargs(
                         request,
                         user_id=current_user.user_id,
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
-                    conversation_run_id = await conversation_run_task
+                    conversation_run_id = await agent_chat_runtime.start_conversation_run(
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        root_call_id=runtime_call_id,
+                        user_id=current_user.user_id,
+                        agent_id=agent_db_id,
+                        stream=True,
+                        origin_type=origin_type,
+                        client_call_id=request.call_id,
+                    )
                     conversation_run_id = _require_stream_conversation_run(
                         conversation_run_id,
                         surface="Agent chat",
@@ -2382,36 +2393,18 @@ async def _chat_with_agent_impl(
                     await lifecycle.release_conversation_turn_lock()
                     await _cancel_and_drain_tasks(chat_setup_tasks)
                     if isinstance(exc, asyncio.CancelledError):
-                        if conversation_run_task is not None and not conversation_run_task.done():
-                            conversation_run_task.cancel()
-                        if conversation_run_task is not None:
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await conversation_run_task
+                        cleanup = asyncio.create_task(
+                            _cancel_preflight_detached_stream(
+                                relay=relay,
+                                root_call_id=runtime_call_id,
+                                lock_lease=background_lock_lease,
+                                conversation_run_id=conversation_run_id,
+                            )
+                        )
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await asyncio.shield(cleanup)
                         raise
-                    if conversation_run_task is not None and conversation_run_id is None:
-                        try:
-                            conversation_run_id = await conversation_run_task
-                        except asyncio.CancelledError:
-                            conversation_run_id = None
-                            logger.warning(
-                                f"Conversation run creation was cancelled during failed stream preflight "
-                                f"conversation_id={conversation_id} root_call_id={runtime_call_id}"
-                            )
-                        except Exception as run_exc:  # noqa: BLE001 - preserve the original preflight failure
-                            conversation_run_id = None
-                            logger.warning(
-                                f"Failed to create conversation run during failed stream preflight "
-                                f"conversation_id={conversation_id} root_call_id={runtime_call_id}: {run_exc}"
-                            )
                     if isinstance(exc, HTTPException) and _is_duplicate_user_message_error(exc):
-                        duplicate_run_finalized = False
-                        if conversation_run_id is not None:
-                            await agent_chat_runtime.finish_conversation_run_best_effort(
-                                run_id=conversation_run_id,
-                                status="failed",
-                                error_info=_error_info(exc, runtime_call_id),
-                            )
-                            duplicate_run_finalized = True
                         recovered = await _recover_duplicate_detached_stream(
                             relay=relay,
                             conversation_id=conversation_id,
@@ -2421,18 +2414,15 @@ async def _chat_with_agent_impl(
                         )
                         if recovered:
                             return
-                        if duplicate_run_finalized:
-                            conversation_run_id = None
                     await _fail_preflight_detached_stream(
                         relay=relay,
                         conversation_id=conversation_id,
                         root_call_id=runtime_call_id,
                         lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
+                        user_message_persisted=user_message_persisted,
                         exc=exc,
                     )
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
 
             response = await _start_detached_sse_response(
                 conversation_id=conversation_id,
@@ -2455,30 +2445,6 @@ async def _chat_with_agent_impl(
         # resolved up-front because everything downstream needs its id.
         lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
-        conversation_run_task = asyncio.create_task(
-            agent_chat_runtime.start_conversation_run_best_effort(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.user_id,
-                agent_id=agent_db_id,
-                stream=False,
-                origin_type=origin_type,
-                client_call_id=request.call_id,
-            ),
-            name=f"chat_start_conversation_run:{conversation_id}:{lifecycle.runtime_call_id}",
-        )
-
-        async def _assign_non_stream_run_id_after_preflight_failure(exc: BaseException) -> None:
-            try:
-                lifecycle.run_id = await conversation_run_task
-            except Exception as run_exc:  # noqa: BLE001 - preserve the original preflight failure
-                lifecycle.run_id = None
-                logger.warning(
-                    f"Failed to create conversation run during failed chat preflight "
-                    f"conversation_id={conversation_id} root_call_id={lifecycle.runtime_call_id}: {run_exc}; "
-                    f"original_error={type(exc).__name__}: {exc}"
-                )
 
         try:
             prepared_run = await _prepare_agent_chat_run(
@@ -2500,6 +2466,7 @@ async def _chat_with_agent_impl(
                 preflight_started_at=preflight_started_at,
                 eval_fixture_set=eval_fixture_set,
             )
+            _persisted_conversation_id = conversation_id
             await persist_applied_chat_configuration_changes_best_effort(
                 request=request,
                 conversation_id=conversation_id,
@@ -2509,18 +2476,17 @@ async def _chat_with_agent_impl(
                 persist_model=True,
             )
         except HTTPException as exc:
-            await _assign_non_stream_run_id_after_preflight_failure(exc)
-            if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
-                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
-                raise
-            if root_agent_switch_requested:
-                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
-                raise
-            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
-            if existing_response is None:
-                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
-                raise
+            replay_duplicate = (
+                not request.regenerate_after_user_part_id
+                and not root_agent_switch_requested
+                and _is_duplicate_user_message_error(exc)
+            )
+            existing_response = (
+                await _existing_chat_response_payload(conversation_id, message_id) if replay_duplicate else None
+            )
             await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
+            if existing_response is None:
+                raise
             await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
             response = await _existing_chat_turn_response(
@@ -2530,18 +2496,8 @@ async def _chat_with_agent_impl(
             )
             lifecycle.hand_off()
             return response
-        except asyncio.CancelledError:
-            conversation_run_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await conversation_run_task
-            raise
-        except Exception as exc:
-            await _assign_non_stream_run_id_after_preflight_failure(exc)
-            raise
         await artifact_types_task
-        if tool_preflight.approval_policy_context is not None:
-            prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
-        _persisted_conversation_id = conversation_id
+        prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
 
         kwargs = _build_runtime_kwargs(
             request,
@@ -2549,7 +2505,16 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        lifecycle.run_id = await conversation_run_task
+        lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=lifecycle.runtime_call_id,
+            user_id=current_user.user_id,
+            agent_id=agent_db_id,
+            stream=False,
+            origin_type=origin_type,
+            client_call_id=request.call_id,
+        )
         # Run row exists (or run tracking is down and this turn proceeds
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
@@ -2602,11 +2567,10 @@ async def _chat_with_agent_impl(
             **kwargs,
         )
 
-        if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-            fire_and_forget(
-                _generate_title_background(conversation_id, prepared_run.capability_query),
-                description="generate conversation title",
-            )
+        _schedule_auto_title_if_needed(
+            prepared_run,
+            conversation=conversation,
+        )
 
         async def _build_chat_response(
             events: list[Any], final_status: str, error_info: dict[str, Any] | None
@@ -2674,6 +2638,11 @@ async def _chat_with_agent_impl(
             status="cancelled",
             error_info=None,
         )
+        raise
+    except (PromptConfigReadTimeout, RequestLockUnavailable):
+        lifecycle.release_sse_slot()
+        await _cancel_and_drain_tasks(chat_setup_tasks)
+        await lifecycle.release_lock_if_unhanded()
         raise
     except HTTPException as http_exc:
         await _cancel_and_drain_tasks(chat_setup_tasks)

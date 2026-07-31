@@ -5,8 +5,8 @@ retries. The dedup lock is short-lived (30s) and keyed on
 ``(tenant, conversation_id, message_id)``. Tests cover:
 
 - Redis-backed acquire/release with mocked async client
-- Local fallback when Redis is unavailable
-- Fallback activation on Redis errors mid-request
+- Local fallback when Redis is not configured
+- Fail-closed behavior when a configured Redis command is ambiguous
 - TTL expiry allowing legitimate retries after the window
 - Release-on-success freeing the slot for quick follow-ups
 - Missing IDs short-circuit to ``True`` (no dedup)
@@ -23,13 +23,14 @@ import pytest
 
 from framework.utils import request_dedup
 from framework.utils.request_dedup import (
+    RequestLockUnavailable,
     _build_key,
     _local_acquire,
-    _local_mirror,
     _local_release,
     release_request_lock,
     try_acquire_request_lock,
 )
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = pytest.mark.unit
 
@@ -42,20 +43,13 @@ def _mock_metrics_client():
 
 
 @pytest.fixture()
-def _no_redis(monkeypatch):
-    from config import settings as config_settings
-
-    monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
-    yield
-
-
-@pytest.fixture()
 def _force_redis_none(monkeypatch):
-    """Force ``_get_redis`` to resolve to None without touching config."""
+    """Force the explicitly unconfigured local-lock path."""
 
     async def _none():
         return None
 
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", None)
     monkeypatch.setattr(request_dedup, "_get_redis", _none)
     yield
 
@@ -129,26 +123,8 @@ def test_reacquiring_expired_key_moves_to_tail():
     assert list(request_dedup._local_locks.keys()) == ["k1", "k3", "k2"]
 
 
-def test_local_mirror_unconditionally_sets_entry():
-    """``_local_mirror`` must overwrite any existing state — used by the
-    Redis acquire path where Redis is authoritative. Unlike
-    ``_local_acquire`` it never rejects on existing state.
-    """
-    # Prime a fresh local lock.
-    assert _local_acquire("k1", 10) is True
-    assert "k1" in request_dedup._local_locks
-    first_expiry = request_dedup._local_locks["k1"][0]
-
-    # Mirror with a different TTL — must overwrite the existing entry
-    # and move it to the tail.
-    time.sleep(0.02)
-    _local_mirror("k1", 20)
-    second_expiry = request_dedup._local_locks["k1"][0]
-    assert second_expiry > first_expiry
-
-
 # ---------------------------------------------------------------------------
-# try_acquire_request_lock — local fallback path
+# try_acquire_request_lock — explicitly unconfigured local path
 # ---------------------------------------------------------------------------
 
 
@@ -360,45 +336,6 @@ async def test_redis_acquire_clamps_zero_ttl_to_minimum(monkeypatch, _mock_metri
 
 
 @pytest.mark.asyncio
-async def test_redis_acquire_mirrors_to_local_for_outage_protection(monkeypatch, _mock_metrics_client):
-    """Regression for the Bugbot finding: a successful Redis acquire must
-    mirror into the local map so that a subsequent retry which arrives
-    *during* a mid-request Redis outage still sees the in-flight state
-    and rejects the duplicate. Without the mirror, the retry's Redis
-    SET raises → fall-through to ``_local_acquire`` → empty map →
-    returns True → duplicate LLM call is allowed.
-    """
-    # First call: Redis is healthy, SET NX succeeds.
-    mock_redis = AsyncMock()
-    mock_redis.set.return_value = True
-
-    async def _fake_get_redis_healthy():
-        return mock_redis
-
-    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis_healthy)
-
-    first = await try_acquire_request_lock(
-        tenant_id="tenant-a",
-        conversation_id="conv-1",
-        message_id="msg-1",
-    )
-    assert first is True
-
-    # Local map must have been populated via the mirror.
-    assert _build_key("tenant-a", "conv-1", "msg-1") in request_dedup._local_locks
-
-    # Second call: Redis is now down, SET raises.
-    mock_redis.set.side_effect = ConnectionError("redis went down mid-request")
-    second = await try_acquire_request_lock(
-        tenant_id="tenant-a",
-        conversation_id="conv-1",
-        message_id="msg-1",
-    )
-    # Local fallback sees the mirrored entry → rejects the duplicate.
-    assert second is False
-
-
-@pytest.mark.asyncio
 async def test_try_acquire_redis_duplicate_returns_false(monkeypatch, _mock_metrics_client):
     mock_redis = AsyncMock()
     mock_redis.set.return_value = None  # SETNX failed — key exists
@@ -421,26 +358,167 @@ async def test_try_acquire_redis_duplicate_returns_false(monkeypatch, _mock_metr
 
 
 @pytest.mark.asyncio
-async def test_try_acquire_redis_error_falls_through_to_local(monkeypatch, _mock_metrics_client):
+async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_client):
     mock_redis = AsyncMock()
     mock_redis.set.side_effect = ConnectionError("redis down")
 
     async def _fake_get_redis():
         return mock_redis
 
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
     monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
 
-    acquired = await try_acquire_request_lock(
-        tenant_id="tenant-a",
-        conversation_id="conv-1",
-        message_id="msg-1",
-    )
-    assert acquired is True  # Local fallback succeeded
+    with pytest.raises(RequestLockUnavailable):
+        await try_acquire_request_lock(
+            tenant_id="tenant-a",
+            conversation_id="conv-1",
+            message_id="msg-1",
+        )
 
-    # Metric should show the local-backend acquire.
-    tags = _mock_metrics_client.increment.call_args.kwargs["tags"]
-    assert "outcome:acquired" in tags
-    assert "backend:local" in tags
+    assert _build_key("tenant-a", "conv-1", "msg-1") not in request_dedup._local_locks
+    _mock_metrics_client.increment.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_configured_redis_missing_client_fails_closed(monkeypatch):
+    async def _fake_get_redis():
+        return None
+
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+
+    with pytest.raises(RequestLockUnavailable):
+        await try_acquire_request_lock(
+            tenant_id="tenant-a",
+            conversation_id="conv-1",
+            message_id="msg-1",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command_applied", [False, True])
+async def test_ambiguous_redis_acquire_never_falls_back_locally(
+    monkeypatch,
+    _mock_metrics_client,
+    command_applied: bool,
+):
+    class _AmbiguousRedis:
+        def __init__(self):
+            self.values = {"request-key": "foreign-owner"} if not command_applied else {}
+
+        async def set(self, key, owner_token, **_kwargs):
+            if command_applied:
+                self.values[key] = owner_token
+            await asyncio.Event().wait()
+
+        async def eval(self, _script, _key_count, key, owner_token):
+            if self.values.get(key) == owner_token:
+                self.values.pop(key)
+                return 1
+            return 0
+
+    ambiguous_redis = _AmbiguousRedis()
+
+    async def _fake_get_redis():
+        return ambiguous_redis
+
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+    monkeypatch.setattr(request_dedup, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    conversation_id = RealTestDataFactory.create_unique_id("conversation")
+    message_id = RealTestDataFactory.create_unique_id("message")
+    key = _build_key("tenant-a", conversation_id, message_id)
+    if not command_applied:
+        ambiguous_redis.values = {key: "foreign-owner"}
+
+    with pytest.raises(RequestLockUnavailable):
+        await try_acquire_request_lock(
+            tenant_id="tenant-a",
+            conversation_id=conversation_id,
+            message_id=message_id,
+        )
+
+    assert key not in request_dedup._local_locks
+    assert (key in ambiguous_redis.values) is not command_applied
+
+
+@pytest.mark.asyncio
+async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, _mock_metrics_client):
+    class _CancelledRedis:
+        def __init__(self):
+            self.values: dict[str, str] = {}
+            self.applied = asyncio.Event()
+
+        async def set(self, key, owner_token, **_kwargs):
+            self.values[key] = owner_token
+            self.applied.set()
+            await asyncio.Event().wait()
+
+        async def eval(self, _script, _key_count, key, owner_token):
+            if self.values.get(key) == owner_token:
+                self.values.pop(key)
+                return 1
+            return 0
+
+    redis = _CancelledRedis()
+
+    async def _fake_get_redis():
+        return redis
+
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+    acquisition = asyncio.create_task(
+        try_acquire_request_lock(
+            tenant_id="tenant-a",
+            conversation_id="conv-1",
+            message_id="msg-1",
+        )
+    )
+    await redis.applied.wait()
+
+    acquisition.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await acquisition
+
+    assert key not in redis.values
+    assert key not in request_dedup._local_locks
+    _mock_metrics_client.increment.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
+    class _UnconfirmedRedis:
+        def __init__(self):
+            self.values: dict[str, str] = {}
+
+        async def set(self, key, owner_token, **_kwargs):
+            self.values[key] = owner_token
+            raise TimeoutError
+
+        async def eval(self, *_args):
+            await asyncio.Event().wait()
+
+    redis = _UnconfirmedRedis()
+
+    async def _fake_get_redis():
+        return redis
+
+    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_dedup, "_get_redis", _fake_get_redis)
+    monkeypatch.setattr(request_dedup, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    key = _build_key("tenant-a", "conv-1", "msg-1")
+
+    with pytest.raises(RequestLockUnavailable) as exc_info:
+        await try_acquire_request_lock(
+            tenant_id="tenant-a",
+            conversation_id="conv-1",
+            message_id="msg-1",
+            ttl_sec=37,
+        )
+
+    assert redis.values[key]
+    assert exc_info.value.retry_after_seconds == 37
 
 
 @pytest.mark.asyncio

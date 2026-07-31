@@ -42,7 +42,11 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
-from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_state_caches
+from framework.services.prompt_config_service import (
+    get_prompt_config_service,
+    invalidate_prompt_block_caches,
+    require_prompt_cache_tenant_name,
+)
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -342,6 +346,7 @@ class SubAgentService:
         block_mutations: list[dict[str, Any]] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
+        tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
         if not parent_agent:
@@ -491,7 +496,7 @@ class SubAgentService:
             await session.commit()
             created = agent_config
 
-        await invalidate_prompt_state_caches(invalidated_block_ids)
+        await invalidate_prompt_block_caches(invalidated_block_ids, tenant_name=tenant_name)
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
         return created
 

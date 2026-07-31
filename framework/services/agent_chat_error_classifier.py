@@ -23,6 +23,8 @@ ERROR_CLASSIFICATION_KEYS = (
     "request_id",
 )
 STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
+PROMPT_CONFIG_UNAVAILABLE_MESSAGE = "Prompt configuration is temporarily unavailable. Retry shortly."
+PROMPT_CONFIG_RETRY_AFTER_SECONDS = 1
 
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
@@ -179,6 +181,7 @@ def _default_retryable(category: str) -> bool:
         "network",
         "stream_parse",
         "internal_error",
+        "required_context",
     }
 
 
@@ -220,6 +223,8 @@ def _category_from_error(
         return "agent_rate_limit"
     if error_type in {"TenantModelPolicyError", "tenant_model_policy_violation", "ModelPricingMissingError"}:
         return "model_policy"
+    if error_type == "PromptConfigReadTimeout":
+        return "required_context"
     if error_type == "HistoryBudgetExceeded":
         return "request_too_large"
     if error_type in {"OperationCancelled", "CancelledError"}:
@@ -317,6 +322,10 @@ def classify_agent_chat_error(
     }
     if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
+    elif effective_error_type == "PromptConfigReadTimeout":
+        result["user_message"] = PROMPT_CONFIG_UNAVAILABLE_MESSAGE
+        if retry_after_seconds is None:
+            retry_after_seconds = PROMPT_CONFIG_RETRY_AFTER_SECONDS
     elif effective_error_type in _APPROVAL_USER_MESSAGES:
         result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     if clean_provider:

@@ -14,7 +14,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import chat_preparation as chat_preparation_endpoints, execution as execution_endpoints
+from app.endpoints import (
+    chat_preparation as chat_preparation_endpoints,
+    execution as execution_endpoints,
+    knowledge_base_scope as knowledge_base_scope_endpoints,
+)
 from app.endpoints.knowledge_bases import (
     availability as availability_endpoints,
     create_from_files as create_from_files_endpoints,
@@ -608,7 +612,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "gather_authorized_attachment_contents",
         _fake_gather_authorized_attachment_contents,
     )
-    monkeypatch.setattr(execution_endpoints, "get_database", _fake_get_database)
+    monkeypatch.setattr(knowledge_base_scope_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
         execution_endpoints,
         "prime_tenant_artifact_types_best_effort",

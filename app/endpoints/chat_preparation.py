@@ -140,10 +140,6 @@ _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
 
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 
-
-_GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
-
-
 _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
 
 
@@ -1484,11 +1480,7 @@ async def _prepare_agent_chat_run(
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        _with_required_timeout(
-            _load_prompt_configs(current_user.user_id),
-            _GATHER_TIMEOUT_PROMPT_CONFIGS,
-            "prompt_configs",
-        ),
+        _load_prompt_configs(current_user.user_id),
     )
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:

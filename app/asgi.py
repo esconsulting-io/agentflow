@@ -82,7 +82,16 @@ from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
+from framework.services.agent_chat_error_classifier import (
+    PROMPT_CONFIG_RETRY_AFTER_SECONDS,
+    PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+)
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.utils.request_dedup import (
+    REQUEST_LOCK_UNAVAILABLE_MESSAGE,
+    RequestLockUnavailable,
+)
 
 logger = get_logger()
 
@@ -378,6 +387,44 @@ async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
         retryable=True,
         retry_after_seconds=exc.retry_after_seconds,
         extra_fields={"scope": exc.scope},
+    )
+
+
+@app.exception_handler(PromptConfigReadTimeout)
+async def prompt_config_read_timeout_handler(request: Request, _exc: PromptConfigReadTimeout):
+    """Report a bounded required-context read failure as retryable."""
+    logger.warning(
+        f"Prompt configuration read timed out at {request.url.path}",
+        event="prompt_config.read_timeout",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="prompt_config_unavailable",
+        category="required_context",
+        message=PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=PROMPT_CONFIG_RETRY_AFTER_SECONDS,
+    )
+
+
+@app.exception_handler(RequestLockUnavailable)
+async def request_lock_unavailable_handler(request: Request, exc: RequestLockUnavailable):
+    """Reject work when distributed request ownership cannot be confirmed."""
+    logger.warning(
+        f"Request coordination unavailable at {request.url.path}",
+        event="request_dedup.unavailable",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="request_coordination_unavailable",
+        category="request_coordination",
+        message=REQUEST_LOCK_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
     )
 
 

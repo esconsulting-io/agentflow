@@ -105,7 +105,11 @@ from framework.prompts.user_templates import (
     render_runtime_prompt_block_bodies,
 )
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.services.prompt_config_service import PromptConfigRevisionConflict, get_prompt_config_service
+from framework.services.prompt_config_service import (
+    PromptConfigReadTimeout,
+    PromptConfigRevisionConflict,
+    get_prompt_config_service,
+)
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -995,7 +999,7 @@ async def _preview_system_prompt_for_agent(
             rendered_blocks=rendered_blocks,
         )
 
-    except HTTPException:
+    except (HTTPException, PromptConfigReadTimeout):
         raise
     except Exception as exc:  # noqa: BLE001 - preview failures should be logged and shaped consistently.
         logger.error(f"Error previewing system prompt for agent {id}", exc_info=True)

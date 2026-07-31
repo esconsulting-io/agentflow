@@ -4,7 +4,7 @@ Service for persisted per-agent prompt assembly config.
 
 from __future__ import annotations
 
-from copy import deepcopy
+import asyncio
 from datetime import datetime, timezone
 from typing import Any, Literal
 import uuid
@@ -25,22 +25,8 @@ from framework.prompts.configuration import (
 )
 from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache, prompt_block_data_to_dict
 from framework.prompts.user_templates import validate_user_prompt_template
-from framework.utils.shared_cache import SharedCache
 
-_PROMPT_CONFIG_CACHE_TTL_SEC = 120
-_PROMPT_CONFIG_CACHE_MAX_ENTRIES = 500
-_prompt_config_cache = SharedCache(
-    cache_name="prompt_config",
-    ttl_sec=_PROMPT_CONFIG_CACHE_TTL_SEC,
-    max_local_entries=_PROMPT_CONFIG_CACHE_MAX_ENTRIES,
-)
-_PROMPT_CONFIG_CACHE_KEYS = {
-    "block_ids",
-    "custom_instructions",
-    "last_updated",
-    "configuration_source",
-    "revision",
-}
+_PROMPT_CONFIG_READ_TIMEOUT_SECONDS = 10.0
 _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
     "system_default": "system",
     "tenant_custom": "user",
@@ -48,65 +34,19 @@ _RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
 }
 
 
-def _cache_block_ids_valid(block_ids: Any) -> bool:
-    try:
-        validate_prompt_block_ids(block_ids)
-    except ValueError:
-        return False
-    return True
+def require_prompt_cache_tenant_name() -> str:
+    tenant_name = get_current_tenant()
+    if tenant_name is None:
+        raise RuntimeError("Prompt block cache invalidation requires an active tenant context")
+    return tenant_name
 
 
-def _prompt_config_cache_key(user_id: str | None) -> str | None:
-    tenant = get_current_tenant()
-    if not isinstance(tenant, str) or not tenant:
-        return None
-    return f"{tenant}:{user_id}" if user_id is not None else tenant
-
-
-async def invalidate_prompt_state_caches(block_ids: set[str] | None = None) -> None:
-    tenant = get_current_tenant()
-    if not isinstance(tenant, str) or not tenant:
+async def invalidate_prompt_block_caches(block_ids: set[str], *, tenant_name: str) -> None:
+    if not block_ids:
         return
-    await _prompt_config_cache.delete(tenant)
-    await _prompt_config_cache.delete_prefix(f"{tenant}:")
-    if block_ids:
-        await invalidate_db_prompt_block_rows_cache(tenant)
-        for block_id in block_ids:
-            invalidate_prompt_block_cache(block_id, tenant_id=tenant)
-
-
-def _prompt_configs_from_cache(payload: Any) -> dict[str, dict[str, Any]] | None:
-    if not isinstance(payload, dict):
-        return None
-
-    configs: dict[str, dict[str, Any]] = {}
-    for agent_id, config in payload.items():
-        if not isinstance(agent_id, str) or not agent_id or agent_id.strip() != agent_id:
-            return None
-        if not isinstance(config, dict):
-            return None
-        if set(config) != _PROMPT_CONFIG_CACHE_KEYS:
-            return None
-        block_ids = config.get("block_ids")
-        if not _cache_block_ids_valid(block_ids):
-            return None
-        custom_instructions = config.get("custom_instructions")
-        if custom_instructions is not None and (
-            not isinstance(custom_instructions, str)
-            or not custom_instructions
-            or custom_instructions.strip() != custom_instructions
-        ):
-            return None
-        last_updated = config.get("last_updated")
-        if not isinstance(last_updated, str) or not last_updated:
-            return None
-        if config.get("configuration_source") not in {"system", "user"}:
-            return None
-        revision = config.get("revision")
-        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-            return None
-        configs[agent_id] = deepcopy(config)
-    return configs
+    await invalidate_db_prompt_block_rows_cache(tenant_name)
+    for block_id in block_ids:
+        invalidate_prompt_block_cache(block_id, tenant_id=tenant_name)
 
 
 class PromptConfigService:
@@ -114,24 +54,22 @@ class PromptConfigService:
 
     async def get_effective_prompt_config(self, *, agent_id: str, user_id: str) -> dict[str, Any] | None:
         configs = await self.list_effective_prompt_configs(user_id=user_id)
-        config = configs.get(agent_id)
-        return deepcopy(config) if isinstance(config, dict) else None
+        return configs.get(agent_id)
 
     async def list_effective_prompt_configs(self, *, user_id: str | None = None) -> dict[str, dict[str, Any]]:
-        cache_key = _prompt_config_cache_key(user_id)
-        if cache_key is not None:
-            cached = await _prompt_config_cache.get(cache_key)
-            cached_configs = _prompt_configs_from_cache(cached)
-            if cached_configs is not None:
-                return cached_configs
-        db = await get_database()
-        defaults = await db.list_prompt_default_configs()
-        user_overrides = await db.list_prompt_configs_for_user(user_id) if user_id is not None else []
-        resolved: dict[str, dict[str, Any]] = {config.agent_id: self.to_runtime_config(config) for config in defaults}
-        for config in user_overrides:
+        try:
+            async with asyncio.timeout(_PROMPT_CONFIG_READ_TIMEOUT_SECONDS):
+                db = await get_database()
+                configs = await db.list_prompt_configs_with_defaults(user_id)
+        except TimeoutError as exc:
+            raise PromptConfigReadTimeout from exc
+        resolved: dict[str, dict[str, Any]] = {
+            config.agent_id: self.to_runtime_config(config) for config in configs if config.user_id is None
+        }
+        for config in configs:
+            if config.user_id is None:
+                continue
             resolved[config.agent_id] = self.to_runtime_config(config)
-        if cache_key is not None:
-            await _prompt_config_cache.set(cache_key, deepcopy(resolved))
         return resolved
 
     async def get_tenant_prompt_config(self, *, agent_id: str) -> PromptConfigData | None:
@@ -149,6 +87,7 @@ class PromptConfigService:
         block_mutations: list[dict[str, Any]],
     ) -> PromptConfigData:
         """Publish a tenant-default prompt config."""
+        tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         rows = await db.list_prompt_blocks(owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
@@ -173,7 +112,10 @@ class PromptConfigService:
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        await invalidate_prompt_state_caches({mutation["block_id"] for mutation in materialized})
+        await invalidate_prompt_block_caches(
+            {mutation["block_id"] for mutation in materialized},
+            tenant_name=tenant_name,
+        )
         return persisted
 
     async def preview_tenant_prompt_state(
@@ -384,6 +326,7 @@ class PromptConfigService:
         actor_user_id: str,
         expected_revision: int,
     ) -> PromptConfigData:
+        tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         owned_rows = [
             row for row in await db.list_prompt_blocks(owner_agent_id=agent_id) if row.owner_agent_id == agent_id
@@ -418,7 +361,10 @@ class PromptConfigService:
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        await invalidate_prompt_state_caches({mutation["block_id"] for mutation in mutations})
+        await invalidate_prompt_block_caches(
+            {mutation["block_id"] for mutation in mutations},
+            tenant_name=tenant_name,
+        )
         return persisted
 
     def to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
@@ -469,3 +415,10 @@ class PromptConfigRevisionConflict(RuntimeError):
             last_updated=exc.last_updated,
             updated_by=exc.updated_by,
         )
+
+
+class PromptConfigReadTimeout(RuntimeError):
+    """The authoritative prompt configuration could not be read in time."""
+
+    def __init__(self) -> None:
+        super().__init__("Prompt configuration read timed out")

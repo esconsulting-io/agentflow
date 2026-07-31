@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import asgi
 from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -29,8 +30,10 @@ from framework.prompts.configuration import (
     validate_prompt_custom_instructions,
 )
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
 
@@ -1370,25 +1373,44 @@ async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_har
 
 async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_api_harness, monkeypatch):
     agent_id = prompt_api_harness["agent_id"]
+    request_id = RealTestDataFactory.create_unique_id("request")
     attachment_mock = AsyncMock(return_value=[])
 
     async def _failing_load_prompt_configs(_user_id: str) -> dict[str, dict[str, Any]]:
-        raise RuntimeError("prompt configs unavailable")
+        raise PromptConfigReadTimeout
 
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _failing_load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "gather_authorized_attachment_contents", attachment_mock)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
 
-    resp = await _request(
-        "POST",
-        f"/api/v1/agent/{agent_id}/prompts/full-preview",
-        json={
-            "message": "Hello there",
-            "attachment_ids": ["file-1"],
-            "knowledge_bases": ["kb-1"],
-        },
-    )
+    try:
+        resp = await _request(
+            "POST",
+            f"/api/v1/agent/{agent_id}/prompts/full-preview",
+            json={
+                "message": "Hello there",
+                "attachment_ids": ["file-1"],
+                "knowledge_bases": ["kb-1"],
+            },
+            headers={"X-Request-ID": request_id},
+        )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
 
-    assert resp.status_code == 500
+    assert resp.status_code == 503
+    assert resp.headers["retry-after"] == "1"
+    assert resp.json() == {
+        "error": "prompt_config_unavailable",
+        "error_source": "agentflow",
+        "error_category": "required_context",
+        "retryable": True,
+        "message": "Prompt configuration is temporarily unavailable. Retry shortly.",
+        "code": "prompt_config_unavailable",
+        "request_id": request_id,
+        "retry_after_seconds": 1,
+        "detail": "Prompt configuration is temporarily unavailable. Retry shortly.",
+    }
     attachment_mock.assert_not_awaited()
     prompt_api_harness["recall_archival"].assert_not_awaited()
     prompt_api_harness["recall_conversations"].assert_not_awaited()

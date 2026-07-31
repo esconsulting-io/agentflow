@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app import asgi
 from app.asgi import app
 from app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
@@ -27,7 +28,9 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.utils import request_dedup as request_dedup_module
+from framework.utils.request_dedup import RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
 
@@ -69,6 +72,7 @@ def _conversation_stub(
     return types.SimpleNamespace(
         id=conversation_id,
         agent_id=agent_id,
+        title=None,
         metadata=metadata or {},
         replay_version=0,
         origin_type=origin_type,
@@ -1987,6 +1991,183 @@ async def test_chat_rejects_new_agent_lab_origin_conversation(test_registry, mon
     assert resp.status_code == 400
     assert resp.json()["detail"] == "Agent Lab conversations must be created through Agent Lab"
     create_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_request_lock_unavailability_reaches_registered_asgi_contract(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="request lock error contract")
+    agent_id = test_registry.register(master)
+    lock_mock = AsyncMock(side_effect=RequestLockUnavailable(retry_after_seconds=37))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/chat",
+                json={
+                    "message": "hi",
+                    "message_id": "m_request_lock_unavailable",
+                    "stream": False,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": "req-lock-unavailable",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "37"
+    assert response.json() == {
+        "error": "request_coordination_unavailable",
+        "error_source": "agentflow",
+        "error_category": "request_coordination",
+        "retryable": True,
+        "message": "Request coordination is temporarily unavailable. Retry shortly.",
+        "code": "request_coordination_unavailable",
+        "request_id": "req-lock-unavailable",
+        "retry_after_seconds": 37,
+        "detail": "Request coordination is temporarily unavailable. Retry shortly.",
+    }
+    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_second_lock_unavailability_releases_stream_capacity(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="conversation lock error contract")
+    agent_id = test_registry.register(master)
+    lock_mock = AsyncMock(side_effect=[True, RequestLockUnavailable(retry_after_seconds=29)])
+    release_request_lock = AsyncMock(return_value=None)
+    release_sse_slot = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/chat",
+                json={
+                    "message": "hi",
+                    "conversation_id": "conv_second_lock_unavailable",
+                    "message_id": "msg_second_lock_unavailable",
+                    "stream": True,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": "req-second-lock-unavailable",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "29"
+    assert response.json()["error_category"] == "request_coordination"
+    assert response.json()["retryable"] is True
+    release_sse_slot.assert_called_once_with()
+    release_request_lock.assert_awaited_once_with(
+        "test-tenant",
+        f"conv_second_lock_unavailable:agent:{agent_id}",
+        "msg_second_lock_unavailable",
+        owner_token=None,
+    )
+    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_contract(
+    test_registry,
+    monkeypatch,
+    stream,
+):
+    master = Agent(name="MainAgent", description="direct sub-agent prompt config contract")
+    sub = MinimalSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        return sub if subagent_id in {sub.id, sub.name} else None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id=sub.id)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _get_conversation)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "_prepare_agent_chat_run",
+        AsyncMock(side_effect=PromptConfigReadTimeout),
+    )
+    release_request_lock = AsyncMock(return_value=None)
+    release_sse_slot = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
+    asgi._structured_errors_enabled.cache_clear()
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                f"/api/v1/agent/{agent_id}/subagents/{sub.id}/run",
+                json={
+                    "message": "hi",
+                    "conversation_id": f"conv_prompt_timeout_{stream}",
+                    "message_id": f"msg_prompt_timeout_{stream}",
+                    "stream": stream,
+                },
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Request-ID": f"req-prompt-timeout-{stream}",
+                },
+            )
+    finally:
+        asgi._structured_errors_enabled.cache_clear()
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "1"
+    assert response.json() == {
+        "error": "prompt_config_unavailable",
+        "error_source": "agentflow",
+        "error_category": "required_context",
+        "retryable": True,
+        "message": "Prompt configuration is temporarily unavailable. Retry shortly.",
+        "code": "prompt_config_unavailable",
+        "request_id": f"req-prompt-timeout-{stream}",
+        "retry_after_seconds": 1,
+        "detail": "Prompt configuration is temporarily unavailable. Retry shortly.",
+    }
+    execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
+    execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
+    release_request_lock.assert_any_await(
+        "test-tenant",
+        f"conv_prompt_timeout_{stream}",
+        f"msg_prompt_timeout_{stream}",
+        owner_token=None,
+    )
+    release_request_lock.assert_any_await(
+        "test-tenant",
+        f"conv_prompt_timeout_{stream}",
+        execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
+        owner_token=None,
+    )
+    if stream:
+        release_sse_slot.assert_called_once_with()
+    else:
+        release_sse_slot.assert_not_called()
 
 
 @pytest.mark.asyncio

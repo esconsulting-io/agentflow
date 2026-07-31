@@ -333,8 +333,12 @@ async def _sync_prompt_defaults(db: Any) -> int:
     )
     from framework.prompts.configuration import validate_prompt_block_ids
     from framework.prompts.db_blocks import prompt_block_data_to_dict
-    from framework.services.prompt_config_service import invalidate_prompt_state_caches
+    from framework.services.prompt_config_service import (
+        invalidate_prompt_block_caches,
+        require_prompt_cache_tenant_name,
+    )
 
+    tenant_name = require_prompt_cache_tenant_name()
     implementations = AgentFactory.list_implementations()
     system_roles = {
         name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
@@ -377,7 +381,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
                 actor_user_id=None,
             )
         await session.commit()
-    await invalidate_prompt_state_caches(snapshot_block_ids)
+    await invalidate_prompt_block_caches(snapshot_block_ids, tenant_name=tenant_name)
     return synced
 
 

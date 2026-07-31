@@ -49,6 +49,7 @@ _default_artifact_types_cache: dict[str, bool] | None = None
 # Bounded LRU caps memory growth at MAX_TENANT_CACHE_ENTRIES distinct tenants.
 MAX_TENANT_CACHE_ENTRIES = 512
 TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS = 60.0
+TENANT_ARTIFACT_TYPES_PRIME_TIMEOUT_SECONDS = 1.0
 _tenant_artifact_types_cache: OrderedDict[str, tuple[dict[str, bool], float]] = OrderedDict()
 
 # Per-tenant locks so concurrent ``refresh_tenant_artifact_types`` calls for
@@ -110,26 +111,32 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
         _invalidate_middleware_tag_caches_for(tenant_id)
 
 
+async def _refresh_tenant_artifact_types_best_effort(tenant_id: str) -> None:
+    try:
+        async with asyncio.timeout(TENANT_ARTIFACT_TYPES_PRIME_TIMEOUT_SECONDS):
+            await refresh_tenant_artifact_types(tenant_id)
+    except (TimeoutError, RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
+        logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
+
+
 async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
     """Warm tenant artifact tags without making request execution depend on it.
 
-    This is intentionally narrow: expected DB/config/connectivity failures
-    degrade to code defaults, while cancellation and programming errors still
-    propagate to the request lifecycle.
+    Expected DB/config/connectivity failures and owner timeouts degrade to code
+    defaults. Caller cancellation and programming errors remain visible on the
+    cold path; stale refreshes run in the background and report through the
+    background-task owner.
     """
-    try:
-        cache_entry = _tenant_artifact_types_cache.get(tenant_id)
-        if cache_entry is not None:
-            _tenant_artifact_types_cache.move_to_end(tenant_id)
-            if time.monotonic() - cache_entry[1] > TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS:
-                fire_and_forget(
-                    refresh_tenant_artifact_types(tenant_id),
-                    description="tenant artifact type cache refresh",
-                )
-            return
-        await refresh_tenant_artifact_types(tenant_id)
-    except (RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
-        logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
+    cache_entry = _tenant_artifact_types_cache.get(tenant_id)
+    if cache_entry is not None:
+        _tenant_artifact_types_cache.move_to_end(tenant_id)
+        if time.monotonic() - cache_entry[1] > TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS:
+            fire_and_forget(
+                _refresh_tenant_artifact_types_best_effort(tenant_id),
+                description="tenant artifact type cache refresh",
+            )
+        return
+    await _refresh_tenant_artifact_types_best_effort(tenant_id)
 
 
 def invalidate_tenant_artifact_type_cache(tenant_id: str) -> None:

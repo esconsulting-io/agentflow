@@ -1,7 +1,7 @@
 """Direct tool and sub-agent execution endpoints."""
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 import contextlib
 from typing import Any
 import uuid
@@ -37,6 +37,7 @@ from app.endpoints.execution import (
     _resolve_origin_conversation_before_sync,
     _runtime_call_id,
     _stage_existing_origin_sync,
+    _tool_preflight_before_conversation_create,
     _ToolPreflightState,
     router,
 )
@@ -98,11 +99,13 @@ from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
+from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
+from framework.utils.request_dedup import RequestLockUnavailable
 from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT
 
 
@@ -607,6 +610,8 @@ async def run_tool_directly(
     except asyncio.CancelledError:
         await lifecycle.fail(status="cancelled", error_info=None)
         raise
+    except RequestLockUnavailable:
+        raise
     except HTTPException as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
         await lifecycle.fail(status="failed", error_info=http_error_info)
@@ -724,21 +729,6 @@ async def run_sub_agent_directly(
 
         origin_sync_pending = False
         if requested_conversation_id is None and origin_id is not None:
-            before_origin_create: Callable[[], Awaitable[None]] | None = None
-            if _request_needs_tool_validation(request):
-
-                async def prepare_before_origin_create() -> None:
-                    await _prepare_tool_preflight(
-                        None,
-                        state=tool_preflight,
-                        tool_catalog=sub_agent,
-                        request=request,
-                        current_user=current_user,
-                        surface="direct_sub_agent",
-                    )
-
-                before_origin_create = prepare_before_origin_create
-
             resolve_result = await _resolve_origin_conversation_before_sync(
                 current_user=current_user,
                 agent_id=sub_agent_db_id,
@@ -749,7 +739,13 @@ async def run_sub_agent_directly(
                 origin_metadata=origin_metadata,
                 access_grants=access_grants,
                 context_refs=context_refs,
-                before_origin_create=before_origin_create,
+                before_origin_create=_tool_preflight_before_conversation_create(
+                    state=tool_preflight,
+                    tool_catalog=sub_agent,
+                    request=request,
+                    current_user=current_user,
+                    surface="direct_sub_agent",
+                ),
             )
             origin_sync_pending = _stage_existing_origin_sync(
                 resolve_result,
@@ -994,6 +990,9 @@ async def run_sub_agent_directly(
         )
     except asyncio.CancelledError:
         await lifecycle.fail(status="cancelled", error_info=None)
+        raise
+    except (PromptConfigReadTimeout, RequestLockUnavailable):
+        lifecycle.release_sse_slot()
         raise
     except HTTPException as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
