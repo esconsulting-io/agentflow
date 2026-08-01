@@ -17,6 +17,15 @@ from framework.services.artifact_service import ArtifactService
 
 AUTOMATION_ARTIFACT_TYPE = "automation"
 AUTOMATION_ARTIFACT_LABEL = "Automation"
+_AUTOMATION_ACTION_DISPLAY_NAMES = {
+    "create": "created",
+    "update": "updated",
+    "launch": "launched",
+    "pause": "paused",
+    "resume": "resumed",
+    "delete": "deleted",
+    "run_now": "run queued",
+}
 
 
 def new_automation_artifact_id() -> str:
@@ -126,6 +135,7 @@ async def update_automation_artifact(
     operation: str,
     record_action: bool = True,
 ) -> ArtifactData | None:
+    action_display_name = _AUTOMATION_ACTION_DISPLAY_NAMES[operation]
     content = automation_content(automation)
     state = automation_state(operation=operation, automation=automation)
     artifact = await ArtifactService.update_artifact_content_state_with_context(
@@ -145,6 +155,7 @@ async def update_automation_artifact(
             timestamp=None,
             summary=json.dumps(automation_action_summary(automation), ensure_ascii=False, default=str),
         )
+        event["extra_metadata"]["trigger_display"] = f"{AUTOMATION_ARTIFACT_LABEL} {action_display_name}"
         artifact = await ArtifactService.update_artifact_state_and_record_action_events(
             artifact_id,
             state,
