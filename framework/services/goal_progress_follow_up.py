@@ -36,8 +36,10 @@ async def run_goal_progress_follow_up(
     snapshot: GoalSnapshot,
     *,
     reason_key: str | None = None,
+    seed_note: str | None = None,
     allow_waiting_start: bool = False,
     run_user_id: str | None = None,
+    expected_start_version: int | None = None,
 ) -> GoalSnapshot | None:
     """Run one hidden follow-up turn for an active goal."""
     current = snapshot
@@ -51,6 +53,8 @@ async def run_goal_progress_follow_up(
     if context is None:
         return current
     current = context.snapshot
+    if expected_start_version is not None and current.goal.version != expected_start_version:
+        return current
     if current.goal.status != "in_progress" and not (allow_waiting_start and current.goal.status == "waiting"):
         return current
 
@@ -84,7 +88,7 @@ async def run_goal_progress_follow_up(
         )
         follow_up = await trigger_agent_follow_up(
             conversation_id=current.goal.conversation_id,
-            prompt=goal_progress_follow_up_prompt(current),
+            prompt=goal_progress_follow_up_prompt(current, seed_note=seed_note),
             seed_part_id=seed_part_id,
             trigger_type=_TRIGGER_TYPE,
             trigger_display=_TRIGGER_DISPLAY,
@@ -198,7 +202,7 @@ def _goal_progress_follow_up_id_source(goal_id: str, version: int, reason_key: s
     return f"{goal_id}:{version}:{reason_key}"
 
 
-def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:
+def goal_progress_follow_up_prompt(snapshot: GoalSnapshot, *, seed_note: str | None = None) -> str:
     open_criteria = [
         criterion.title
         for criterion in sorted(snapshot.criteria, key=lambda item: (item.ordinal, item.id))
@@ -207,6 +211,7 @@ def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:
     open_lines = [f"- {title}" for title in open_criteria] or ["- No explicit open criteria remain."]
     return "\n".join(
         [
+            *([seed_note, ""] if seed_note is not None else []),
             "Continue working on the active goal.",
             "",
             "Use the current durable goal state and conversation history to take the next useful step if one is "

@@ -569,6 +569,111 @@ async def test_delayed_child_message_wake_does_not_claim_completed_child_is_bloc
     )
 
 
+async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_background_run_guard, goal_progress_follow_up
+    from framework.services.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
+    from framework.services.goal_service import GoalService
+
+    snapshot = _goal_snapshot()
+    updated = snapshot.model_copy(
+        update={"goal": snapshot.goal.model_copy(update={"status": "in_progress", "version": 3})}
+    )
+    run_follow_up = AsyncMock(return_value=updated)
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(goal_background_run_guard, "ensure_goal_background_run_slot", AsyncMock())
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
+
+    await processor.process_goal_check_now_job(
+        job_id="goal_check_now_goal_1_2",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+
+    run_follow_up.assert_awaited_once_with(
+        snapshot,
+        reason_key="user_check_now",
+        seed_note=USER_CHECK_NOW_SEED_NOTE,
+        allow_waiting_start=True,
+        expected_start_version=2,
+    )
+    processor.mark_completed.assert_awaited_once_with("goal_check_now_goal_1_2")
+
+
+async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_progress_follow_up
+    from framework.services.goal_service import GoalService
+
+    snapshot = _goal_snapshot()
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=snapshot))
+    run_follow_up = AsyncMock()
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
+
+    await processor.process_goal_check_now_job(
+        job_id="goal_check_now_goal_1_1",
+        goal_id="goal_1",
+        expected_goal_version=1,
+    )
+
+    run_follow_up.assert_not_awaited()
+    processor.mark_completed.assert_awaited_once_with("goal_check_now_goal_1_1")
+
+
+async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqueue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_background_run_guard, goal_progress_follow_up
+    from framework.services.goal_service import GoalService
+
+    active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
+    defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "defer_processing_job", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_failed", AsyncMock())
+    monkeypatch.setattr(processor, "mark_completed", AsyncMock())
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=_goal_snapshot()))
+    monkeypatch.setattr(
+        goal_background_run_guard,
+        "ensure_goal_background_run_slot",
+        AsyncMock(side_effect=defer_error),
+    )
+    run_follow_up = AsyncMock()
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_follow_up)
+
+    await processor.process_goal_check_now_job(
+        job_id="goal_check_now_goal_1_2",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+
+    processor.defer_processing_job.assert_awaited_once_with(
+        "goal_check_now_goal_1_2",
+        str(defer_error),
+        delay_seconds=10.0,
+    )
+    run_follow_up.assert_not_awaited()
+    processor.mark_failed.assert_not_awaited()
+    processor.mark_completed.assert_not_awaited()
+
+
 async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(monkeypatch: pytest.MonkeyPatch):
     projected = []
     persisted = []

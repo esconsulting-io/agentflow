@@ -448,6 +448,28 @@ class GoalService:
         )
 
     @staticmethod
+    async def cancel_conversation_goal(
+        conversation_id: str,
+        *,
+        user_id: str,
+        status_message: str | None = None,
+    ) -> GoalSnapshot:
+        """Cancel the current open goal through the checkpoint state machine."""
+        snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+        if snapshot is None or not snapshot.is_open:
+            raise GoalNotFoundError(f"Conversation {conversation_id} has no open goal")
+        return await GoalService.record_checkpoint(
+            snapshot.goal.id,
+            GoalCheckpoint(
+                expected_version=snapshot.goal.version,
+                outcome="cancel",
+                actor_type="user",
+                actor_id=user_id,
+                status_message="Cancelled by user." if status_message is None else status_message,
+            ),
+        )
+
+    @staticmethod
     async def resume_conversation_goal(
         conversation_id: str,
         *,

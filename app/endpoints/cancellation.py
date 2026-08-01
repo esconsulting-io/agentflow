@@ -368,15 +368,17 @@ async def cancel_active_runs_for_conversation(
     *,
     tenant: str | None = None,
     user_id: str | None = None,
+    origin_type: str | None = None,
     settle_timeout_seconds: float = 1.0,
 ) -> list[str]:
-    """Cancel every in-flight conversation run on ``conversation_id``.
+    """Cancel matching in-flight conversation runs on ``conversation_id``.
 
     Used by the regenerate flow: before cascade-replacing a turn's parts
     we must flip the cancel token on any still-running root call so its
     tools stop firing side effects and its assistant text stops streaming
     into rows that are about to be marked replaced.
 
+    ``origin_type`` limits cancellation to one service-owned run category.
     Returns the list of root_call_ids whose cancellation was requested.
     Best-effort: we wait briefly for graceful shutdown but do not block
     the caller indefinitely.
@@ -387,6 +389,8 @@ async def cancel_active_runs_for_conversation(
     )
     cancelled_root_call_ids: list[str] = []
     for run in runs:
+        if origin_type is not None and run.metadata.get("origin_type") != origin_type:
+            continue
         root_call_id = (run.root_call_id or "").strip()
         if not root_call_id:
             continue
@@ -411,7 +415,9 @@ async def cancel_active_runs_for_conversation(
 
     if pending:
         logger.warning(
-            f"Active runs did not settle before regenerate cascade for {conversation_id}: still_active={pending}"
+            "Active conversation runs did not settle after cancellation request",
+            event="conversation_run_cancellation_not_settled",
+            data={"conversation_id": conversation_id, "root_call_ids": pending},
         )
     return cancelled_root_call_ids
 

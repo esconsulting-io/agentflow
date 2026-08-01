@@ -112,6 +112,8 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
+from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
+from framework.services.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
 from framework.services.goal_service import (
     ActiveGoalConflictError,
     GoalNotFoundError,
@@ -2534,6 +2536,67 @@ async def pause_conversation_goal(
         current_user=current_user,
         payload=payload,
         action=GoalService.pause_conversation_goal,
+    )
+
+
+@router.post("/{conversation_id}/goal/cancel", response_model=GoalOverviewResponse)
+async def cancel_conversation_goal(
+    payload: GoalActionRequest | None = Body(default=None),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Cancel the current open goal."""
+    overview = await _run_conversation_goal_action(
+        conversation_id=conversation_id,
+        current_user=current_user,
+        payload=payload,
+        action=GoalService.cancel_conversation_goal,
+    )
+    await cancel_active_runs_for_conversation(
+        conversation_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.user_id,
+        origin_type="goal_progress",
+    )
+    return overview
+
+
+@router.post("/{conversation_id}/goal/check-now", response_model=GoalOverviewResponse, status_code=202)
+async def check_conversation_goal_now(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Request an immediate reassessment of the current open goal."""
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.user_id,
+        required_access_level="editor",
+    )
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+    snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+    if snapshot is None or not snapshot.is_open:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no open goal")
+    if snapshot.goal.status == "paused":
+        raise HTTPException(status_code=409, detail="Resume the goal first.")
+    if snapshot.goal.status == "blocked":
+        raise HTTPException(status_code=409, detail="Reply in chat to unblock this goal.")
+
+    try:
+        await enqueue_goal_check_now(snapshot=snapshot, user_id=current_user.user_id)
+    except GoalBackgroundRunInFlightError as exc:
+        raise HTTPException(status_code=409, detail="The agent is already working on this goal.") from exc
+    except GoalCheckNowAlreadyQueuedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return await _goal_overview_for_snapshot(
+        conversation_id=conversation_id,
+        snapshot=snapshot,
+        user_id=current_user.user_id,
     )
 
 

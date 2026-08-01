@@ -30,6 +30,7 @@ from framework.batch.background_follow_up import (
 )
 from framework.batch.job_store import (
     count_item_statuses,
+    defer_processing_job,
     get_pending_items,
     get_status,
     is_terminal_async_job_status,
@@ -119,6 +120,7 @@ from framework.utils.conversation_stream_notifications import notify_conversatio
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
+_GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
@@ -1236,6 +1238,7 @@ async def process_async_job(
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
     if operation in {
         "child_message_wake",
+        "goal_check_now",
         "goal_continuation_follow_up",
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
@@ -1277,6 +1280,18 @@ async def process_async_job(
         ),
     )
     try:
+        if operation == "goal_check_now":
+            expected_goal_version = request_payload.get("goal_version")
+            if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
+                raise ValueError("goal_version must be a positive integer")
+            if expected_goal_version <= 0:
+                raise ValueError("goal_version must be a positive integer")
+            await process_goal_check_now_job(
+                job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                expected_goal_version=expected_goal_version,
+            )
+            return
         if operation == "child_message_wake":
             wants_reply = request_payload.get("wants_reply")
             if type(wants_reply) is not bool:
@@ -1480,6 +1495,98 @@ async def process_async_job(
         raise ValueError(f"Unsupported async operation '{operation}'")
     finally:
         clear_context()
+
+
+async def process_goal_check_now_job(
+    *,
+    job_id: str,
+    goal_id: str,
+    expected_goal_version: int,
+) -> None:
+    """Run a persisted user-requested goal reassessment."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(
+            f"mark_processing raised for goal check-now job {job_id}; cleaning up",
+            event="goal_check_now_mark_processing_failed",
+            data={"job_id": job_id},
+            exc_info=True,
+        )
+        return
+    if not started:
+        logger.info(
+            "Skipping goal check-now job because job is not queued",
+            event="goal_check_now_job_skipped",
+            data={"job_id": job_id},
+        )
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="goal-check-now", stop_event=heartbeat_stop),
+        name=f"goal_check_now_heartbeat_{job_id}",
+    )
+    try:
+        from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
+        from framework.services.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
+        from framework.services.goal_progress_follow_up import (
+            goal_progress_follow_up_call_id,
+            run_goal_progress_follow_up,
+        )
+        from framework.services.goal_service import GoalService
+
+        snapshot = await GoalService.get_goal(goal_id)
+        if snapshot is None:
+            raise ValueError(f"Goal {goal_id} not found for check-now reassessment")
+
+        if snapshot.goal.version == expected_goal_version:
+            await ensure_goal_background_run_slot(
+                conversation_id=snapshot.goal.conversation_id,
+                root_call_id=goal_progress_follow_up_call_id(
+                    goal_id,
+                    expected_goal_version,
+                    reason_key=GOAL_CHECK_NOW_REASON_KEY,
+                ),
+            )
+            await run_goal_progress_follow_up(
+                snapshot,
+                reason_key=GOAL_CHECK_NOW_REASON_KEY,
+                seed_note=USER_CHECK_NOW_SEED_NOTE,
+                allow_waiting_start=True,
+                expected_start_version=expected_goal_version,
+            )
+        await mark_completed(job_id)
+    except GoalBackgroundRunInFlightError as exc:
+        if await defer_processing_job(
+            job_id,
+            str(exc),
+            delay_seconds=_GOAL_CHECK_NOW_DEFER_SECONDS,
+        ):
+            logger.info(
+                "Goal check-now job deferred because another run is in flight",
+                event="goal_check_now_job_deferred",
+                data={
+                    "job_id": job_id,
+                    "goal_id": goal_id,
+                    "active_run_id": exc.active_run_id,
+                    "active_root_call_id": exc.active_root_call_id,
+                },
+            )
+            return
+        await mark_failed(job_id, str(exc))
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
+        logger.error(
+            "Goal check-now job failed",
+            event="goal_check_now_job_failed",
+            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
 
 
 async def process_goal_continuation_follow_up_job(
@@ -3464,6 +3571,7 @@ __all__ = [
     "process_provider_batch_submission",
     "poll_submitted_provider_batch_job",
     "process_async_job",
+    "process_goal_check_now_job",
     "process_goal_continuation_follow_up_job",
     "process_goal_start_follow_up_job",
     "process_goal_system_recheck_job",

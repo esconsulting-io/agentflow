@@ -192,6 +192,14 @@ def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None
     assert "sleep" not in prompt
 
 
+def test_goal_progress_follow_up_prompt_includes_check_now_seed_note() -> None:
+    seed_note = "The user requested an immediate re-check."
+
+    prompt = goal_progress_follow_up_prompt(_snapshot("waiting"), seed_note=seed_note)
+
+    assert prompt.startswith(f"{seed_note}\n\nContinue working on the active goal.")
+
+
 async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,6 +241,27 @@ async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
     assert result is terminal_snapshot
     trigger_follow_up.assert_awaited_once()
     checkpoint.assert_awaited_once()
+
+
+async def test_run_goal_progress_follow_up_rejects_revised_start_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot(status="waiting", version=2)
+    revised = _snapshot(status="waiting", version=3)
+    trigger_follow_up = AsyncMock()
+    monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, revised)
+
+    result = await run_goal_progress_follow_up(
+        snapshot,
+        allow_waiting_start=True,
+        expected_start_version=2,
+    )
+
+    assert result is revised
+    trigger_follow_up.assert_not_awaited()
 
 
 async def test_run_goal_progress_follow_up_does_not_start_from_waiting_by_default(

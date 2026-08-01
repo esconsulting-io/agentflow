@@ -89,6 +89,22 @@ async def test_continue_checkpoint_rejects_waiting_goal_with_active_continuation
     record_checkpoint.assert_not_awaited()
 
 
+async def test_checkpoint_goal_cannot_cancel_paused_goal(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_goal_feature(monkeypatch)
+    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=None))
+    record_checkpoint = AsyncMock()
+    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
+
+    with pytest.raises(ToolError, match="requires an active goal"):
+        await checkpoint_goal(
+            outcome="cancel",
+            status_message="Cancelled by agent.",
+            **_runtime_kwargs(),
+        )
+
+    record_checkpoint.assert_not_awaited()
+
+
 async def test_cancel_wait_closes_active_continuation_and_cues_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

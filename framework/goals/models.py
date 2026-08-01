@@ -526,7 +526,7 @@ def validate_goal_transition(from_status: GoalRunStatus, to_status: GoalRunStatu
         raise GoalContractError(f"Unsupported goal status: {to_status}")
     if from_status in GOAL_TERMINAL_STATUSES:
         raise GoalContractError("Terminal goals cannot be checkpointed")
-    if from_status == "paused":
+    if from_status == "paused" and to_status != "cancelled":
         raise GoalContractError("Paused goals must be resumed before checkpointing")
 
 

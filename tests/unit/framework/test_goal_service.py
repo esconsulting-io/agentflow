@@ -5,6 +5,7 @@ import json
 from typing import Any
 from unittest.mock import AsyncMock
 
+from pydantic import ValidationError
 import pytest
 
 from framework.goals.conversation_markers import (
@@ -32,6 +33,7 @@ from framework.services.goal_service import (
     GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY,
     GoalContinuationFollowUpEnqueueError,
     GoalContinuationRequestRecord,
+    GoalNotFoundError,
     GoalService,
     GoalServiceError,
     GoalVersionConflictError,
@@ -656,6 +658,64 @@ async def test_reopen_conversation_goal_enqueues_one_progress_reassessment(
     )
 
 
+async def test_cancel_conversation_goal_records_user_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    paused = _snapshot("paused")
+    cancelled = _snapshot("cancelled").model_copy(
+        update={"goal": _goal(version=4).model_copy(update={"status": "cancelled", "cancelled_at": _now()})}
+    )
+    record_checkpoint = AsyncMock(return_value=cancelled)
+    monkeypatch.setattr(GoalService, "get_latest_conversation_goal", AsyncMock(return_value=paused))
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+
+    result = await GoalService.cancel_conversation_goal(
+        "conv_1",
+        user_id="auth0|goal-controller",
+    )
+
+    assert result is cancelled
+    record_checkpoint.assert_awaited_once()
+    goal_id, checkpoint = record_checkpoint.await_args.args
+    assert goal_id == "goal_1"
+    assert checkpoint.expected_version == 3
+    assert checkpoint.outcome == "cancel"
+    assert checkpoint.actor_type == "user"
+    assert checkpoint.actor_id == "auth0|goal-controller"
+    assert checkpoint.status_message == "Cancelled by user."
+
+
+async def test_cancel_conversation_goal_rejects_terminal_goal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        GoalService,
+        "get_latest_conversation_goal",
+        AsyncMock(return_value=_snapshot("cancelled")),
+    )
+    record_checkpoint = AsyncMock()
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+
+    with pytest.raises(GoalNotFoundError, match="has no open goal"):
+        await GoalService.cancel_conversation_goal(
+            "conv_1",
+            user_id="auth0|goal-controller",
+        )
+
+    record_checkpoint.assert_not_awaited()
+
+
+async def test_cancel_conversation_goal_rejects_empty_status_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(GoalService, "get_latest_conversation_goal", AsyncMock(return_value=_snapshot("waiting")))
+    record_checkpoint = AsyncMock()
+    monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
+
+    with pytest.raises(ValidationError, match="status_message"):
+        await GoalService.cancel_conversation_goal(
+            "conv_1",
+            user_id="auth0|goal-controller",
+            status_message="",
+        )
+
+    record_checkpoint.assert_not_awaited()
+
+
 async def test_create_continuation_rejects_closed_duplicate_idempotency_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -975,6 +1035,118 @@ async def test_record_checkpoint_keeps_active_continuations_open_after_success(
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
     assert session.committed is True
     assert notifications == [("conv_1", True)]
+
+
+async def test_record_cancel_checkpoint_closes_continuations_and_records_user_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    goal = _goal(version=3).model_copy(update={"status": "waiting"})
+    cancelled_goal = goal.model_copy(
+        update={
+            "status": "cancelled",
+            "version": 4,
+            "cancelled_at": _now(),
+            "updated_at": _now(),
+        }
+    )
+    snapshot = GoalSnapshot(goal=cancelled_goal)
+    continuation = _continuation()
+    calls: list[tuple[str, dict[str, Any]]] = []
+    workflow_cancellations: list[tuple[list[GoalContinuationData], str]] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return goal
+
+    async def _fetch_criteria_for_update(_session: _Session, goal_id: str) -> list[Any]:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return []
+
+    async def _update_goal_run(_session: _Session, **kwargs: Any) -> GoalRunData:
+        calls.append(("update_goal_run", kwargs))
+        return cancelled_goal
+
+    async def _append_event(_session: _Session, **kwargs: Any) -> int:
+        calls.append(("append_event", kwargs))
+        return 42
+
+    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+        calls.append(("project_conversation_goal_snapshot", kwargs))
+
+    async def _close_open_continuations(_session: _Session, **kwargs: Any) -> list[GoalContinuationData]:
+        calls.append(("close_open_continuations", kwargs))
+        return [continuation]
+
+    async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
+        calls.append(("project_goal_attention_marker", kwargs))
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return snapshot
+
+    async def _cancel_workflows(
+        continuations: list[GoalContinuationData],
+        *,
+        reason: str,
+    ) -> None:
+        workflow_cancellations.append((continuations, reason))
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(
+        GoalService,
+        "_cancel_workflow_instances_for_closed_continuations",
+        staticmethod(_cancel_workflows),
+    )
+
+    result = await GoalService.record_checkpoint(
+        "goal_1",
+        GoalCheckpoint(
+            expected_version=3,
+            outcome="cancel",
+            actor_type="user",
+            actor_id="auth0|goal-controller",
+            status_message="Cancelled by user.",
+        ),
+    )
+
+    assert result is snapshot
+    assert session.committed is True
+    assert snapshot.goal.status == "cancelled"
+    assert snapshot.goal.cancelled_at == _now()
+    call_map = dict(calls)
+    assert call_map["update_goal_run"]["status"] == "cancelled"
+    assert call_map["append_event"]["event_type"] == "checkpointed"
+    assert call_map["append_event"]["actor_type"] == "user"
+    assert call_map["append_event"]["actor_id"] == "auth0|goal-controller"
+    assert call_map["close_open_continuations"] == {
+        "goal_id": "goal_1",
+        "status": "cancelled",
+        "now": _now(),
+    }
+    assert workflow_cancellations == [
+        ([continuation], "AgentFlow goal checkpointed cancelled."),
+    ]
 
 
 async def test_record_checkpoint_wait_keeps_active_continuation_open(

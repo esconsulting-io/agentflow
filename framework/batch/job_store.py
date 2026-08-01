@@ -31,6 +31,7 @@ ASYNC_JOB_OPERATIONS = {
     "child_message_wake",
     "sub_agent_async",
     "tool_async",
+    "goal_check_now",
     "goal_continuation_follow_up",
     "goal_progress_follow_up",
     "goal_start_follow_up",
@@ -793,6 +794,31 @@ async def retry_processing_job(
                 "retry_at": now,
                 "retry_backoff_seconds": retry_backoff_seconds,
             },
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def defer_processing_job(job_id: str, error: str, *, delay_seconds: float) -> bool:
+    """Return a processing job to the queue after a delay without consuming retry budget."""
+    db = await get_database()
+    run_after = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'queued',
+                    started_at = NULL,
+                    completed_at = NULL,
+                    error = :error,
+                    run_after = :run_after,
+                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                WHERE id = :job_id
+                  AND status = 'processing'
+                """
+            ),
+            {"job_id": job_id, "error": error, "run_after": run_after},
         )
         await session.commit()
         return (result.rowcount or 0) > 0
@@ -1938,5 +1964,6 @@ __all__ = [
     "recover_stale_async_jobs",
     "recover_stale_batch_jobs",
     "refresh_processing_lease",
+    "defer_processing_job",
     "update_provider_batch_metadata",
 ]
