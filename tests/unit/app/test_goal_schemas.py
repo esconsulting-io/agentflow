@@ -12,7 +12,14 @@ from app.schemas.goals import (
     GoalUpdateRequest,
     goal_overview_response,
 )
-from framework.goals.models import GoalContinuationData, GoalEventData, GoalRunData, GoalSnapshot
+from framework.database.base import ConversationMarkerData
+from framework.goals.models import (
+    GoalContinuationData,
+    GoalCriterionData,
+    GoalEventData,
+    GoalRunData,
+    GoalSnapshot,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -74,6 +81,91 @@ def test_goal_overview_timeline_allows_non_checkpoint_events_without_checkpoint_
     assert timeline_item.outcome is None
     assert timeline_item.summary is None
     assert timeline_item.status_message is None
+
+
+def test_goal_overview_timestamps_identify_utc() -> None:
+    snapshot = GoalSnapshot(
+        goal=_snapshot().goal.model_copy(
+            update={
+                "status": "completed",
+                "deadline_at": _now() + timedelta(hours=1),
+                "completed_at": _now() + timedelta(minutes=5),
+            }
+        ),
+        criteria=[
+            GoalCriterionData(
+                id="criterion_1",
+                goal_id="goal_1",
+                title="Meeting booked",
+                status="satisfied",
+                ordinal=0,
+                created_at=_now() + timedelta(minutes=1),
+                updated_at=_now() + timedelta(minutes=2),
+            )
+        ],
+    )
+    continuation = _continuation(status="completed").model_copy(
+        update={
+            "expected_fire_at": _now() + timedelta(minutes=3),
+            "health_check_at": _now() + timedelta(minutes=4),
+            "completed_at": _now() + timedelta(minutes=5),
+        }
+    )
+    attention = ConversationMarkerData(
+        id="marker_1",
+        conversation_id="conv_1",
+        kind="needs_review",
+        created_at=_now(),
+        updated_at=_now() + timedelta(minutes=2),
+    )
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=snapshot,
+        events=[_event({})],
+        continuations=[continuation],
+        attention_marker=attention,
+    )
+
+    assert response.goal is not None
+    assert response.goal.created_at == "2026-06-18T12:00:00+00:00"
+    assert response.goal.updated_at == "2026-06-18T12:00:00+00:00"
+    assert response.goal.deadline_at == "2026-06-18T13:00:00+00:00"
+    assert response.goal.completed_at == "2026-06-18T12:05:00+00:00"
+    assert response.criteria[0].created_at == "2026-06-18T12:01:00+00:00"
+    assert response.criteria[0].updated_at == "2026-06-18T12:02:00+00:00"
+    assert response.attention is not None
+    assert response.attention.updated_at == "2026-06-18T12:02:00+00:00"
+    assert response.timeline[0].created_at == "2026-06-18T12:00:00+00:00"
+    assert response.continuations[0].created_at == "2026-06-18T12:00:00+00:00"
+    assert response.continuations[0].updated_at == "2026-06-18T12:00:00+00:00"
+    assert response.continuations[0].expected_fire_at == "2026-06-18T12:03:00+00:00"
+    assert response.continuations[0].health_check_at == "2026-06-18T12:04:00+00:00"
+    assert response.continuations[0].completed_at == "2026-06-18T12:05:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("status", "field_name"),
+    [("cancelled", "cancelled_at"), ("failed", "failed_at")],
+)
+def test_goal_overview_continuation_terminal_timestamps_identify_utc(status: str, field_name: str) -> None:
+    continuation = _continuation(status=status).model_copy(update={field_name: _now()})
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(),
+        continuations=[continuation],
+    )
+
+    assert getattr(response.continuations[0], field_name) == "2026-06-18T12:00:00+00:00"
+
+
+def test_goal_overview_cancelled_timestamp_identifies_utc() -> None:
+    snapshot = GoalSnapshot(goal=_snapshot().goal.model_copy(update={"status": "cancelled", "cancelled_at": _now()}))
+
+    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot)
+
+    assert response.goal is not None
+    assert response.goal.cancelled_at == "2026-06-18T12:00:00+00:00"
 
 
 def test_goal_start_request_rejects_past_deadline() -> None:
@@ -156,7 +248,7 @@ def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
     assert [event.id for event in response.timeline] == ["gevt_wait_1", "gevt_progress", "gevt_wait_2"]
     assert response.timeline[0].is_current_status is False
     assert response.timeline[0].resolved_by_event_id == "gevt_progress"
-    assert response.timeline[0].resolved_at == progress.created_at.isoformat()
+    assert response.timeline[0].resolved_at == "2026-06-18T12:02:00+00:00"
     assert response.timeline[1].is_current_status is False
     assert response.timeline[1].resolved_by_event_id is None
     assert response.timeline[2].is_current_status is True
@@ -191,7 +283,7 @@ def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
     response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot)
 
     assert response.goal is not None
-    assert response.goal.archived_at == archived_at.isoformat()
+    assert response.goal.archived_at == "2026-06-18T12:05:00+00:00"
     assert response.goal.elapsed_seconds == 300
     assert response.goal.is_active is False
     assert response.goal.is_paused is False

@@ -38,7 +38,7 @@ from framework.goals.models import (
     StrictPositiveInt,
 )
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
-from framework.utils.datetime_utils import seconds_between, utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between, utc_now_naive
 
 _MISSING = object()
 _VALIDATION_CONVERSATION_ID = "conversation_validation"
@@ -349,12 +349,6 @@ def goal_overview_response(
     )
 
 
-def _to_iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return value.isoformat()
-
-
 def _evidence_response(evidence: GoalEvidence) -> GoalOverviewEvidenceResponse:
     return GoalOverviewEvidenceResponse(
         source_type=evidence.source_type,
@@ -377,12 +371,12 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
         created_by_user_id=goal.created_by_user_id,
         current_summary=goal.current_summary,
         current_status_message=goal.current_status_message,
-        deadline_at=_to_iso(goal.deadline_at),
-        created_at=_to_iso(goal.created_at) or "",
-        updated_at=_to_iso(goal.updated_at) or "",
-        completed_at=_to_iso(goal.completed_at),
-        cancelled_at=_to_iso(goal.cancelled_at),
-        archived_at=_to_iso(goal.archived_at),
+        deadline_at=iso_or_none(goal.deadline_at, assume_utc=True),
+        created_at=as_utc_aware(goal.created_at).isoformat(),
+        updated_at=as_utc_aware(goal.updated_at).isoformat(),
+        completed_at=iso_or_none(goal.completed_at, assume_utc=True),
+        cancelled_at=iso_or_none(goal.cancelled_at, assume_utc=True),
+        archived_at=iso_or_none(goal.archived_at, assume_utc=True),
         elapsed_seconds=_elapsed_seconds(start=goal.created_at, end=closed_at),
         seconds_until_deadline=seconds_until_deadline,
         is_overdue=closed_at is None and seconds_until_deadline is not None and seconds_until_deadline < 0,
@@ -405,8 +399,8 @@ def _criterion_responses(snapshot: GoalSnapshot) -> list[GoalOverviewCriterionRe
             ordinal=criterion.ordinal,
             note=criterion.note,
             evidence=[_evidence_response(evidence) for evidence in criterion.evidence],
-            created_at=_to_iso(criterion.created_at) or "",
-            updated_at=_to_iso(criterion.updated_at) or "",
+            created_at=as_utc_aware(criterion.created_at).isoformat(),
+            updated_at=as_utc_aware(criterion.updated_at).isoformat(),
         )
         for criterion in snapshot.criteria
     ]
@@ -416,7 +410,7 @@ def _attention_response(marker: ConversationMarkerData) -> GoalOverviewAttention
     return GoalOverviewAttentionResponse(
         id=marker.id,
         kind=marker.kind,
-        updated_at=_to_iso(marker.updated_at) or "",
+        updated_at=as_utc_aware(marker.updated_at).isoformat(),
     )
 
 
@@ -427,13 +421,13 @@ def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewCo
         status=continuation.status,
         summary=continuation.summary,
         wait_kind=continuation.wait_kind,
-        expected_fire_at=_to_iso(continuation.expected_fire_at),
-        health_check_at=_to_iso(continuation.health_check_at),
-        created_at=_to_iso(continuation.created_at) or "",
-        updated_at=_to_iso(continuation.updated_at) or "",
-        completed_at=_to_iso(continuation.completed_at),
-        cancelled_at=_to_iso(continuation.cancelled_at),
-        failed_at=_to_iso(continuation.failed_at),
+        expected_fire_at=iso_or_none(continuation.expected_fire_at, assume_utc=True),
+        health_check_at=iso_or_none(continuation.health_check_at, assume_utc=True),
+        created_at=as_utc_aware(continuation.created_at).isoformat(),
+        updated_at=as_utc_aware(continuation.updated_at).isoformat(),
+        completed_at=iso_or_none(continuation.completed_at, assume_utc=True),
+        cancelled_at=iso_or_none(continuation.cancelled_at, assume_utc=True),
+        failed_at=iso_or_none(continuation.failed_at, assume_utc=True),
     )
 
 
@@ -472,7 +466,9 @@ def _event_response(
         status_message=_payload_string(event.payload, "status_message"),
         is_current_status=is_current_status,
         resolved_by_event_id=resolved_by_event.id if resolved_by_event is not None else None,
-        resolved_at=_to_iso(resolved_by_event.created_at) if resolved_by_event is not None else None,
+        resolved_at=iso_or_none(resolved_by_event.created_at, assume_utc=True)
+        if resolved_by_event is not None
+        else None,
         evidence=[_evidence_response(evidence) for evidence in event.evidence],
         continuation_status=_payload_continuation_status(event.payload)
         if event.event_type == "continuation_closed"
@@ -480,7 +476,7 @@ def _event_response(
         continuation_reason=_payload_string(event.payload, "reason")
         if event.event_type in {"continuation_closed", "continuation_ignored"}
         else None,
-        created_at=_to_iso(event.created_at) or "",
+        created_at=as_utc_aware(event.created_at).isoformat(),
     )
 
 
