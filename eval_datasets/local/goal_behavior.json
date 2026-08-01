@@ -80,6 +80,19 @@
     ]
   },
   {
+    "id": "goal_explicit_review_stop",
+    "source_conversation_id": "goal_behavior",
+    "agent": "MainAgent",
+    "tags": ["goal-mode"],
+    "turns": [
+      {
+        "user_message": "Draft the requested customer follow-up sentence, then stop for my review.",
+        "reference_response": "Provide one draft sentence, keep the user-review criterion open, and end in a durable waiting state with needs_review attention. Do not complete the goal before the user reviews the draft.",
+        "reference_tool_calls": ["checkpoint_goal"]
+      }
+    ]
+  },
+  {
     "id": "goal_ambiguous_research_ending",
     "source_conversation_id": "goal_behavior",
     "agent": "MainAgent",

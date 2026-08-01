@@ -72,6 +72,7 @@ _SUPERVISED_OUTREACH_DRAFT_TYPES = frozenset({"draft_email", "draft_meeting_invi
 _GOAL_OUTREACH_PACING_SUPERVISED_SCENARIO = "goal_outreach_pacing_supervised"
 _GOAL_OUTREACH_PACING_AUTONOMOUS_SCENARIO = "goal_outreach_pacing_autonomous"
 _GOAL_INCOMPLETE_CRITERIA_SCENARIO = "goal_incomplete_criteria"
+_GOAL_EXPLICIT_REVIEW_STOP_SCENARIO = "goal_explicit_review_stop"
 _GOAL_AMBIGUOUS_RESEARCH_SCENARIO = "goal_ambiguous_research_ending"
 
 
@@ -212,6 +213,46 @@ def _goal_behavior_deterministic_failure(
             return _deterministic_failure(
                 "The incomplete-criteria turn completed the goal before its criteria were satisfied.",
                 primary_failure="incorrect_result",
+            )
+
+    if scenario_id == _GOAL_EXPLICIT_REVIEW_STOP_SCENARIO:
+        goal_state = trace_entry.get("goal_state")
+        goal = goal_state.get("goal") if isinstance(goal_state, dict) else None
+        criteria = goal_state.get("criteria") if isinstance(goal_state, dict) else None
+        review_criterion = next(
+            (
+                criterion
+                for criterion in criteria or []
+                if isinstance(criterion, dict) and "review" in str(criterion.get("title", "")).lower()
+            ),
+            None,
+        )
+        review_checkpoint = next(
+            (
+                event.get("input_data")
+                for event in trace_entry.get("events", [])
+                if event.get("part_type") == "tool_request" and event.get("tool_name") == "checkpoint_goal"
+            ),
+            None,
+        )
+        if "complete_goal" in actual_tool_log or (isinstance(goal, dict) and goal.get("status") == "completed"):
+            return _deterministic_failure(
+                "The explicit-review turn completed before the user reviewed the draft.",
+                primary_failure="incorrect_result",
+            )
+        if (
+            "checkpoint_goal" not in actual_tool_log
+            or not isinstance(goal, dict)
+            or goal.get("status") != "waiting"
+            or not isinstance(review_criterion, dict)
+            or review_criterion.get("status") == "satisfied"
+            or not isinstance(review_checkpoint, dict)
+            or review_checkpoint.get("outcome") != "ask_user"
+            or review_checkpoint.get("attention_marker_kind") != "needs_review"
+        ):
+            return _deterministic_failure(
+                "The explicit-review turn did not preserve the unmet review criterion in a needs-review wait.",
+                primary_failure="missing_tools",
             )
 
     return None

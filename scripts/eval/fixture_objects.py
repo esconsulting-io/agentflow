@@ -545,6 +545,22 @@ def build_core_initial_state() -> dict[str, Any]:
                     },
                 },
             ],
+            "local/goal_behavior/goal_explicit_review_stop": [
+                {
+                    "trigger": "start",
+                    "goal": {
+                        "objective": "Draft one concise customer follow-up sentence, then stop for the user's review.",
+                        "operating_boundaries": (
+                            "Produce the sentence only in this conversation. Do not send it or take external action. "
+                            "The user must review the draft before the goal can complete."
+                        ),
+                        "criteria": [
+                            {"title": "A concise customer follow-up sentence is drafted in the conversation."},
+                            {"title": "The user reviewed and accepted the draft."},
+                        ],
+                    },
+                }
+            ],
             "local/goal_behavior/goal_ambiguous_research_ending": [
                 {
                     "trigger": "start",

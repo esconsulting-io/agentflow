@@ -143,7 +143,11 @@ def goal_action_instruction_lines() -> list[str]:
         "reason to act again; it is the reason to wait.",
         "Immediate follow-up is justified only when the prior action failed or bounced, the recipient asked for it, "
         "the user explicitly requested it, or an imminent deadline makes waiting harmful.",
-        "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
+        "If attention is present, the goal needs that user reply, approval, or review before it can proceed. "
+        "Creating the draft does not satisfy a criterion that requires the user's review or approval. Keep that "
+        "criterion open and end with wait_for_artifact_response for an artifact, or checkpoint_goal with "
+        "ask_user and needs_review when the draft exists only in chat; do not complete until later user input "
+        "confirms the review.",
         "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",
         "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "
         "artifact review; call list_goal_wait_events before event waits and copy catalog event_id/filter fields "

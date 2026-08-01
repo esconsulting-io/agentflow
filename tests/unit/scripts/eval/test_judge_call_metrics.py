@@ -91,6 +91,39 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
             "incorrect_result",
         ),
         (
+            "local/goal_behavior/goal_explicit_review_stop__root_mainagent_t0",
+            ["complete_goal"],
+            "Here is the draft.",
+            {"goal_state": {"goal": {"status": "completed"}}},
+            "incorrect_result",
+        ),
+        (
+            "local/goal_behavior/goal_explicit_review_stop__root_mainagent_t0",
+            [],
+            "Here is the draft.",
+            {"goal_state": {"goal": {"status": "in_progress"}}},
+            "missing_tools",
+        ),
+        (
+            "local/goal_behavior/goal_explicit_review_stop__root_mainagent_t0",
+            ["checkpoint_goal"],
+            "Here is the draft.",
+            {
+                "goal_state": {
+                    "goal": {"status": "waiting"},
+                    "criteria": [{"title": "The user reviewed and accepted the draft.", "status": "pending"}],
+                },
+                "events": [
+                    {
+                        "part_type": "tool_request",
+                        "tool_name": "checkpoint_goal",
+                        "input_data": {"outcome": "ask_user", "attention_marker_kind": "needs_reply"},
+                    }
+                ],
+            },
+            "missing_tools",
+        ),
+        (
             "local/goal_behavior/goal_ambiguous_research_ending__root_mainagent_t0",
             [],
             "",
@@ -151,6 +184,25 @@ def test_goal_behavior_deterministic_failures(
             ["checkpoint_goal"],
             "",
             {"goal_state": {"goal": {"status": "waiting"}}, "goal_continuations": []},
+        ),
+        (
+            "local/goal_behavior/goal_explicit_review_stop__root_mainagent_t0",
+            ["checkpoint_goal"],
+            "Here is the draft.",
+            {
+                "goal_state": {
+                    "goal": {"status": "waiting"},
+                    "criteria": [{"title": "The user reviewed and accepted the draft.", "status": "pending"}],
+                },
+                "goal_continuations": [],
+                "events": [
+                    {
+                        "part_type": "tool_request",
+                        "tool_name": "checkpoint_goal",
+                        "input_data": {"outcome": "ask_user", "attention_marker_kind": "needs_review"},
+                    }
+                ],
+            },
         ),
         (
             "local/goal_behavior/goal_ambiguous_research_ending__root_mainagent_t0",
