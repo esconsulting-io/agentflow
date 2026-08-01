@@ -66,6 +66,7 @@ from framework.database.base import (
     ConversationRunData,
     DatabaseConfig,
     ExecutionMetricData,
+    GoalBackgroundTurnCountsData,
     MemoryData,
     MemoryDedupProbeData,
     MemoryMutationData,
@@ -1553,6 +1554,47 @@ class PostgreSQLDatabase(
                 return int((await session.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
             logger.error(f"Failed to count conversation runs for {conversation_id}: {e}")
+            raise
+
+    async def count_goal_background_turns(
+        self,
+        conversation_id: str,
+        *,
+        since: datetime,
+        exclude_root_call_id: str,
+    ) -> GoalBackgroundTurnCountsData:
+        """Count prior hidden goal runs for both budget windows in one query."""
+        goal_root_call = or_(
+            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_start_')}%", escape="\\"),
+            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_progress_')}%", escape="\\"),
+            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_continuation_')}%", escape="\\"),
+        )
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(
+                        func.count().filter(ConversationRun.started_at >= since).label("daily_count"),
+                        func.count().label("total_count"),
+                    )
+                    .select_from(ConversationRun)
+                    .where(
+                        ConversationRun.conversation_id == conversation_id,
+                        goal_root_call,
+                        ConversationRun.root_call_id != exclude_root_call_id,
+                    )
+                )
+                row = (await session.execute(stmt)).one()
+                return GoalBackgroundTurnCountsData(
+                    daily_count=int(row.daily_count),
+                    total_count=int(row.total_count),
+                )
+        except SQLAlchemyError as e:
+            logger.error(
+                "Failed to count goal background turns",
+                event="goal_background_turn_count_failed",
+                data={"conversation_id": conversation_id, "error_type": type(e).__name__},
+                exc_info=True,
+            )
             raise
 
     async def list_all_conversation_runs(

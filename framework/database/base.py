@@ -422,6 +422,13 @@ class ConversationRunData(BaseModel):
     metadata: JsonObjectBag = Field(default_factory=dict)
 
 
+class GoalBackgroundTurnCountsData(TypedDict):
+    """Aggregate hidden goal-run counts for budget enforcement."""
+
+    daily_count: int
+    total_count: int
+
+
 class ConversationMarkerData(BaseModel):
     """Data structure for user/system-facing conversation markers.
 

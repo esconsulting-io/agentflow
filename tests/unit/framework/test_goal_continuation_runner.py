@@ -249,6 +249,7 @@ def _stub_follow_up_context(
     contract_snapshot: GoalSnapshot | None = None,
 ) -> None:
     monkeypatch.setattr(module, "ensure_goal_background_run_slot", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "enforce_goal_background_turn_budget", AsyncMock(return_value=None))
 
     async def _load_goal_follow_up_context(*, conversation_id: str, goal_id: str | None = None) -> GoalFollowUpContext:
         assert conversation_id == snapshot.goal.conversation_id

@@ -90,6 +90,7 @@ def _stub_follow_up_contexts(
     load_context = AsyncMock(side_effect=[_follow_up_context(snapshot) for snapshot in snapshots])
     monkeypatch.setattr(module, "load_goal_follow_up_context", load_context)
     monkeypatch.setattr(module, "ensure_goal_background_run_slot", AsyncMock())
+    monkeypatch.setattr(module, "enforce_goal_background_turn_budget", AsyncMock(return_value=None))
     return load_context
 
 

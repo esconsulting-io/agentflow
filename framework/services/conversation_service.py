@@ -34,6 +34,7 @@ from framework.database.base import (
     ConversationPartData,
     ConversationRecallMatch,
     ConversationRunData,
+    GoalBackgroundTurnCountsData,
     dedupe_conversation_context_refs,
     json_object_arg,
     validate_conversation_grant_source,
@@ -931,6 +932,21 @@ class ConversationService:
             ConversationService._validate_run_status(status)
         db = await get_database()
         return await db.count_conversation_runs(conversation_id, status=status)
+
+    @staticmethod
+    async def count_goal_background_turns(
+        conversation_id: str,
+        *,
+        since: datetime,
+        exclude_root_call_id: str,
+    ) -> GoalBackgroundTurnCountsData:
+        """Count prior hidden goal runs for rolling and lifetime budgets."""
+        db = await get_database()
+        return await db.count_goal_background_turns(
+            conversation_id,
+            since=since,
+            exclude_root_call_id=exclude_root_call_id,
+        )
 
     @staticmethod
     async def list_all_runs(

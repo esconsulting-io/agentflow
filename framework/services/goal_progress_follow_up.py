@@ -10,7 +10,10 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
+from framework.services.goal_background_run_guard import (
+    enforce_goal_background_turn_budget,
+    ensure_goal_background_run_slot,
+)
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalService
@@ -65,6 +68,9 @@ async def run_goal_progress_follow_up(
         conversation_id=current.goal.conversation_id,
         root_call_id=root_call_id,
     )
+    budget_checkpoint = await enforce_goal_background_turn_budget(current, root_call_id=root_call_id)
+    if budget_checkpoint is not None:
+        return budget_checkpoint
     conversation_run_id: str | None = None
     try:
         effective_run_user_id = current.goal.created_by_user_id if run_user_id is None else run_user_id

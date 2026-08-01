@@ -1,9 +1,20 @@
-"""Serialization guard for hidden goal follow-up runs."""
+"""Guards for hidden goal follow-up runs."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
+from config import settings
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
+from framework.goals.models import GoalCheckpoint, GoalSnapshot
+from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_service import GoalService
+from framework.utils.datetime_utils import utc_now_naive
+
+logger = get_logger()
+
+_BUDGET_ACTOR_ID = "goal_turn_budget"
 
 
 class GoalBackgroundRunInFlightError(RuntimeError):
@@ -27,3 +38,61 @@ async def ensure_goal_background_run_slot(*, conversation_id: str, root_call_id:
     for active_run in runs:
         if active_run.root_call_id != root_call_id:
             raise GoalBackgroundRunInFlightError(conversation_id=conversation_id, active_run=active_run)
+
+
+async def enforce_goal_background_turn_budget(
+    snapshot: GoalSnapshot,
+    *,
+    root_call_id: str,
+) -> GoalSnapshot | None:
+    """Return a waiting checkpoint when a hidden turn would exceed either limit."""
+    counts = await ConversationService.count_goal_background_turns(
+        snapshot.goal.conversation_id,
+        since=utc_now_naive() - timedelta(hours=24),
+        exclude_root_call_id=root_call_id,
+    )
+    daily_count = counts["daily_count"]
+    total_count = counts["total_count"]
+    if (
+        daily_count < settings.GOAL_MAX_BACKGROUND_TURNS_PER_DAY
+        and total_count < settings.GOAL_MAX_BACKGROUND_TURNS_TOTAL
+    ):
+        return
+
+    if daily_count >= settings.GOAL_MAX_BACKGROUND_TURNS_PER_DAY:
+        status_message = (
+            f"This goal hit its automatic work limit ({daily_count} background steps today). "
+            "Review the timeline and send a message to continue."
+        )
+    else:
+        status_message = (
+            f"This goal hit its lifetime automatic work limit ({total_count} background steps). "
+            "Review the timeline and send a message to continue."
+        )
+
+    logger.info(
+        "Goal background-turn budget exhausted",
+        event="goal_turn_budget_exhausted",
+        data={
+            "goal_id": snapshot.goal.id,
+            "daily_count": daily_count,
+            "total_count": total_count,
+        },
+    )
+    return await GoalService.record_checkpoint(
+        snapshot.goal.id,
+        GoalCheckpoint(
+            expected_version=snapshot.goal.version,
+            outcome="ask_user",
+            actor_type="system",
+            actor_id=_BUDGET_ACTOR_ID,
+            summary="Automatic goal work limit reached.",
+            status_message=status_message,
+            idempotency_key=f"goal_turn_budget_exhausted:{root_call_id}",
+            attention_marker_kind="needs_reply",
+            metadata={
+                "daily_count": daily_count,
+                "total_count": total_count,
+            },
+        ),
+    )

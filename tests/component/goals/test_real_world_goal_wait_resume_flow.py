@@ -187,6 +187,11 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuation_runner, "ensure_goal_background_run_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(
         goal_continuation_runner,
+        "enforce_goal_background_turn_budget",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        goal_continuation_runner,
         "load_goal_follow_up_context",
         AsyncMock(return_value=_follow_up_context(record.snapshot)),
     )

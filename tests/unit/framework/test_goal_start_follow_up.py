@@ -25,6 +25,17 @@ from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def _allow_background_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_start_follow_up
+
+    monkeypatch.setattr(
+        goal_start_follow_up,
+        "enforce_goal_background_turn_budget",
+        AsyncMock(return_value=None),
+    )
+
+
 def _now() -> datetime:
     return datetime(2026, 6, 21, 12, 0, 0)
 
