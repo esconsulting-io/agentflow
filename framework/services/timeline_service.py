@@ -1097,7 +1097,7 @@ class TimelineBuilder:
                 else None
             ),
         }
-        if reasoning_summary:
+        if reasoning_summary and not (user_part and bool(user_part.extra_metadata.get("ui_hidden"))):
             asst_msg["reasoningSummary"] = reasoning_summary
         return asst_msg
 
