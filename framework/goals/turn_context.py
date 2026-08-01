@@ -400,7 +400,10 @@ def _progress_prompt_payload(snapshot: GoalSnapshot) -> dict[str, Any]:
         elif criterion.status in _CRITERIA_OPEN_STATUSES:
             counts["open"] += 1
     if counts["total"] == 0:
-        summary = "No explicit criteria set"
+        summary = (
+            "No success criteria yet — define them with update_goal_criteria before substantive work; "
+            "completion is impossible without criteria."
+        )
     else:
         summary = f"{counts['satisfied']}/{counts['total']} criteria satisfied"
     return {

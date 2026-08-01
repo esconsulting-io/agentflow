@@ -534,10 +534,15 @@ def validate_completed_checkpoint(criteria: Iterable[GoalCriterionData], checkpo
     """Reject completion that lacks evidence or contradicts open criteria."""
     if goal_status_for_checkpoint(checkpoint) != "completed":
         return
+    future_statuses = {criterion.id: criterion.status for criterion in criteria}
+    if not future_statuses:
+        raise GoalContractError(
+            "This goal has no success criteria. Define what done means with update_goal_criteria "
+            "(or confirm criteria with the user), then complete with evidence per criterion."
+        )
     if not checkpoint.evidence and not any(update.evidence for update in checkpoint.criterion_updates):
         raise GoalContractError("completed checkpoints require completion-grade evidence")
 
-    future_statuses = {criterion.id: criterion.status for criterion in criteria}
     for update in checkpoint.criterion_updates:
         if update.status is not None:
             future_statuses[update.criterion_id] = update.status

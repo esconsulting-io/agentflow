@@ -289,6 +289,23 @@ def test_completed_checkpoint_rejects_incomplete_criteria() -> None:
         validate_completed_checkpoint([_criterion("gcrit_1", "pending")], checkpoint)
 
 
+def test_completed_checkpoint_rejects_zero_criteria() -> None:
+    checkpoint = GoalCheckpoint(
+        expected_version=2,
+        outcome="complete",
+        actor_type="agent",
+        evidence=[_evidence("The objective appears complete")],
+    )
+
+    with pytest.raises(GoalContractError) as exc_info:
+        validate_completed_checkpoint([], checkpoint)
+
+    assert str(exc_info.value) == (
+        "This goal has no success criteria. Define what done means with update_goal_criteria "
+        "(or confirm criteria with the user), then complete with evidence per criterion."
+    )
+
+
 def test_completed_checkpoint_accepts_satisfied_criteria_with_evidence() -> None:
     checkpoint = GoalCheckpoint(
         expected_version=2,
@@ -305,6 +322,18 @@ def test_completed_checkpoint_accepts_satisfied_criteria_with_evidence() -> None
     )
 
     validate_completed_checkpoint([_criterion("gcrit_1", "pending")], checkpoint)
+
+
+def test_cancelled_checkpoint_does_not_require_criteria() -> None:
+    checkpoint = GoalCheckpoint(
+        expected_version=2,
+        outcome="cancel",
+        actor_type="agent",
+        summary="The user cancelled the goal.",
+        status_message="The user cancelled the goal.",
+    )
+
+    validate_completed_checkpoint([], checkpoint)
 
 
 def test_terminal_goals_cannot_be_reopened() -> None:

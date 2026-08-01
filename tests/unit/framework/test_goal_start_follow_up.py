@@ -428,4 +428,14 @@ def test_goal_start_follow_up_prompt_orders_criteria() -> None:
     assert "tactful timing" in prompt
     assert "ask for or request that next step" in prompt
     assert "wait for another user message" not in prompt
+    assert "update_goal_criteria" not in prompt
     assert "sleep" not in prompt
+
+
+def test_goal_start_follow_up_prompt_requires_intake_without_criteria() -> None:
+    snapshot = _snapshot().model_copy(update={"criteria": []})
+
+    prompt = goal_start_follow_up_prompt(snapshot)
+
+    assert "draft 1-5 concrete success criteria with update_goal_criteria" in prompt.lower()
+    assert "confirm with the user only if the objective is genuinely ambiguous" in prompt

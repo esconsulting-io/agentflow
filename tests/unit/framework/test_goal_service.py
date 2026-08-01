@@ -18,6 +18,8 @@ from framework.goals.models import (
     GoalContinuationCreate,
     GoalContinuationData,
     GoalContinuationRequest,
+    GoalContractError,
+    GoalCriterionData,
     GoalDetailsUpdate,
     GoalEventData,
     GoalEvidence,
@@ -737,6 +739,52 @@ async def test_record_checkpoint_rejects_stale_expected_version_before_mutation(
     assert session.committed is False
 
 
+async def test_record_checkpoint_rejects_zero_criteria_before_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    update_goal_run = AsyncMock()
+    append_event = AsyncMock()
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert goal_id == "goal_1"
+        return _goal(version=3)
+
+    async def _fetch_criteria_for_update(_session: _Session, goal_id: str) -> list[Any]:
+        assert goal_id == "goal_1"
+        return []
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(update_goal_run))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(append_event))
+
+    checkpoint = GoalCheckpoint(
+        expected_version=3,
+        outcome="complete",
+        actor_type="agent",
+        summary="The objective appears complete.",
+        evidence=[
+            GoalEvidence(
+                source_type="conversation_part",
+                source_id="part_1",
+                summary="The assistant reported the objective complete.",
+            )
+        ],
+    )
+
+    with pytest.raises(GoalContractError, match="update_goal_criteria"):
+        await GoalService.record_checkpoint("goal_1", checkpoint)
+
+    update_goal_run.assert_not_awaited()
+    append_event.assert_not_awaited()
+    assert session.committed is False
+
+
 async def test_record_checkpoint_returns_snapshot_for_duplicate_idempotency_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1100,7 +1148,17 @@ async def test_record_checkpoint_adds_goal_completed_event_before_stream_notific
     async def _fetch_criteria_for_update(_session: _Session, goal_id: str) -> list[Any]:
         assert _session is session
         assert goal_id == "goal_1"
-        return []
+        return [
+            GoalCriterionData(
+                id="gcrit_1",
+                goal_id="goal_1",
+                title="Deliver the requested poem",
+                status="satisfied",
+                ordinal=0,
+                created_at=_now(),
+                updated_at=_now(),
+            )
+        ]
 
     async def _update_goal_run(_session: _Session, **kwargs: Any) -> GoalRunData:
         assert _session is session

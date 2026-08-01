@@ -7,7 +7,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.goals.models import GoalCheckpoint, GoalCriterionData, GoalEventData, GoalRunData, GoalSnapshot
+from framework.goals.models import (
+    GoalCheckpoint,
+    GoalContractError,
+    GoalCriterionData,
+    GoalEventData,
+    GoalRunData,
+    GoalSnapshot,
+    validate_completed_checkpoint,
+)
 from framework.services import goal_checkpoint_controller
 from framework.services.goal_checkpoint_controller import (
     GoalCheckpointRunResult,
@@ -113,7 +121,7 @@ def test_decision_response_format_disallows_criterion_updates_without_criteria()
     criterion_updates = response_format["json_schema"]["schema"]["properties"]["criterion_updates"]
     outcome_values = response_format["json_schema"]["schema"]["properties"]["outcome"]["enum"]
     assert criterion_updates["maxItems"] == 0
-    assert outcome_values == ["none", "continue", "ask_user", "block", "complete", "cancel"]
+    assert "complete" not in outcome_values
     assert "wait" not in outcome_values
     assert response_format["json_schema"]["schema"]["properties"]["attention_marker_kind"]["enum"] == [
         "none",
@@ -127,6 +135,13 @@ def test_decision_response_format_disallows_criterion_updates_without_criteria()
     assert "attention_marker_kind" in response_format["json_schema"]["schema"]["required"]
 
 
+def test_decision_response_format_allows_completion_with_criteria() -> None:
+    response_format = goal_checkpoint_controller._decision_response_format(["gcrit_1"])
+
+    outcome_values = response_format["json_schema"]["schema"]["properties"]["outcome"]["enum"]
+    assert "complete" in outcome_values
+
+
 def test_controller_prompt_prioritizes_user_attention_and_durable_wait_evidence() -> None:
     prompt = goal_checkpoint_controller._SYSTEM_PROMPT
 
@@ -134,6 +149,8 @@ def test_controller_prompt_prioritizes_user_attention_and_durable_wait_evidence(
     assert "main agent owns intentional state updates" in prompt
     assert "require tool_result or workflow_event evidence" in prompt
     assert "do not recommend completion" in prompt
+    assert "zero success criteria" in prompt
+    assert "criterion additions are not the controller's job" in prompt.lower()
 
 
 async def test_checkpoint_after_run_best_effort_skips_without_goal_context() -> None:
@@ -263,6 +280,61 @@ async def test_checkpoint_after_completed_run_records_evidence_backed_checkpoint
     assert criterion_update.status == "satisfied"
     assert criterion_update.evidence[0].source_type == "tool_result"
     assert criterion_update.evidence[0].source_id == "part_tool"
+
+
+async def test_zero_criteria_controller_completion_is_rejected_by_domain_validator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _snapshot().model_copy(update={"criteria": []})
+    record_checkpoint = AsyncMock()
+
+    async def _record_checkpoint(goal_id: str, checkpoint: GoalCheckpoint) -> GoalSnapshot:
+        assert goal_id == "goal_1"
+        validate_completed_checkpoint(snapshot.criteria, checkpoint)
+        pytest.fail("zero-criteria completion reached the persistence path")
+
+    async def _evaluator(*_args: object) -> GoalControllerDecision:
+        return GoalControllerDecision(
+            should_checkpoint=True,
+            outcome="complete",
+            summary="The goal is complete.",
+            status_message="",
+            attention_marker_kind="none",
+            criterion_updates=[],
+            evidence=[
+                GoalControllerEvidenceDecision(
+                    source_type="conversation_part",
+                    source_id="part_agent",
+                    summary="The assistant reported the work complete.",
+                )
+            ],
+        )
+
+    record_checkpoint.side_effect = _record_checkpoint
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "has_event_idempotency_key",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "get_goal", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        goal_checkpoint_controller.ConversationService,
+        "get_conversation_parts",
+        AsyncMock(return_value=[_part("part_agent", "agent_text", "The work is complete.")]),
+    )
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "record_checkpoint", record_checkpoint)
+
+    with pytest.raises(GoalContractError, match="update_goal_criteria"):
+        await checkpoint_active_goal_after_completed_run(
+            conversation_id="conv_1",
+            root_call_id="root_1",
+            goal_id="goal_1",
+            expected_goal_version=2,
+            evaluator_func=_evaluator,
+        )
+
+    record_checkpoint.assert_awaited_once()
 
 
 def test_decision_to_checkpoint_preserves_ask_user_attention_marker_kind() -> None:

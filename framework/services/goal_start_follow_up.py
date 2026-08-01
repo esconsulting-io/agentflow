@@ -191,7 +191,17 @@ def goal_start_follow_up_part_id(goal_id: str) -> str:
 
 def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
     criteria = sorted(snapshot.criteria, key=lambda item: (item.ordinal, item.id))
-    criteria_lines = [f"- {criterion.title}" for criterion in criteria] or ["- No explicit criteria were provided."]
+    criteria_lines = [f"- {criterion.title}" for criterion in criteria] or ["- No success criteria yet."]
+    intake_lines = (
+        [
+            "",
+            "First order of business: run a compact intake. Draft 1-5 concrete success criteria with "
+            "update_goal_criteria, and confirm with the user only if the objective is genuinely ambiguous. "
+            "Then proceed.",
+        ]
+        if not criteria
+        else []
+    )
     return "\n".join(
         [
             "The user just started a new goal for this conversation.",
@@ -202,6 +212,7 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
             "wait before progress can continue, ask for or request that next step instead of simulating it. Then end "
             "this turn in a declared state: a durable wait, a user request, a block, completion with evidence, or "
             "cancellation. Waiting is a valid and often correct ending.",
+            *intake_lines,
             "",
             f"Objective: {snapshot.goal.objective}",
             "",

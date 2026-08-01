@@ -188,11 +188,14 @@ def _criterion_update_schema(criteria_ids: Sequence[str]) -> dict[str, Any]:
 
 
 def _decision_response_format(criteria_ids: Sequence[str]) -> dict[str, Any]:
+    outcome_values = ["none", *_GOAL_CONTROLLER_CHECKPOINT_OUTCOME_VALUES]
+    if not criteria_ids:
+        outcome_values.remove("complete")
     return strict_json_schema(
         "GoalCheckpointDecision",
         {
             "should_checkpoint": {"type": "boolean"},
-            "outcome": {"type": "string", "enum": ["none", *_GOAL_CONTROLLER_CHECKPOINT_OUTCOME_VALUES]},
+            "outcome": {"type": "string", "enum": outcome_values},
             "summary": {"type": "string", "maxLength": 1000},
             "status_message": {"type": "string", "maxLength": 1000},
             "attention_marker_kind": {"type": "string", "enum": ["none", *GOAL_ATTENTION_MARKER_KIND_VALUES]},
@@ -693,6 +696,9 @@ Rules:
   continuation evidence before treating that claim as real progress.
 - Without continuation evidence, do not summarize wait-related criteria as satisfied and do not recommend completion
   for wait-related goals.
+- When the goal has zero success criteria, "complete" is unavailable. Criterion additions are not the controller's job:
+  use "continue" when the agent can define criteria, or "ask_user" when the objective is genuinely ambiguous, and say
+  that success criteria are missing in summary.
 - Use "complete" only when the visible turn proves the goal is done and every criterion is now satisfied or skipped.
 - Use "cancel" only when the user or assistant clearly cancelled the goal.
 - summary should say what changed in the progress overview. Use "" when nothing changed.

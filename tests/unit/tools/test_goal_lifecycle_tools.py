@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.exceptions import ToolError
-from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import lifecycle
 from tools.goals.lifecycle import (
@@ -348,6 +348,39 @@ async def test_complete_goal_accepts_nested_json_objects(monkeypatch: pytest.Mon
     assert checkpoint.criterion_updates[0].criterion_id == "gcrit_1"
     assert checkpoint.criterion_updates[0].evidence[0].summary == evidence["summary"]
     assert response["status"] == "completed"
+
+
+@pytest.mark.parametrize("tool_name", ["complete_goal", "checkpoint_goal"])
+async def test_completion_tools_surface_zero_criteria_as_non_retryable_validation_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+) -> None:
+    _enable_goal_feature(monkeypatch)
+    record_checkpoint = AsyncMock(side_effect=GoalContractError("define criteria with update_goal_criteria"))
+    monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot("in_progress")))
+    monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)
+    evidence = [
+        {
+            "source_type": "conversation_part",
+            "source_id": "msg_1",
+            "summary": "The assistant reported the objective complete.",
+        }
+    ]
+
+    with pytest.raises(ToolError, match="update_goal_criteria") as exc_info:
+        if tool_name == "complete_goal":
+            await complete_goal(summary="The objective appears complete.", evidence=evidence, **_runtime_kwargs())
+        else:
+            await checkpoint_goal(
+                outcome="complete",
+                summary="The objective appears complete.",
+                evidence=evidence,
+                **_runtime_kwargs(),
+            )
+
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    assert exc_info.value.is_retryable is False
+    assert record_checkpoint.await_args.args[1].outcome == "complete"
 
 
 async def test_complete_goal_rejects_malformed_nested_evidence(monkeypatch: pytest.MonkeyPatch) -> None:

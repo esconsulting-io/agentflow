@@ -145,6 +145,17 @@ def test_prompt_snapshot_matches_goal_and_sorts_criteria() -> None:
     assert "metadata" not in payload["criteria"][0]["evidence"][0]
 
 
+def test_prompt_snapshot_requires_success_criteria_before_substantive_work() -> None:
+    snapshot = _snapshot().model_copy(update={"criteria": []})
+
+    payload = build_goal_prompt_snapshot(snapshot)
+
+    assert payload["progress"]["summary"] == (
+        "No success criteria yet — define them with update_goal_criteria before substantive work; "
+        "completion is impossible without criteria."
+    )
+
+
 def test_prompt_snapshot_includes_boundaries_and_caps_criterion_evidence() -> None:
     evidence = [
         GoalEvidence(
