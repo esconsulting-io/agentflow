@@ -2440,10 +2440,33 @@ class BatchJob(Base):
     run_after = Column(DateTime(timezone=True), nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    claim_token = Column(sa.Uuid(), nullable=True)
+    claim_generation = Column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
+    claim_started_at = Column(DateTime(timezone=True), nullable=True)
+    claim_owner_id = Column(Text, nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    heartbeat_at = Column(DateTime(timezone=True), nullable=True)
+    failed_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
+    abandonment_reason = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_batch_jobs_status", "status"),
         Index("idx_batch_jobs_created_at", "created_at"),
+        Index(
+            "idx_batch_jobs_processing_lease_expiry",
+            "lease_expires_at",
+            postgresql_where=sa.text("status = 'processing'"),
+        ),
+        CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
+        CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
+        CheckConstraint(
+            "(status = 'processing' AND claim_token IS NOT NULL AND claim_started_at IS NOT NULL "
+            "AND claim_owner_id IS NOT NULL AND claim_owner_id <> '' "
+            "AND lease_expires_at IS NOT NULL AND heartbeat_at IS NOT NULL) OR "
+            "(status <> 'processing' AND claim_token IS NULL AND claim_started_at IS NULL "
+            "AND lease_expires_at IS NULL AND heartbeat_at IS NULL)",
+            name="ck_batch_jobs_processing_claim_complete",
+        ),
         Index(
             "idx_batch_jobs_idempotency_key",
             sa.text("COALESCE(created_by_user_id, '')"),

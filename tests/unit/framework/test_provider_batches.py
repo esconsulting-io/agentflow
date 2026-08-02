@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from framework.batch import job_store, processor, provider_batches
-from framework.batch.job_store import PendingJobItem
+from framework.batch.job_store import BatchJobOwnership, PendingJobItem
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import ProviderBatchError, ProviderBatchPollResult, ProviderBatchSubmission
 from framework.identity.principal import PrincipalRef
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -579,9 +581,9 @@ async def test_gemini_text_extraction_handles_missing_candidate_content() -> Non
 async def test_provider_submission_uses_persisted_batch_items(monkeypatch: pytest.MonkeyPatch) -> None:
     captured_item_ids: list[str | None] = []
 
-    async def _mark_processing(job_id: str) -> bool:
+    async def _mark_processing(job_id: str) -> BatchJobOwnership:
         assert job_id == "job-1"
-        return True
+        return make_batch_job_ownership(job_id)
 
     async def _get_pending_items(job_id: str) -> list[PendingJobItem]:
         assert job_id == "job-1"
@@ -602,8 +604,11 @@ async def test_provider_submission_uses_persisted_batch_items(monkeypatch: pytes
             }
         )
 
-    async def _mark_provider_batch_submitted(job_id: str, provider_metadata: dict[str, Any]) -> bool:
-        assert job_id == "job-1"
+    async def _mark_provider_batch_submitted(
+        ownership: BatchJobOwnership,
+        provider_metadata: dict[str, Any],
+    ) -> bool:
+        assert ownership == make_batch_job_ownership("job-1")
         assert provider_metadata["provider_batch_id"] == "batch_123"
         return True
 
@@ -623,6 +628,88 @@ async def test_provider_submission_uses_persisted_batch_items(monkeypatch: pytes
     )
 
     assert captured_item_ids == ["email-1", "email-2"]
+
+
+async def test_provider_submission_terminalizes_claim_when_preprocessing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("job-1")
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(processor, "get_pending_items", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", AsyncMock())
+
+    await processor.process_provider_batch_submission("job-1", {"operation": "sentiment"}, "tenant-a")
+
+    mark_failed.assert_awaited_once_with(ownership, "database unavailable")
+
+
+async def test_provider_submission_timeout_is_left_for_ambiguity_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("job-1")
+    mark_failed = AsyncMock()
+    deliver_webhook = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(
+        processor,
+        "get_pending_items",
+        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "text": "hello"})]),
+    )
+    monkeypatch.setattr(processor, "submit_provider_batch", AsyncMock(side_effect=TimeoutError("response lost")))
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+
+    await processor.process_provider_batch_submission(
+        "job-1",
+        {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"},
+        "tenant-a",
+    )
+
+    mark_failed.assert_not_awaited()
+    deliver_webhook.assert_not_awaited()
+
+
+async def test_provider_submission_handoff_failure_cancels_known_provider_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_batch_job_ownership("job-1")
+    submission = ProviderBatchSubmission(
+        provider_metadata={
+            "provider": "openai",
+            "model": "openai/gpt-4.1-mini",
+            "provider_batch_id": "batch-1",
+        }
+    )
+    cancel_provider_batch = AsyncMock()
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=ownership))
+    monkeypatch.setattr(
+        processor,
+        "get_pending_items",
+        AsyncMock(return_value=[SimpleNamespace(index=0, data={"id": "email-1", "text": "hello"})]),
+    )
+    monkeypatch.setattr(processor, "submit_provider_batch", AsyncMock(return_value=submission))
+    monkeypatch.setattr(
+        processor,
+        "mark_provider_batch_submitted",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    monkeypatch.setattr(processor, "cancel_provider_batch", cancel_provider_batch)
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+
+    await processor.process_provider_batch_submission(
+        "job-1",
+        {"execution_mode": "provider_batch", "operation": "sentiment", "model": "openai/gpt-4.1-mini"},
+        "tenant-a",
+    )
+
+    cancel_provider_batch.assert_awaited_once_with(
+        provider_metadata=submission.provider_metadata,
+        tenant_id="tenant-a",
+    )
+    mark_failed.assert_not_awaited()
 
 
 async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -707,7 +794,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     async def _update_provider_batch_metadata(_job_id: str, _provider_metadata: dict[str, Any]) -> bool:
         return True
 
-    async def _save_results(_job_id: str, results: list[dict[str, Any]]) -> None:
+    async def _save_submitted_results(_job_id: str, results: list[dict[str, Any]]) -> None:
         saved_results.extend(results)
 
     async def _mark_provider_batch_completed(_job_id: str) -> bool:
@@ -727,7 +814,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
 
     monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
     monkeypatch.setattr(processor, "update_provider_batch_metadata", _update_provider_batch_metadata)
-    monkeypatch.setattr(processor, "save_results", _save_results)
+    monkeypatch.setattr(processor, "save_submitted_results", _save_submitted_results)
     monkeypatch.setattr(processor, "mark_provider_batch_completed", _mark_provider_batch_completed)
     monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
     monkeypatch.setattr(processor, "get_status", _get_status)

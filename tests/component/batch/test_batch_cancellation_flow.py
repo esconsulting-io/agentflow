@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.batch import job_store, processor
+from framework.batch import processor
 from framework.batch.background_follow_up import background_result_extra_metadata
 from framework.batch.job_store import _recovered_background_result
 from framework.batch.processor import (
@@ -19,6 +19,7 @@ from framework.batch.processor import (
 from framework.models.executable import Event, EventMetadata
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
 class _NeverRunTool:
@@ -48,44 +49,6 @@ class _SchedulerCancelledExecutable:
         raise asyncio.CancelledError
 
 
-class _SaveResultsScalar:
-    def scalar(self) -> int:
-        return 1
-
-
-class _SaveResultsSession:
-    def __init__(self) -> None:
-        self.calls = []
-        self.committed = False
-        self.rolled_back = False
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_exc):
-        return None
-
-    async def execute(self, stmt, params):  # noqa: ANN001
-        self.calls.append((str(stmt), params))
-        if "SELECT COUNT(*) AS processed_count" in str(stmt):
-            return _SaveResultsScalar()
-        return SimpleNamespace()
-
-    async def commit(self):
-        self.committed = True
-
-    async def rollback(self):
-        self.rolled_back = True
-
-
-class _SaveResultsDatabase:
-    def __init__(self, session: _SaveResultsSession) -> None:
-        self._session = session
-
-    def async_session_factory(self) -> _SaveResultsSession:
-        return self._session
-
-
 async def _run_mock_background_job(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -98,7 +61,7 @@ async def _run_mock_background_job(
     async def _finalize_background_job(**kwargs):
         finalized.append(kwargs)
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
     monkeypatch.setattr(
         processor,
@@ -127,7 +90,7 @@ async def _run_mock_background_job(
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -154,7 +117,7 @@ async def test_process_tool_job_skips_when_job_not_queued():
 
 
 @pytest.mark.asyncio
-async def test_execute_background_job_preserves_failed_runner_payload_through_real_save_results(
+async def test_execute_background_job_publishes_failed_runner_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     failed_payload = {
@@ -163,19 +126,19 @@ async def test_execute_background_job_preserves_failed_runner_payload_through_re
         "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
     }
     finalized: list[dict] = []
-    session = _SaveResultsSession()
+    save_results = AsyncMock()
 
     async def _finalize_background_job(**kwargs):
         finalized.append(kwargs)
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
     monkeypatch.setattr(
         processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed"))
     )
     monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
     monkeypatch.setattr(processor, "deregister_call", AsyncMock())
-    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_SaveResultsDatabase(session)))
+    monkeypatch.setattr(processor, "save_results", save_results)
 
     await _execute_background_job(
         job_id="job_failed_runner",
@@ -189,8 +152,17 @@ async def test_execute_background_job_preserves_failed_runner_payload_through_re
         timeout_seconds=30,
     )
 
-    assert session.committed is True
-    assert session.rolled_back is False
+    save_results.assert_awaited_once_with(
+        make_batch_job_ownership("job_failed_runner"),
+        [
+            {
+                "index": 0,
+                "success": False,
+                "result": failed_payload,
+                "error": str(failed_payload),
+            }
+        ],
+    )
     assert finalized[0]["background_result"] is failed_payload
     assert finalized[0]["terminal_status"] == "failed"
     assert finalized[0]["success"] is False
@@ -215,7 +187,7 @@ async def test_execute_background_sub_agent_passes_selected_artifact_ids_to_pare
         "result": "Canvas ready. ",
     }
     save_results.assert_awaited_once_with(
-        "job_artifact_result",
+        make_batch_job_ownership("job_artifact_result"),
         [{"index": 0, "success": True, "result": parent_result, "error": None}],
     )
     assert finalized["background_result"] == parent_result
@@ -245,7 +217,7 @@ async def test_execute_background_job_rejects_malformed_artifact_ids_before_pers
 async def test_process_sub_agent_job_skips_when_job_not_queued():
     sub_agent = _NeverRunTool()
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=False)),
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=None)),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
         patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
@@ -390,7 +362,10 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
@@ -437,7 +412,10 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock(return_value=True)) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
@@ -480,7 +458,10 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
     with (
         patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
         patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)),
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ),
         patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
         patch("framework.batch.processor.mark_cancelled", new=AsyncMock()) as mark_cancelled,
         patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,

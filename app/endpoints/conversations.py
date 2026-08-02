@@ -1351,16 +1351,7 @@ def _is_stale_conversation_run(run: ConversationRunData) -> bool:
 
 
 async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
-    await ConversationService.update_run(
-        run.id,
-        status="failed",
-        error_info={
-            "error_type": "StaleConversationRun",
-            "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
-            "recovered": True,
-        },
-        metadata={**run.metadata, "stale_recovered": True},
-    )
+    await ConversationService.fail_stale_run(run)
 
 
 async def _build_conversation_stream_change_state(conversation_id: str, user_id: str) -> dict[str, Any]:

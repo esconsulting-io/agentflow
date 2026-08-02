@@ -29,6 +29,9 @@ from framework.batch.background_follow_up import (
     build_background_completion_follow_up_payload,
 )
 from framework.batch.job_store import (
+    BatchJobClaimLost,
+    BatchJobOwnership,
+    RetryProcessingOutcome,
     count_item_statuses,
     defer_processing_job,
     get_pending_items,
@@ -45,11 +48,13 @@ from framework.batch.job_store import (
     refresh_processing_lease,
     retry_processing_job,
     save_results,
+    save_submitted_results,
     update_provider_batch_metadata,
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
     ProviderBatchError,
+    ProviderBatchSubmission,
     cancel_provider_batch,
     poll_provider_batch,
     submit_provider_batch,
@@ -116,6 +121,7 @@ from framework.tools.clean_validation import (
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
@@ -141,7 +147,7 @@ _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
 KB_INGEST_FETCH_LIMIT = 100
 # Hard cap on how long a single batch chunk may run before we abort the
 # job. The lease-recovery sweep at `recover_stale_batch_jobs` requeues
-# jobs whose `processing_lease_at` exceeds 1800s, but that only frees
+# jobs whose typed lease expires, but that only frees
 # the database row — the worker thread is still awaiting the hung
 # `execute_operation` call. Bounding the per-chunk wait here unblocks
 # the worker so it can pick up other queued jobs while the recovery
@@ -702,15 +708,16 @@ async def _deliver_batch_webhook(
 
 async def _finish_batch_job_without_pending_items(
     *,
-    job_id: str,
+    ownership: BatchJobOwnership,
     request: CompletionRequest,
     tenant_id: str | None,
 ) -> bool:
     """Complete a recovered job whose item rows are already terminal."""
+    job_id = ownership.job_id
     status_counts = await count_item_statuses(job_id)
     if not status_counts:
         error = "Batch job has no item checkpoints to process"
-        failed = await mark_failed(job_id, error)
+        failed = await mark_failed(ownership, error)
         if failed:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
         else:
@@ -729,7 +736,7 @@ async def _finish_batch_job_without_pending_items(
     failed_items = int(status_counts.get("failed", 0))
     if failed_items == sum(status_counts.values()):
         error = f"All {failed_items} items failed"
-        failed = await mark_failed(job_id, error)
+        failed = await mark_failed(ownership, error)
         if failed:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
         else:
@@ -745,7 +752,7 @@ async def _finish_batch_job_without_pending_items(
         logger.warning(error, extra={"job_id": job_id, "tenant_id": tenant_id})
         return False
 
-    completed = await mark_completed(job_id)
+    completed = await mark_completed(ownership)
     if not completed:
         current = await get_status(job_id)
         current_status = current.get("status") if current else None
@@ -840,20 +847,25 @@ async def process_batch_job(
             request ContextVars are already torn down and
             `register_call` can't auto-capture.
     """
-    started = await mark_processing(job_id)
-    if not started:
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         logger.info(
             "Skipping batch job processing because job is not queued",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
     batch_call_id = f"batch_{job_id}"
-    cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
+    try:
+        cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
+    except Exception as exc:
+        await mark_failed(ownership, str(exc))
+        raise
     webhook_request: CompletionRequest | None = None
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="batch", stop_event=heartbeat_stop),
-        name=f"batch_completion_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership,
+        role="batch",
+        stop_event=heartbeat_stop,
     )
 
     try:
@@ -868,7 +880,7 @@ async def process_batch_job(
             if not pending_items:
                 if total_items == 0:
                     await _finish_batch_job_without_pending_items(
-                        job_id=job_id,
+                        ownership=ownership,
                         request=request_for_config,
                         tenant_id=tenant_id,
                     )
@@ -899,15 +911,18 @@ async def process_batch_job(
             chunk_formatted = _format_checkpoint_results(job_id=job_id, item_chunk=item_chunk, results=results)
             total_items += len(chunk_formatted)
             successful_items += sum(1 for record in chunk_formatted if record["success"])
-            await save_results(job_id, chunk_formatted)
-            if not await refresh_processing_lease(job_id):
+            await save_results(ownership, chunk_formatted)
+            refreshed = await refresh_processing_lease(ownership)
+            if refreshed is None:
                 logger.info(
                     "Stopping batch job because the processing lease is no longer active",
                     extra={"job_id": job_id, "tenant_id": tenant_id},
                 )
                 return
 
-        completed = await mark_completed(job_id)
+            ownership = refreshed
+
+        completed = await mark_completed(ownership)
         if not completed:
             current = await get_status(job_id)
             current_status = current.get("status") if current else None
@@ -951,6 +966,11 @@ async def process_batch_job(
             f"Batch job {job_id} cancelled",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
+    except BatchJobClaimLost:
+        logger.info(
+            "Stopping batch job because its processing claim was lost",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
     except asyncio.TimeoutError:
         # `str(asyncio.TimeoutError())` is the empty string, so falling through
         # to the broad handler below would persist a blank `error` column —
@@ -960,10 +980,10 @@ async def process_batch_job(
             timeout_message,
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
-        await mark_failed(job_id, timeout_message)
-        with contextlib.suppress(Exception):
-            request = _completion_request_with_fallback_item(webhook_request, request_payload)
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        if await mark_failed(ownership, timeout_message):
+            with contextlib.suppress(Exception):
+                request = _completion_request_with_fallback_item(webhook_request, request_payload)
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     except Exception as exc:
         logger.error(
             f"Batch job {job_id} failed: {exc}",
@@ -974,10 +994,10 @@ async def process_batch_job(
                 "error": str(exc),
             },
         )
-        await mark_failed(job_id, str(exc))
-        with contextlib.suppress(Exception):
-            request = _completion_request_with_fallback_item(webhook_request, request_payload)
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        if await mark_failed(ownership, str(exc)):
+            with contextlib.suppress(Exception):
+                request = _completion_request_with_fallback_item(webhook_request, request_payload)
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -991,32 +1011,35 @@ async def process_provider_batch_submission(
     tenant_id: str | None,
 ) -> None:
     """Submit a queued completion job to a provider Batch API and release local ownership."""
-    started = await mark_processing(job_id)
-    if not started:
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         logger.info(
             "Skipping provider batch submission because job is not queued",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
-    pending_items = await get_pending_items(job_id)
-    if not pending_items:
-        await mark_failed(job_id, "Provider batch has no pending items to submit")
-        return
-    payload = dict(request_payload)
-    payload["items"] = [item.data for item in pending_items]
-    request = _completion_request_with_fallback_item(None, payload)
+    request: CompletionRequest | None = None
+    submission_started = False
+    submission: ProviderBatchSubmission | None = None
     try:
+        pending_items = await get_pending_items(job_id)
+        if not pending_items:
+            await mark_failed(ownership, "Provider batch has no pending items to submit")
+            return
+        payload = dict(request_payload)
+        payload["items"] = [item.data for item in pending_items]
+        request = _completion_request_with_fallback_item(None, payload)
+        submission_started = True
         submission = await submit_provider_batch(job_id=job_id, request=request, tenant_id=tenant_id)
-        submitted = await mark_provider_batch_submitted(job_id, submission.provider_metadata)
+        submitted = await mark_provider_batch_submitted(ownership, submission.provider_metadata)
         if not submitted:
             current = await get_status(job_id)
             current_status = current.get("status") if current else None
-            if current_status == "cancelled":
-                with contextlib.suppress(Exception):
-                    await cancel_provider_batch(
-                        provider_metadata=submission.provider_metadata,
-                        tenant_id=tenant_id,
-                    )
+            with contextlib.suppress(Exception):
+                await cancel_provider_batch(
+                    provider_metadata=submission.provider_metadata,
+                    tenant_id=tenant_id,
+                )
             logger.warning(
                 "Provider batch was accepted but job did not move to submitted",
                 extra={"job_id": job_id, "tenant_id": tenant_id, "current_status": current_status},
@@ -1032,14 +1055,30 @@ async def process_provider_batch_submission(
             },
         )
     except Exception as exc:
+        if submission_started:
+            if submission is not None:
+                with contextlib.suppress(Exception):
+                    await cancel_provider_batch(
+                        provider_metadata=submission.provider_metadata,
+                        tenant_id=tenant_id,
+                    )
+            logger.error(
+                "Provider submission outcome is unknown; leaving the claim for lease recovery",
+                exc_info=True,
+                extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+            )
+            return
         logger.error(
             f"Provider batch submission failed for job {job_id}: {exc}",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        await mark_failed(job_id, str(exc))
-        with contextlib.suppress(Exception):
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        if await mark_failed(ownership, str(exc)):
+            with contextlib.suppress(Exception):
+                webhook_request = _completion_request_with_fallback_item(request, request_payload)
+                await _deliver_batch_webhook(
+                    job_id=job_id, request=webhook_request, status="failed", tenant_id=tenant_id
+                )
 
 
 async def poll_submitted_provider_batch_job(
@@ -1080,13 +1119,13 @@ async def poll_submitted_provider_batch_job(
                 item_results=poll_result.item_results,
             )
             if poll_result.item_results:
-                await save_results(job_id, poll_result.item_results)
+                await save_submitted_results(job_id, poll_result.item_results)
             completed = await mark_provider_batch_completed(job_id)
             if completed:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
             return
         if poll_result.item_results:
-            await save_results(job_id, poll_result.item_results)
+            await save_submitted_results(job_id, poll_result.item_results)
         if terminal_status == "cancelled":
             cancelled = await mark_cancelled(job_id, poll_result.error or "Provider batch was cancelled")
             if cancelled:
@@ -1528,7 +1567,7 @@ async def process_goal_check_now_job(
 ) -> None:
     """Run a persisted user-requested goal reassessment."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(
             f"mark_processing raised for goal check-now job {job_id}; cleaning up",
@@ -1537,7 +1576,7 @@ async def process_goal_check_now_job(
             exc_info=True,
         )
         return
-    if not started:
+    if ownership is None:
         logger.info(
             "Skipping goal check-now job because job is not queued",
             event="goal_check_now_job_skipped",
@@ -1546,9 +1585,10 @@ async def process_goal_check_now_job(
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="goal-check-now", stop_event=heartbeat_stop),
-        name=f"goal_check_now_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership,
+        role="goal-check-now",
+        stop_event=heartbeat_stop,
     )
     try:
         from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -1579,10 +1619,10 @@ async def process_goal_check_now_job(
                 allow_waiting_start=True,
                 expected_start_version=expected_goal_version,
             )
-        await mark_completed(job_id)
+        await mark_completed(ownership)
     except GoalBackgroundRunInFlightError as exc:
         if await defer_processing_job(
-            job_id,
+            ownership,
             str(exc),
             delay_seconds=_GOAL_CHECK_NOW_DEFER_SECONDS,
         ):
@@ -1597,7 +1637,9 @@ async def process_goal_check_now_job(
                 },
             )
             return
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         logger.error(
             "Goal check-now job failed",
@@ -1605,7 +1647,7 @@ async def process_goal_check_now_job(
             data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
             exc_info=True,
         )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1621,11 +1663,11 @@ async def process_goal_continuation_follow_up_job(
 ) -> None:
     """Run a persisted goal continuation follow-up from the async worker."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(f"mark_processing raised for goal continuation job {job_id}; cleaning up", exc_info=True)
         return
-    if not started:
+    if ownership is None:
         logger.info(
             "Skipping goal continuation follow-up job because job is not queued",
             extra={"job_id": job_id, "continuation_id": continuation_id},
@@ -1633,9 +1675,8 @@ async def process_goal_continuation_follow_up_job(
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="goal-continuation", stop_event=heartbeat_stop),
-        name=f"goal_continuation_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="goal-continuation", stop_event=heartbeat_stop
     )
     try:
         from framework.services.goal_continuation_runner import run_goal_wake_follow_up
@@ -1666,8 +1707,8 @@ async def process_goal_continuation_follow_up_job(
                 handled_snapshot.goal.status if handled_snapshot is not None else record.snapshot.goal.status
             ),
         }
-        await save_results(job_id, _single_result(True, result))
-        await mark_completed(job_id)
+        await save_results(ownership, _single_result(True, result))
+        await mark_completed(ownership)
         logger.info(
             "Goal continuation follow-up job completed",
             event="goal_continuation_follow_up_job_completed",
@@ -1681,7 +1722,8 @@ async def process_goal_continuation_follow_up_job(
             },
         )
     except GoalBackgroundRunInFlightError as exc:
-        if await _retry_goal_background_run_conflict(job_id, exc):
+        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
             logger.info(
                 "Goal continuation follow-up deferred because another run is in flight",
                 event="goal_continuation_follow_up_deferred",
@@ -1694,6 +1736,8 @@ async def process_goal_continuation_follow_up_job(
                 },
             )
             return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
+            return
         from framework.services.goal_continuation_runner import record_goal_continuation_busy_failure
 
         busy_snapshot = await record_goal_continuation_busy_failure(record)
@@ -1701,7 +1745,7 @@ async def process_goal_continuation_follow_up_job(
             raise RuntimeError("Goal continuation busy checkpoint was not recorded") from exc
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {
@@ -1711,7 +1755,9 @@ async def process_goal_continuation_follow_up_job(
                     },
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for durable callback processing.
         logger.error(
             "Goal continuation follow-up job failed",
@@ -1730,8 +1776,8 @@ async def process_goal_continuation_follow_up_job(
             "continuation_id": continuation_id,
         }
         with contextlib.suppress(Exception):
-            await save_results(job_id, _single_result(False, error))
-        await mark_failed(job_id, str(exc))
+            await save_results(ownership, _single_result(False, error))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1751,7 +1797,7 @@ async def process_goal_progress_follow_up_job(
 ) -> None:
     """Run a persisted goal progress reassessment from the async worker."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(
             "Mark processing raised for goal progress job",
@@ -1760,7 +1806,7 @@ async def process_goal_progress_follow_up_job(
             exc_info=True,
         )
         return
-    if not started:
+    if ownership is None:
         logger.info(
             "Skipping goal progress follow-up job because job is not queued",
             event="goal_progress_follow_up_job_skipped",
@@ -1769,9 +1815,8 @@ async def process_goal_progress_follow_up_job(
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="goal-progress", stop_event=heartbeat_stop),
-        name=f"goal_progress_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="goal-progress", stop_event=heartbeat_stop
     )
     try:
         from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
@@ -1805,10 +1850,13 @@ async def process_goal_progress_follow_up_job(
             "enqueued_goal_version": goal_version,
             "completed_goal_version": handled_snapshot.goal.version,
         }
-        await save_results(job_id, _single_result(True, result))
-        await mark_completed(job_id)
+        await save_results(ownership, _single_result(True, result))
+        await mark_completed(ownership)
     except GoalBackgroundRunInFlightError as exc:
-        if await _retry_goal_background_run_conflict(job_id, exc):
+        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
+            return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
         from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure
 
@@ -1820,13 +1868,15 @@ async def process_goal_progress_follow_up_job(
             raise RuntimeError("Goal progress busy checkpoint was not recorded") from exc
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         logger.error(
             "Goal progress follow-up job failed",
@@ -1836,13 +1886,13 @@ async def process_goal_progress_follow_up_job(
         )
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1859,18 +1909,17 @@ async def process_goal_start_follow_up_job(
 ) -> None:
     """Run a persisted goal-start follow-up from the async worker."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(f"mark_processing raised for goal start job {job_id}; cleaning up", exc_info=True)
         return
-    if not started:
+    if ownership is None:
         logger.info("Skipping goal start follow-up job because job is not queued", extra={"job_id": job_id})
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="goal-start", stop_event=heartbeat_stop),
-        name=f"goal_start_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="goal-start", stop_event=heartbeat_stop
     )
     try:
         from framework.services.goal_service import GoalService
@@ -1892,10 +1941,13 @@ async def process_goal_start_follow_up_job(
             "goal_id": goal_id,
             "goal_status": handled_snapshot.goal.status if handled_snapshot is not None else snapshot.goal.status,
         }
-        await save_results(job_id, _single_result(True, result))
-        await mark_completed(job_id)
+        await save_results(ownership, _single_result(True, result))
+        await mark_completed(ownership)
     except GoalBackgroundRunInFlightError as exc:
-        if await _retry_goal_background_run_conflict(job_id, exc):
+        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
+            return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
         from framework.services.goal_start_follow_up import record_goal_start_busy_failure
 
@@ -1911,13 +1963,15 @@ async def process_goal_start_follow_up_job(
         )
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         logger.error(
             "Goal start follow-up job failed",
@@ -1927,13 +1981,13 @@ async def process_goal_start_follow_up_job(
         )
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -1950,7 +2004,8 @@ async def process_goal_timer_job(
     wake_payload: dict[str, Any],
 ) -> WakeResult | None:
     """Convert a due goal timer into a durable wake."""
-    if not await mark_processing(job_id):
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         return None
     try:
         from framework.services.goal_wake import WakeReason, wake_goal
@@ -1966,20 +2021,23 @@ async def process_goal_timer_job(
             branch_id=branch_id if reason is WakeReason.TIMER_FIRED else None,
         )
         await save_results(
-            job_id,
+            ownership,
             _single_result(True, {"status": "completed", "continuation_id": continuation_id}),
         )
-        await mark_completed(job_id)
+        await mark_completed(ownership)
         return result
+    except BatchJobClaimLost:
+        return None
     except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
         from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
 
-        if await retry_processing_job(
-            job_id,
+        retry_outcome = await retry_processing_job(
+            ownership,
             str(exc),
             max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
             retry_backoff_seconds=30,
-        ):
+        )
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
             logger.warning(
                 "Goal timer job failed and was requeued",
                 event="goal_timer_job_requeued",
@@ -1991,9 +2049,11 @@ async def process_goal_timer_job(
                 exc_info=True,
             )
             return None
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
+            return None
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {
@@ -2013,7 +2073,7 @@ async def process_goal_timer_job(
             },
             exc_info=True,
         )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
         return None
 
 
@@ -2027,18 +2087,17 @@ async def process_goal_checkpoint_after_run_job(
 ) -> None:
     """Run a persisted post-turn goal checkpoint."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(f"mark_processing raised for goal checkpoint job {job_id}; cleaning up", exc_info=True)
         return
-    if not started:
+    if ownership is None:
         logger.info("Skipping goal checkpoint job because job is not queued", extra={"job_id": job_id})
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="goal-checkpoint", stop_event=heartbeat_stop),
-        name=f"goal_checkpoint_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="goal-checkpoint", stop_event=heartbeat_stop
     )
     try:
         from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
@@ -2050,7 +2109,7 @@ async def process_goal_checkpoint_after_run_job(
             expected_goal_version=expected_goal_version,
         )
         await save_results(
-            job_id,
+            ownership,
             _single_result(
                 True,
                 {
@@ -2061,17 +2120,26 @@ async def process_goal_checkpoint_after_run_job(
                 },
             ),
         )
-        await mark_completed(job_id)
+        await mark_completed(ownership)
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
         from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
 
-        if await retry_processing_job(job_id, str(exc), max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS):
+        retry_outcome = await retry_processing_job(
+            ownership,
+            str(exc),
+            max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+        )
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
             logger.warning(
                 "Goal checkpoint job failed and was requeued",
                 event="goal_checkpoint_after_run_job_requeued",
                 data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
                 exc_info=True,
             )
+            return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
         with contextlib.suppress(Exception):
             from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint
@@ -2102,13 +2170,13 @@ async def process_goal_checkpoint_after_run_job(
         )
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(
                     False,
                     {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
                 ),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -2121,11 +2189,14 @@ def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
         raise ValueError("Goal continuation follow-up job user does not match the goal owner")
 
 
-async def _retry_goal_background_run_conflict(job_id: str, error: GoalBackgroundRunInFlightError) -> bool:
+async def _retry_goal_background_run_conflict(
+    ownership: BatchJobOwnership,
+    error: GoalBackgroundRunInFlightError,
+) -> RetryProcessingOutcome:
     from config.settings import GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
 
     return await retry_processing_job(
-        job_id,
+        ownership,
         str(error),
         max_attempts=GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS,
         retry_backoff_seconds=30,
@@ -2148,8 +2219,8 @@ async def process_artifact_goal_follow_up_job(
         trigger_goal_progress_after_artifact_action,
     )
 
-    started = await mark_processing(job_id)
-    if not started:
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         logger.info(
             "Skipping artifact goal follow-up job because it is not queued",
             extra={"job_id": job_id, "tenant_id": tenant_id},
@@ -2157,9 +2228,8 @@ async def process_artifact_goal_follow_up_job(
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="artifact_goal", stop_event=heartbeat_stop),
-        name=f"artifact_goal_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="artifact_goal", stop_event=heartbeat_stop
     )
     try:
         resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
@@ -2201,7 +2271,7 @@ async def process_artifact_goal_follow_up_job(
         else:
             raise ValueError(f"Unsupported artifact goal operation {operation!r}")
 
-        completed = await mark_completed(job_id)
+        completed = await mark_completed(ownership)
         if not completed:
             current = await get_status(job_id)
             logger.warning(
@@ -2213,7 +2283,10 @@ async def process_artifact_goal_follow_up_job(
                 },
             )
     except GoalBackgroundRunInFlightError as exc:
-        if await _retry_goal_background_run_conflict(job_id, exc):
+        retry_outcome = await _retry_goal_background_run_conflict(ownership, exc)
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
+            return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
         if operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             from framework.artifacts.follow_up import record_artifact_goal_progress_busy_failure
@@ -2227,14 +2300,16 @@ async def process_artifact_goal_follow_up_job(
             )
             if busy_snapshot is None:
                 raise RuntimeError("Artifact goal progress busy checkpoint was not recorded") from exc
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
+    except BatchJobClaimLost:
+        return
     except Exception as exc:
         logger.error(
             "Artifact goal follow-up job failed",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -2490,18 +2565,17 @@ async def process_child_message_wake_job(
 ) -> None:
     """Run a persisted child-to-parent wake without holding an outbox lock."""
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
         logger.warning(f"mark_processing raised for child-message wake job {job_id}", exc_info=True)
         return
-    if not started:
+    if ownership is None:
         logger.info("Skipping child-message wake job because it is not queued", extra={"job_id": job_id})
         return
 
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="child-message-wake", stop_event=heartbeat_stop),
-        name=f"child_message_wake_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="child-message-wake", stop_event=heartbeat_stop
     )
     try:
         child_status = await get_status(child_job_id)
@@ -2517,10 +2591,17 @@ async def process_child_message_wake_job(
             seq=seq,
             child_is_terminal=child_is_terminal,
         )
-        await save_results(job_id, _single_result(True, {"status": "completed"}))
-        await mark_completed(job_id)
+        await save_results(ownership, _single_result(True, {"status": "completed"}))
+        await mark_completed(ownership)
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for visibility.
-        if await retry_processing_job(job_id, str(exc), max_attempts=CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS):
+        retry_outcome = await retry_processing_job(
+            ownership,
+            str(exc),
+            max_attempts=CHILD_MESSAGE_WAKE_JOB_MAX_ATTEMPTS,
+        )
+        if retry_outcome is RetryProcessingOutcome.REQUEUED:
             logger.warning(
                 "Child-message wake job failed and was requeued",
                 event="child_message_wake_job_requeued",
@@ -2532,6 +2613,8 @@ async def process_child_message_wake_job(
                 },
                 exc_info=True,
             )
+            return
+        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
         logger.error(
             "Child-message wake job failed",
@@ -2546,10 +2629,10 @@ async def process_child_message_wake_job(
         )
         with contextlib.suppress(Exception):
             await save_results(
-                job_id,
+                ownership,
                 _single_result(False, {"error_message": str(exc), "error_type": type(exc).__name__}),
             )
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -2921,12 +3004,14 @@ def _remaining_execution_timeout(
 
 async def _heartbeat_processing_lease(
     *,
-    job_id: str,
+    ownership: BatchJobOwnership,
     role: str,
     stop_event: asyncio.Event,
+    protected_task: asyncio.Task[Any],
     interval_seconds: float | None = None,
 ) -> None:
-    """Keep long-running async jobs from being reclaimed by stale recovery."""
+    """Keep a claim alive and stop its work as soon as ownership is lost."""
+    job_id = ownership.job_id
     interval = interval_seconds or ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
     while True:
         try:
@@ -2934,24 +3019,51 @@ async def _heartbeat_processing_lease(
             return
         except asyncio.TimeoutError:
             try:
-                refreshed = await refresh_processing_lease(job_id)
+                refreshed = await refresh_processing_lease(ownership)
             except Exception as exc:  # noqa: BLE001 - heartbeat failure should not kill the running job
                 logger.warning(
                     f"Failed to refresh background {role} job processing lease",
                     extra={"job_id": job_id, "error": str(exc)},
                 )
+                if utc_now_aware() >= ownership.lease_expires_at:
+                    protected_task.cancel()
+                    return
                 continue
             if not refreshed:
                 logger.warning(
                     f"Background {role} job processing lease was not refreshed",
                     extra={"job_id": job_id},
                 )
+                current = await get_status(job_id)
+                if not current or not is_terminal_async_job_status(str(current.get("status") or "")):
+                    protected_task.cancel()
                 return
+            ownership = refreshed
+
+
+def _start_processing_lease_heartbeat(
+    *,
+    ownership: BatchJobOwnership,
+    role: str,
+    stop_event: asyncio.Event,
+) -> asyncio.Task[None]:
+    protected_task = asyncio.current_task()
+    if protected_task is None:
+        raise RuntimeError("Processing lease heartbeat requires an active task")
+    return asyncio.create_task(
+        _heartbeat_processing_lease(
+            ownership=ownership,
+            role=role,
+            stop_event=stop_event,
+            protected_task=protected_task,
+        ),
+        name=f"batch_job_heartbeat_{ownership.job_id}",
+    )
 
 
 async def _finalize_background_job(
     *,
-    job_id: str,
+    ownership: BatchJobOwnership,
     tool_call_id: str,
     tool_name: str,
     conversation_id: str | None,
@@ -2960,6 +3072,7 @@ async def _finalize_background_job(
     background_result: Any,
     terminal_status: str | None = None,
 ) -> None:
+    job_id = ownership.job_id
     output_data = background_result_output_data(background_result)
     terminal_status = terminal_status or (
         "cancelled" if _is_cancelled_result(background_result) else ("completed" if success else "failed")
@@ -2979,7 +3092,7 @@ async def _finalize_background_job(
                 )
         elif terminal_status == "completed":
             try:
-                terminal_applied = await mark_completed(job_id)
+                terminal_applied = await mark_completed(ownership)
             except (ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job completed",
@@ -2987,7 +3100,7 @@ async def _finalize_background_job(
                 )
         else:
             try:
-                terminal_applied = await mark_failed(job_id, str(background_result))
+                terminal_applied = await mark_failed(ownership, str(background_result))
             except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job failed",
@@ -3054,7 +3167,7 @@ async def _finalize_background_job(
             try:
                 terminal_applied = await mark_async_job_terminal_in_session(
                     session,
-                    job_id=job_id,
+                    ownership=ownership,
                     status=terminal_status,
                     error=terminal_error,
                 )
@@ -3158,7 +3271,7 @@ async def _execute_background_job(
     heartbeat_stop = asyncio.Event()
     heartbeat_task: asyncio.Task[None] | None = None
     try:
-        started = await mark_processing(job_id)
+        ownership = await mark_processing(job_id)
     except (ValueError, TypeError, RuntimeError):
         logger.warning(f"mark_processing raised for {role} job {job_id}; cleaning up", exc_info=True)
         with contextlib.suppress(Exception):
@@ -3166,7 +3279,7 @@ async def _execute_background_job(
                 await runner.aclose()
         await deregister_call(tool_call_id)
         return
-    if not started:
+    if ownership is None:
         with contextlib.suppress(Exception):
             if hasattr(runner, "aclose"):
                 await runner.aclose()
@@ -3180,10 +3293,7 @@ async def _execute_background_job(
         await ExecutionService.update_execution_part_status(tool_call_id, "running")
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role=role, stop_event=heartbeat_stop),
-        name=f"batch_job_heartbeat_{job_id}",
-    )
+    heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)
     try:
         background_result, background_status = await _await_background_runner_result(
             runner=runner,
@@ -3215,7 +3325,7 @@ async def _execute_background_job(
                 },
             )
         await save_results(
-            job_id,
+            ownership,
             _single_result(success, background_result, status=result_status),
         )
     except OperationCancelled:
@@ -3226,7 +3336,7 @@ async def _execute_background_job(
             "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
         }
         try:
-            await save_results(job_id, _single_result(False, background_result, status="cancelled"))
+            await save_results(ownership, _single_result(False, background_result, status="cancelled"))
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
     except asyncio.TimeoutError:
@@ -3238,7 +3348,7 @@ async def _execute_background_job(
             "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
         }
         try:
-            await save_results(job_id, _single_result(False, background_result))
+            await save_results(ownership, _single_result(False, background_result))
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to save timeout result for {role} job {job_id}: {e}")
     except asyncio.CancelledError:
@@ -3248,6 +3358,9 @@ async def _execute_background_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
         )
         raise
+    except BatchJobClaimLost:
+        scheduler_cancelled = True
+        return
     except (ToolExecutionError, ValueError, TypeError, RuntimeError) as exc:
         background_terminal_status = "failed"
         background_result = {
@@ -3255,7 +3368,7 @@ async def _execute_background_job(
             "error_type": getattr(exc, "error_type", type(exc).__name__),
         }
         try:
-            await save_results(job_id, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
+            await save_results(ownership, [{"index": 0, "success": False, "result": None, "error": str(exc)}])
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to save error result for {role} job {job_id}: {e}")
     finally:
@@ -3266,7 +3379,7 @@ async def _execute_background_job(
         try:
             if not scheduler_cancelled:
                 await _finalize_background_job(
-                    job_id=job_id,
+                    ownership=ownership,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     conversation_id=conversation_id,
@@ -3475,15 +3588,16 @@ async def process_tool_job(
     )
 
 
-async def _finalize_kb_ingest_job(job_id: str) -> tuple[int, int]:
+async def _finalize_kb_ingest_job(ownership: BatchJobOwnership) -> tuple[int, int]:
+    job_id = ownership.job_id
     status_counts = await count_item_statuses(job_id)
     total = sum(status_counts.values())
     errors = int(status_counts.get("failed", 0))
     completed = int(status_counts.get("completed", 0))
     if total and errors == total:
-        await mark_failed(job_id, f"All {errors} items failed")
+        await mark_failed(ownership, f"All {errors} items failed")
     else:
-        await mark_completed(job_id)
+        await mark_completed(ownership)
     return completed, errors
 
 
@@ -3501,28 +3615,25 @@ async def process_kb_ingest_job(
     from framework.knowledge.knowledge_base import KnowledgeBase
 
     set_current_tenant(tenant_id)
-    started = await mark_processing(job_id)
-    if not started:
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         logger.info(
             "Skipping KB ingest job because job is not queued",
             extra={"job_id": job_id, "tenant_id": tenant_id},
         )
         return
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="kb_ingest", stop_event=heartbeat_stop),
-        name=f"kb_ingest_heartbeat_{job_id}",
-    )
+    heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role="kb_ingest", stop_event=heartbeat_stop)
 
     try:
         kb_id = request_payload.get("kb_id")
         if not kb_id:
-            await mark_failed(job_id, "Missing kb_id in job payload")
+            await mark_failed(ownership, "Missing kb_id in job payload")
             return
 
         kb = await KnowledgeBase.load_from_database(kb_id)
         if not kb:
-            await mark_failed(job_id, f"Knowledge base '{kb_id}' not found")
+            await mark_failed(ownership, f"Knowledge base '{kb_id}' not found")
             return
 
         if not kb._initialized:
@@ -3536,10 +3647,10 @@ async def process_kb_ingest_job(
                     break
                 status_counts = await count_item_statuses(job_id)
                 if status_counts:
-                    completed, errors = await _finalize_kb_ingest_job(job_id)
+                    completed, errors = await _finalize_kb_ingest_job(ownership)
                     logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
                     return
-                await mark_failed(job_id, "KB ingest job has no item checkpoints to process")
+                await mark_failed(ownership, "KB ingest job has no item checkpoints to process")
                 return
             else:
                 pending_sources = [(item.index, item.data.get("s3_key")) for item in pending_items]
@@ -3556,17 +3667,23 @@ async def process_kb_ingest_job(
                     record = {"index": idx, "success": False, "result": None, "error": str(e)}
                 page_results.append(record)
                 processed_any = True
-                if not await refresh_processing_lease(job_id):
-                    await save_results(job_id, page_results)
+                refreshed = await refresh_processing_lease(ownership)
+                if refreshed is None:
                     logger.info(
                         "Stopping KB ingest job because the processing lease is no longer active",
                         extra={"job_id": job_id, "tenant_id": tenant_id},
                     )
                     return
-            await save_results(job_id, page_results)
+                ownership = refreshed
+            await save_results(ownership, page_results)
 
-        completed, errors = await _finalize_kb_ingest_job(job_id)
+        completed, errors = await _finalize_kb_ingest_job(ownership)
         logger.info(f"KB ingest job {job_id}: {completed} ingested, {errors} errors")
+    except BatchJobClaimLost:
+        return
+    except Exception as exc:
+        await mark_failed(ownership, str(exc))
+        raise
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
@@ -3582,13 +3699,21 @@ async def process_kb_refresh_job(
     """Delegate durable KB refresh processing to the knowledge domain service."""
     from framework.knowledge.refresh import process_kb_refresh_job as run_refresh
 
+    ownership = await mark_processing(job_id)
+    if ownership is None:
+        logger.info("Skipping KB refresh job because it is no longer queued", data={"job_id": job_id})
+        return
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_processing_lease(job_id=job_id, role="kb_refresh", stop_event=heartbeat_stop),
-        name=f"kb_refresh_heartbeat_{job_id}",
+    heartbeat_task = _start_processing_lease_heartbeat(
+        ownership=ownership, role="kb_refresh", stop_event=heartbeat_stop
     )
     try:
-        await run_refresh(job_id=job_id, request_payload=request_payload, tenant_id=tenant_id)
+        await run_refresh(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
+    except BatchJobClaimLost:
+        return
+    except Exception as exc:
+        await mark_failed(ownership, str(exc))
+        raise
     finally:
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):

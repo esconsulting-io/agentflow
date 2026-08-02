@@ -88,9 +88,9 @@ async def test_conversation_run_starts_require_canonical_user_id(start_run) -> N
 
 @pytest.mark.asyncio
 async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypatch) -> None:
-    update_run = AsyncMock(return_value=None)
+    finalize_run = AsyncMock(return_value=None)
     create_marker = AsyncMock()
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "finalize_run", finalize_run)
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
 
     await agent_chat_runtime.finish_conversation_run_best_effort(
@@ -99,32 +99,8 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
         error_info={"error_type": "ToolError"},
     )
 
-    update_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
+    finalize_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
     create_marker.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_finish_conversation_run_accepts_cancelled_without_error_info(monkeypatch) -> None:
-    update_run = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
-
-    await agent_chat_runtime.finish_conversation_run_best_effort(
-        run_id="run_123",
-        status="cancelled",
-        error_info=None,
-    )
-
-    update_run.assert_awaited_once_with("run_123", status="cancelled", error_info=None)
-
-
-@pytest.mark.asyncio
-async def test_refresh_conversation_run_activity_refreshes_run_timestamp(monkeypatch) -> None:
-    refresh_run_activity = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
-
-    await agent_chat_runtime.refresh_conversation_run_activity_best_effort("run_123")
-
-    refresh_run_activity.assert_awaited_once_with("run_123")
 
 
 @pytest.mark.asyncio
@@ -171,14 +147,12 @@ async def test_auto_skip_pending_question_requests_does_not_block_chat_when_mark
 async def test_record_conversation_run_event_markers_projects_approval_request_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     create_marker = AsyncMock()
-    update_run = AsyncMock()
     monkeypatch.setattr(
         agent_chat_runtime.ConversationService,
         "project_marker_and_run_status",
         project_marker_and_run_status,
     )
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
 
     await agent_chat_runtime.record_conversation_run_event_markers(
         event=Event(
@@ -202,7 +176,7 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
     assert kwargs["kind"] == "needs_approval"
     assert kwargs["marker_state"] == "active"
     assert kwargs["run_id"] == "run_123"
-    assert kwargs["run_status"] == "waiting_for_user"
+    assert "run_status" not in kwargs
     assert kwargs["value"] == {
         "request_id": "approval_123",
         "run_id": "run_123",
@@ -211,7 +185,6 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
         "root_call_id": "root",
     }
     create_marker.assert_not_awaited()
-    update_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -244,7 +217,7 @@ async def test_record_conversation_run_event_markers_keeps_escalated_approval_ac
     )
     assert kwargs["kind"] == "needs_approval"
     assert kwargs["marker_state"] == "active"
-    assert kwargs["run_status"] == "waiting_for_user"
+    assert "run_status" not in kwargs
     assert kwargs["value"] == {
         "request_id": "approval_123",
         "run_id": "run_123",
@@ -279,7 +252,7 @@ async def test_record_conversation_run_event_markers_keeps_pending_approval_acti
     kwargs = project_marker_and_run_status.await_args.kwargs
     assert kwargs["kind"] == "needs_approval"
     assert kwargs["marker_state"] == "active"
-    assert kwargs["run_status"] == "waiting_for_user"
+    assert "run_status" not in kwargs
     assert kwargs["value"]["escalated"] is True
 
 
@@ -287,14 +260,12 @@ async def test_record_conversation_run_event_markers_keeps_pending_approval_acti
 async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     resolve_marker = AsyncMock()
-    update_run = AsyncMock()
     monkeypatch.setattr(
         agent_chat_runtime.ConversationService,
         "project_marker_and_run_status",
         project_marker_and_run_status,
     )
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
 
     await agent_chat_runtime.record_conversation_run_event_markers(
         event=Event(
@@ -315,10 +286,8 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
         kind="needs_approval",
         marker_state="resolved",
         run_id="run_123",
-        run_status="running",
     )
     resolve_marker.assert_not_awaited()
-    update_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

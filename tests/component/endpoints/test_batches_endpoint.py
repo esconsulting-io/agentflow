@@ -234,7 +234,6 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
     job["metadata"] = {
         "tenant_id": "tenant-a",
         "operation": "label",
-        "processing_lease_at": "2026-04-25T00:00:00+00:00",
         "config": {
             "webhook_url": "https://example.com/webhooks/agentflow/batches",
             "webhook_secret": "whsec_private",

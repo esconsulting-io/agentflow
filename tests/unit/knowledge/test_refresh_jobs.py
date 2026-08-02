@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import refresh as refresh_endpoint
 from framework.knowledge import refresh
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -135,19 +136,12 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
 async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeWebsiteKB()
     kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
-    statuses: list[str] = []
     persisted: list[dict[str, object]] = []
-
-    async def mark_processing(job_id: str) -> bool:
-        assert job_id == "job-1"
-        statuses.append("processing")
-        return True
 
     async def persist_status(_kb: object, **kwargs: object) -> None:
         persisted.append(kwargs)
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh, "mark_processing", mark_processing)
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
     save_results = AsyncMock()
@@ -156,16 +150,15 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
     monkeypatch.setattr(refresh, "mark_completed", mark_completed)
 
     await refresh.process_kb_refresh_job(
-        job_id="job-1",
+        ownership=make_batch_job_ownership("job-1"),
         request_payload={"kb_id": kb.id, "force": False},
         tenant_id="tenant-a",
     )
 
-    assert statuses == ["processing"]
     assert kb.last_force_rebuild is True
     assert [entry["status"] for entry in persisted] == ["processing", "processing", "completed"]
     save_results.assert_awaited_once_with(
-        "job-1",
+        make_batch_job_ownership("job-1"),
         [
             {
                 "index": 0,
@@ -175,7 +168,7 @@ async def test_refresh_job_transitions_queued_processing_completed(monkeypatch: 
             }
         ],
     )
-    mark_completed.assert_awaited_once_with("job-1")
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership("job-1"))
 
 
 @pytest.mark.asyncio
@@ -185,11 +178,10 @@ async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch
     persisted: list[dict[str, object]] = []
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
 
-    async def mark_failed(job_id: str, error: str) -> bool:
-        assert job_id == "job-2"
+    async def mark_failed(ownership: SimpleNamespace, error: str) -> bool:
+        assert ownership.job_id == "job-2"
         failed.append(error)
         return True
 
@@ -201,7 +193,7 @@ async def test_failed_refresh_redacts_error_and_keeps_existing_index(monkeypatch
 
     before = await kb.vector_db.document_count()
     await refresh.process_kb_refresh_job(
-        job_id="job-2",
+        ownership=make_batch_job_ownership("job-2"),
         request_payload={"kb_id": kb.id, "force": True},
         tenant_id="tenant-a",
     )
@@ -234,18 +226,17 @@ async def test_invalid_refresh_force_marks_kb_failed(monkeypatch: pytest.MonkeyP
     failed: list[str] = []
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
 
-    async def mark_failed(job_id: str, error: str) -> bool:
-        assert job_id == "job-invalid-force"
+    async def mark_failed(ownership: SimpleNamespace, error: str) -> bool:
+        assert ownership.job_id == "job-invalid-force"
         failed.append(error)
         return True
 
     monkeypatch.setattr(refresh, "mark_failed", mark_failed)
 
     await refresh.process_kb_refresh_job(
-        job_id="job-invalid-force",
+        ownership=make_batch_job_ownership("job-invalid-force"),
         request_payload={"kb_id": kb.id, "force": "true"},
         tenant_id="tenant-a",
     )
@@ -262,7 +253,6 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
     kb = _FakeWebsiteKB()
     kb.vector_db.cache_fingerprint = refresh.build_kb_cache_fingerprint(kb)
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
     save_results = AsyncMock(side_effect=RuntimeError("database unavailable"))
     mark_completed = AsyncMock()
@@ -272,7 +262,7 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
     monkeypatch.setattr(refresh, "mark_failed", mark_failed)
 
     await refresh.process_kb_refresh_job(
-        job_id="job-post-publish",
+        ownership=make_batch_job_ownership("job-post-publish"),
         request_payload={"kb_id": kb.id, "force": False},
         tenant_id="tenant-a",
     )
@@ -284,14 +274,11 @@ async def test_post_publish_finalization_failure_leaves_marker_for_reload_recove
     assert mark_completed.await_count == 0
     mark_failed.assert_not_awaited()
 
-    monkeypatch.setattr(refresh, "mark_processing", AsyncMock(return_value=False))
-    monkeypatch.setattr(refresh, "get_status", AsyncMock(return_value={"status": "processing"}))
-    monkeypatch.setattr(refresh, "refresh_processing_lease", AsyncMock(return_value=True))
     save_results.side_effect = None
     mark_completed.return_value = True
 
     await refresh.process_kb_refresh_job(
-        job_id="job-post-publish",
+        ownership=make_batch_job_ownership("job-post-publish"),
         request_payload={"kb_id": kb.id, "force": False},
         tenant_id="tenant-a",
     )
@@ -313,11 +300,10 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
     persisted: list[dict[str, object]] = []
 
     monkeypatch.setattr(refresh, "set_current_tenant", lambda _tenant: None)
-    monkeypatch.setattr(refresh, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(refresh.KnowledgeBase, "load_from_database", AsyncMock(return_value=kb))
 
-    async def mark_failed(job_id: str, error: str) -> bool:
-        assert job_id == "job-validation-failure"
+    async def mark_failed(ownership: SimpleNamespace, error: str) -> bool:
+        assert ownership.job_id == "job-validation-failure"
         failed.append(error)
         return True
 
@@ -328,7 +314,7 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
     monkeypatch.setattr(refresh, "_persist_website_status", persist_status)
 
     await refresh.process_kb_refresh_job(
-        job_id="job-validation-failure",
+        ownership=make_batch_job_ownership("job-validation-failure"),
         request_payload={"kb_id": kb.id, "force": True},
         tenant_id="tenant-a",
     )

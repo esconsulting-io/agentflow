@@ -109,6 +109,23 @@ The app repo's `dev` and `prod` GitHub environments must provide
 The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
 there is one deployment authority for ECS.
 
+### Revision 0169 claim-fencing deployment
+
+Revision `0169_batch_job_claim_fencing` requires `strict-maintenance`; it is not
+compatible with a rolling migration. Before the tenant-aware migration task
+starts, both application services and every other API, worker, scheduler, or
+administrative process capable of writing `batch_jobs` must be stopped. Run the
+revision's preflight queries after writer shutdown and its postflight queries
+before reopening traffic; the executable SQL and expected results are documented in
+`docs/processing-ownership.md`.
+
+After any tenant has applied revision `0169`, do not roll that tenant back to an
+older AgentFlow image and do not invoke Alembic downgrade. Older code cannot
+satisfy the typed processing-claim constraint, and removing the fence would
+restore stale-worker writes. If rollout fails after migration, keep writers
+stopped and deploy a forward fix; restoring both the pre-migration database
+backup and the matching older image is the only full rollback.
+
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:

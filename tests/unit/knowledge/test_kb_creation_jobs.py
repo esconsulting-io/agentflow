@@ -10,6 +10,7 @@ import pytest
 
 from framework.batch import job_store
 from framework.knowledge import creation, creation_runtime
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
 
@@ -66,7 +67,8 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     tenant_contexts: list[str] = []
 
     monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
-    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    ownership = make_batch_job_ownership("job-1")
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -98,7 +100,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
     assert creation_runtime.process_and_index_kb.await_args.kwargs["force_rebuild"] is True
     assert creation_runtime.process_and_index_kb.await_args.kwargs["persist_metadata"] is False
-    job_store.mark_completed.assert_awaited_once_with("job-1")
+    job_store.mark_completed.assert_awaited_once_with(ownership)
     assert source.exists()
 
 
@@ -139,7 +141,7 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
         get_operation_results.append({"status": "processing"})
 
     monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
-    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(creation, "get_operation", AsyncMock(side_effect=get_operation_results))
@@ -178,7 +180,7 @@ async def test_stale_worker_does_not_compensate_replaced_attempt(monkeypatch) ->
     tenant_contexts: list[str] = []
 
     monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
-    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -208,7 +210,7 @@ async def test_prelease_cancel_compensates_without_claiming_lease_ownership(monk
     compensate_operation = AsyncMock(return_value={"status": "failed_clean"})
 
     monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
-    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -240,7 +242,7 @@ async def test_prelease_conflict_with_active_worker_does_not_mutate_attempt(monk
     operation_id = str(uuid.uuid4())
 
     monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
-    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -351,21 +353,27 @@ async def test_strict_runtime_registration_propagates_failures(monkeypatch) -> N
 
 async def test_heartbeat_renews_lease_during_long_work(monkeypatch) -> None:
     renew = AsyncMock()
+    ownership = make_batch_job_ownership("job-1")
+    refresh = AsyncMock(return_value=ownership)
     monkeypatch.setattr(creation, "renew_operation_lease", renew)
+    monkeypatch.setattr(job_store, "refresh_processing_lease", refresh)
     monkeypatch.setattr(creation, "KB_CREATION_STALE_SECONDS", 0.03)
 
     async def slow_work() -> str:
         await asyncio.sleep(0.035)
         return "done"
 
-    result = await creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1")
+    result = await creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1", ownership)
 
     assert result == "done"
     assert renew.await_count >= 1
+    assert refresh.await_count >= 1
 
 
 async def test_heartbeat_wrapper_cancels_child_work_when_worker_is_cancelled(monkeypatch) -> None:
+    ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(creation, "renew_operation_lease", AsyncMock())
+    monkeypatch.setattr(job_store, "refresh_processing_lease", AsyncMock(return_value=ownership))
     work_started = asyncio.Event()
     work_cancelled = asyncio.Event()
 
@@ -376,7 +384,9 @@ async def test_heartbeat_wrapper_cancels_child_work_when_worker_is_cancelled(mon
         finally:
             work_cancelled.set()
 
-    task = asyncio.create_task(creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1"))
+    task = asyncio.create_task(
+        creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1", ownership)
+    )
     await work_started.wait()
     task.cancel()
 

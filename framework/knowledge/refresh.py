@@ -13,13 +13,12 @@ from uuid import UUID
 import sqlalchemy as sa
 
 from framework.batch.job_store import (
+    BatchJobOwnership,
     JobMetadata,
     create_job_in_session,
     get_status,
     mark_completed,
     mark_failed,
-    mark_processing,
-    refresh_processing_lease,
     save_results,
 )
 from framework.database.connection import get_database, set_current_tenant
@@ -163,15 +162,6 @@ def _next_searchable_index_version(kb: KnowledgeBase) -> int:
     return previous + 1
 
 
-async def _claim_refresh_job(job_id: str) -> bool:
-    if await mark_processing(job_id):
-        return True
-    job = await get_status(job_id)
-    if not isinstance(job, dict) or job.get("status") != "processing":
-        return False
-    return await refresh_processing_lease(job_id)
-
-
 async def _active_refresh_job(
     session: Any,
     *,
@@ -307,9 +297,10 @@ async def _prepare_refresh_finalization(
     return marker
 
 
-async def _complete_refresh_job(job_id: str, marker: dict[str, Any]) -> None:
+async def _complete_refresh_job(ownership: BatchJobOwnership, marker: dict[str, Any]) -> None:
+    job_id = ownership.job_id
     await save_results(
-        job_id,
+        ownership,
         [
             {
                 "index": 0,
@@ -322,25 +313,35 @@ async def _complete_refresh_job(job_id: str, marker: dict[str, Any]) -> None:
             }
         ],
     )
-    if await mark_completed(job_id):
+    if await mark_completed(ownership):
         return
     job = await get_status(job_id)
     if not isinstance(job, dict) or job.get("status") != "completed":
         raise RuntimeError("Refresh job could not be marked completed")
 
 
-async def _finalize_refresh_marker(kb: KnowledgeBase, *, job_id: str, marker: dict[str, Any]) -> None:
-    validated = _validated_finalization_marker(marker, job_id=job_id)
-    await _complete_refresh_job(job_id, validated)
+async def _persist_completed_refresh_projection(kb: KnowledgeBase, marker: dict[str, Any]) -> None:
     await _persist_website_status(
         kb,
         status="completed",
         clear_refresh_flags=True,
         searchable_index={
-            SEARCHABLE_FINGERPRINT_KEY: validated[SEARCHABLE_FINGERPRINT_KEY],
-            SEARCHABLE_VERSION_KEY: validated[SEARCHABLE_VERSION_KEY],
+            SEARCHABLE_FINGERPRINT_KEY: marker[SEARCHABLE_FINGERPRINT_KEY],
+            SEARCHABLE_VERSION_KEY: marker[SEARCHABLE_VERSION_KEY],
         },
     )
+
+
+async def _finalize_refresh_marker(
+    kb: KnowledgeBase,
+    *,
+    ownership: BatchJobOwnership,
+    marker: dict[str, Any],
+) -> None:
+    job_id = ownership.job_id
+    validated = _validated_finalization_marker(marker, job_id=job_id)
+    await _complete_refresh_job(ownership, validated)
+    await _persist_completed_refresh_projection(kb, validated)
 
 
 async def reconcile_refresh_finalization(
@@ -351,32 +352,31 @@ async def reconcile_refresh_finalization(
 ) -> bool:
     """Finish a published refresh when a worker died during finalization."""
     marker = _refresh_finalization_marker(kb)
-    if marker is None or marker.get("job_id") != job_id or job_status not in {"processing", "completed"}:
+    if marker is None or marker.get("job_id") != job_id or job_status != "completed":
         return False
-    await _finalize_refresh_marker(kb, job_id=job_id, marker=marker)
+    validated = _validated_finalization_marker(marker, job_id=job_id)
+    await _persist_completed_refresh_projection(kb, validated)
     return True
 
 
 async def process_kb_refresh_job(
     *,
-    job_id: str,
+    ownership: BatchJobOwnership,
     request_payload: dict[str, Any],
     tenant_id: str,
 ) -> None:
     """Run one durable refresh through the existing KB refresh owner."""
     set_current_tenant(tenant_id)
-    if not await _claim_refresh_job(job_id):
-        logger.info("Skipping KB refresh job because it is no longer queued", data={"job_id": job_id})
-        return
+    job_id = ownership.job_id
 
     raw_kb_id = request_payload.get("kb_id")
     if not isinstance(raw_kb_id, str):
-        await mark_failed(job_id, "Refresh job has an invalid knowledge-base ID")
+        await mark_failed(ownership, "Refresh job has an invalid knowledge-base ID")
         return
     try:
         kb_id = _canonical_uuid(raw_kb_id, field_name="knowledge-base ID")
     except ValueError as exc:
-        await mark_failed(job_id, str(exc))
+        await mark_failed(ownership, str(exc))
         return
     kb: KnowledgeBase | None = None
     had_existing_index = False
@@ -392,7 +392,7 @@ async def process_kb_refresh_job(
 
         pending_marker = _refresh_finalization_marker(kb)
         if pending_marker is not None and pending_marker.get("job_id") == job_id:
-            await _finalize_refresh_marker(kb, job_id=job_id, marker=pending_marker)
+            await _finalize_refresh_marker(kb, ownership=ownership, marker=pending_marker)
             logger.info("Recovered durable KB refresh finalization", data={"job_id": job_id, "kb_id": kb_id})
             return
 
@@ -409,7 +409,7 @@ async def process_kb_refresh_job(
         index_built = True
         finalization_marker = await _prepare_refresh_finalization(kb, job_id=job_id, result=result)
         index_published = True
-        await _finalize_refresh_marker(kb, job_id=job_id, marker=finalization_marker)
+        await _finalize_refresh_marker(kb, ownership=ownership, marker=finalization_marker)
         logger.info("Completed durable KB refresh", data={"job_id": job_id, "kb_id": kb_id, **result})
     except Exception as exc:  # noqa: BLE001 - worker must terminalize every refresh failure.
         safe_error = redact_text(f"Knowledge-base refresh failed: {exc}")
@@ -436,7 +436,7 @@ async def process_kb_refresh_job(
                     )
             return
         with contextlib.suppress(Exception):
-            await mark_failed(job_id, safe_error)
+            await mark_failed(ownership, safe_error)
         if kb is not None and kb.source_type == "website":
             try:
                 await _persist_website_status(

@@ -1370,26 +1370,117 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get conversation run {run_id}: {e}")
             raise
 
-    async def update_conversation_run(self, run_id: str, updates: dict[str, Any]) -> ConversationRunData | None:
-        """Update a conversation run."""
-        try:
-            async with self.async_session_factory() as session:
-                db_run = await session.get(ConversationRun, run_id)
-                if not db_run:
-                    return None
+    async def refresh_conversation_run_activity(self, run_id: str) -> ConversationRunData | None:
+        """Refresh only an in-flight run; terminal rows are immutable."""
+        now = utc_now_naive()
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    """
+                    UPDATE conversation_runs
+                    SET updated_at = :now
+                    WHERE id = :run_id
+                      AND status IN ('queued', 'running')
+                    RETURNING conversation_id
+                    """
+                ),
+                {"run_id": run_id, "now": now},
+            )
+            row = result.first()
+            if row is None:
+                await session.rollback()
+                return None
+            await session.commit()
+            db_run = await session.get(ConversationRun, run_id)
+        await notify_conversation_stream_changed(str(row.conversation_id))
+        return self._conversation_run_to_data(db_run) if db_run else None
 
-                self._apply_updates(db_run, updates)
-                now = utc_now_naive()
-                db_run.updated_at = now
-                if db_run.status in CONVERSATION_RUN_TERMINAL_STATUSES and db_run.completed_at is None:
-                    db_run.completed_at = now
+    async def finalize_conversation_run_if_open(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        error_info: dict[str, Any] | None,
+    ) -> ConversationRunData | None:
+        """Apply the first terminal outcome and reject every delayed finalizer."""
+        if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
+            raise ValueError(f"Conversation run final status must be terminal: {status!r}")
+        now = utc_now_naive()
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    """
+                    UPDATE conversation_runs
+                    SET status = :status,
+                        error_info = CAST(:error_info AS jsonb),
+                        completed_at = :now,
+                        updated_at = :now
+                    WHERE id = :run_id
+                      AND status IN ('queued', 'running', 'waiting_for_user')
+                    RETURNING conversation_id
+                    """
+                ),
+                {
+                    "run_id": run_id,
+                    "status": status,
+                    "error_info": json.dumps(error_info) if error_info is not None else None,
+                    "now": now,
+                },
+            )
+            row = result.first()
+            if row is None:
+                await session.rollback()
+                return None
+            await session.commit()
+            db_run = await session.get(ConversationRun, run_id)
+        await notify_conversation_stream_changed(str(row.conversation_id))
+        return self._conversation_run_to_data(db_run) if db_run else None
 
-                await session.commit()
-                await notify_conversation_stream_changed(db_run.conversation_id)
-                return self._conversation_run_to_data(db_run)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update conversation run {run_id}: {e}")
-            raise
+    async def fail_conversation_run_if_stale(
+        self,
+        run_id: str,
+        *,
+        expected_status: str,
+        expected_updated_at: datetime,
+        error_info: dict[str, Any],
+        metadata: dict[str, Any],
+    ) -> ConversationRunData | None:
+        """Fail exactly the in-flight revision observed by stale detection."""
+        now = utc_now_naive()
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    """
+                    UPDATE conversation_runs
+                    SET status = 'failed',
+                        error_info = CAST(:error_info AS jsonb),
+                        extra_metadata = extra_metadata || CAST(:metadata AS jsonb),
+                        completed_at = :now,
+                        updated_at = :now
+                    WHERE id = :run_id
+                      AND status = :expected_status
+                      AND updated_at = :expected_updated_at
+                      AND status IN ('queued', 'running')
+                    RETURNING conversation_id
+                    """
+                ),
+                {
+                    "run_id": run_id,
+                    "expected_status": expected_status,
+                    "expected_updated_at": expected_updated_at,
+                    "error_info": json.dumps(error_info),
+                    "metadata": json.dumps(metadata),
+                    "now": now,
+                },
+            )
+            row = result.first()
+            if row is None:
+                await session.rollback()
+                return None
+            await session.commit()
+            db_run = await session.get(ConversationRun, run_id)
+        await notify_conversation_stream_changed(str(row.conversation_id))
+        return self._conversation_run_to_data(db_run) if db_run else None
 
     async def update_conversation_run_guardrail_evaluation_if_status(
         self,

@@ -28,7 +28,7 @@ from config.settings import (
     KB_CREATION_RETENTION_DAYS,
     KB_CREATION_STALE_SECONDS,
 )
-from framework.batch.job_store import JobMetadata, create_job_in_session
+from framework.batch.job_store import BatchJobClaimLost, BatchJobOwnership, JobMetadata, create_job_in_session
 from framework.database.connection import get_async_session, set_current_tenant
 from framework.database.migration_models import (
     KBCreationAttemptModel,
@@ -797,12 +797,25 @@ async def renew_operation_lease(operation_id: str, tenant_id: str, lease_token: 
         await session.commit()
 
 
-async def _run_with_lease_heartbeat(awaitable: Any, operation_id: str, tenant_id: str, lease_token: str) -> Any:
+async def _run_with_lease_heartbeat(
+    awaitable: Any,
+    operation_id: str,
+    tenant_id: str,
+    lease_token: str,
+    ownership: BatchJobOwnership,
+) -> Any:
     async def heartbeat() -> None:
+        from framework.batch.job_store import refresh_processing_lease
+
+        batch_ownership = ownership
         interval = max(0.01, min(30.0, KB_CREATION_STALE_SECONDS / 3))
         while True:
             await asyncio.sleep(interval)
             await renew_operation_lease(operation_id, tenant_id, lease_token)
+            refreshed = await refresh_processing_lease(batch_ownership)
+            if refreshed is None:
+                raise BatchJobClaimLost(f"Processing claim lost for batch job {ownership.job_id}")
+            batch_ownership = refreshed
 
     work_task = asyncio.create_task(awaitable)
     heartbeat_task = asyncio.create_task(heartbeat())
@@ -1508,18 +1521,19 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
     from framework.batch.job_store import mark_completed, mark_failed, mark_processing
 
     set_current_tenant(tenant_id)
-    if not await mark_processing(job_id):
-        return
-    initial = await get_operation(operation_id, tenant_id)
-    if initial["status"] == "ready":
-        await finalize_ready_operation(operation_id, tenant_id)
-        await mark_completed(job_id)
+    ownership = await mark_processing(job_id)
+    if ownership is None:
         return
     lease_token = f"{job_id}:{uuid.uuid4()}"
     lease_acquired = False
     kb = None
     download_temp_dirs: list[Path] = []
     try:
+        initial = await get_operation(operation_id, tenant_id)
+        if initial["status"] == "ready":
+            await finalize_ready_operation(operation_id, tenant_id)
+            await mark_completed(ownership)
+            return
         operation_response, settings = await lease_operation(operation_id, tenant_id, lease_token)
         lease_acquired = True
         operation, manifests = await operation_execution_context(operation_id, tenant_id)
@@ -1543,6 +1557,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                             operation_id,
                             tenant_id,
                             lease_token,
+                            ownership,
                         )
                     )
                 if not path.exists() or not path.is_file():
@@ -1582,7 +1597,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
 
         source_type = str(settings.get("source_type") or operation.source_type)
         if source_type == "website":
-            await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token)
+            await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
         else:
             await _run_with_lease_heartbeat(
                 process_and_index_kb(
@@ -1596,18 +1611,21 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                 operation_id,
                 tenant_id,
                 lease_token,
+                ownership,
             )
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")
         await publish_operation(operation_id, tenant_id, lease_token)
 
         await finalize_ready_operation(operation_id, tenant_id)
-        if not await mark_completed(job_id):
+        if not await mark_completed(ownership):
             logger.warning(
                 "KB creation published but batch completion was fenced",
                 event="knowledge_base_creation_batch_completion_fenced",
                 data={"operation_id": operation_id, "job_id": job_id},
             )
+    except BatchJobClaimLost:
+        return
     except Exception as exc:  # noqa: BLE001 - terminalization and compensation must cover every dependency.
         diagnostic_ref = uuid.uuid4().hex
         category = "empty_source" if str(exc) == "empty_source" else "processing_failed"
@@ -1629,14 +1647,14 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                 try:
                     await finalize_ready_operation(operation_id, tenant_id)
                 except Exception:  # noqa: BLE001 - scheduled recovery owns subsequent finalization replay.
-                    await mark_failed(job_id, f"creation finalization failed ({diagnostic_ref})")
+                    await mark_failed(ownership, f"creation finalization failed ({diagnostic_ref})")
                     return
-                await mark_completed(job_id)
+                await mark_completed(ownership)
                 return
             if not lease_acquired:
                 if current["status"] == "cleanup_pending":
                     await compensate_operation(operation_id, tenant_id)
-                await mark_failed(job_id, f"creation failed ({diagnostic_ref})")
+                await mark_failed(ownership, f"creation failed ({diagnostic_ref})")
                 return
             if current["status"] in EXECUTION_STATUSES:
                 await fail_operation(
@@ -1660,7 +1678,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
                 },
                 exc_info=True,
             )
-        await mark_failed(job_id, f"creation failed ({diagnostic_ref})")
+        await mark_failed(ownership, f"creation failed ({diagnostic_ref})")
     finally:
         for download_temp_dir in download_temp_dirs:
             shutil.rmtree(download_temp_dir, ignore_errors=True)

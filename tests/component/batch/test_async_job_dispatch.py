@@ -24,6 +24,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 _USER_123 = PrincipalRef(
     provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_123", kind="human"
@@ -176,7 +177,10 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
@@ -201,7 +205,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
     )
-    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_123")
+    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_123"))
     mark_failed_mock.assert_not_awaited()
 
 
@@ -210,7 +214,10 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
@@ -235,7 +242,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
         conversation_id="conv_1",
         artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
-    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_456")
+    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_456"))
     mark_failed_mock.assert_not_awaited()
 
 
@@ -244,7 +251,10 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
     from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch(
+            "framework.batch.processor.mark_processing",
+            new=AsyncMock(side_effect=make_batch_job_ownership),
+        ) as mark_processing_mock,
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
         patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
         patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),

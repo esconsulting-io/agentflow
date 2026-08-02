@@ -148,22 +148,7 @@ class BatchJobWorker(PollingWorker):
 
     async def _mark_dispatch_failed(self, job_id: str, error: str) -> None:
         try:
-            failed = await mark_failed(job_id, error)
-        except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
-            logger.error(
-                "Failed to mark batch job failed after dispatch error",
-                exc_info=True,
-                extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "initial_mark_failed"},
-            )
-            _metrics.increment(
-                "worker.batch.mark_failed_recovery_failed",
-                tags=[f"tenant:{self.tenant}", "stage:initial_mark_failed"],
-            )
-            return
-        if failed:
-            return
-        try:
-            started = await mark_processing(job_id)
+            ownership = await mark_processing(job_id)
         except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
             logger.error(
                 "Failed to reacquire batch job before marking dispatch failure",
@@ -175,9 +160,9 @@ class BatchJobWorker(PollingWorker):
                 tags=[f"tenant:{self.tenant}", "stage:mark_processing"],
             )
             return
-        if started:
+        if ownership is not None:
             try:
-                await mark_failed(job_id, error)
+                await mark_failed(ownership, error)
             except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
                 logger.error(
                     "Failed to mark reacquired batch job failed after dispatch error",

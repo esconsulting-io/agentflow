@@ -23,6 +23,7 @@ from app.endpoints.execution import (
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.batch.job_store import BatchJobOwnership, run_with_processing_lease
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
@@ -57,7 +58,7 @@ async def compress_conversation_history(
     )
     compression_call_id = build_call_id("compress")
 
-    async def compress_stream():
+    async def compress_stream(ownership: BatchJobOwnership):
         call_id = compression_call_id
         ctx = ExecutionContext(call_id=call_id)
         compaction_task: asyncio.Task[dict[str, Any]] | None = None
@@ -109,49 +110,45 @@ async def compress_conversation_history(
                 seq=ctx.next_seq(),
             )
 
+            async def _compute_compaction() -> dict[str, Any]:
+                # Snapshot coverage before compaction so success can be judged on
+                # checkpoint advancement, not summary-text string equality.
+                prior_checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
+                prior_covered_until_seq = (
+                    prior_checkpoint.get("covered_until_seq") if isinstance(prior_checkpoint, dict) else None
+                )
+                pruned = await memory_manager.manage_conversation_history(
+                    message_dicts,
+                    conversation_id=conversation_id,
+                    persist_checkpoint=True,
+                    summarize_even_if_under_limit=True,
+                    allow_background_checkpoint_refresh=False,
+                    force_refresh_summary=False,
+                )
+                checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
+                result = conversation_compression_result(
+                    conversation_id=conversation_id,
+                    original_message_count=len(message_dicts),
+                    pruned=pruned,
+                    checkpoint=checkpoint if isinstance(checkpoint, dict) else None,
+                    prior_covered_until_seq=prior_covered_until_seq,
+                )
+                result["background_job_id"] = background_job_id
+                result["background_job"] = manual_compression_job_payload(background_job_id)
+                return result
+
             async def _run_compaction() -> dict[str, Any]:
                 try:
-                    # Snapshot coverage before compaction so success can be
-                    # judged on checkpoint advancement, not summary-text string
-                    # equality. A concurrent background refresh that rewrites
-                    # ``summary_text`` between the prune and the re-read below
-                    # would otherwise make a valid compaction report ``failed``.
-                    prior_checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
-                    prior_covered_until_seq = (
-                        prior_checkpoint.get("covered_until_seq") if isinstance(prior_checkpoint, dict) else None
-                    )
-                    pruned = await memory_manager.manage_conversation_history(
-                        message_dicts,
-                        conversation_id=conversation_id,
-                        persist_checkpoint=True,
-                        # This is an explicit user action, so attempt compaction
-                        # even below the automatic message-count threshold. Do not
-                        # force a full rebuild: existing checkpoints should be
-                        # reused and incrementally refreshed instead of turning a
-                        # manual click into an expensive all-history LLM call.
-                        summarize_even_if_under_limit=True,
-                        allow_background_checkpoint_refresh=False,
-                        force_refresh_summary=False,
-                    )
-                    checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
-                    result = conversation_compression_result(
-                        conversation_id=conversation_id,
-                        original_message_count=len(message_dicts),
-                        pruned=pruned,
-                        checkpoint=checkpoint if isinstance(checkpoint, dict) else None,
-                        prior_covered_until_seq=prior_covered_until_seq,
-                    )
-                    result["background_job_id"] = background_job_id
-                    result["background_job"] = manual_compression_job_payload(background_job_id)
-                    await finish_manual_compression_job(background_job_id, result)
+                    result = await run_with_processing_lease(_compute_compaction(), ownership)
+                    await finish_manual_compression_job(ownership, result)
                     return result
                 except asyncio.CancelledError as exc:
                     with contextlib.suppress(Exception, asyncio.CancelledError):
-                        await fail_manual_compression_job(background_job_id, exc)
+                        await fail_manual_compression_job(ownership, exc)
                     raise
                 except Exception as exc:
                     with contextlib.suppress(Exception, asyncio.CancelledError):
-                        await fail_manual_compression_job(background_job_id, exc)
+                        await fail_manual_compression_job(ownership, exc)
                     raise
 
             compaction_task = fire_and_forget(
@@ -224,7 +221,7 @@ async def compress_conversation_history(
         except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
             logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
             if compaction_task is None:
-                await fail_manual_compression_job_best_effort(background_job_id, e)
+                await fail_manual_compression_job_best_effort(ownership, e)
                 pre_compaction_failure_recorded = True
             yield Event.error(
                 call_id=call_id,
@@ -235,34 +232,33 @@ async def compress_conversation_history(
         finally:
             if compaction_task is None and not pre_compaction_failure_recorded:
                 await fail_manual_compression_job_best_effort(
-                    background_job_id,
+                    ownership,
                     RuntimeError("Chat history summarization stream closed before background work started"),
                 )
 
-    manual_compression_job_prepared = False
+    ownership = None
     try:
-        await prepare_manual_compression_job(
+        ownership = await prepare_manual_compression_job(
             job_id=background_job_id,
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
             conversation_id=conversation_id,
             agent_id=id,
         )
-        manual_compression_job_prepared = True
         async with sse_slot_or_503(
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
             acquire=try_acquire_sse_slot,
             release=release_sse_slot,
         ) as sse_lease:
-            response = create_sse_response(compress_stream(), cancel_on_disconnect=False)
+            response = create_sse_response(compress_stream(ownership), cancel_on_disconnect=False)
             sse_lease.handed_off = True
             return response
     except asyncio.CancelledError as exc:
-        if manual_compression_job_prepared:
-            await fail_manual_compression_job_best_effort(background_job_id, exc)
+        if ownership is not None:
+            await fail_manual_compression_job_best_effort(ownership, exc)
         raise
     except Exception as exc:
-        if manual_compression_job_prepared:
-            await fail_manual_compression_job_best_effort(background_job_id, exc)
+        if ownership is not None:
+            await fail_manual_compression_job_best_effort(ownership, exc)
         raise

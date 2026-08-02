@@ -26,6 +26,7 @@ from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_wake import WakeResult
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.component, pytest.mark.fast]
@@ -182,7 +183,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     enforce_contract = AsyncMock(return_value=completed_snapshot)
     complete_continuation = AsyncMock()
     get_record = AsyncMock(return_value=record)
-    mark_processing = AsyncMock(return_value=True)
+    mark_processing = AsyncMock(side_effect=make_batch_job_ownership)
     save_results = AsyncMock()
     mark_completed = AsyncMock(return_value=True)
     mark_failed = AsyncMock(return_value=True)
@@ -251,7 +252,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         "goal_id": "goal_1",
         "goal_status": "completed",
     }
-    mark_completed.assert_awaited_once_with(expected_job_id)
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership(expected_job_id))
     mark_failed.assert_not_awaited()
     info_events = [call.kwargs.get("event") for call in processor_logger.info.call_args_list]
     assert "goal_continuation_follow_up_job_started" in info_events
@@ -269,7 +270,11 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     mark_failed = AsyncMock(return_value=True)
     processor_logger = Mock()
 
-    monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        processor_module,
+        "mark_processing",
+        AsyncMock(side_effect=make_batch_job_ownership),
+    )
     monkeypatch.setattr(processor_module, "save_results", save_results)
     monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
     monkeypatch.setattr(processor_module, "logger", processor_logger)

@@ -9,13 +9,14 @@ import re
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
 
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     SELF_MANAGED_JOB_MARKER,
+    BatchJobAlreadyExists,
+    BatchJobOwnership,
     JobMetadata,
-    create_job,
+    create_claimed_job,
     delete_job,
     find_job_by_idempotency_key,
     mark_completed as mark_batch_job_completed,
@@ -144,21 +145,8 @@ async def prepare_manual_compression_job(
     user_id: str,
     conversation_id: str,
     agent_id: str,
-) -> None:
+) -> BatchJobOwnership:
     idempotency_key = manual_compression_idempotency_key(conversation_id)
-    existing = await find_job_by_idempotency_key(
-        user_id=user_id,
-        tenant_id=tenant_id,
-        idempotency_key=idempotency_key,
-    )
-    if existing:
-        existing_status = str(existing.get("status") or "")
-        if existing_status in {"queued", "processing"}:
-            existing_job_id = str(existing.get("id") or job_id)
-            raise _manual_compression_running_error(existing_job_id)
-        if existing_status in ASYNC_JOB_TERMINAL_STATUSES:
-            await delete_job(str(existing["id"]))
-
     metadata = JobMetadata(
         operation=MANUAL_COMPRESSION_JOB_OPERATION,
         tenant_id=tenant_id,
@@ -174,18 +162,17 @@ async def prepare_manual_compression_job(
 
     job_items = [{"conversation_id": conversation_id, "agent_id": agent_id}]
 
-    async def _create_job_row() -> None:
-        await create_job(
+    async def _create_and_claim_job() -> BatchJobOwnership:
+        return await create_claimed_job(
             job_id,
             user_id,
             job_items,
             metadata,
-            status_at_creation="processing",
         )
 
     try:
-        await _create_job_row()
-    except IntegrityError as exc:
+        return await _create_and_claim_job()
+    except BatchJobAlreadyExists as exc:
         existing = await find_job_by_idempotency_key(
             user_id=user_id,
             tenant_id=tenant_id,
@@ -199,8 +186,8 @@ async def prepare_manual_compression_job(
         if existing_status in ASYNC_JOB_TERMINAL_STATUSES:
             await delete_job(existing_job_id)
             try:
-                await _create_job_row()
-            except IntegrityError as retry_exc:
+                return await _create_and_claim_job()
+            except BatchJobAlreadyExists as retry_exc:
                 retry_existing = await find_job_by_idempotency_key(
                     user_id=user_id,
                     tenant_id=tenant_id,
@@ -208,16 +195,14 @@ async def prepare_manual_compression_job(
                 )
                 retry_existing_job_id = str(retry_existing.get("id") or job_id) if retry_existing else job_id
                 raise _manual_compression_running_error(retry_existing_job_id) from retry_exc
-            return
-
         raise _manual_compression_running_error(existing_job_id) from exc
 
 
-async def finish_manual_compression_job(job_id: str, result: dict[str, Any]) -> None:
+async def finish_manual_compression_job(ownership: BatchJobOwnership, result: dict[str, Any]) -> None:
     status = str(result.get("status") or "")
     success = status not in {"failed"}
     await save_batch_job_results(
-        job_id,
+        ownership,
         [
             {
                 "index": 0,
@@ -228,15 +213,15 @@ async def finish_manual_compression_job(job_id: str, result: dict[str, Any]) -> 
         ],
     )
     if success:
-        await mark_batch_job_completed(job_id)
+        await mark_batch_job_completed(ownership)
     else:
-        await mark_batch_job_failed(job_id, result.get("message") or "Chat history summarization failed")
+        await mark_batch_job_failed(ownership, result.get("message") or "Chat history summarization failed")
 
 
-async def fail_manual_compression_job(job_id: str, exc: BaseException) -> None:
+async def fail_manual_compression_job(ownership: BatchJobOwnership, exc: BaseException) -> None:
     message = str(exc) or type(exc).__name__
     await save_batch_job_results(
-        job_id,
+        ownership,
         [
             {
                 "index": 0,
@@ -246,9 +231,9 @@ async def fail_manual_compression_job(job_id: str, exc: BaseException) -> None:
             }
         ],
     )
-    await mark_batch_job_failed(job_id, message)
+    await mark_batch_job_failed(ownership, message)
 
 
-async def fail_manual_compression_job_best_effort(job_id: str, exc: BaseException) -> None:
+async def fail_manual_compression_job_best_effort(ownership: BatchJobOwnership, exc: BaseException) -> None:
     with contextlib.suppress(Exception, asyncio.CancelledError):
-        await fail_manual_compression_job(job_id, exc)
+        await fail_manual_compression_job(ownership, exc)

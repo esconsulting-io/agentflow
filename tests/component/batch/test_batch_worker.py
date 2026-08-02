@@ -20,6 +20,7 @@ from framework.workers.batch_worker import (
     _build_arg_parser,
     batch_worker_poll_interval_seconds,
 )
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
 def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
@@ -174,6 +175,7 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
         "metadata": {"operation": "classify"},
     }
 
+    ownership = make_batch_job_ownership("job_123")
     with (
         patch(
             "framework.workers.batch_worker.process_batch_job",
@@ -181,17 +183,16 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
         ),
         patch(
             "framework.workers.batch_worker.mark_failed",
-            new=AsyncMock(side_effect=[False, True]),
+            new=AsyncMock(return_value=True),
         ) as mark_failed_mock,
         patch(
             "framework.workers.batch_worker.mark_processing",
-            new=AsyncMock(return_value=True),
+            new=AsyncMock(return_value=ownership),
         ) as mark_processing_mock,
     ):
         await worker._process_job(job)
 
-    assert mark_failed_mock.await_count == 2
-    mark_failed_mock.assert_any_await("job_123", "dispatch failed")
+    mark_failed_mock.assert_awaited_once_with(ownership, "dispatch failed")
     mark_processing_mock.assert_awaited_once_with("job_123")
 
 
@@ -234,22 +235,22 @@ async def test_batch_worker_dispatches_goal_continuation_from_metadata_config():
 @pytest.mark.asyncio
 async def test_batch_worker_logs_when_recovery_mark_failed_raises():
     worker = BatchJobWorker(tenant="tenant_a")
+    ownership = make_batch_job_ownership("job_123")
 
     with (
         patch(
             "framework.workers.batch_worker.mark_failed",
-            new=AsyncMock(side_effect=[False, RuntimeError("write failed")]),
+            new=AsyncMock(side_effect=RuntimeError("write failed")),
         ) as mark_failed_mock,
         patch(
-            "framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=True)
+            "framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=ownership)
         ) as mark_processing_mock,
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
         patch("framework.workers.batch_worker._metrics.increment") as metrics_increment_mock,
     ):
         await worker._mark_dispatch_failed("job_123", "dispatch failed")
 
-    assert mark_failed_mock.await_count == 2
-    mark_failed_mock.assert_any_await("job_123", "dispatch failed")
+    mark_failed_mock.assert_awaited_once_with(ownership, "dispatch failed")
     mark_processing_mock.assert_awaited_once_with("job_123")
     logger_error_mock.assert_called_once()
     metrics_increment_mock.assert_called_once_with(
@@ -261,19 +262,23 @@ async def test_batch_worker_logs_when_recovery_mark_failed_raises():
 @pytest.mark.asyncio
 async def test_batch_worker_marks_registry_unavailable_dispatch_failure():
     worker = BatchJobWorker(tenant="tenant_a")
+    ownership = make_batch_job_ownership("job_async_123")
 
     async def _registry_unavailable():
         raise AgentRegistryUnavailable("registry offline", operation="get_agent_by_id", agent_id="agent_db_1")
 
     with (
         patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
-        patch("framework.workers.batch_worker.mark_processing", new=AsyncMock()) as mark_processing_mock,
+        patch(
+            "framework.workers.batch_worker.mark_processing",
+            new=AsyncMock(return_value=ownership),
+        ) as mark_processing_mock,
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
     ):
         await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable())
 
-    mark_failed_mock.assert_awaited_once_with("job_async_123", "registry offline")
-    mark_processing_mock.assert_not_awaited()
+    mark_failed_mock.assert_awaited_once_with(ownership, "registry offline")
+    mark_processing_mock.assert_awaited_once_with("job_async_123")
     logger_error_mock.assert_called_once()
 
 
@@ -546,6 +551,7 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
         "metadata": {"operation": "tool_async"},
     }
 
+    ownership = make_batch_job_ownership("job_async_123")
     with (
         patch(
             "framework.workers.batch_worker.process_async_job",
@@ -557,14 +563,16 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
                 )
             ),
         ),
-        patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(side_effect=[False, True])) as mark_failed,
-        patch("framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=True)) as mark_processing,
+        patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
+        patch(
+            "framework.workers.batch_worker.mark_processing",
+            new=AsyncMock(return_value=ownership),
+        ) as mark_processing,
     ):
         await worker._process_job(job)
         await worker._async_job_tasks["job_async_123"]
 
-    assert mark_failed.await_count == 2
-    mark_failed.assert_any_await("job_async_123", "agent lookup failed")
+    mark_failed.assert_awaited_once_with(ownership, "agent lookup failed")
     mark_processing.assert_awaited_once_with("job_async_123")
 
 

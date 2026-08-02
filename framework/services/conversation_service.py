@@ -828,30 +828,6 @@ class ConversationService:
         return await db.get_conversation_run_by_root_call_id(root_call_id)
 
     @staticmethod
-    async def update_run(
-        run_id: str,
-        *,
-        status: str | None = None,
-        error_info: dict[str, Any] | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> ConversationRunData | None:
-        """Update a conversation run lifecycle row."""
-        updates: dict[str, Any] = {}
-        if status is not None:
-            ConversationService._validate_run_status(status)
-            updates["status"] = status
-            if status in CONVERSATION_RUN_TERMINAL_STATUSES:
-                updates["completed_at"] = utc_now_naive()
-        if error_info is not None:
-            updates["error_info"] = error_info
-        if metadata is not None:
-            updates["metadata"] = json_object_arg(metadata, "metadata")
-        if not updates:
-            return await ConversationService.get_run(run_id)
-        db = await get_database()
-        return await db.update_conversation_run(run_id, updates)
-
-    @staticmethod
     async def record_run_guardrail_evaluation(
         run_id: str,
         evaluation_key: str,
@@ -871,7 +847,37 @@ class ConversationService:
     async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
         db = await get_database()
-        return await db.update_conversation_run(run_id, {})
+        return await db.refresh_conversation_run_activity(run_id)
+
+    @staticmethod
+    async def finalize_run(
+        run_id: str,
+        *,
+        status: str,
+        error_info: dict[str, Any] | None = None,
+    ) -> ConversationRunData | None:
+        """Persist the first terminal outcome for an open run."""
+        ConversationService._validate_run_status(status)
+        if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
+            raise ValueError(f"Conversation run final status must be terminal: {status!r}")
+        db = await get_database()
+        return await db.finalize_conversation_run_if_open(run_id, status=status, error_info=error_info)
+
+    @staticmethod
+    async def fail_stale_run(run: ConversationRunData) -> ConversationRunData | None:
+        """Fail only the exact in-flight run revision read by stale detection."""
+        db = await get_database()
+        return await db.fail_conversation_run_if_stale(
+            run.id,
+            expected_status=run.status,
+            expected_updated_at=run.updated_at,
+            error_info={
+                "error_type": "StaleConversationRun",
+                "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
+                "recovered": True,
+            },
+            metadata={"stale_recovered": True},
+        )
 
     @staticmethod
     async def update_guardrail_evaluation_if_status(
@@ -1088,7 +1094,6 @@ class ConversationService:
         conversation_id: str,
         kind: str,
         marker_state: str,
-        run_status: str,
         run_id: str | None = None,
         user_id: str | None = None,
         source_type: str | None = None,
@@ -1101,7 +1106,6 @@ class ConversationService:
             state=marker_state,
             source_type=source_type,
         )
-        ConversationService._validate_run_status(run_status)
         now = utc_now_naive()
         db = await get_database()
         if marker_state == "active":
@@ -1159,11 +1163,12 @@ class ConversationService:
                 ),
                 run_write AS (
                     UPDATE conversation_runs
-                    SET status = :run_status,
+                    SET status = 'waiting_for_user',
                         updated_at = :now
                     WHERE CAST(:run_id AS text) IS NOT NULL
                       AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
+                      AND status = 'running'
                     RETURNING id
                 )
                 SELECT
@@ -1181,7 +1186,6 @@ class ConversationService:
                 "value_json": json.dumps(marker_value),
                 "now": now,
                 "run_id": run_id,
-                "run_status": run_status,
             }
         elif marker_state == "resolved":
             stmt = text(
@@ -1194,15 +1198,17 @@ class ConversationService:
                     WHERE id = :marker_id
                       AND conversation_id = :conversation_id
                       AND kind = :kind
+                      AND (state <> 'resolved' OR resolved_at IS NULL)
                     RETURNING id
                 ),
                 run_write AS (
                     UPDATE conversation_runs
-                    SET status = :run_status,
+                    SET status = 'running',
                         updated_at = :now
                     WHERE CAST(:run_id AS text) IS NOT NULL
                       AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
+                      AND status = 'waiting_for_user'
                     RETURNING id
                 )
                 SELECT
@@ -1216,7 +1222,6 @@ class ConversationService:
                 "kind": kind,
                 "now": now,
                 "run_id": run_id,
-                "run_status": run_status,
             }
         else:
             raise ValueError(f"Unsupported conversation marker state: {marker_state}")

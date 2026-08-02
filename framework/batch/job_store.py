@@ -5,13 +5,19 @@ Batch job store for LLM operations.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from enum import StrEnum
 import json
+import os
+import socket
 from typing import Any
+from uuid import UUID, uuid4
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from framework.batch.background_follow_up import (
     background_result_extra_metadata,
@@ -42,7 +48,7 @@ ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
-STALE_ASYNC_RECOVERY_BATCH_SIZE = 100
+STALE_RECOVERY_BATCH_SIZE = 100
 _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "sub_agent_async": "sub-agent",
     "tool_async": "tool",
@@ -92,6 +98,115 @@ class PendingJobItem:
 
     index: int
     data: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class BatchJobOwnership:
+    """Authority for exactly one local processing attempt."""
+
+    job_id: str
+    token: UUID
+    generation: int
+    owner_id: str
+    lease_expires_at: datetime
+
+
+class BatchJobClaimLost(RuntimeError):
+    """Raised before a stale worker can mutate job or item state."""
+
+
+class BatchJobAlreadyExists(RuntimeError):
+    """Raised when claimed creation loses an idempotency or ID race."""
+
+
+class RetryProcessingOutcome(StrEnum):
+    """Result of a fenced processing retry decision."""
+
+    REQUEUED = "requeued"
+    EXHAUSTED = "exhausted"
+    CLAIM_LOST = "claim_lost"
+
+
+async def run_with_processing_lease(
+    awaitable: Any,
+    ownership: BatchJobOwnership,
+    *,
+    interval_seconds: float = 30.0,
+) -> Any:
+    """Run one operation while renewing its batch claim; cancel it on claim loss."""
+    if interval_seconds <= 0:
+        raise ValueError("Processing lease heartbeat interval must be positive")
+
+    async def heartbeat() -> None:
+        current = ownership
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                refreshed = await refresh_processing_lease(current)
+            except Exception as exc:
+                if datetime.now(timezone.utc) >= current.lease_expires_at:
+                    raise BatchJobClaimLost(
+                        f"Processing lease could not be verified for batch job {ownership.job_id}"
+                    ) from exc
+                logger.warning(
+                    "Processing lease refresh failed before persisted expiry",
+                    event="batch_job_processing_lease_refresh_failed",
+                    data={"job_id": ownership.job_id, "error_type": type(exc).__name__},
+                )
+                continue
+            if refreshed is None:
+                raise BatchJobClaimLost(f"Processing claim lost for batch job {ownership.job_id}")
+            current = refreshed
+
+    work_task = asyncio.ensure_future(awaitable)
+    heartbeat_task = asyncio.create_task(heartbeat())
+    try:
+        done, _ = await asyncio.wait({work_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
+        if work_task in done:
+            return await work_task
+        await heartbeat_task
+        return await work_task
+    finally:
+        for task in (work_task, heartbeat_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
+
+
+def _ownership_params(ownership: BatchJobOwnership) -> dict[str, Any]:
+    if not isinstance(ownership, BatchJobOwnership):
+        raise TypeError("A BatchJobOwnership returned by mark_processing is required")
+    return {"job_id": ownership.job_id, "claim_token": ownership.token}
+
+
+def _ownership_from_row(row: Any) -> BatchJobOwnership:
+    mapping = row._mapping
+    return BatchJobOwnership(
+        job_id=str(mapping["id"]),
+        token=UUID(str(mapping["claim_token"])),
+        generation=int(mapping["claim_generation"]),
+        owner_id=str(mapping["claim_owner_id"]),
+        lease_expires_at=mapping["lease_expires_at"],
+    )
+
+
+def _owned_mutation_applied(result: Any, ownership: BatchJobOwnership, mutation: str) -> bool:
+    applied = (result.rowcount or 0) > 0
+    if not applied:
+        logger.warning(
+            "Rejected batch mutation after processing ownership was lost",
+            event="batch_job_claim_lost",
+            data={
+                "job_id": ownership.job_id,
+                "claim_generation": ownership.generation,
+                "claim_owner_id": ownership.owner_id,
+                "mutation": mutation,
+            },
+        )
+    return applied
+
+
+PROCESS_CLAIM_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid4()}"
 
 
 @dataclass(frozen=True)
@@ -209,7 +324,6 @@ async def create_job(
     items: Iterable[dict[str, Any]],
     metadata: JobMetadata,
     *,
-    status_at_creation: str = "queued",
     run_after: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Insert a job row and associated items as an upsert.
@@ -219,9 +333,6 @@ async def create_job(
     created the job. Lets callers detect a re-dispatch of the same logical job
     without a separate ``get_status`` round trip.
     """
-    if status_at_creation not in {"queued", "processing"}:
-        raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
-
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
@@ -231,7 +342,6 @@ async def create_job(
                 user_id=user_id,
                 items=items,
                 metadata=metadata,
-                status_at_creation=status_at_creation,
                 run_after=run_after,
             )
             await session.commit()
@@ -248,19 +358,13 @@ async def create_job_in_session(
     user_id: str | None,
     items: Iterable[dict[str, Any]],
     metadata: JobMetadata,
-    status_at_creation: str = "queued",
     run_after: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Insert a job row using the caller's transaction."""
-    if status_at_creation not in {"queued", "processing"}:
-        raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
-
     item_list = list(items)
     now = datetime.now(timezone.utc)
-    started_at = now if status_at_creation == "processing" else None
+    started_at = None
     metadata_payload = json.loads(metadata.to_json())
-    if status_at_creation == "processing":
-        metadata_payload["processing_lease_at"] = now.isoformat()
     metadata_json = json.dumps(metadata_payload)
 
     inserted = await session.execute(
@@ -294,7 +398,7 @@ async def create_job_in_session(
         {
             "job_id": job_id,
             "user_id": user_id,
-            "status": status_at_creation,
+            "status": "queued",
             "total": len(item_list),
             "metadata": metadata_json,
             "created": now,
@@ -308,7 +412,8 @@ async def create_job_in_session(
                 """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       run_after, started_at, completed_at, error, metadata
+                       run_after, started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE id = :job_id
                 """
@@ -350,6 +455,47 @@ async def create_job_in_session(
     return None
 
 
+async def create_claimed_job(
+    job_id: str,
+    user_id: str | None,
+    items: Iterable[dict[str, Any]],
+    metadata: JobMetadata,
+) -> BatchJobOwnership:
+    """Create and claim a self-managed job before it becomes externally visible."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            existing = await create_job_in_session(
+                session,
+                job_id=job_id,
+                user_id=user_id,
+                items=items,
+                metadata=metadata,
+            )
+            if existing is not None:
+                raise BatchJobAlreadyExists(f"Batch job {job_id!r} already exists")
+
+            ownership = await _claim_job_in_session(session, job_id)
+            if ownership is None:
+                raise BatchJobAlreadyExists(f"Batch job {job_id!r} could not be claimed")
+            await session.commit()
+            return ownership
+        except IntegrityError as exc:
+            await session.rollback()
+            if metadata.idempotency_key is not None:
+                existing = await find_job_by_idempotency_key(
+                    user_id=user_id,
+                    tenant_id=metadata.tenant_id,
+                    idempotency_key=metadata.idempotency_key,
+                )
+                if existing is not None:
+                    raise BatchJobAlreadyExists(f"Batch job {existing['id']!r} already exists") from exc
+            raise
+        except Exception:
+            await session.rollback()
+            raise
+
+
 async def reset_failed_job_to_queued_in_session(
     session: Any,
     *,
@@ -372,7 +518,13 @@ async def reset_failed_job_to_queued_in_session(
                 metadata = CAST(:metadata AS jsonb),
                 started_at = NULL,
                 completed_at = NULL,
-                error = NULL
+                error = NULL,
+                failed_attempts = 0,
+                claim_token = NULL,
+                claim_started_at = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL,
+                abandonment_reason = NULL
             WHERE id = :job_id
               AND status = 'failed'
             RETURNING id
@@ -567,7 +719,8 @@ async def find_job_by_idempotency_key(
                 """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE COALESCE(created_by_user_id, '') = COALESCE(:user_id, '')
                   AND COALESCE(metadata->>'tenant_id', '') = COALESCE(:tenant_id, '')
@@ -582,57 +735,76 @@ async def find_job_by_idempotency_key(
         return dict(row._mapping) if row else None
 
 
-async def mark_processing(job_id: str) -> bool:
-    """Set job status to processing when still queued."""
+async def mark_processing(job_id: str) -> BatchJobOwnership | None:
+    """Atomically claim a queued job for one fenced processing attempt."""
     db = await get_database()
-    now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'processing',
-                    started_at = :now,
-                    metadata = jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb),
-                        '{processing_lease_at}',
-                        to_jsonb(CAST(:lease_at AS text)),
-                        true
-                    )
-                WHERE id = :job_id
-                  AND status = 'queued'
-                  AND (run_after IS NULL OR run_after <= :now)
-                """
-            ),
-            {"job_id": job_id, "now": now, "lease_at": now.isoformat()},
-        )
+        ownership = await _claim_job_in_session(session, job_id)
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return ownership
 
 
-async def refresh_processing_lease(job_id: str) -> bool:
-    """Refresh the heartbeat used by stale-job recovery while a batch is actively processing."""
+async def _claim_job_in_session(session: Any, job_id: str) -> BatchJobOwnership | None:
+    """Issue the sole queued-to-processing ownership transition."""
+    now = datetime.now(timezone.utc)
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = 'processing',
+                started_at = :now,
+                claim_token = :claim_token,
+                claim_generation = claim_generation + 1,
+                claim_started_at = :now,
+                claim_owner_id = :claim_owner_id,
+                lease_expires_at = :now + CASE
+                    WHEN metadata->>'operation' IN """
+            + _ASYNC_JOB_OPERATIONS_SQL
+            + """ THEN INTERVAL '900 seconds'
+                    ELSE INTERVAL '1800 seconds'
+                END,
+                heartbeat_at = :now,
+                abandonment_reason = NULL
+            WHERE id = :job_id
+              AND status = 'queued'
+              AND (run_after IS NULL OR run_after <= :now)
+            RETURNING id, claim_token, claim_generation, claim_owner_id, lease_expires_at
+            """
+        ),
+        {
+            "job_id": job_id,
+            "now": now,
+            "claim_token": uuid4(),
+            "claim_owner_id": PROCESS_CLAIM_OWNER_ID,
+        },
+    )
+    row = result.first()
+    return _ownership_from_row(row) if row is not None else None
+
+
+async def refresh_processing_lease(ownership: BatchJobOwnership) -> BatchJobOwnership | None:
+    """Renew only the processing attempt identified by ``ownership``."""
     db = await get_database()
-    lease_at = datetime.now(timezone.utc).isoformat()
+    heartbeat_at = datetime.now(timezone.utc)
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
-                SET metadata = jsonb_set(
-                    COALESCE(metadata, '{}'::jsonb),
-                    '{processing_lease_at}',
-                    to_jsonb(CAST(:lease_at AS text)),
-                    true
-                )
+                SET heartbeat_at = CAST(:heartbeat_at AS timestamptz),
+                    lease_expires_at = CAST(:heartbeat_at AS timestamptz)
+                        + (lease_expires_at - heartbeat_at)
                 WHERE id = :job_id
                   AND status = 'processing'
+                  AND claim_token = :claim_token
+                RETURNING lease_expires_at
                 """
             ),
-            {"job_id": job_id, "lease_at": lease_at},
+            {**_ownership_params(ownership), "heartbeat_at": heartbeat_at},
         )
+        lease_expires_at = result.scalar_one_or_none()
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
 
 
 async def increment_child_message_wake_count(job_id: str) -> int:
@@ -668,7 +840,7 @@ async def increment_child_message_wake_count(job_id: str) -> int:
         return int(row._mapping["wakes"])
 
 
-async def mark_completed(job_id: str) -> bool:
+async def mark_completed(ownership: BatchJobOwnership) -> bool:
     """Mark job as completed when still processing."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -678,21 +850,25 @@ async def mark_completed(job_id: str) -> bool:
                 UPDATE batch_jobs
                 SET status = 'completed',
                     completed_at = :now,
-                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL
                 WHERE id = :job_id
                   AND status = 'processing'
+                  AND claim_token = :claim_token
                 """
             ),
-            {"job_id": job_id, "now": datetime.now(timezone.utc)},
+            {**_ownership_params(ownership), "now": datetime.now(timezone.utc)},
         )
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return _owned_mutation_applied(result, ownership, "complete")
 
 
 async def mark_async_job_terminal_in_session(
     session: Any,
     *,
-    job_id: str,
+    ownership: BatchJobOwnership,
     status: str,
     error: str | None,
     completed_at: datetime | None = None,
@@ -708,22 +884,26 @@ async def mark_async_job_terminal_in_session(
             SET status = :status,
                 completed_at = :completed_at,
                 error = :error,
-                metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                claim_token = NULL,
+                claim_started_at = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
             WHERE id = :job_id
               AND status = 'processing'
+              AND claim_token = :claim_token
             """
         ),
         {
-            "job_id": job_id,
+            **_ownership_params(ownership),
             "status": status,
             "completed_at": now,
             "error": error,
         },
     )
-    return (result.rowcount or 0) > 0
+    return _owned_mutation_applied(result, ownership, f"terminal:{status}")
 
 
-async def mark_failed(job_id: str, error: str) -> bool:
+async def mark_failed(ownership: BatchJobOwnership, error: str) -> bool:
     """Mark job as failed when still processing."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -734,27 +914,31 @@ async def mark_failed(job_id: str, error: str) -> bool:
                 SET status = 'failed',
                     error = :error,
                     completed_at = :now,
-                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL
                 WHERE id = :job_id
                   AND status = 'processing'
+                  AND claim_token = :claim_token
                 """
             ),
-            {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
+            {**_ownership_params(ownership), "error": error, "now": datetime.now(timezone.utc)},
         )
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return _owned_mutation_applied(result, ownership, "fail")
 
 
 async def retry_processing_job(
-    job_id: str,
+    ownership: BatchJobOwnership,
     error: str,
     *,
     max_attempts: int,
     retry_backoff_seconds: int | None = None,
-) -> bool:
+) -> RetryProcessingOutcome:
     """Move a processing job back to queued when it still has retry budget."""
-    if max_attempts <= 1:
-        return False
+    if max_attempts <= 0:
+        raise ValueError("max_attempts must be positive")
     if retry_backoff_seconds is not None and retry_backoff_seconds <= 0:
         raise ValueError("retry_backoff_seconds must be positive")
     db = await get_database()
@@ -769,37 +953,62 @@ async def retry_processing_job(
                     completed_at = NULL,
                     error = :error,
                     run_after = CASE
-                        WHEN :retry_backoff_seconds IS NULL THEN run_after
-                        ELSE :retry_at
+                        WHEN CAST(:retry_backoff_seconds AS integer) IS NULL THEN run_after
+                        ELSE CAST(:retry_at AS timestamptz)
                             + (
-                                :retry_backoff_seconds
-                                * (COALESCE((metadata->>'failed_attempts')::int, 0) + 1)
+                                CAST(:retry_backoff_seconds AS integer)
+                                * (failed_attempts + 1)
                             ) * INTERVAL '1 second'
                     END,
-                    metadata = jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at',
-                        '{failed_attempts}',
-                        to_jsonb(COALESCE((metadata->>'failed_attempts')::int, 0) + 1),
-                        true
-                    ) || jsonb_build_object('last_retry_at', CAST(:retry_at AS text))
+                    failed_attempts = failed_attempts + 1,
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL,
+                    metadata = COALESCE(metadata, '{}'::jsonb)
+                        || jsonb_build_object('last_retry_at', CAST(:retry_at AS text))
                 WHERE id = :job_id
                   AND status = 'processing'
-                  AND COALESCE((metadata->>'failed_attempts')::int, 0) + 1 < :max_attempts
+                  AND claim_token = :claim_token
+                  AND failed_attempts + 1 < :max_attempts
                 """
             ),
             {
-                "job_id": job_id,
+                **_ownership_params(ownership),
                 "error": error,
                 "max_attempts": max_attempts,
                 "retry_at": now,
                 "retry_backoff_seconds": retry_backoff_seconds,
             },
         )
+        if (result.rowcount or 0) > 0:
+            await session.commit()
+            return RetryProcessingOutcome.REQUEUED
+
+        candidate = await session.execute(
+            sa.text(
+                """
+                SELECT status = 'processing' AND claim_token = :claim_token AS owns_claim
+                FROM batch_jobs
+                WHERE id = :job_id
+                FOR UPDATE
+                """
+            ),
+            _ownership_params(ownership),
+        )
+        row = candidate.mappings().one_or_none()
         await session.commit()
-        return (result.rowcount or 0) > 0
+        if row is None or not row["owns_claim"]:
+            return RetryProcessingOutcome.CLAIM_LOST
+        return RetryProcessingOutcome.EXHAUSTED
 
 
-async def defer_processing_job(job_id: str, error: str, *, delay_seconds: float) -> bool:
+async def defer_processing_job(
+    ownership: BatchJobOwnership,
+    error: str,
+    *,
+    delay_seconds: float,
+) -> bool:
     """Return a processing job to the queue after a delay without consuming retry budget."""
     db = await get_database()
     run_after = datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
@@ -813,18 +1022,25 @@ async def defer_processing_job(job_id: str, error: str, *, delay_seconds: float)
                     completed_at = NULL,
                     error = :error,
                     run_after = :run_after,
-                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL
                 WHERE id = :job_id
                   AND status = 'processing'
+                  AND claim_token = :claim_token
                 """
             ),
-            {"job_id": job_id, "error": error, "run_after": run_after},
+            {**_ownership_params(ownership), "error": error, "run_after": run_after},
         )
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return _owned_mutation_applied(result, ownership, "defer")
 
 
-async def mark_provider_batch_submitted(job_id: str, provider_metadata: dict[str, Any]) -> bool:
+async def mark_provider_batch_submitted(
+    ownership: BatchJobOwnership,
+    provider_metadata: dict[str, Any],
+) -> bool:
     """Move a locally claimed job into external provider ownership."""
     db = await get_database()
     provider_payload = dict(provider_metadata)
@@ -835,20 +1051,25 @@ async def mark_provider_batch_submitted(job_id: str, provider_metadata: dict[str
                 """
                 UPDATE batch_jobs
                 SET status = 'submitted',
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL,
                     metadata = jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at',
+                        COALESCE(metadata, '{}'::jsonb),
                         '{provider_batch}',
                         CAST(:provider_metadata AS jsonb),
                         true
                     )
                 WHERE id = :job_id
                   AND status = 'processing'
+                  AND claim_token = :claim_token
                 """
             ),
-            {"job_id": job_id, "provider_metadata": json.dumps(provider_payload)},
+            {**_ownership_params(ownership), "provider_metadata": json.dumps(provider_payload)},
         )
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return _owned_mutation_applied(result, ownership, "provider_handoff")
 
 
 async def update_provider_batch_metadata(job_id: str, provider_metadata: dict[str, Any]) -> bool:
@@ -886,8 +1107,7 @@ async def mark_provider_batch_completed(job_id: str) -> bool:
                 """
                 UPDATE batch_jobs
                 SET status = 'completed',
-                    completed_at = :now,
-                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                    completed_at = :now
                 WHERE id = :job_id
                   AND status = 'submitted'
                 """
@@ -908,8 +1128,7 @@ async def mark_provider_batch_failed(job_id: str, error: str) -> bool:
                 UPDATE batch_jobs
                 SET status = 'failed',
                     error = :error,
-                    completed_at = :now,
-                    metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                    completed_at = :now
                 WHERE id = :job_id
                   AND status = 'submitted'
                 """
@@ -934,7 +1153,11 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                     SET status = 'cancelled',
                         error = :error,
                         completed_at = :now,
-                        metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+                        claim_token = NULL,
+                        claim_started_at = NULL,
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL,
+                        abandonment_reason = 'cancelled'
                     WHERE id = :job_id
                       AND status IN ('queued', 'processing', 'submitted')
                     """
@@ -991,10 +1214,7 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
             raise
 
 
-async def save_results(
-    job_id: str,
-    results: list[dict[str, Any]],
-) -> None:
+async def _write_results_in_session(session: Any, job_id: str, results: list[dict[str, Any]]) -> None:
     """
     Persist per-item results and update processed count.
 
@@ -1005,119 +1225,158 @@ async def save_results(
         - error: str | None
     """
 
+    now = datetime.now(timezone.utc)
+    completed_params: list[dict[str, Any]] = []
+    cancelled_params: list[dict[str, Any]] = []
+    failed_params: list[dict[str, Any]] = []
+    for record in results:
+        record_status = record.get("status")
+        if record_status is not None and record_status != "cancelled":
+            raise ValueError(
+                f"Unsupported batch result status override: {record_status!r}; "
+                "only 'cancelled' may override the success-derived status"
+            )
+        if record_status == "cancelled":
+            result_value = record.get("result")
+            cancelled_params.append(
+                {
+                    "job_id": job_id,
+                    "index": record["index"],
+                    "result": json.dumps(result_value) if result_value is not None else None,
+                    "error": record.get("error"),
+                    "now": now,
+                }
+            )
+        elif record["success"]:
+            result_value = record.get("result")
+            completed_params.append(
+                {
+                    "job_id": job_id,
+                    "index": record["index"],
+                    "result": json.dumps(result_value) if result_value is not None else None,
+                    "now": now,
+                }
+            )
+        else:
+            failed_params.append(
+                {
+                    "job_id": job_id,
+                    "index": record["index"],
+                    "error": record.get("error"),
+                    "now": now,
+                }
+            )
+
+    if completed_params:
+        completed_update = sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'completed',
+                result = CAST(:result AS jsonb),
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND item_index = :index
+              AND status IN ('pending', 'processing')
+            """
+        )
+        for param_chunk in _chunked(completed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+            await session.execute(completed_update, param_chunk)
+    if cancelled_params:
+        cancelled_update = sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'cancelled',
+                result = CAST(:result AS jsonb),
+                error = :error,
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND item_index = :index
+              AND status IN ('pending', 'processing')
+            """
+        )
+        for param_chunk in _chunked(cancelled_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+            await session.execute(cancelled_update, param_chunk)
+    if failed_params:
+        failed_update = sa.text(
+            """
+            UPDATE batch_job_items
+            SET status = 'failed',
+                error = :error,
+                processed_at = :now
+            WHERE job_id = :job_id
+              AND item_index = :index
+              AND status IN ('pending', 'processing')
+            """
+        )
+        for param_chunk in _chunked(failed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+            await session.execute(failed_update, param_chunk)
+
+    await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET processed_items = (
+                SELECT COUNT(*)
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                  AND status <> 'pending'
+            )
+            WHERE id = :job_id
+            """
+        ),
+        {"job_id": job_id},
+    )
+
+
+async def save_results(ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
+    """Persist results only while the local processing claim is current."""
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            now = datetime.now(timezone.utc)
-            completed_params: list[dict[str, Any]] = []
-            cancelled_params: list[dict[str, Any]] = []
-            failed_params: list[dict[str, Any]] = []
-            for record in results:
-                record_status = record.get("status")
-                if record_status is not None and record_status != "cancelled":
-                    raise ValueError(
-                        f"Unsupported batch result status override: {record_status!r}; "
-                        "only 'cancelled' may override the success-derived status"
-                    )
-                if record_status == "cancelled":
-                    result_value = record.get("result")
-                    cancelled_params.append(
-                        {
-                            "job_id": job_id,
-                            "index": record["index"],
-                            "result": json.dumps(result_value) if result_value is not None else None,
-                            "error": record.get("error"),
-                            "now": now,
-                        }
-                    )
-                elif record["success"]:
-                    result_value = record.get("result")
-                    completed_params.append(
-                        {
-                            "job_id": job_id,
-                            "index": record["index"],
-                            "result": json.dumps(result_value) if result_value is not None else None,
-                            "now": now,
-                        }
-                    )
-                else:
-                    failed_params.append(
-                        {
-                            "job_id": job_id,
-                            "index": record["index"],
-                            "error": record.get("error"),
-                            "now": now,
-                        }
-                    )
-
-            if completed_params:
-                completed_update = sa.text(
-                    """
-                    UPDATE batch_job_items
-                    SET status = 'completed',
-                        result = CAST(:result AS jsonb),
-                        processed_at = :now
-                    WHERE job_id = :job_id
-                      AND item_index = :index
-                      AND status IN ('pending', 'processing')
-                    """
-                )
-                for param_chunk in _chunked(completed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
-                    await session.execute(completed_update, param_chunk)
-            if cancelled_params:
-                cancelled_update = sa.text(
-                    """
-                    UPDATE batch_job_items
-                    SET status = 'cancelled',
-                        result = CAST(:result AS jsonb),
-                        error = :error,
-                        processed_at = :now
-                    WHERE job_id = :job_id
-                      AND item_index = :index
-                      AND status IN ('pending', 'processing')
-                    """
-                )
-                for param_chunk in _chunked(cancelled_params, JOB_ITEM_WRITE_CHUNK_SIZE):
-                    await session.execute(cancelled_update, param_chunk)
-            if failed_params:
-                failed_update = sa.text(
-                    """
-                    UPDATE batch_job_items
-                    SET status = 'failed',
-                        error = :error,
-                        processed_at = :now
-                    WHERE job_id = :job_id
-                      AND item_index = :index
-                      AND status IN ('pending', 'processing')
-                    """
-                )
-                for param_chunk in _chunked(failed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
-                    await session.execute(failed_update, param_chunk)
-
-            processed_result = await session.execute(
+            owned = await session.execute(
                 sa.text(
                     """
-                    SELECT COUNT(*) AS processed_count
-                    FROM batch_job_items
-                    WHERE job_id = :job_id
-                      AND status <> 'pending'
+                    SELECT id
+                    FROM batch_jobs
+                    WHERE id = :job_id
+                      AND status = 'processing'
+                      AND claim_token = :claim_token
+                    FOR UPDATE
+                    """
+                ),
+                _ownership_params(ownership),
+            )
+            if owned.first() is None:
+                raise BatchJobClaimLost(
+                    f"Batch job {ownership.job_id!r} no longer belongs to claim generation {ownership.generation}"
+                )
+            await _write_results_in_session(session, ownership.job_id, results)
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def save_submitted_results(job_id: str, results: list[dict[str, Any]]) -> None:
+    """Persist provider-owned results while the job remains submitted."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            submitted = await session.execute(
+                sa.text(
+                    """
+                    SELECT id
+                    FROM batch_jobs
+                    WHERE id = :job_id
+                      AND status = 'submitted'
+                    FOR UPDATE
                     """
                 ),
                 {"job_id": job_id},
             )
-            processed = int(processed_result.scalar() or 0)
-
-            await session.execute(
-                sa.text(
-                    """
-                    UPDATE batch_jobs
-                    SET processed_items = :processed
-                    WHERE id = :job_id
-                    """
-                ),
-                {"job_id": job_id, "processed": processed},
-            )
-
+            if submitted.first() is None:
+                raise BatchJobClaimLost(f"Batch job {job_id!r} is no longer submitted to the provider")
+            await _write_results_in_session(session, job_id, results)
             await session.commit()
         except Exception:
             await session.rollback()
@@ -1133,7 +1392,8 @@ async def get_status(job_id: str) -> dict[str, Any] | None:
                 """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE id = :job_id
                 """
@@ -1236,7 +1496,8 @@ async def get_job(job_id: str) -> dict[str, Any] | None:
                 """
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE id = :job_id
                 """
@@ -1285,7 +1546,8 @@ async def get_pending_jobs(
                 f"""
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       run_after, started_at, completed_at, error, metadata
+                       run_after, started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE {where_clause}
                 ORDER BY created_at ASC
@@ -1357,7 +1619,8 @@ async def get_submitted_provider_jobs(
                 f"""
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE {where_clause}
                 ORDER BY COALESCE((metadata->'provider_batch'->>'last_polled_at')::timestamptz, started_at, created_at)
@@ -1417,7 +1680,8 @@ async def list_jobs(
                 f"""
                 SELECT id, created_by_user_id, status,
                        total_items, processed_items, created_at,
-                       started_at, completed_at, error, metadata
+                       started_at, claim_started_at, heartbeat_at,
+                       lease_expires_at, completed_at, error, metadata
                 FROM batch_jobs
                 WHERE {where_clause}
                 ORDER BY created_at DESC
@@ -1443,9 +1707,9 @@ async def delete_job(job_id: str) -> bool:
 
 async def recover_stale_batch_jobs(
     tenant_id: str | None = None,
-    stale_after_seconds: int = 1800,
+    limit: int = STALE_RECOVERY_BATCH_SIZE,
 ) -> int:
-    """Recover non-async batch jobs stuck in 'processing' beyond the threshold.
+    """Recover non-async batch jobs whose persisted processing lease expired.
 
     Covers the case where a worker crashes after mark_processing but before
     completing the job. Self-managed request-task jobs are terminally failed
@@ -1453,27 +1717,97 @@ async def recover_stale_batch_jobs(
     reset to 'queued'. Async jobs (tool_async/sub_agent_async) have their own
     recovery path in recover_stale_async_jobs.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    if limit <= 0:
+        raise ValueError("Stale recovery limit must be positive")
     now = datetime.now(timezone.utc)
     managed_error = "Background job did not report completion before the stale timeout"
+    provider_unknown_error = "Provider submission outcome is unknown after the processing lease expired"
     db = await get_database()
     async with db.async_session_factory() as session:
         tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id else ""
-        managed_result = await session.execute(
+        stale_result = await session.execute(
             sa.text(
                 f"""
+                SELECT id
+                FROM batch_jobs
+                WHERE status = 'processing'
+                  AND lease_expires_at < :now
+                  AND (
+                      metadata->>'operation' IS NULL
+                      OR metadata->>'operation' NOT IN {_ASYNC_JOB_OPERATIONS_SQL}
+                  )
+                  {tenant_clause}
+                ORDER BY lease_expires_at, id
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+                """
+            ),
+            {
+                "now": now,
+                "limit": limit,
+                **({"tenant_id": tenant_id} if tenant_id else {}),
+            },
+        )
+        stale_job_ids = [str(row.id) for row in stale_result.fetchall()]
+        if not stale_job_ids:
+            await session.commit()
+            return 0
+        provider_result = await session.execute(
+            sa.text(
+                """
+                WITH stale_jobs AS (
+                    UPDATE batch_jobs
+                    SET status = 'failed',
+                        error = :provider_unknown_error,
+                        processed_items = total_items,
+                        completed_at = :now,
+                        claim_token = NULL,
+                        claim_started_at = NULL,
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL,
+                        abandonment_reason = 'provider_submission_outcome_unknown'
+                    WHERE status = 'processing'
+                      AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
+                      AND metadata->'config'->>'execution_mode' = 'provider_batch'
+                    RETURNING id
+                ), failed_items AS (
+                UPDATE batch_job_items
+                SET status = 'failed',
+                    error = :provider_unknown_error,
+                    processed_at = :now
+                WHERE job_id IN (SELECT id FROM stale_jobs)
+                  AND status IN ('pending', 'processing')
+                RETURNING job_id
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM stale_jobs) AS failed_count,
+                    (SELECT COUNT(*) FROM failed_items) AS failed_item_count
+                """
+            ),
+            {
+                "now": now,
+                "job_ids": stale_job_ids,
+                "provider_unknown_error": provider_unknown_error,
+            },
+        )
+        ambiguous_provider_jobs = int(provider_result.one().failed_count)
+        managed_result = await session.execute(
+            sa.text(
+                """
                 WITH stale_jobs AS (
                     UPDATE batch_jobs
                     SET status = 'failed',
                         error = :managed_error,
                         processed_items = total_items,
                         completed_at = :now,
-                        metadata = COALESCE(metadata, '{{}}'::jsonb) - 'processing_lease_at'
+                        claim_token = NULL,
+                        claim_started_at = NULL,
+                        lease_expires_at = NULL,
+                        heartbeat_at = NULL,
+                        abandonment_reason = 'lease_expired'
                     WHERE status = 'processing'
-                      AND started_at IS NOT NULL
-                      AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
+                      AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                       AND metadata->'config'->>'managed_by' = :managed_by
-                      {tenant_clause}
                     RETURNING id
                 ), failed_items AS (
                     UPDATE batch_job_items
@@ -1490,11 +1824,10 @@ async def recover_stale_batch_jobs(
                 """
             ),
             {
-                "cutoff": cutoff,
                 "now": now,
+                "job_ids": stale_job_ids,
                 "managed_error": managed_error,
                 "managed_by": SELF_MANAGED_JOB_MARKER,
-                **({"tenant_id": tenant_id} if tenant_id else {}),
             },
         )
         managed_counts = managed_result.mappings().one()
@@ -1502,36 +1835,34 @@ async def recover_stale_batch_jobs(
         failed_managed_items = int(managed_counts["failed_item_count"] or 0)
         result = await session.execute(
             sa.text(
-                f"""
+                """
                 UPDATE batch_jobs
                 SET status = 'queued',
                     started_at = NULL,
-                    metadata = COALESCE(metadata, '{{}}'::jsonb) - 'processing_lease_at'
+                    claim_token = NULL,
+                    claim_started_at = NULL,
+                    lease_expires_at = NULL,
+                    heartbeat_at = NULL,
+                    abandonment_reason = 'lease_expired'
                 WHERE status = 'processing'
-                  AND started_at IS NOT NULL
-                  AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
-                  AND (
-                      metadata->>'operation' IS NULL
-                      OR metadata->>'operation' NOT IN {_ASYNC_JOB_OPERATIONS_SQL}
-                  )
+                  AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                   AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
-                  {tenant_clause}
+                  AND COALESCE(metadata->'config'->>'execution_mode', '') <> 'provider_batch'
                 """
             ),
             {
-                "cutoff": cutoff,
+                "job_ids": stale_job_ids,
                 "managed_by": SELF_MANAGED_JOB_MARKER,
-                **({"tenant_id": tenant_id} if tenant_id else {}),
             },
         )
         recovered = int(result.rowcount or 0)
         await session.commit()
-    if recovered or failed_managed:
+    if recovered or failed_managed or ambiguous_provider_jobs:
         logger.info(
             f"Recovered {recovered} stale batch job(s) and failed {failed_managed} self-managed "
             f"background job(s) with {failed_managed_items} item(s) for tenant {tenant_id or 'all'}"
         )
-    return recovered + failed_managed
+    return recovered + failed_managed + ambiguous_provider_jobs
 
 
 def _recovered_background_result(status: str, item_rows: list[Any], error: str | None) -> Any:
@@ -1579,14 +1910,12 @@ def _classify_stale_async_items(item_rows: list[Any]) -> tuple[str | None, str |
 
 async def recover_stale_async_jobs(
     tenant_id: str | None = None,
-    stale_after_seconds: int = 900,
-    limit: int = STALE_ASYNC_RECOVERY_BATCH_SIZE,
+    limit: int = STALE_RECOVERY_BATCH_SIZE,
 ) -> int:
     """Recover one bounded batch of stale async jobs left processing across restarts."""
     if limit <= 0:
         raise ValueError("Stale async recovery limit must be positive")
-
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    now = datetime.now(timezone.utc)
     db = await get_database()
     recovered = 0
     changed_conversations: set[tuple[str | None, str]] = set()
@@ -1600,23 +1929,21 @@ async def recover_stale_async_jobs(
                     SELECT id, total_items, metadata, started_at
                     FROM batch_jobs
                     WHERE status = 'processing'
-                      AND started_at IS NOT NULL
-                      AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
+                      AND lease_expires_at < :now
                       AND metadata->>'operation' IN {_ASYNC_JOB_OPERATIONS_SQL}
                       {tenant_clause}
                     ORDER BY started_at ASC, id ASC
                     LIMIT :limit
+                    FOR UPDATE SKIP LOCKED
                     """
                 ),
                 {
-                    "cutoff": cutoff,
+                    "now": now,
                     "limit": limit,
                     **({"tenant_id": tenant_id} if tenant_id is not None else {}),
                 },
             )
             stale_jobs = result.fetchall()
-            now = datetime.now(timezone.utc)
-
             if not stale_jobs:
                 await session.commit()
                 return 0
@@ -1688,7 +2015,11 @@ async def recover_stale_async_jobs(
                             started_at = NULL,
                             completed_at = NULL,
                             error = NULL,
-                            metadata = COALESCE(jobs.metadata, '{}'::jsonb) - 'processing_lease_at'
+                            claim_token = NULL,
+                            claim_started_at = NULL,
+                            lease_expires_at = NULL,
+                            heartbeat_at = NULL,
+                            abandonment_reason = 'lease_expired'
                         FROM unnest(
                             CAST(:job_ids AS VARCHAR(255)[]),
                             CAST(:started_ats AS TIMESTAMPTZ[])
@@ -1696,17 +2027,14 @@ async def recover_stale_async_jobs(
                         WHERE jobs.id = candidates.id
                           AND jobs.status = 'processing'
                           AND jobs.started_at = candidates.started_at
-                          AND COALESCE(
-                              (jobs.metadata->>'processing_lease_at')::timestamptz,
-                              jobs.started_at
-                          ) < :cutoff
+                          AND jobs.lease_expires_at < :now
                         RETURNING jobs.id
                         """
                     ),
                     {
                         "job_ids": [candidate.job_id for candidate in requeue_candidates],
                         "started_ats": [candidate.started_at for candidate in requeue_candidates],
-                        "cutoff": cutoff,
+                        "now": now,
                     },
                 )
                 requeued_job_ids = {str(requeued_row.id) for requeued_row in requeue_result.fetchall()}
@@ -1760,7 +2088,11 @@ async def recover_stale_async_jobs(
                             processed_items = recovered.processed_items,
                             completed_at = :completed_at,
                             error = recovered.error,
-                            metadata = COALESCE(jobs.metadata, '{}'::jsonb) - 'processing_lease_at'
+                            claim_token = NULL,
+                            claim_started_at = NULL,
+                            lease_expires_at = NULL,
+                            heartbeat_at = NULL,
+                            abandonment_reason = 'lease_expired'
                         FROM unnest(
                             CAST(:job_ids AS VARCHAR(255)[]),
                             CAST(:statuses AS VARCHAR(50)[]),
@@ -1769,10 +2101,7 @@ async def recover_stale_async_jobs(
                         ) AS recovered(id, status, processed_items, error)
                         WHERE jobs.id = recovered.id
                           AND jobs.status = 'processing'
-                          AND COALESCE(
-                              (jobs.metadata->>'processing_lease_at')::timestamptz,
-                              jobs.started_at
-                          ) < :cutoff
+                          AND jobs.lease_expires_at < :now
                         RETURNING jobs.id
                         """
                     ),
@@ -1784,7 +2113,7 @@ async def recover_stale_async_jobs(
                         ],
                         "errors": [candidate.error for candidate in terminal_candidates],
                         "completed_at": now,
-                        "cutoff": cutoff,
+                        "now": now,
                     },
                 )
                 terminal_job_ids = {str(terminal_row.id) for terminal_row in terminal_result.fetchall()}
@@ -1924,6 +2253,10 @@ __all__ = [
     "SELF_MANAGED_JOB_MARKER",
     "SUB_AGENT_ASYNC_JOB_ID_PREFIX",
     "TOOL_ASYNC_JOB_ID_PREFIX",
+    "BatchJobAlreadyExists",
+    "BatchJobClaimLost",
+    "BatchJobOwnership",
+    "RetryProcessingOutcome",
     "JobMetadata",
     "async_job_id",
     "sub_agent_async_job_id",
@@ -1935,6 +2268,7 @@ __all__ = [
     "public_async_job_status",
     "validate_async_job_access",
     "create_job",
+    "create_claimed_job",
     "create_job_in_session",
     "count_item_statuses",
     "count_results",
@@ -1953,7 +2287,9 @@ __all__ = [
     "mark_provider_batch_failed",
     "mark_provider_batch_submitted",
     "mark_cancelled",
+    "run_with_processing_lease",
     "save_results",
+    "save_submitted_results",
     "reset_failed_job_to_queued",
     "reset_failed_job_to_queued_in_session",
     "get_status",

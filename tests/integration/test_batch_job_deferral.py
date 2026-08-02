@@ -13,24 +13,17 @@ from framework.batch.job_store import (
     get_pending_jobs,
     get_status,
     mark_processing,
+    recover_stale_batch_jobs,
 )
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
+    pytest.mark.database,
+    pytest.mark.usefixtures("processing_tenant"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "syncly"))
-    try:
-        yield
-    finally:
-        set_current_tenant(None)
 
 
 async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
@@ -42,8 +35,9 @@ async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
 
     assert await create_job(job_id, user_id, [], metadata) is None
     try:
-        assert await mark_processing(job_id) is True
-        assert await defer_processing_job(job_id, "Another goal run is active.", delay_seconds=60) is True
+        ownership = await mark_processing(job_id)
+        assert ownership is not None
+        assert await defer_processing_job(ownership, "Another goal run is active.", delay_seconds=60) is True
 
         job = await get_status(job_id)
         assert job is not None
@@ -69,6 +63,59 @@ async def test_deferred_job_is_hidden_until_its_next_attempt() -> None:
 
         assert job_id in {
             pending["id"] for pending in await get_pending_jobs(tenant_id=tenant_id, include_request_payload=False)
+        }
+    finally:
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text("DELETE FROM batch_jobs WHERE id = :job_id"), {"job_id": job_id})
+            await session.commit()
+
+
+async def test_stale_claim_cannot_defer_a_replacement_attempt() -> None:
+    job_id = RealTestDataFactory.create_unique_id("stale-deferred-job")
+    tenant_id = os.environ["TENANT"]
+    user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('stale-deferred-user')}")
+    db = await get_database()
+
+    assert await create_job(job_id, user_id, [], JobMetadata(operation="completion", tenant_id=tenant_id)) is None
+    try:
+        claim_a = await mark_processing(job_id)
+        assert claim_a is not None
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE batch_jobs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = :job_id"),
+                {"job_id": job_id},
+            )
+            await session.commit()
+
+        assert await recover_stale_batch_jobs(tenant_id=tenant_id) == 1
+        claim_b = await mark_processing(job_id)
+        assert claim_b is not None
+        assert not await defer_processing_job(claim_a, "stale", delay_seconds=60)
+        assert await defer_processing_job(claim_b, "busy", delay_seconds=60)
+
+        async with db.async_session_factory() as session:
+            row = (
+                (
+                    await session.execute(
+                        sa.text(
+                            """
+                        SELECT status, claim_token, claim_started_at, lease_expires_at, heartbeat_at
+                        FROM batch_jobs
+                        WHERE id = :job_id
+                        """
+                        ),
+                        {"job_id": job_id},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert dict(row) == {
+            "status": "queued",
+            "claim_token": None,
+            "claim_started_at": None,
+            "lease_expires_at": None,
+            "heartbeat_at": None,
         }
     finally:
         async with db.async_session_factory() as session:

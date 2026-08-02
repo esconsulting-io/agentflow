@@ -11,6 +11,7 @@ from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_T
 from framework.exceptions import ToolError
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
@@ -183,7 +184,8 @@ async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
         return {
             "status": "processing",
             "created_by_user_id": canonical_test_user_id("user_1"),
-            "started_at": datetime.now(timezone.utc),
+            "started_at": datetime.now(timezone.utc) - timedelta(hours=1),
+            "heartbeat_at": datetime.now(timezone.utc),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -237,6 +239,7 @@ async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
     assert result["question"] == "What should I tell the user?"
     assert result["next_check_after_seconds"] == 5
     assert result["stale_after_seconds"] == 900
+    assert result["stale"] is False
     assert result["execution_state"] == {"part_id": "sub_call_1", "status": "running", "seq": 12}
     assert captured["tenant_id"] == "tenant_1"
     assert captured["messages"][-1] == {"role": "user", "content": "What should I tell the user?"}
@@ -1692,7 +1695,7 @@ async def test_completion_follow_up_not_gated_by_interim_wake_cap(monkeypatch):
     try:
         await asyncio.wait_for(
             _finalize_background_job(
-                job_id="sub_agent_done",
+                ownership=make_batch_job_ownership("sub_agent_done"),
                 role="sub-agent",
                 tool_call_id="sub_call_done",
                 tool_name="ResearchAgent",
@@ -1799,7 +1802,7 @@ async def test_completion_follow_up_outbox_enqueue_failure_rolls_back_terminal_s
     monkeypatch.setattr("framework.batch.processor.logger.error", _log_error)
 
     await _finalize_background_job(
-        job_id="sub_agent_done",
+        ownership=make_batch_job_ownership("sub_agent_done"),
         role="sub-agent",
         tool_call_id="sub_call_done",
         tool_name="ResearchAgent",
@@ -1883,7 +1886,7 @@ async def test_finalize_ignores_non_contract_terminal_outcome_in_result_body(mon
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
 
     await _finalize_background_job(
-        job_id="sub_agent_stray",
+        ownership=make_batch_job_ownership("sub_agent_stray"),
         role="sub-agent",
         tool_call_id="sub_call_stray",
         tool_name="ResearchAgent",

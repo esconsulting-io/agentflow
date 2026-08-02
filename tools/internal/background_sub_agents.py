@@ -28,7 +28,6 @@ from framework.batch.job_store import (
     is_running_async_job_status,
     is_terminal_async_job_status,
     mark_cancelled,
-    parse_metadata_dict,
     public_async_job_status,
     sub_agent_async_job_id,
     validate_async_job_access,
@@ -158,14 +157,10 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 def _heartbeat_age_seconds(job: dict[str, Any]) -> int | None:
-    try:
-        metadata = parse_metadata_dict(job.get("metadata"))
-    except ValueError:
-        metadata = None
-    lease_at = metadata.get("processing_lease_at") if isinstance(metadata, dict) else None
-    parsed = _parse_datetime(lease_at)
-    if parsed is None:
-        parsed = _parse_datetime(job.get("started_at") or job.get("created_at"))
+    timestamp = (
+        job.get("heartbeat_at") if job.get("status") == "processing" else job.get("started_at") or job.get("created_at")
+    )
+    parsed = _parse_datetime(timestamp)
     if parsed is None:
         return None
     elapsed = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()

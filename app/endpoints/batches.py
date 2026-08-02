@@ -125,7 +125,6 @@ def _public_metadata(metadata: object) -> dict[str, object] | None:
         return None
 
     public = dict(metadata_dict)
-    public.pop("processing_lease_at", None)
     public.pop("webhook_secret", None)
     config = public.get("config")
     if isinstance(config, dict):
@@ -175,11 +174,10 @@ def _parse_datetime(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _heartbeat_age_seconds(job: dict[str, Any], metadata: dict[str, Any]) -> tuple[str | None, int | None]:
-    lease_at = metadata.get("processing_lease_at")
-    parsed = (
-        _parse_datetime(lease_at) or _parse_datetime(job.get("started_at")) or _parse_datetime(job.get("created_at"))
-    )
+def _heartbeat_age_seconds(job: dict[str, Any]) -> tuple[str | None, int | None]:
+    parsed = _parse_datetime(job.get("heartbeat_at")) if job.get("status") == "processing" else None
+    if job.get("status") != "processing":
+        parsed = _parse_datetime(job.get("started_at")) or _parse_datetime(job.get("created_at"))
     if parsed is None:
         return None, None
     age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
@@ -264,7 +262,7 @@ def _to_sub_agent_task_projection(
     metadata = parse_metadata_dict(job.get("metadata")) or {}
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
     raw_status = str(job.get("status") or "unknown")
-    last_activity_at, heartbeat_age = _heartbeat_age_seconds(job, metadata)
+    last_activity_at, heartbeat_age = _heartbeat_age_seconds(job)
     stale = bool(
         raw_status == "processing"
         and heartbeat_age is not None

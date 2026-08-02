@@ -27,12 +27,12 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
                     "processed_items": 0,
                     "created_at": datetime(2026, 6, 20, 12, tzinfo=timezone.utc),
                     "started_at": datetime(2026, 6, 20, 12, 1, tzinfo=timezone.utc),
+                    "heartbeat_at": now,
                     "completed_at": None,
                     "error": None,
                     "metadata": {
                         "operation": "sub_agent_async",
                         "tenant_id": "tenant-a",
-                        "processing_lease_at": now.isoformat(),
                         "config": {
                             "agent_id": "agent-parent",
                             "conversation_id": "conv-123",
@@ -122,8 +122,8 @@ async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations
             "status": "processing",
             "created_at": now,
             "started_at": now,
+            "heartbeat_at": now,
             "metadata": {
-                "processing_lease_at": now.isoformat(),
                 "config": {"conversation_id": shared_conversation_id},
             },
         },
@@ -132,8 +132,8 @@ async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations
             "status": "processing",
             "created_at": now,
             "started_at": now,
+            "heartbeat_at": now,
             "metadata": {
-                "processing_lease_at": now.isoformat(),
                 "config": {"conversation_id": shared_conversation_id},
             },
         },
@@ -142,8 +142,8 @@ async def test_list_background_sub_agent_tasks_bulk_loads_distinct_conversations
             "status": "processing",
             "created_at": now,
             "started_at": now,
+            "heartbeat_at": now,
             "metadata": {
-                "processing_lease_at": now.isoformat(),
                 "config": {"conversation_id": other_conversation_id},
             },
         },
@@ -233,8 +233,8 @@ async def test_list_background_sub_agent_tasks_survives_bulk_marker_read_failure
         "status": "processing",
         "created_at": now,
         "started_at": now,
+        "heartbeat_at": now,
         "metadata": {
-            "processing_lease_at": now.isoformat(),
             "config": {"conversation_id": "conv-marker-read-failure"},
         },
     }
@@ -262,11 +262,11 @@ async def test_background_sub_agent_task_projection_marks_stale_processing_job()
             "status": "processing",
             "created_at": datetime(2026, 6, 20, 12, tzinfo=timezone.utc),
             "started_at": datetime(2026, 6, 20, 12, 1, tzinfo=timezone.utc),
+            "heartbeat_at": datetime(2020, 1, 1, tzinfo=timezone.utc),
             "completed_at": None,
             "error": None,
             "metadata": {
                 "operation": "sub_agent_async",
-                "processing_lease_at": datetime(2020, 1, 1, tzinfo=timezone.utc).isoformat(),
                 "config": {
                     "conversation_id": "conv-123",
                     "tool_call_id": "call-123",

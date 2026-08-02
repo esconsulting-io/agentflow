@@ -490,7 +490,7 @@ async def finish_conversation_run_best_effort(
     if run_id is None:
         return
     try:
-        await ConversationService.update_run(run_id, status=status, error_info=error_info)
+        await ConversationService.finalize_run(run_id, status=status, error_info=error_info)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
 
@@ -609,7 +609,6 @@ async def record_conversation_run_event_markers(
                 kind=kind,
                 marker_state="active",
                 run_id=run_id,
-                run_status="waiting_for_user",
                 source_type=source_type,
                 source_id=request_id,
                 value=marker_value,
@@ -627,7 +626,6 @@ async def record_conversation_run_event_markers(
             kind=kind,
             marker_state="resolved",
             run_id=run_id,
-            run_status="running",
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")

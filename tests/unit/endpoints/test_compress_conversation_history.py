@@ -3,13 +3,14 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
+from framework.batch.job_store import BatchJobOwnership
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -190,24 +191,25 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
 
     async def _create_job(*args, **kwargs):
         created_jobs.append((args, kwargs))
+        return make_batch_job_ownership(args[0])
 
     async def _delete_job(_job_id: str):
         raise AssertionError("No terminal job should be deleted in this path")
 
-    async def _save_results(job_id: str, records: list[dict]) -> None:
-        saved_results.append((job_id, records))
+    async def _save_results(ownership: SimpleNamespace, records: list[dict]) -> None:
+        saved_results.append((ownership.job_id, records))
 
-    async def _mark_completed(job_id: str) -> None:
-        completed_jobs.append(job_id)
+    async def _mark_completed(ownership: SimpleNamespace) -> None:
+        completed_jobs.append(ownership.job_id)
 
-    async def _mark_failed(job_id: str, message: str) -> None:
-        failed_jobs.append((job_id, message))
+    async def _mark_failed(ownership: SimpleNamespace, message: str) -> None:
+        failed_jobs.append((ownership.job_id, message))
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
     monkeypatch.setattr(jobs_mod, "save_batch_job_results", _save_results)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_completed", _mark_completed)
@@ -253,8 +255,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     assert "running in the background" in terminal.content["result"]["message"]
     assert terminal.content["result"]["background_job_id"].startswith("manual_conversation_compression:")
     assert created_jobs
-    create_args, create_kwargs = created_jobs[0]
-    assert create_kwargs["status_at_creation"] == "processing"
+    create_args, _ = created_jobs[0]
     assert create_args[1] == canonical_test_user_id("auth0|test")
     assert create_args[2] == [{"conversation_id": "conv-manual", "agent_id": "MainAgent"}]
     assert create_args[3].operation == jobs_mod.MANUAL_COMPRESSION_JOB_OPERATION
@@ -278,11 +279,15 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     async def _find_job_by_idempotency_key(**_kwargs):
         return {"id": "manual_conversation_compression:existing-job", "status": "processing"}
 
+    async def _create_job(*_args, **_kwargs):
+        raise jobs_mod.BatchJobAlreadyExists("existing")
+
     async def _unexpected_sse_slot(**_kwargs) -> bool:
         raise AssertionError("SSE slot should not be acquired for a duplicate summary request")
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _unexpected_sse_slot)
 
     current_user = authenticated_principal_fixture(
@@ -314,8 +319,8 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     async def _find_job_by_idempotency_key(**_kwargs):
         return None
 
-    async def _create_job(*_args, **_kwargs):
-        return None
+    async def _create_job(*args, **_kwargs):
+        return make_batch_job_ownership(args[0])
 
     async def _get_agent_by_id(_agent_id: str):
         raise RuntimeError("agent unavailable")
@@ -323,11 +328,11 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     saved_results: list[tuple[str, list[dict]]] = []
     failed_jobs: list[tuple[str, str]] = []
 
-    async def _save_results(job_id: str, records: list[dict]) -> None:
-        saved_results.append((job_id, records))
+    async def _save_results(ownership: SimpleNamespace, records: list[dict]) -> None:
+        saved_results.append((ownership.job_id, records))
 
-    async def _mark_failed(job_id: str, message: str) -> None:
-        failed_jobs.append((job_id, message))
+    async def _mark_failed(ownership: SimpleNamespace, message: str) -> None:
+        failed_jobs.append((ownership.job_id, message))
 
     async def _mark_completed(_job_id: str) -> None:
         raise AssertionError("Failed setup must not complete the background job")
@@ -335,7 +340,7 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(jobs_mod, "save_batch_job_results", _save_results)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
@@ -403,20 +408,20 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _find_job_by_idempotency_key(**_kwargs):
         return None
 
-    async def _create_job(*_args, **_kwargs):
-        return None
+    async def _create_job(*args, **_kwargs):
+        return make_batch_job_ownership(args[0])
 
     failed_job_attempts: list[tuple[str, str]] = []
 
-    async def _fail_manual_compression_job(job_id: str, exc: BaseException) -> None:
-        failed_job_attempts.append((job_id, str(exc)))
+    async def _fail_manual_compression_job(ownership: SimpleNamespace, exc: BaseException) -> None:
+        failed_job_attempts.append((ownership.job_id, str(exc)))
         raise marker_failure_type(marker_failure_message)
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "fail_manual_compression_job", _fail_manual_compression_job)
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
@@ -446,12 +451,15 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
 
 @pytest.mark.asyncio
 async def test_fail_manual_compression_job_best_effort_suppresses_cancelled_error(monkeypatch):
-    async def _fail_manual_compression_job(_job_id: str, _exc: BaseException) -> None:
+    ownership = make_batch_job_ownership("manual_conversation_compression:job")
+
+    async def _fail_manual_compression_job(claim: BatchJobOwnership, _exc: BaseException) -> None:
+        assert claim is ownership
         raise asyncio.CancelledError("job store cancelled")
 
     monkeypatch.setattr(jobs_mod, "fail_manual_compression_job", _fail_manual_compression_job)
 
-    await jobs_mod.fail_manual_compression_job_best_effort("manual_conversation_compression:job", RuntimeError("boom"))
+    await jobs_mod.fail_manual_compression_job_best_effort(ownership, RuntimeError("boom"))
 
 
 @pytest.mark.asyncio
@@ -468,20 +476,21 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
 
     async def _create_job(*_args, **_kwargs):
         call_order.append("create_job")
+        return make_batch_job_ownership(_args[0])
 
     async def _try_acquire_sse_slot(**_kwargs) -> bool:
         call_order.append("sse_slot")
         return False
 
-    async def _save_results(job_id: str, records: list[dict]) -> None:
-        saved_results.append((job_id, records))
+    async def _save_results(ownership: SimpleNamespace, records: list[dict]) -> None:
+        saved_results.append((ownership.job_id, records))
 
-    async def _mark_failed(job_id: str, message: str) -> None:
-        failed_jobs.append((job_id, message))
+    async def _mark_failed(ownership: SimpleNamespace, message: str) -> None:
+        failed_jobs.append((ownership.job_id, message))
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "save_batch_job_results", _save_results)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
@@ -508,20 +517,14 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
 
 @pytest.mark.asyncio
 async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(monkeypatch):
-    find_calls = 0
-
     async def _find_job_by_idempotency_key(**_kwargs):
-        nonlocal find_calls
-        find_calls += 1
-        if find_calls == 1:
-            return None
         return {"id": "manual_conversation_compression:existing-job", "status": "processing"}
 
     async def _create_job(*_args, **_kwargs):
-        raise IntegrityError("insert background job", {}, Exception("duplicate key"))
+        raise jobs_mod.BatchJobAlreadyExists("duplicate background job")
 
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
 
     with pytest.raises(HTTPException) as exc_info:
         await jobs_mod.prepare_manual_compression_job(
@@ -539,28 +542,24 @@ async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(m
 
 @pytest.mark.asyncio
 async def test_prepare_manual_compression_job_retries_after_terminal_create_race(monkeypatch):
-    find_calls = 0
     create_calls = 0
     deleted_jobs: list[str] = []
 
     async def _find_job_by_idempotency_key(**_kwargs):
-        nonlocal find_calls
-        find_calls += 1
-        if find_calls == 1:
-            return None
         return {"id": "manual_conversation_compression:finished-job", "status": "completed"}
 
     async def _create_job(*_args, **_kwargs):
         nonlocal create_calls
         create_calls += 1
         if create_calls == 1:
-            raise IntegrityError("insert background job", {}, Exception("duplicate key"))
+            raise jobs_mod.BatchJobAlreadyExists("duplicate background job")
+        return make_batch_job_ownership(_args[0])
 
     async def _delete_job(job_id: str):
         deleted_jobs.append(job_id)
 
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
 
     await jobs_mod.prepare_manual_compression_job(
@@ -585,21 +584,19 @@ async def test_prepare_manual_compression_job_maps_retry_create_race_to_existing
         nonlocal find_calls
         find_calls += 1
         if find_calls == 1:
-            return None
-        if find_calls == 2:
             return {"id": "manual_conversation_compression:finished-job", "status": "completed"}
         return {"id": "manual_conversation_compression:racing-job", "status": "processing"}
 
     async def _create_job(*_args, **_kwargs):
         nonlocal create_calls
         create_calls += 1
-        raise IntegrityError("insert background job", {}, Exception("duplicate key"))
+        raise jobs_mod.BatchJobAlreadyExists("duplicate background job")
 
     async def _delete_job(job_id: str):
         deleted_jobs.append(job_id)
 
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
-    monkeypatch.setattr(jobs_mod, "create_job", _create_job)
+    monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
 
     with pytest.raises(HTTPException) as exc_info:

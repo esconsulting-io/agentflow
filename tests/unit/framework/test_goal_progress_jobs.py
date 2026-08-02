@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.batch import processor
+from framework.batch.job_store import BatchJobOwnership
 from framework.evals.context import active_fixture_set, fixture_scope
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services import goal_progress_follow_up, goal_progress_jobs
 from framework.services.goal_service import GoalService
+from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -113,10 +115,12 @@ async def test_eval_goal_progress_job_preserves_fixture_context(
         assert run_user_id == _USER_ID
         return snapshot
 
-    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
+    async def _heartbeat(
+        *, ownership: BatchJobOwnership, role: str, stop_event: asyncio.Event, protected_task: asyncio.Task[object]
+    ) -> None:
         await stop_event.wait()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "save_results", AsyncMock())
@@ -146,12 +150,14 @@ async def test_process_goal_progress_follow_up_job_runs_reassessment(
     mark_completed = AsyncMock(return_value=True)
     mark_failed = AsyncMock(return_value=True)
 
-    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
-        assert job_id == _JOB_ID
+    async def _heartbeat(
+        *, ownership: BatchJobOwnership, role: str, stop_event: asyncio.Event, protected_task: asyncio.Task[object]
+    ) -> None:
+        assert ownership == make_batch_job_ownership(_JOB_ID)
         assert role == "goal-progress"
         await stop_event.wait()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "save_results", save_results)
@@ -177,7 +183,7 @@ async def test_process_goal_progress_follow_up_job_runs_reassessment(
         wake_payload=None,
     )
     save_results.assert_awaited_once()
-    mark_completed.assert_awaited_once_with(_JOB_ID)
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership(_JOB_ID))
     mark_failed.assert_not_awaited()
 
 
@@ -189,10 +195,12 @@ async def test_process_goal_progress_follow_up_job_marks_missing_result_failed(
     mark_completed = AsyncMock()
     mark_failed = AsyncMock()
 
-    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
+    async def _heartbeat(
+        *, ownership: BatchJobOwnership, role: str, stop_event: asyncio.Event, protected_task: asyncio.Task[object]
+    ) -> None:
         await stop_event.wait()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "save_results", save_results)
@@ -222,10 +230,12 @@ async def test_process_goal_progress_follow_up_job_rejects_revoked_editor_access
     mark_failed = AsyncMock()
     run_progress = AsyncMock()
 
-    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
+    async def _heartbeat(
+        *, ownership: BatchJobOwnership, role: str, stop_event: asyncio.Event, protected_task: asyncio.Task[object]
+    ) -> None:
         await stop_event.wait()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=False))
     monkeypatch.setattr(processor, "save_results", save_results)
@@ -255,10 +265,12 @@ async def test_process_goal_progress_follow_up_job_uses_current_snapshot_after_v
     mark_completed = AsyncMock()
     run_progress = AsyncMock(return_value=snapshot)
 
-    async def _heartbeat(*, job_id: str, role: str, stop_event: asyncio.Event) -> None:
+    async def _heartbeat(
+        *, ownership: BatchJobOwnership, role: str, stop_event: asyncio.Event, protected_task: asyncio.Task[object]
+    ) -> None:
         await stop_event.wait()
 
-    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat)
     monkeypatch.setattr(processor, "verify_conversation_access", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "save_results", save_results)
@@ -282,7 +294,7 @@ async def test_process_goal_progress_follow_up_job_uses_current_snapshot_after_v
         "enqueued_goal_version": 4,
         "completed_goal_version": 5,
     }
-    mark_completed.assert_awaited_once_with(_JOB_ID)
+    mark_completed.assert_awaited_once_with(make_batch_job_ownership(_JOB_ID))
     run_progress.assert_awaited_once_with(
         snapshot,
         reason_key="resumed",
