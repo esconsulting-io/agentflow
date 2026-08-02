@@ -445,7 +445,6 @@ async def _fetch_company_news_sources(
         "web_search": search_web_text(
             query=search_query,
             num_results=COMPANY_NEWS_WEB_RESULTS,
-            include_metadata=True,
         ),
         "newsapi": get_company_news_newsapi(
             company_name=company_name,
@@ -715,6 +714,11 @@ def _extract_signal_errors(results: dict[str, Any]) -> list[dict[str, str]]:
     return errors
 
 
+def _web_source_identity(metadata: dict[str, Any]) -> tuple[Any, Any]:
+    citation = metadata.get("citation") if isinstance(metadata.get("citation"), dict) else {}
+    return citation.get("title"), citation.get("url")
+
+
 def _collect_fresh_sources(
     web_result: dict[str, Any],
     sec_filings: list[dict[str, Any]],
@@ -726,8 +730,8 @@ def _collect_fresh_sources(
         if not isinstance(item, dict):
             continue
         metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        source_url = metadata.get("source_url") or _first_value(metadata.get("source_urls"))
-        source_title = metadata.get("source_title") or "Web search result"
+        source_title, source_url = _web_source_identity(metadata)
+        source_title = source_title or "Web search result"
         sources.append(
             _fresh_source(
                 title=source_title,
@@ -940,8 +944,7 @@ def _build_synthesis_input(
             if isinstance(item, dict):
                 content = preview_text(item.get("content"), max_chars=SYNTHESIS_SOURCE_TEXT_MAX_CHARS) or ""
                 metadata = item.get("metadata", {})
-                source_url = metadata.get("source_url", "")
-                source_title = metadata.get("source_title", "")
+                source_title, source_url = _web_source_identity(metadata)
                 if content:
                     entry = content
                     if source_title and source_url:

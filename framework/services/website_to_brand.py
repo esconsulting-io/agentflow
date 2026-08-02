@@ -1643,7 +1643,7 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
             return None
 
         result = await asyncio.wait_for(
-            search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP, include_metadata=True),
+            search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),
             timeout=_SEARCH_CONTEXT_TIMEOUT_SECONDS,
         )
         context = _format_search_context(result)
@@ -1683,8 +1683,10 @@ def _format_search_context(result: Any) -> str | None:
             content = str(raw.get("content") or "").strip()
             metadata_value = raw.get("metadata")
             metadata = metadata_value if isinstance(metadata_value, dict) else {}
-            title = str(metadata.get("source_title") or "").strip()
-            source_url = str(metadata.get("source_url") or "").strip()
+            citation_value = metadata.get("citation")
+            citation = citation_value if isinstance(citation_value, dict) else {}
+            title = str(citation.get("title") or "").strip()
+            source_url = str(citation.get("url") or "").strip()
         else:
             content = str(raw or "").strip()
             title = ""

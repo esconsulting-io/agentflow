@@ -245,8 +245,11 @@ def test_collect_fresh_sources_sorts_by_published_date() -> None:
                 {
                     "content": "Older web result.",
                     "metadata": {
-                        "source_url": "https://example.com/older",
-                        "source_title": "Older source",
+                        "citation": {
+                            "type": "web",
+                            "url": "https://example.com/older",
+                            "title": "Older source",
+                        },
                         "source_date": "2026-04-01",
                     },
                 }
@@ -266,6 +269,8 @@ def test_collect_fresh_sources_sorts_by_published_date() -> None:
     )
 
     assert fresh_sources[0]["url"] == "https://example.com/fresh"
+    assert fresh_sources[1]["url"] == "https://example.com/older"
+    assert fresh_sources[1]["title"] == "Older source"
     text = company_news._build_synthesis_input(
         "Acme",
         web_result={"results": []},
@@ -275,6 +280,29 @@ def test_collect_fresh_sources_sorts_by_published_date() -> None:
     )
     assert "## Source Freshness Priority" in text
     assert "Fresh announcement" in text
+
+
+def test_build_synthesis_input_reads_canonical_web_citation() -> None:
+    text = company_news._build_synthesis_input(
+        "Acme",
+        web_result={
+            "results": [
+                {
+                    "content": "Acme launched a new product.",
+                    "metadata": {
+                        "citation": {
+                            "type": "web",
+                            "url": "https://example.com/acme-launch",
+                            "title": "Acme launch",
+                        }
+                    },
+                }
+            ]
+        },
+        sec_filings=[],
+    )
+
+    assert "[Acme launch](https://example.com/acme-launch)\nAcme launched a new product." in text
 
 
 def test_merge_sources_with_freshness_only_enriches_selected_sources() -> None:

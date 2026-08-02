@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any, NoReturn
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import Field
@@ -121,7 +122,6 @@ def _raise_perplexity_status_error(status: int, raw: str) -> NoReturn:
 async def search_web(
     query: str,
     num_results: SearchWebResultCount = 3,
-    include_metadata: bool = True,
 ) -> AsyncGenerator[dict[str, Any] | ToolProgress, None]:
     """
     Search the web using Perplexity AI for intelligent, research-focused results.
@@ -133,9 +133,6 @@ async def search_web(
         query: The search query.
         num_results: Max result items to return. The first item is the AI synthesis when Perplexity returns one; it
             consumes one slot, so num_results=3 returns the synthesis plus up to 2 sources.
-        include_metadata: Include result classification fields such as source type, title, and date. Source URLs stay in
-            the result content so they are not repeated in metadata.
-
     Returns:
         Progress updates followed by the final web search result.
     """
@@ -147,7 +144,7 @@ async def search_web(
         engine="perplexity",
         status="Searching the web",
     )
-    result = await search_web_text(query=query, num_results=num_results, include_metadata=include_metadata)
+    result = await search_web_text(query=query, num_results=num_results)
     search_metadata = result.get("search_metadata") if isinstance(result, dict) else None
     if isinstance(search_metadata, dict):
         yield ToolProgress(
@@ -165,7 +162,6 @@ async def search_web(
 async def search_web_text(
     query: str,
     num_results: SearchWebResultCount = 3,
-    include_metadata: bool = True,
 ) -> dict[str, Any]:
     """Public coroutine helper that returns the search payload directly.
 
@@ -255,7 +251,6 @@ async def search_web_text(
         if not source_results and not ai_synthesis:
             return _empty_search_response(
                 query,
-                include_metadata,
                 reason="no_results_found",
                 source_count=len(source_results),
             )
@@ -277,15 +272,14 @@ async def search_web_text(
                 if len(result_items) >= num_results:
                     break
                 content = _format_source_result(result)
-                if not content:
+                metadata = _individual_source_metadata(source=result)
+                if "citation" not in metadata:
                     continue
 
                 result_items.append(
                     {
                         "content": content,
-                        "metadata": _individual_source_metadata(
-                            source=result,
-                        ),
+                        "metadata": metadata,
                     }
                 )
         elif ai_synthesis:
@@ -307,24 +301,21 @@ async def search_web_text(
         if not result_items:
             return _empty_search_response(
                 query,
-                include_metadata,
                 reason="no_content_found",
                 source_count=len(source_results),
             )
 
         result_items = result_items[:num_results]
-        if include_metadata:
-            return {
-                "results": [{"content": item["content"], "metadata": item["metadata"]} for item in result_items],
-                "search_metadata": {
-                    "query": query,
-                    "engine": "perplexity",
-                    "num_results": len(result_items),
-                    "has_ai_synthesis": bool(ai_synthesis),
-                    "total_sources": len(source_results),
-                },
-            }
-        return {"results": [item["content"] for item in result_items]}
+        return {
+            "results": [{"content": item["content"], "metadata": item["metadata"]} for item in result_items],
+            "search_metadata": {
+                "query": query,
+                "engine": "perplexity",
+                "num_results": len(result_items),
+                "has_ai_synthesis": bool(ai_synthesis),
+                "total_sources": len(source_results),
+            },
+        }
 
     except TimeoutError as e:
         logger.error("Perplexity request exceeded its total timeout")
@@ -346,14 +337,10 @@ async def search_web_text(
 
 def _empty_search_response(
     query: str,
-    include_metadata: bool,
     *,
     reason: str,
     source_count: int,
 ) -> dict[str, Any]:
-    if not include_metadata:
-        return {"results": []}
-
     return {
         "results": [],
         "search_metadata": {
@@ -382,7 +369,6 @@ def _synthesis_metadata(
 
 def _format_source_result(source: dict[str, Any]) -> str:
     title = _field_text(source, "title")
-    url = _field_text(source, "url")
     snippet = _field_text(source, "snippet")
     date = _field_text(source, "date")
 
@@ -391,23 +377,37 @@ def _format_source_result(source: dict[str, Any]) -> str:
         parts.append(f"**{title}**")
     if snippet:
         parts.append(snippet)
-    if not parts and not url and not date:
+    if not parts and not date:
         return ""
 
     content = "\n\n".join(parts)
-    if url:
-        content = f"{content}\n\nSource: {url}" if content else f"Source: {url}"
     if date:
-        content += f"\nDate: {date}"
+        content = f"{content}\nDate: {date}" if content else f"Date: {date}"
     return content
 
 
 def _individual_source_metadata(*, source: dict[str, Any]) -> dict[str, Any]:
-    return {
+    metadata: dict[str, Any] = {
         "source_type": "individual_source",
-        "source_title": _field_text(source, "title"),
         "source_date": _field_text(source, "date"),
     }
+    url = _field_text(source, "url")
+    parsed_url = urlparse(url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        return metadata
+
+    citation = {
+        "type": "web",
+        "url": url,
+    }
+    title = _field_text(source, "title")
+    description = _field_text(source, "snippet")
+    if title:
+        citation["title"] = title
+    if description:
+        citation["description"] = description
+    metadata["citation"] = citation
+    return metadata
 
 
 def _field_text(data: dict[str, Any], key: str) -> str:

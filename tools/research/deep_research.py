@@ -299,13 +299,9 @@ def _extract_result_urls(content: Any, metadata: dict[str, Any] | None = None) -
     """Extract real source URLs from search_web metadata before scanning text."""
     metadata = metadata or {}
     urls: list[str] = []
-    urls.extend(_ordered_source_urls(metadata.get("source_urls")))
-    urls.extend(_ordered_source_urls(metadata.get("source_url")))
-    urls.extend(_ordered_source_urls(metadata.get("citations")))
-
-    search_result = metadata.get("search_result")
-    if isinstance(search_result, dict):
-        urls.extend(_ordered_source_urls(search_result.get("url")))
+    citation = metadata.get("citation")
+    if isinstance(citation, dict):
+        urls.extend(_ordered_source_urls(citation.get("url")))
 
     if isinstance(content, str):
         urls.extend(_ordered_source_urls(_URL_PATTERN.findall(content), strip_trailing_punctuation=True))
@@ -325,11 +321,12 @@ def _first_source_url(finding: dict[str, Any]) -> str:
 
 def _source_title_for_finding(finding: dict[str, Any]) -> str:
     metadata = finding.get("metadata") if isinstance(finding.get("metadata"), dict) else {}
-    if isinstance(metadata.get("source_title"), str):
+    citation = metadata.get("citation")
+    citation_title = citation.get("title") if isinstance(citation, dict) else None
+    if isinstance(citation_title, str) and citation_title:
+        return citation_title
+    if metadata.get("source_type") == "ai_synthesis" and isinstance(metadata.get("source_title"), str):
         return metadata["source_title"]
-    search_result = metadata.get("search_result")
-    if isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
-        return search_result["title"]
     return ""
 
 
@@ -366,13 +363,8 @@ def _source_previews_from_search_results(
         if metadata.get("source_type") == "ai_synthesis":
             continue
 
-        urls = _extract_result_urls(result.get("content", ""), metadata)
-        title = ""
-        if isinstance(metadata.get("source_title"), str):
-            title = metadata["source_title"]
-        search_result = metadata.get("search_result")
-        if not title and isinstance(search_result, dict) and isinstance(search_result.get("title"), str):
-            title = search_result["title"]
+        urls = _source_urls_for_finding(result)
+        title = _source_title_for_finding(result)
         if not urls and not title:
             continue
 
@@ -399,11 +391,11 @@ def _dedupe_urls_for_result(content: Any, metadata: dict[str, Any]) -> list[str]
 def _source_snippet_for_finding(finding: dict[str, Any]) -> str:
     metadata = finding.get("metadata")
     if isinstance(metadata, dict):
-        search_result = metadata.get("search_result")
-        if isinstance(search_result, dict):
-            snippet = search_result.get("snippet")
-            if isinstance(snippet, str) and snippet.strip():
-                return snippet.strip()
+        citation = metadata.get("citation")
+        if isinstance(citation, dict):
+            description = citation.get("description")
+            if isinstance(description, str) and description.strip():
+                return description.strip()
     summary = finding.get("summary")
     if not isinstance(summary, str):
         return ""
@@ -449,10 +441,10 @@ def _is_ai_synthesis_finding(finding: dict[str, Any]) -> bool:
 
 def _compact_sources_for_findings(findings: list[dict[str, Any]]) -> list[dict[str, str]]:
     sources: list[dict[str, str]] = []
-    source_indexes: dict[tuple[str, str, str, str, int], int] = {}
-    source_is_ai_synthesis: dict[tuple[str, str, str, str, int], bool] = {}
+    source_keys: set[tuple[str, str, str, str, int]] = set()
     for finding_index, finding in enumerate(findings):
-        is_ai_synthesis = _is_ai_synthesis_finding(finding)
+        if _is_ai_synthesis_finding(finding):
+            continue
         for source in _compact_source_rows_for_finding(finding):
             # URL-backed findings describe the same source; URL-less findings stay distinct.
             key = (
@@ -460,15 +452,10 @@ def _compact_sources_for_findings(findings: list[dict[str, Any]]) -> list[dict[s
                 if source["url"]
                 else ("text", source["title"], source["snippet"], source["query"], finding_index)
             )
-            existing_index = source_indexes.get(key)
-            if existing_index is None:
-                source_indexes[key] = len(sources)
-                source_is_ai_synthesis[key] = is_ai_synthesis
-                sources.append(source)
+            if key in source_keys:
                 continue
-            if source_is_ai_synthesis[key] and not is_ai_synthesis:
-                sources[existing_index] = source
-                source_is_ai_synthesis[key] = False
+            source_keys.add(key)
+            sources.append(source)
     return sources
 
 
@@ -477,7 +464,6 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
         result = await search_web_text(
             query=search_query,
             num_results=sources_per_iteration,
-            include_metadata=True,
         )
         return search_query, result
     except Exception as exc:  # noqa: BLE001 - stream the failed search as a per-query progress update.
@@ -763,9 +749,6 @@ async def deep_research(
 
                         if not is_duplicate:
                             finding_metadata = dict(metadata)
-                            if current_urls:
-                                finding_metadata["source_urls"] = current_urls
-                                finding_metadata.setdefault("source_url", current_urls[0])
                             finding = {
                                 "content": content,
                                 "summary": (

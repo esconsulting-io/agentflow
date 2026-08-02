@@ -209,6 +209,102 @@ async def test_search_web_payload_dedupes_source_urls_and_counts_synthesis_slot(
         assert "result_rank" not in metadata
 
 
+async def test_search_web_returns_citation_ready_metadata_for_each_source(monkeypatch):
+    source_url = "https://www.langchain.com/blog/own-your-intelligence"
+    source_title = "Own Your Intelligence: The Key to Lasting AI Advantage"
+    source_description = (
+        "Learn why companies must own their agent systems, governance, context, "
+        "and feedback loops to turn generic AI into lasting business advantage."
+    )
+    response = _FakeResponse(
+        200,
+        payload={
+            "search_results": [
+                {
+                    "title": source_title,
+                    "snippet": source_description,
+                    "url": source_url,
+                    "date": "2026-07-25",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _FakeClient(response))
+
+    result = await search_web_mod.search_web_text("own your intelligence", num_results=1)
+
+    assert result["results"] == [
+        {
+            "content": (f"**{source_title}**\n\n{source_description}\nDate: 2026-07-25"),
+            "metadata": {
+                "source_type": "individual_source",
+                "source_date": "2026-07-25",
+                "citation": {
+                    "type": "web",
+                    "url": source_url,
+                    "title": source_title,
+                    "description": source_description,
+                },
+            },
+        }
+    ]
+
+
+async def test_search_web_keeps_url_only_sources_as_citations(monkeypatch):
+    source_url = "https://example.com/url-only"
+    response = _FakeResponse(200, payload={"search_results": [{"url": source_url}]})
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _FakeClient(response))
+
+    result = await search_web_mod.search_web_text("url only source", num_results=1)
+
+    assert result["results"] == [
+        {
+            "content": "",
+            "metadata": {
+                "source_type": "individual_source",
+                "source_date": "",
+                "citation": {"type": "web", "url": source_url},
+            },
+        }
+    ]
+
+
+async def test_search_web_skips_sources_without_a_canonical_url(monkeypatch):
+    response = _FakeResponse(
+        200,
+        payload={"search_results": [{"title": "No URL", "snippet": "This result cannot be cited."}]},
+    )
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _FakeClient(response))
+
+    result = await search_web_mod.search_web_text("missing url", num_results=1)
+
+    assert result["results"] == []
+    assert result["search_metadata"]["no_results_reason"] == "no_content_found"
+
+
+async def test_search_web_skips_sources_with_a_malformed_url(monkeypatch):
+    response = _FakeResponse(
+        200,
+        payload={"search_results": [{"url": "javascript:alert(1)", "title": "Unsafe source"}]},
+    )
+    monkeypatch.setattr(search_web_mod, "resolve_required_integration_api_key", _resolve_key)
+    monkeypatch.setattr(search_web_mod, "_get_perplexity_http_client", lambda: _FakeClient(response))
+
+    result = await search_web_mod.search_web_text("malformed url", num_results=1)
+
+    assert result["results"] == []
+    assert result["search_metadata"]["no_results_reason"] == "no_content_found"
+
+
+async def test_search_web_tool_always_returns_citation_metadata():
+    parameters = search_web_mod.search_web.get().get_tool_definition()["function"]["parameters"]
+
+    assert "include_metadata" not in parameters["properties"]
+
+
 async def test_search_web_timeout_aligns_executor_and_http_client():
     assert search_web_mod.PERPLEXITY_REQUEST_TIMEOUT_SECONDS == 80.0
     assert search_web_mod.PERPLEXITY_HTTP_TIMEOUT.read == 75.0

@@ -46,6 +46,7 @@ from framework.services.website_to_brand import (
     _extract_typography_hints,
     _fetch_brand_search_context,
     _fetch_linked_stylesheet_texts,
+    _format_search_context,
     suggest_brand_profile_from_url,
 )
 
@@ -53,6 +54,31 @@ pytestmark = pytest.mark.unit
 
 
 _UNSUPPORTED_STRICT_KEYWORDS = ("pattern", "format", "default")
+
+
+def test_format_search_context_reads_canonical_web_citation() -> None:
+    context = _format_search_context(
+        {
+            "results": [
+                {
+                    "content": "LangChain explains why companies should own their agent systems.",
+                    "metadata": {
+                        "citation": {
+                            "type": "web",
+                            "url": "https://www.langchain.com/blog/own-your-intelligence",
+                            "title": "Own Your Intelligence: The Key to Lasting AI Advantage",
+                        }
+                    },
+                }
+            ]
+        }
+    )
+
+    assert context == (
+        "Source: Own Your Intelligence: The Key to Lasting AI Advantage | "
+        "https://www.langchain.com/blog/own-your-intelligence\n"
+        "LangChain explains why companies should own their agent systems."
+    )
 
 
 def _walk_schema(node: Any):

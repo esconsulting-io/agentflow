@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -100,7 +101,9 @@ async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis()
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
     provider_url = "https://example.com/docs/Foo_(bar)"
-    assert deep_research_module._extract_result_urls("", {"source_url": provider_url}) == [provider_url]
+    assert deep_research_module._extract_result_urls("", {"citation": {"type": "web", "url": provider_url}}) == [
+        provider_url
+    ]
     assert deep_research_module._extract_result_urls(f"See {provider_url}.") == [provider_url]
     assert deep_research_module._extract_result_urls("See (https://example.com/docs).") == ["https://example.com/docs"]
 
@@ -112,17 +115,38 @@ async def test_deep_research_compact_sources_keep_distinct_urls_with_same_text()
         {
             "summary": "**Shared title**\n\nShared snippet.",
             "search_query": "agentflow",
-            "metadata": {"source_url": "https://example.com/a", "source_title": "Shared title"},
+            "metadata": {
+                "citation": {
+                    "type": "web",
+                    "url": "https://example.com/a",
+                    "title": "Shared title",
+                    "description": "Shared snippet.",
+                }
+            },
         },
         {
             "summary": "**Shared title**\n\nShared snippet.",
             "search_query": "agentflow",
-            "metadata": {"source_url": "https://example.com/b", "source_title": "Shared title"},
+            "metadata": {
+                "citation": {
+                    "type": "web",
+                    "url": "https://example.com/b",
+                    "title": "Shared title",
+                    "description": "Shared snippet.",
+                }
+            },
         },
         {
             "summary": "**Duplicate title**\n\nDuplicate snippet.",
             "search_query": "agentflow",
-            "metadata": {"source_url": "https://example.com/a", "source_title": "Duplicate title"},
+            "metadata": {
+                "citation": {
+                    "type": "web",
+                    "url": "https://example.com/a",
+                    "title": "Duplicate title",
+                    "description": "Duplicate snippet.",
+                }
+            },
         },
     ]
 
@@ -152,7 +176,10 @@ async def test_deep_research_compact_sources_text_key_keeps_pipe_distinctions() 
 
     sources = deep_research_module._compact_sources_for_findings(findings)
 
-    assert [(source["title"], source["snippet"]) for source in sources] == [("A|B", "C"), ("A", "B|C")]
+    assert [(source["title"], source["snippet"]) for source in sources] == [
+        ("", "**A|B**\n\nC"),
+        ("", "**A**\n\nB|C"),
+    ]
 
 
 async def test_deep_research_compact_sources_text_key_includes_query() -> None:
@@ -183,7 +210,7 @@ async def test_deep_research_compact_sources_url_and_text_keys_do_not_collide() 
         {
             "summary": "**Shared**\n\nSame snippet.",
             "search_query": "agentflow",
-            "metadata": {"source_title": "Shared", "source_url": "https://example.com/a"},
+            "metadata": {"citation": {"type": "web", "url": "https://example.com/a", "title": "Shared"}},
         },
         {"summary": "**Shared**\n\nSame snippet.", "search_query": "agentflow", "metadata": {"source_title": "Shared"}},
     ]
@@ -214,8 +241,8 @@ async def test_deep_research_compact_sources_keep_identical_url_less_findings() 
     sources = deep_research_module._compact_sources_for_findings(findings)
 
     assert [(source["title"], source["snippet"], source["query"]) for source in sources] == [
-        ("Shared", "Same snippet.", "agentflow"),
-        ("Shared", "Same snippet.", "agentflow"),
+        ("", "**Shared**\n\nSame snippet.", "agentflow"),
+        ("", "**Shared**\n\nSame snippet.", "agentflow"),
     ]
 
 
@@ -259,16 +286,18 @@ async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
                         "metadata": {
                             "source_type": "ai_synthesis",
                             "source_title": "Perplexity AI Research Overview",
-                            "source_urls": ["https://example.com/a", "https://example.com/b"],
-                            "citations": ["https://example.com/a", "https://example.com/b"],
                         },
                     },
                     {
                         "content": "**Source A**\n\nFirst source.",
                         "metadata": {
                             "source_type": "individual_source",
-                            "source_url": "https://example.com/a",
-                            "source_title": "Source A",
+                            "citation": {
+                                "type": "web",
+                                "url": "https://example.com/a",
+                                "title": "Source A",
+                                "description": "First source.",
+                            },
                             "result_rank": 1,
                         },
                     },
@@ -276,8 +305,12 @@ async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
                         "content": "**Source B**\n\nSecond source.",
                         "metadata": {
                             "source_type": "individual_source",
-                            "source_url": "https://example.com/b",
-                            "source_title": "Source B",
+                            "citation": {
+                                "type": "web",
+                                "url": "https://example.com/b",
+                                "title": "Source B",
+                                "description": "Second source.",
+                            },
                             "result_rank": 2,
                         },
                     },
@@ -335,8 +368,7 @@ async def test_deep_research_three_iterations_return_each_source_once(
             "content": f"**{title}**\n\nFinding from {title}.",
             "metadata": {
                 "source_type": "individual_source",
-                "source_url": url,
-                "source_title": title,
+                "citation": {"type": "web", "url": url, "title": title, "description": f"Finding from {title}."},
                 "result_rank": 1,
             },
         }
@@ -402,8 +434,11 @@ async def test_deep_research_title_only_source_has_empty_snippet(
                         "content": "**Source A**",
                         "metadata": {
                             "source_type": "individual_source",
-                            "source_url": "https://example.com/a",
-                            "source_title": "Source A",
+                            "citation": {
+                                "type": "web",
+                                "url": "https://example.com/a",
+                                "title": "Source A",
+                            },
                             "result_rank": 1,
                         },
                     }
@@ -451,8 +486,12 @@ def _single_source_search_result() -> dict[str, Any]:
                 "content": "**Source A**\n\nA real finding about AgentFlow.",
                 "metadata": {
                     "source_type": "individual_source",
-                    "source_url": "https://example.com/a",
-                    "source_title": "Source A",
+                    "citation": {
+                        "type": "web",
+                        "url": "https://example.com/a",
+                        "title": "Source A",
+                        "description": "A real finding about AgentFlow.",
+                    },
                     "result_rank": 1,
                 },
             }
@@ -569,7 +608,7 @@ async def test_search_web_text_degrades_malformed_optional_provider_fields(
     monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
     monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
 
-    result = await search_web_module.search_web_text("agentflow", num_results=2, include_metadata=True)
+    result = await search_web_module.search_web_text("agentflow", num_results=2)
 
     assert result["results"] == []
     assert result["search_metadata"]["num_results"] == 0
@@ -615,10 +654,16 @@ async def test_search_web_text_skips_malformed_individual_results(monkeypatch: p
     monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
     monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
 
-    result = await search_web_module.search_web_text("agentflow", num_results=1, include_metadata=True)
+    result = await search_web_module.search_web_text("agentflow", num_results=1)
 
     assert result["results"][0]["content"].startswith("**AgentFlow progress**")
-    assert result["results"][0]["content"].count("https://example.com/progress") == 1
+    assert json.dumps(result["results"][0]).count("https://example.com/progress") == 1
+    assert result["results"][0]["metadata"]["citation"] == {
+        "type": "web",
+        "url": "https://example.com/progress",
+        "title": "AgentFlow progress",
+        "description": "Progress updates are streamed as tool output.",
+    }
     assert "source_url" not in result["results"][0]["metadata"]
     assert "citations" not in result["search_metadata"]
 
@@ -655,7 +700,7 @@ async def test_search_web_text_labels_split_synthesis_sections_as_ai(monkeypatch
     monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
     monkeypatch.setattr(search_web_module.httpx, "AsyncClient", _FakeAsyncClient)
 
-    result = await search_web_module.search_web_text("agentflow", num_results=2, include_metadata=True)
+    result = await search_web_module.search_web_text("agentflow", num_results=2)
 
     assert [item["metadata"]["source_type"] for item in result["results"]] == ["ai_synthesis", "ai_synthesis"]
     assert result["results"][1]["metadata"]["source_title"].endswith("Section 2")
@@ -680,8 +725,12 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
                     {
                         "content": "AgentFlow streams tool progress.",
                         "metadata": {
-                            "source_url": "https://example.com/progress",
-                            "source_title": "Progress docs",
+                            "citation": {
+                                "type": "web",
+                                "url": "https://example.com/progress",
+                                "title": "Progress docs",
+                                "description": "AgentFlow streams tool progress.",
+                            },
                             "word_count": 4,
                             "result_rank": 1,
                         },
