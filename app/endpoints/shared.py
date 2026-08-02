@@ -730,6 +730,9 @@ class ToolInfo(BaseModel):
     # conflated ``assignment.is_active AND tool.is_active``. Global catalog surfaces,
     # which have no per-agent assignment, leave this None.
     assignment_enabled: bool | None = None
+    # Per-agent listings can include persisted assignments that are intentionally
+    # retained for settings but are absent from the agent's current runtime.
+    runtime_available: bool = True
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)

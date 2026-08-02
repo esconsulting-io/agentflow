@@ -799,6 +799,7 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
     by_name = {tool.name: tool for tool in result}
     assert by_name["active_tool"].id == "active-tool-id"
     assert by_name["active_tool"].enabled is True
+    assert by_name["active_tool"].runtime_available is True
     assert by_name["active_tool"].requires_approval is False
     assert [(agent.id, agent.name) for agent in by_name["active_tool"].agents] == [("MainAgent", "MainAgent")]
     assert by_name["disabled_tool"].id == "disabled-tool-id"
@@ -812,6 +813,7 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
     assert by_name["global_disabled_tool"].agents == []
     assert by_name["unloaded_active_tool"].id == "unloaded-active-tool-id"
     assert by_name["unloaded_active_tool"].enabled is True
+    assert by_name["unloaded_active_tool"].runtime_available is False
     assert [(agent.id, agent.name) for agent in by_name["unloaded_active_tool"].agents] == [("MainAgent", "MainAgent")]
 
 
