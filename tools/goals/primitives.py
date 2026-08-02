@@ -39,6 +39,7 @@ _MAX_WAIT_BRANCHES_WITH_CHECK_IN = _MAX_WAIT_BRANCHES + 1
 _MAX_DURATION_MS = 366 * 24 * 60 * 60 * 1000
 _WAIT_SIGNATURE_METADATA_KEY = "waitSignature"
 _WAIT_EVENT_CATALOG_TTL_SECONDS = 60
+_WAIT_FILTER_FIELD_TYPES = frozenset({"string", "number", "boolean", "datetime"})
 _RFC3339_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 _DURATION_UNIT_TO_MS = {
     "seconds": 1000,
@@ -225,10 +226,15 @@ def _iter_filter_rules(
     if not isinstance(value, dict):
         raise _tool_error(tool_name, f"{path} must be a JSON object")
 
+    if "filters" in value and "filterGroups" in value:
+        raise _tool_error(tool_name, f"{path} cannot contain both filters and filterGroups")
+
     filters = value.get("filters")
     if filters is not None:
         if not isinstance(filters, list):
             raise _tool_error(tool_name, f"{path}.filters must be a list")
+        if not filters:
+            raise _tool_error(tool_name, f"{path}.filters must contain at least one rule")
         for index, item in enumerate(filters):
             item_path = f"{path}.filters[{index}]"
             if not isinstance(item, dict):
@@ -244,6 +250,8 @@ def _iter_filter_rules(
     if groups is not None:
         if not isinstance(groups, list):
             raise _tool_error(tool_name, f"{path}.filterGroups must be a list")
+        if not groups:
+            raise _tool_error(tool_name, f"{path}.filterGroups must contain at least one rule")
         for index, item in enumerate(groups):
             item_path = f"{path}.filterGroups[{index}]"
             if not isinstance(item, dict):
@@ -349,6 +357,40 @@ def _catalog_allowed_values(field: dict[str, Any], *, source: str, event_type: s
     return set(raw_values)
 
 
+def _catalog_field_type(field: dict[str, Any], *, source: str, event_type: str, tool_name: str) -> str:
+    field_type = field.get("type")
+    if field_type not in _WAIT_FILTER_FIELD_TYPES:
+        raise ToolError(
+            f"journeyEventCatalog returned invalid type for {source}.{event_type}.{field['id']}",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+        )
+    return field_type
+
+
+def _catalog_allowed_operators(
+    field: dict[str, Any],
+    *,
+    source: str,
+    event_type: str,
+    tool_name: str,
+) -> set[str]:
+    raw_operators = field.get("allowedOperators")
+    if (
+        not isinstance(raw_operators, list)
+        or not raw_operators
+        or any(not isinstance(item, str) or not item or item.strip() != item for item in raw_operators)
+    ):
+        raise ToolError(
+            f"journeyEventCatalog returned invalid allowedOperators for {source}.{event_type}.{field['id']}",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
+        )
+    return set(raw_operators)
+
+
 async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str) -> None:
     event_waits = _event_wait_configs(config)
     if not event_waits:
@@ -385,14 +427,20 @@ async def _validate_event_wait_fields(config: dict[str, Any], *, tool_name: str)
             )
         for rule in rules:
             field = rule["field"]
-            allowed_values = _catalog_allowed_values(
-                allowed_field_defs[field],
-                source=source,
-                event_type=event_type,
-                tool_name=tool_name,
-            )
-            if allowed_values is None or "value" not in rule:
+            field_definition = allowed_field_defs[field]
+            operator = rule["operator"]
+            field_type = field_definition["type"]
+            allowed_operators = field_definition["allowedOperators"]
+            if operator not in allowed_operators:
+                raise _tool_error(
+                    tool_name,
+                    f"event_filter field {source}.{event_type}.{field} has type {field_type}; "
+                    f"operator {operator} is not allowed. Use only: {', '.join(sorted(allowed_operators))}",
+                )
+            raw_allowed_values = field_definition.get("allowedValues")
+            if raw_allowed_values is None or "value" not in rule:
                 continue
+            allowed_values = set(raw_allowed_values)
             rule_value = rule["value"]
             values = rule_value if isinstance(rule_value, list) else [rule_value]
             invalid_values = [value for value in values if value not in allowed_values]
@@ -677,6 +725,18 @@ def _wait_event_catalog_response(
                     tool_name="list_goal_wait_events",
                     error_type="GOAL_WAIT_EVENT_CATALOG_INVALID",
                 )
+                _catalog_field_type(
+                    raw_field,
+                    source=event_source,
+                    event_type=event_type,
+                    tool_name="list_goal_wait_events",
+                )
+                _catalog_allowed_operators(
+                    raw_field,
+                    source=event_source,
+                    event_type=event_type,
+                    tool_name="list_goal_wait_events",
+                )
                 _catalog_allowed_values(
                     raw_field,
                     source=event_source,
@@ -735,7 +795,8 @@ def _wait_event_catalog_response(
             "Copy event_id and wait_filter_fields.id exactly; do not split event_id into source/event_type and do "
             "not translate labels into aliases such as meeting_id or snake_case variants. Filter values must be "
             "literal — copy real ids from tool results (thread ids, record ids); template placeholders are rejected. "
-            "Use default_wait_filter when it applies; otherwise fill this shape from wait_filter_fields."
+            "Use only the operators published for the chosen field. Use default_wait_filter when it applies; "
+            "otherwise fill this shape from wait_filter_fields."
         ),
         "sources": sources,
     }

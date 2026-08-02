@@ -129,7 +129,20 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
                                     "description": "When a calendar event is updated",
                                     "supportedSurfaces": ["wait_until", "wait_for_any"],
                                     "objectTypes": ["events"],
-                                    "waitFilterFields": [{"id": "objectId", "name": "objectId"}],
+                                    "waitFilterFields": [
+                                        {
+                                            "id": "objectId",
+                                            "name": "objectId",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
+                                        },
+                                        {
+                                            "id": "startDateTime",
+                                            "name": "startDateTime",
+                                            "type": "datetime",
+                                            "allowedOperators": ["after", "before", "on"],
+                                        },
+                                    ],
                                     "defaultWaitFilter": None,
                                 }
                             ],
@@ -146,13 +159,35 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
                                     "supportedSurfaces": ["wait_until", "wait_for_any"],
                                     "objectTypes": ["emails"],
                                     "waitFilterFields": [
-                                        {"id": "threadId", "name": "threadId"},
-                                        {"id": "subject", "name": "subject"},
-                                        {"id": "provider", "name": "provider"},
-                                        {"id": "userId", "name": "userId"},
+                                        {
+                                            "id": "threadId",
+                                            "name": "threadId",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
+                                        },
+                                        {
+                                            "id": "subject",
+                                            "name": "subject",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
+                                        },
+                                        {
+                                            "id": "provider",
+                                            "name": "provider",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
+                                        },
+                                        {
+                                            "id": "userId",
+                                            "name": "userId",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
+                                        },
                                         {
                                             "id": "direction",
                                             "name": "direction",
+                                            "type": "string",
+                                            "allowedOperators": ["eq", "equals"],
                                             "allowedValues": ["INBOUND", "OUTBOUND"],
                                         },
                                     ],
@@ -183,7 +218,14 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
                                 "description": "When an email is received",
                                 "supportedSurfaces": ["entry_trigger", "wait_until", "wait_for_any"],
                                 "objectTypes": ["emails"],
-                                "waitFilterFields": [{"id": "threadId", "name": "threadId"}],
+                                "waitFilterFields": [
+                                    {
+                                        "id": "threadId",
+                                        "name": "threadId",
+                                        "type": "string",
+                                        "allowedOperators": ["eq", "equals"],
+                                    }
+                                ],
                                 "defaultWaitFilter": {
                                     "filterGroups": [
                                         {
@@ -213,6 +255,14 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     mail_event = result["sources"][0]["events"][0]
     assert mail_event["event_id"] == "mail.email_received"
     assert mail_event["event_type"] == "email_received"
+    assert mail_event["wait_filter_fields"] == [
+        {
+            "id": "threadId",
+            "name": "threadId",
+            "type": "string",
+            "allowedOperators": ["eq", "equals"],
+        }
+    ]
     assert "default_wait_filter" not in mail_event
     assert mail_event["event_filter_shape"] == {
         "filters": [{"field": "<wait_filter_fields.id>", "operator": "eq", "value": "<value>"}]
@@ -220,6 +270,7 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     assert "Copy event_id and wait_filter_fields.id exactly" in result["event_filter_contract"]
     assert "meeting_id" in result["event_filter_contract"]
     assert "Filter values must be literal" in result["event_filter_contract"]
+    assert "operators published for the chosen field" in result["event_filter_contract"]
 
 
 async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_cache(
@@ -298,13 +349,29 @@ async def test_goal_wait_event_catalog_cache_single_flights_and_expires(
 @pytest.mark.parametrize(
     ("invalid_field", "expected_error"),
     [
-        ({"name": "threadId"}, "event.waitFilterFields.id"),
         (
-            {"id": "objectId", "allowedValues": [" accepted "]},
+            {"name": "threadId", "type": "string", "allowedOperators": ["eq"]},
+            "event.waitFilterFields.id",
+        ),
+        (
+            {
+                "id": "objectId",
+                "type": "string",
+                "allowedOperators": ["eq"],
+                "allowedValues": [" accepted "],
+            },
             "invalid allowedValues for calendar.event_updated.objectId",
         ),
+        (
+            {"id": "objectId", "type": "integer", "allowedOperators": ["eq"]},
+            "invalid type for calendar.event_updated.objectId",
+        ),
+        (
+            {"id": "objectId", "type": "string", "allowedOperators": []},
+            "invalid allowedOperators for calendar.event_updated.objectId",
+        ),
     ],
-    ids=["missing-field-id", "invalid-allowed-values"],
+    ids=["missing-field-id", "invalid-allowed-values", "invalid-type", "invalid-allowed-operators"],
 )
 async def test_goal_wait_event_catalog_cache_does_not_store_invalid_responses(
     monkeypatch: pytest.MonkeyPatch,
@@ -317,9 +384,10 @@ async def test_goal_wait_event_catalog_cache_does_not_store_invalid_responses(
     fetch_catalog = AsyncMock(side_effect=[invalid_response, valid_response])
     monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
 
-    with pytest.raises(ToolError, match=expected_error):
+    with pytest.raises(ToolError, match=expected_error) as exc_info:
         await list_goal_wait_events()
 
+    assert exc_info.value.error_type == "GOAL_WAIT_EVENT_CATALOG_INVALID"
     assert (await list_goal_wait_events())["result"] == "ok"
     await list_goal_wait_events()
     assert fetch_catalog.await_count == 2
@@ -342,8 +410,19 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
                                 "supportedSurfaces": ["wait_until", "wait_for_any"],
                                 "objectTypes": ["emails"],
                                 "waitFilterFields": [
-                                    {"id": "threadId", "name": "threadId"},
-                                    {"id": "direction", "name": "direction", "allowedValues": ["INBOUND", "OUTBOUND"]},
+                                    {
+                                        "id": "threadId",
+                                        "name": "threadId",
+                                        "type": "string",
+                                        "allowedOperators": ["eq", "equals"],
+                                    },
+                                    {
+                                        "id": "direction",
+                                        "name": "direction",
+                                        "type": "string",
+                                        "allowedOperators": ["eq", "equals"],
+                                        "allowedValues": ["INBOUND", "OUTBOUND"],
+                                    },
                                 ],
                                 "defaultWaitFilter": None,
                             },
@@ -354,7 +433,14 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
                                 "description": "When an email is sent",
                                 "supportedSurfaces": ["wait_until", "wait_for_any"],
                                 "objectTypes": ["emails"],
-                                "waitFilterFields": [{"id": "messageId", "name": "messageId"}],
+                                "waitFilterFields": [
+                                    {
+                                        "id": "messageId",
+                                        "name": "messageId",
+                                        "type": "string",
+                                        "allowedOperators": ["eq", "equals"],
+                                    }
+                                ],
                                 "defaultWaitFilter": None,
                             },
                         ],
@@ -664,6 +750,53 @@ async def test_wait_until_event_rejects_malformed_filter_entry(monkeypatch: pyte
     request_primitive.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("event_filter", "expected_error"),
+    [
+        (
+            {
+                "filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}],
+                "filterGroups": [{"filters": [{"field": "provider", "operator": "eq", "value": "google"}]}],
+            },
+            "cannot contain both filters and filterGroups",
+        ),
+        (
+            {
+                "join": "or",
+                "filterGroups": [
+                    {"filters": []},
+                    {"filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}]},
+                ],
+            },
+            r"filterGroups\[0\]\.filters must contain at least one rule",
+        ),
+    ],
+    ids=["mixed-child-keys", "empty-nested-group"],
+)
+async def test_wait_until_event_rejects_ambiguous_filter_groups(
+    monkeypatch: pytest.MonkeyPatch,
+    event_filter: dict[str, Any],
+    expected_error: str,
+) -> None:
+    fetch_catalog = AsyncMock()
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(ToolError, match=expected_error):
+        await wait_until(
+            purpose="Waiting for a reply",
+            wait_type="event",
+            event_id="mail.email_received",
+            event_filter=event_filter,
+            **_runtime_kwargs(),
+        )
+
+    fetch_catalog.assert_not_awaited()
+    request_primitive.assert_not_awaited()
+
+
 async def test_wait_until_event_rejects_fields_missing_from_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
     request_primitive = AsyncMock()
@@ -701,6 +834,45 @@ async def test_wait_until_event_rejects_invalid_catalog_field_value(monkeypatch:
         )
 
     request_primitive.assert_not_awaited()
+
+
+async def test_wait_until_event_rejects_operator_not_published_for_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(
+        ToolError,
+        match=r"mail\.email_received\.threadId.*type string.*operator gt.*eq, equals",
+    ):
+        await wait_until(
+            purpose="Waiting for a reply",
+            wait_type="event",
+            event_id="mail.email_received",
+            event_filter={"filters": [{"field": "threadId", "operator": "gt", "value": "thread_1"}]},
+            **_runtime_kwargs(),
+        )
+
+    request_primitive.assert_not_awaited()
+
+
+async def test_wait_until_event_passes_allowed_typed_operator_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    request_primitive = AsyncMock(return_value=_result())
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+    event_filter = {"filters": [{"field": "startDateTime", "operator": "after", "value": "2026-08-03T12:00:00Z"}]}
+
+    await wait_until(
+        purpose="Waiting for the meeting to start",
+        wait_type="event",
+        event_id="calendar.event_updated",
+        event_filter=event_filter,
+        **_runtime_kwargs(),
+    )
+
+    assert request_primitive.await_args.kwargs["config"]["branches"][0]["eventFilter"] == event_filter
 
 
 async def test_wait_until_date_requires_future_rfc3339_datetime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1004,6 +1176,36 @@ async def test_wait_for_any_rejects_invalid_catalog_field_value(monkeypatch: pyt
                             {"field": "direction", "operator": "eq", "value": "inbound"},
                             {"field": "threadId", "operator": "eq", "value": "thread_1"},
                         ],
+                    },
+                },
+                {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},
+            ],
+            **_runtime_kwargs(),
+        )
+
+    request_primitive.assert_not_awaited()
+
+
+async def test_wait_for_any_rejects_nested_operator_not_published_for_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    request_primitive = AsyncMock()
+    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
+
+    with pytest.raises(
+        ToolError,
+        match=r"mail\.email_received\.threadId.*type string.*operator gt.*eq, equals",
+    ):
+        await wait_for_any(
+            purpose="Wait for either a reply or two minutes",
+            branches=[
+                {
+                    "id": "reply_received",
+                    "wait_type": "event",
+                    "event_id": "mail.email_received",
+                    "event_filter": {
+                        "filterGroups": [{"filters": [{"field": "threadId", "operator": "gt", "value": "thread_1"}]}]
                     },
                 },
                 {"id": "timeout", "wait_type": "timer", "duration_value": 2, "duration_unit": "minutes"},

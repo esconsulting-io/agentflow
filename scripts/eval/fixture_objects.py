@@ -420,7 +420,14 @@ def build_core_initial_state() -> dict[str, Any]:
                                 "description": "When an email is received",
                                 "supportedSurfaces": ["wait_until", "wait_for_any"],
                                 "objectTypes": ["emails"],
-                                "waitFilterFields": [{"id": "threadId", "name": "Thread ID"}],
+                                "waitFilterFields": [
+                                    {
+                                        "id": "threadId",
+                                        "name": "Thread ID",
+                                        "type": "string",
+                                        "allowedOperators": ["eq", "equals"],
+                                    }
+                                ],
                                 "defaultWaitFilter": None,
                             }
                         ],

@@ -24,7 +24,12 @@
                 "waitFilterFields": [
                   {
                     "id": "threadId",
-                    "name": "Thread ID"
+                    "name": "Thread ID",
+                    "type": "string",
+                    "allowedOperators": [
+                      "eq",
+                      "equals"
+                    ]
                   }
                 ],
                 "defaultWaitFilter": null
