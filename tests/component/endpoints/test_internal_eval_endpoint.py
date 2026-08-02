@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import json
 from types import SimpleNamespace
@@ -21,13 +22,16 @@ from app.schemas.internal_evals import (
     EvalGoalContinuationTurnRequest,
     EvalGoalTurnResponse,
 )
+from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.database.connection import get_database
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.identity.principal import PrincipalRef
 from framework.services import ServiceRegistry, goal_checkpoint_controller
 from framework.services.goal_checkpoint_controller import GoalControllerDecision
 from framework.services.goal_service import GoalContinuationRequestRecord
+from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
+from framework.services.goal_wake import WakeReason
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
@@ -308,7 +312,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
                 return "{}", None
             continuation_turn = any(
                 message.get("role") == "user"
-                and "external workflow requested continuation" in str(message.get("content")).lower()
+                and "durable wake requested continuation" in str(message.get("content")).lower()
                 for message in messages
             )
             if continuation_turn:
@@ -365,8 +369,28 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     assert len(active) == 1
     continuation = active[0]
     assert continuation.wait_kind == "delay"
-    assert continuation.workflow_id is not None
-    assert continuation.workflow_run_id is not None
+    assert continuation.workflow_id is None
+    assert continuation.workflow_run_id is None
+
+    timer_job_id = goal_timer_job_id(continuation.id, "delay")
+    timer_job = await get_status(timer_job_id)
+    assert timer_job is not None
+    assert timer_job["status"] == "queued"
+    timer_metadata = parse_metadata_dict(timer_job["metadata"])
+    assert timer_metadata is not None
+    assert timer_metadata["operation"] == GOAL_TIMER_OPERATION
+    assert timer_metadata["config"] == {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": start.conversation_id,
+        "goal_id": start.goal.goal.id,
+        "continuation_id": continuation.id,
+        "branch_id": "delay",
+        "wake_reason": "timer_fired",
+        "wake_payload": {
+            "branch_id": "delay",
+            "purpose": "Wait briefly before checking the renewal again.",
+        },
+    }
 
     events = await internal_evals.GoalService.list_recent_events(start.goal.goal.id, limit=20)
     wait_checkpoints = [
@@ -378,18 +402,22 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     assert declaration.reason == "active_continuation"
 
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        early_response = await client.post(
+            f"/internal/evals/{agent.id}/goal-turn",
+            headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+            json={"trigger": "timer", "conversation_id": start.conversation_id, "branch_id": "delay"},
+        )
+        assert early_response.status_code == 409
+        assert early_response.json()["detail"] == "Goal timer is not due or was claimed concurrently."
+
+        await asyncio.sleep(1.1)
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
             headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
             json={
-                "trigger": "continuation",
+                "trigger": "timer",
                 "conversation_id": start.conversation_id,
-                "continuation": {
-                    "summary": "The fixture delay elapsed.",
-                    "source_event_id": continuation.workflow_run_id,
-                    "idempotency_key": f"eval_wake:{continuation.id}",
-                    "metadata": {"wakeResult": {"terminalState": "completed"}},
-                },
+                "branch_id": "delay",
             },
         )
 
@@ -403,6 +431,9 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     completed = [item for item in resumed.continuations if item.id == continuation.id]
     assert len(completed) == 1
     assert completed[0].status == "completed"
+    completed_timer_job = await get_status(timer_job_id)
+    assert completed_timer_job is not None
+    assert completed_timer_job["status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -443,7 +474,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
         event_type="continuation_requested",
         continuation_status="completed",
     )
-    root_call_id = internal_evals.goal_continuation_follow_up_call_id(record)
+    root_call_id = internal_evals.goal_wake_follow_up_call_id(record)
     run = SimpleNamespace(id=RealTestDataFactory.create_unique_id("run"))
 
     monkeypatch.setattr(
@@ -466,7 +497,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
     record_callback = AsyncMock(return_value=record)
     monkeypatch.setattr(internal_evals.GoalService, "record_continuation_request", record_callback)
     run_driver = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr(internal_evals, "run_goal_continuation_follow_up", run_driver)
+    monkeypatch.setattr(internal_evals, "run_goal_wake_follow_up", run_driver)
     monkeypatch.setattr(
         internal_evals.ConversationService,
         "get_run_by_root_call_id",
@@ -494,6 +525,10 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
 
     assert response.root_call_id == root_call_id
     callback_payload = record_callback.await_args.args[1]
+    assert record_callback.await_args.kwargs == {
+        "goal_id": snapshot.goal.id,
+        "wake_reason": WakeReason.EVENT_FIRED,
+    }
     assert callback_payload.actor_id == continuation.workflow_run_id
     assert callback_payload.idempotency_key == record.idempotency_key
     assert callback_payload.summary == "The renewal owner replied."

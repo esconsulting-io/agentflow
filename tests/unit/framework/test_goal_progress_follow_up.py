@@ -185,7 +185,7 @@ def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None
     prompt = goal_progress_follow_up_prompt(_snapshot())
 
     assert "tactful timing" in prompt
-    assert "durable workflow-backed wait or delay" in prompt
+    assert "durable wait or delay" in prompt
     assert "re-arm the durable wait" in prompt
     assert "End this turn in a declared state" in prompt
     assert "wait for another user message" not in prompt
@@ -198,6 +198,20 @@ def test_goal_progress_follow_up_prompt_includes_check_now_seed_note() -> None:
     prompt = goal_progress_follow_up_prompt(_snapshot("waiting"), seed_note=seed_note)
 
     assert prompt.startswith(f"{seed_note}\n\nContinue working on the active goal.")
+
+
+def test_goal_progress_follow_up_prompt_preserves_wake_reason_and_payload() -> None:
+    payload = {"deadline_at": "2026-07-30T12:00:00"}
+
+    prompt = goal_progress_follow_up_prompt(
+        _snapshot(),
+        wake_reason="deadline_overdue",
+        wake_payload=payload,
+    )
+
+    assert "<goal_wake>" in prompt
+    assert '"reason":"deadline_overdue"' in prompt
+    assert '"payload":{"deadline_at":"2026-07-30T12:00:00"}' in prompt
 
 
 async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
@@ -236,10 +250,24 @@ async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
     )
     _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
-    result = await run_goal_progress_follow_up(snapshot, allow_waiting_start=True)
+    wake_payload = {"deadline_at": "2026-07-30T12:00:00"}
+    result = await run_goal_progress_follow_up(
+        snapshot,
+        allow_waiting_start=True,
+        wake_reason="deadline_overdue",
+        wake_payload=wake_payload,
+    )
 
     assert result is terminal_snapshot
     trigger_follow_up.assert_awaited_once()
+    assert trigger_follow_up.await_args.kwargs["extra_metadata"] == {
+        "goal_id": "goal_1",
+        "goal_version": 2,
+        "wake_reason": "deadline_overdue",
+        "wake_payload": wake_payload,
+    }
+    assert '"reason":"deadline_overdue"' in trigger_follow_up.await_args.kwargs["prompt"]
+    assert '"deadline_at":"2026-07-30T12:00:00"' in trigger_follow_up.await_args.kwargs["prompt"]
     checkpoint.assert_awaited_once()
 
 

@@ -1,4 +1,4 @@
-"""Goal-mode wait primitives backed by Workflow API execution."""
+"""Goal-mode wait primitives backed by durable timer and event transports."""
 
 from __future__ import annotations
 
@@ -997,7 +997,6 @@ async def delay(
     """Pause the active goal for a fixed duration.
 
     Requires an active goal.
-
     Args:
         purpose: User-visible reason the active goal is pausing.
         duration_value: Positive duration value.

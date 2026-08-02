@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 import sqlalchemy as sa
 
@@ -13,9 +14,10 @@ from config.settings import (
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
 from framework.database.connection import get_database
-from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalContinuationData, GoalSnapshot
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalContinuationData
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_wake import WakeReason, wake_goal
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -60,9 +62,8 @@ async def reconcile_stale_goal_continuations(
         )
     remaining_limit = max(0, limit - len(candidates))
     deadline_goal_ids = await _list_overdue_goal_ids(limit=remaining_limit)
-    deadline_goal_ids = [
-        goal_id for goal_id in deadline_goal_ids if goal_id not in {item.goal_id for item in candidates}
-    ]
+    candidate_goal_ids = {item.goal_id for item in candidates}
+    deadline_goal_ids = [goal_id for goal_id in deadline_goal_ids if goal_id not in candidate_goal_ids]
     remaining_limit = max(0, remaining_limit - len(deadline_goal_ids))
     orphaned_goal_ids: list[str] = []
     if attention_nudge_after_seconds > 0:
@@ -73,25 +74,30 @@ async def reconcile_stale_goal_continuations(
     closed = 0
     reassessed = 0
     for continuation in candidates:
-        closed_continuation = await GoalService.close_continuation(continuation.id, status="failed")
-        if closed_continuation is None:
-            continue
-        closed += 1
-
         snapshot = await GoalService.get_goal(continuation.goal_id)
         if snapshot is None or snapshot.goal.status not in GOAL_ACTIVE_STATUSES:
             continue
         if snapshot.goal.status == "blocked":
             continue
-        if await _run_reassessment(
-            snapshot,
-            reason_key=f"stale_continuation:{continuation.id}:{continuation.goal_version}",
+        if await _run_wake(
+            goal_id=continuation.goal_id,
+            reason=WakeReason.WAIT_STALE,
+            payload={
+                "wait_summary": continuation.summary,
+                "wait_kind": continuation.wait_kind,
+                "expected_event": continuation.expected_event,
+                "expected_fire_at": (
+                    continuation.expected_fire_at.isoformat() if continuation.expected_fire_at is not None else None
+                ),
+            },
+            continuation_id=continuation.id,
             event="goal_continuation_stale_reassessment_skipped",
             log_data={
                 "goal_id": continuation.goal_id,
                 "continuation_id": continuation.id,
             },
         ):
+            closed += 1
             reassessed += 1
 
     overdue_deadlines = 0
@@ -102,9 +108,12 @@ async def reconcile_stale_goal_continuations(
         if snapshot.goal.status == "blocked":
             continue
         overdue_deadlines += 1
-        if await _run_reassessment(
-            snapshot,
-            reason_key=f"overdue_deadline:{snapshot.goal.id}:{snapshot.goal.version}",
+        if snapshot.goal.deadline_at is None:
+            raise GoalServiceError(f"Overdue goal {snapshot.goal.id} is missing deadline_at")
+        if await _run_wake(
+            goal_id=snapshot.goal.id,
+            reason=WakeReason.DEADLINE_OVERDUE,
+            payload={"deadline_at": snapshot.goal.deadline_at.isoformat()},
             event="goal_deadline_reassessment_skipped",
             log_data={"goal_id": goal_id},
         ):
@@ -116,9 +125,13 @@ async def reconcile_stale_goal_continuations(
         if snapshot is None or snapshot.goal.status != "waiting":
             continue
         orphaned_waits += 1
-        if await _run_reassessment(
-            snapshot,
-            reason_key=f"orphaned_wait:{snapshot.goal.id}:{snapshot.goal.version}",
+        if await _run_wake(
+            goal_id=snapshot.goal.id,
+            reason=WakeReason.ORPHANED_WAIT,
+            payload={
+                "goal_version": snapshot.goal.version,
+                "status_message": snapshot.goal.current_status_message,
+            },
             event="goal_orphaned_wait_reassessment_skipped",
             log_data={"goal_id": goal_id},
         ):
@@ -133,20 +146,21 @@ async def reconcile_stale_goal_continuations(
     )
 
 
-async def _run_reassessment(
-    snapshot: GoalSnapshot,
+async def _run_wake(
     *,
-    reason_key: str,
+    goal_id: str,
+    reason: WakeReason,
+    payload: dict[str, Any],
+    continuation_id: str | None = None,
     event: str,
     log_data: dict[str, str],
 ) -> bool:
     try:
-        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
-
-        progress_snapshot = await run_goal_progress_follow_up(
-            snapshot,
-            reason_key=reason_key,
-            allow_waiting_start=True,
+        result = await wake_goal(
+            goal_id,
+            reason=reason,
+            payload=payload,
+            continuation_id=continuation_id,
         )
     except (ConnectionError, GoalServiceError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
         logger.warning(
@@ -155,7 +169,7 @@ async def _run_reassessment(
             data={**log_data, "reason": type(exc).__name__},
         )
         return False
-    return progress_snapshot is not None
+    return result.record is None or result.record.event_type == "continuation_requested"
 
 
 async def _list_stale_active_continuations(*, stale_after_seconds: int, limit: int) -> list[GoalContinuationData]:

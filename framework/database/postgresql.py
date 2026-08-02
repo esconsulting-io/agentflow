@@ -1567,7 +1567,7 @@ class PostgreSQLDatabase(
         goal_root_call = or_(
             ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_start_')}%", escape="\\"),
             ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_progress_')}%", escape="\\"),
-            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_continuation_')}%", escape="\\"),
+            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_wake_')}%", escape="\\"),
         )
         try:
             async with self.async_session_factory() as session:

@@ -69,12 +69,6 @@ def _continuation(**overrides: Any) -> GoalContinuationData:
 def _result(summary: str = "Waiting for Justin to accept the meeting") -> GoalWorkflowPrimitiveResult:
     return GoalWorkflowPrimitiveResult(
         continuation=_continuation(summary=summary),
-        workflow_entry={
-            "entered": True,
-            "reason": "entry_success",
-            "instanceUuid": "inst_1",
-            "journeyUuid": "journey_1",
-        },
         snapshot=_waiting_snapshot(),
     )
 

@@ -69,8 +69,25 @@ class EvalGoalContinuationTurnRequest(BaseModel):
         return value
 
 
+class EvalGoalTimerTurnRequest(BaseModel):
+    """Fire the active continuation's persisted internal timer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: Literal["timer"]
+    conversation_id: str = Field(min_length=1)
+    branch_id: str = Field(min_length=1, max_length=255)
+
+    @field_validator("conversation_id", "branch_id")
+    @classmethod
+    def _validate_exact_string(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("value cannot include leading or trailing whitespace")
+        return value
+
+
 EvalGoalTurnRequest: TypeAlias = Annotated[
-    EvalGoalStartTurnRequest | EvalGoalContinuationTurnRequest,
+    EvalGoalStartTurnRequest | EvalGoalContinuationTurnRequest | EvalGoalTimerTurnRequest,
     Field(discriminator="trigger"),
 ]
 

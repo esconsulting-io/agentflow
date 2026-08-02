@@ -209,16 +209,6 @@ class GoalContinuationCallbackRequest(BaseModel):
         )
         return self
 
-    def to_continuation_request(self) -> GoalContinuationRequest:
-        return GoalContinuationRequest(
-            actor_type="workflow",
-            actor_id=self.actor_id,
-            summary=self.summary,
-            source_event_id=self.source_event_id,
-            idempotency_key=self.idempotency_key,
-            metadata=dict(self.metadata),
-        )
-
 
 class GoalOverviewEvidenceResponse(BaseModel):
     """Evidence item shown in the conversation goal panel."""

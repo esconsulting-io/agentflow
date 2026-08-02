@@ -14,7 +14,7 @@ import hashlib
 import hmac
 import json
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 import aiohttp
@@ -68,7 +68,6 @@ from framework.database.connection import get_current_tenant, get_database, vali
 from framework.evals.context import optional_fixture_scope
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -118,6 +117,9 @@ from framework.tools.result_serialization import sub_agent_result_for_parent, to
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.validation import require_non_empty_str
+
+if TYPE_CHECKING:
+    from framework.services.goal_wake import WakeResult
 
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
@@ -1243,7 +1245,7 @@ async def process_async_job(
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
         "goal_checkpoint_after_run",
-        "goal_system_recheck",
+        "goal_timer",
     }:
         _require_async_job_internal_auth_marker(request_payload)
     else:
@@ -1325,6 +1327,20 @@ async def process_async_job(
             eval_fixture_set = request_payload.get("eval_fixture_set")
             if eval_fixture_set is not None:
                 eval_fixture_set = require_non_empty_str(eval_fixture_set, "eval_fixture_set")
+            wake_reason = request_payload.get("wake_reason")
+            wake_payload = request_payload.get("wake_payload")
+            if (wake_reason is None) != (wake_payload is None):
+                raise ValueError("wake_reason and wake_payload must be provided together")
+            if wake_reason is not None:
+                wake_reason = require_non_empty_str(wake_reason, "wake_reason")
+                if not isinstance(wake_payload, dict):
+                    raise ValueError("wake_payload must be a JSON object")
+                from framework.services.goal_wake import PROGRESS_WAKE_REASONS, WakeReason
+
+                parsed_wake_reason = WakeReason(wake_reason)
+                if parsed_wake_reason not in PROGRESS_WAKE_REASONS:
+                    raise ValueError(f"Goal progress job cannot dispatch {parsed_wake_reason.value}")
+                wake_reason = parsed_wake_reason.value
             await process_goal_progress_follow_up_job(
                 job_id=job_id,
                 goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
@@ -1332,6 +1348,8 @@ async def process_async_job(
                 reason_key=require_non_empty_str(request_payload.get("reason_key"), "reason_key"),
                 user_id=resolved_user_id,
                 eval_fixture_set=eval_fixture_set,
+                wake_reason=wake_reason,
+                wake_payload=wake_payload,
             )
             return
         if operation == "goal_start_follow_up":
@@ -1346,12 +1364,17 @@ async def process_async_job(
                 user_id=resolved_user_id,
             )
             return
-        if operation == "goal_system_recheck":
-            await process_goal_system_recheck_job(
+        if operation == "goal_timer":
+            wake_payload = request_payload.get("wake_payload")
+            if not isinstance(wake_payload, dict):
+                raise ValueError("wake_payload must be a JSON object")
+            await process_goal_timer_job(
                 job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
                 continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
-                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
-                feature_enabled=is_goal_feature_enabled(resolved_tenant_id),
+                branch_id=require_non_empty_str(request_payload.get("branch_id"), "branch_id"),
+                wake_reason=require_non_empty_str(request_payload.get("wake_reason"), "wake_reason"),
+                wake_payload=wake_payload,
             )
             return
         if operation == "goal_checkpoint_after_run":
@@ -1615,7 +1638,7 @@ async def process_goal_continuation_follow_up_job(
         name=f"goal_continuation_heartbeat_{job_id}",
     )
     try:
-        from framework.services.goal_continuation_runner import run_goal_continuation_follow_up
+        from framework.services.goal_continuation_runner import run_goal_wake_follow_up
         from framework.services.goal_service import GoalService
 
         record = await GoalService.get_continuation_request_record(
@@ -1634,7 +1657,7 @@ async def process_goal_continuation_follow_up_job(
                 "conversation_id": record.snapshot.goal.conversation_id,
             },
         )
-        handled_snapshot = await run_goal_continuation_follow_up(record)
+        handled_snapshot = await run_goal_wake_follow_up(record)
         result = {
             "status": "completed",
             "continuation_id": continuation_id,
@@ -1723,6 +1746,8 @@ async def process_goal_progress_follow_up_job(
     reason_key: str,
     user_id: str,
     eval_fixture_set: str | None = None,
+    wake_reason: str | None = None,
+    wake_payload: dict[str, Any] | None = None,
 ) -> None:
     """Run a persisted goal progress reassessment from the async worker."""
     try:
@@ -1766,7 +1791,10 @@ async def process_goal_progress_follow_up_job(
             handled_snapshot = await run_goal_progress_follow_up(
                 snapshot,
                 reason_key=reason_key,
+                allow_waiting_start=wake_reason is not None,
                 run_user_id=user_id,
+                wake_reason=wake_reason,
+                wake_payload=wake_payload,
             )
         if handled_snapshot is None:
             raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
@@ -1912,37 +1940,37 @@ async def process_goal_start_follow_up_job(
             await heartbeat_task
 
 
-async def process_goal_system_recheck_job(
+async def process_goal_timer_job(
     *,
     job_id: str,
+    goal_id: str,
     continuation_id: str,
-    idempotency_key: str,
-    feature_enabled: bool,
-) -> None:
-    """Convert a due system recheck into the standard continuation follow-up."""
+    branch_id: str,
+    wake_reason: str,
+    wake_payload: dict[str, Any],
+) -> WakeResult | None:
+    """Convert a due goal timer into a durable wake."""
     if not await mark_processing(job_id):
-        return
+        return None
     try:
-        from framework.goals.models import GoalContinuationRequest
-        from framework.services.goal_service import GoalService
-        from framework.services.goal_turn_contract import SYSTEM_RECHECK_SUMMARY
+        from framework.services.goal_wake import WakeReason, wake_goal
 
-        await GoalService.record_continuation_request_and_enqueue_follow_up(
-            continuation_id,
-            GoalContinuationRequest(
-                actor_type="system",
-                actor_id="turn_contract",
-                summary=SYSTEM_RECHECK_SUMMARY,
-                idempotency_key=idempotency_key,
-                metadata={"system_recheck": True},
-            ),
-            feature_enabled=feature_enabled,
+        reason = WakeReason(wake_reason)
+        if reason not in {WakeReason.TIMER_FIRED, WakeReason.SYSTEM_RECHECK}:
+            raise ValueError(f"Goal timer cannot dispatch {reason.value}")
+        result = await wake_goal(
+            goal_id,
+            reason=reason,
+            payload=wake_payload,
+            continuation_id=continuation_id,
+            branch_id=branch_id if reason is WakeReason.TIMER_FIRED else None,
         )
         await save_results(
             job_id,
             _single_result(True, {"status": "completed", "continuation_id": continuation_id}),
         )
         await mark_completed(job_id)
+        return result
     except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
         from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
 
@@ -1953,8 +1981,8 @@ async def process_goal_system_recheck_job(
             retry_backoff_seconds=30,
         ):
             logger.warning(
-                "Goal system recheck job failed and was requeued",
-                event="goal_system_recheck_job_requeued",
+                "Goal timer job failed and was requeued",
+                event="goal_timer_job_requeued",
                 data={
                     "job_id": job_id,
                     "continuation_id": continuation_id,
@@ -1962,7 +1990,7 @@ async def process_goal_system_recheck_job(
                 },
                 exc_info=True,
             )
-            return
+            return None
         with contextlib.suppress(Exception):
             await save_results(
                 job_id,
@@ -1976,8 +2004,8 @@ async def process_goal_system_recheck_job(
                 ),
             )
         logger.error(
-            "Goal system recheck job failed",
-            event="goal_system_recheck_job_failed",
+            "Goal timer job failed",
+            event="goal_timer_job_failed",
             data={
                 "job_id": job_id,
                 "continuation_id": continuation_id,
@@ -1986,6 +2014,7 @@ async def process_goal_system_recheck_job(
             exc_info=True,
         )
         await mark_failed(job_id, str(exc))
+        return None
 
 
 async def process_goal_checkpoint_after_run_job(
@@ -3574,7 +3603,7 @@ __all__ = [
     "process_goal_check_now_job",
     "process_goal_continuation_follow_up_job",
     "process_goal_start_follow_up_job",
-    "process_goal_system_recheck_job",
+    "process_goal_timer_job",
     "process_goal_checkpoint_after_run_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",

@@ -234,6 +234,136 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     close_continuation.assert_not_awaited()
 
 
+async def test_delay_arms_internal_timer_without_calling_workflow_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    continuation = _continuation(
+        summary="Wait two hours",
+        wait_kind="delay",
+        expected_event={},
+        extra_metadata={"waitSignature": {"config": {"durationMs": 7_200_000}}},
+    )
+    request_via_api = AsyncMock()
+    enqueue_timer = AsyncMock(return_value="timer_job_1")
+    record_checkpoint = AsyncMock(return_value=_snapshot())
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "create_continuation",
+        AsyncMock(return_value=continuation),
+    )
+    monkeypatch.setattr(goal_workflow_primitives, "request_goal_workflow_primitive_via_api", request_via_api)
+    monkeypatch.setattr(goal_workflow_primitives, "enqueue_goal_timer", enqueue_timer)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_checkpoint", record_checkpoint)
+
+    result = await request_goal_workflow_primitive(
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Wait two hours",
+            wait_kind="delay",
+            idempotency_key="goal_runtime:delay:abc",
+            metadata={"waitSignature": {"config": {"durationMs": 7_200_000}}},
+        ),
+        primitive="delay",
+        config={"durationMs": 7_200_000},
+        user_id="auth0|user_1",
+    )
+
+    request_via_api.assert_not_awaited()
+    enqueue_timer.assert_awaited_once_with(
+        goal_id="goal_1",
+        conversation_id="conv_1",
+        continuation_id="gcont_1",
+        branch_id="delay",
+        reason="timer_fired",
+        payload={"branch_id": "delay", "purpose": "Wait two hours"},
+        user_id="auth0|user_1",
+        run_after=datetime(2026, 6, 26, 14, 0, 0),
+    )
+    _, checkpoint = record_checkpoint.await_args.args
+    assert checkpoint.actor_type == "system"
+    assert checkpoint.actor_id == "goal_timer"
+    assert checkpoint.metadata == {"continuation_id": "gcont_1", "primitive": "delay"}
+    assert result.continuation is continuation
+
+
+async def test_mixed_wait_arms_timer_and_compiles_only_the_event_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    full_config = {
+        "branches": [
+            {
+                "id": "reply",
+                "label": "Customer replied",
+                **_event_wait_config(),
+            },
+            {
+                "id": "check_in",
+                "label": "Check in",
+                "waitType": "timer",
+                "durationValue": 2,
+                "durationUnit": "hours",
+            },
+        ]
+    }
+    continuation = _continuation(
+        extra_metadata={"waitSignature": {"config": full_config}},
+        expected_event={"branches": [{"id": "reply", "waitType": "event"}]},
+    )
+    updated = continuation.model_copy(update={"workflow_id": "journey_1", "workflow_run_id": "inst_1"})
+    request_via_api = AsyncMock(
+        return_value={"entered": True, "reason": "entry_success", "instanceUuid": "inst_1", "journeyUuid": "journey_1"}
+    )
+    enqueue_timer = AsyncMock(return_value="timer_job_1")
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "create_continuation",
+        AsyncMock(return_value=continuation),
+    )
+    monkeypatch.setattr(goal_workflow_primitives, "request_goal_workflow_primitive_via_api", request_via_api)
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "record_continuation_workflow_link",
+        AsyncMock(return_value=updated),
+    )
+    monkeypatch.setattr(goal_workflow_primitives, "enqueue_goal_timer", enqueue_timer)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "get_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "record_checkpoint",
+        AsyncMock(return_value=_snapshot()),
+    )
+
+    await request_goal_workflow_primitive(
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary=continuation.summary,
+            idempotency_key=continuation.idempotency_key or "wait_1",
+            metadata=continuation.extra_metadata,
+        ),
+        primitive="wait_for_any",
+        config=full_config,
+        user_id="auth0|user_1",
+    )
+
+    request_via_api.assert_awaited_once_with(
+        continuation,
+        primitive="wait_until",
+        config=_event_wait_config(),
+        user_id="auth0|user_1",
+    )
+    enqueue_timer.assert_awaited_once_with(
+        goal_id="goal_1",
+        conversation_id="conv_1",
+        continuation_id="gcont_1",
+        branch_id="check_in",
+        reason="timer_fired",
+        payload={"branch_id": "check_in", "purpose": continuation.summary},
+        user_id="auth0|user_1",
+        run_after=datetime(2026, 6, 26, 14, 0, 0),
+    )
+
+
 async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -264,12 +394,7 @@ async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     request_via_api.assert_not_awaited()
     record_link.assert_not_awaited()
     record_checkpoint.assert_awaited_once()
-    assert result.workflow_entry == {
-        "entered": True,
-        "reason": "existing_continuation",
-        "instanceUuid": "inst_1",
-        "journeyUuid": "journey_1",
-    }
+    assert result.continuation is continuation
     close_continuation.assert_not_awaited()
 
 
@@ -434,8 +559,5 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoi
             user_id="auth0|user_1",
         )
 
-    cancel_workflow.assert_awaited_once_with(
-        workflow_run_id="inst_1",
-        reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
-    )
+    cancel_workflow.assert_not_awaited()
     close_continuation.assert_awaited_once_with("gcont_1", status="failed")

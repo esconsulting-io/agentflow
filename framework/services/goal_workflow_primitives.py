@@ -1,9 +1,10 @@
-"""Goal-mode wait primitives backed by Workflow API execution."""
+"""Goal-mode waits backed by internal timers and external event workflows."""
 
 from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from framework.exceptions import ToolError
@@ -15,6 +16,8 @@ from framework.goals.models import (
     merge_json_objects,
 )
 from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
+from framework.services.goal_wake import WakeReason
 from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.validation import validate_exact_string
@@ -38,10 +41,9 @@ mutation RequestAgentflowGoalWorkflowPrimitive($input: RequestAgentflowGoalWorkf
 
 @dataclass(frozen=True, slots=True)
 class GoalWorkflowPrimitiveResult:
-    """Persisted continuation plus the API workflow primitive entry result."""
+    """Persisted continuation and resulting goal checkpoint."""
 
     continuation: GoalContinuationData
-    workflow_entry: dict[str, Any]
     snapshot: GoalSnapshot
 
 
@@ -52,7 +54,7 @@ async def request_goal_workflow_primitive(
     config: dict[str, Any],
     user_id: str,
 ) -> GoalWorkflowPrimitiveResult:
-    """Create an active goal continuation and run its workflow primitive."""
+    """Create one continuation and arm its timer and event transports."""
     primitive_value = _primitive(primitive)
     config_payload = _json_object(config, "config")
     user_id_value = validate_exact_string(
@@ -62,27 +64,41 @@ async def request_goal_workflow_primitive(
         max_length=255,
     )
     continuation = await GoalService.create_continuation(payload)
-    workflow_entry: dict[str, Any] | None = None
     updated_continuation = continuation
     captured_workflow_run_id: str | None = None
     try:
-        if continuation.workflow_run_id is None:
-            workflow_entry = await request_goal_workflow_primitive_via_api(
-                continuation,
-                primitive=primitive_value,
-                config=config_payload,
+        event_transport = _event_transport(config_payload)
+        if event_transport is not None:
+            event_primitive, event_config = event_transport
+            if continuation.workflow_run_id is None:
+                workflow_entry = await request_goal_workflow_primitive_via_api(
+                    continuation,
+                    primitive=event_primitive,
+                    config=event_config,
+                    user_id=user_id_value,
+                )
+                workflow_run_id = _required_entry_workflow_run_id(workflow_entry)
+                captured_workflow_run_id = workflow_run_id
+                workflow_id = _required_entry_workflow_id(workflow_entry)
+                updated_continuation = await GoalService.record_continuation_workflow_link(
+                    continuation.id,
+                    workflow_id=workflow_id,
+                    workflow_run_id=workflow_run_id,
+                )
+        for branch_id, run_after in _timer_branches(
+            continuation,
+            config=config_payload,
+        ):
+            await enqueue_goal_timer(
+                goal_id=continuation.goal_id,
+                conversation_id=continuation.conversation_id,
+                continuation_id=continuation.id,
+                branch_id=branch_id,
+                reason=WakeReason.TIMER_FIRED.value,
+                payload={"branch_id": branch_id, "purpose": continuation.summary},
                 user_id=user_id_value,
+                run_after=run_after,
             )
-            workflow_run_id = _required_entry_workflow_run_id(workflow_entry)
-            captured_workflow_run_id = workflow_run_id
-            workflow_id = _required_entry_workflow_id(workflow_entry)
-            updated_continuation = await GoalService.record_continuation_workflow_link(
-                continuation.id,
-                workflow_id=workflow_id,
-                workflow_run_id=workflow_run_id,
-            )
-        else:
-            workflow_entry = _workflow_entry_from_continuation(continuation)
 
         current_snapshot = await GoalService.get_goal(updated_continuation.goal_id)
         if current_snapshot is None:
@@ -92,8 +108,8 @@ async def request_goal_workflow_primitive(
             GoalCheckpoint(
                 expected_version=current_snapshot.goal.version,
                 outcome="wait",
-                actor_type="workflow",
-                actor_id=updated_continuation.workflow_run_id or updated_continuation.workflow_id,
+                actor_type="workflow" if updated_continuation.workflow_run_id is not None else "system",
+                actor_id=updated_continuation.workflow_run_id or "goal_timer",
                 summary=updated_continuation.summary,
                 status_message=updated_continuation.summary,
                 source_event_id=updated_continuation.workflow_run_id or updated_continuation.id,
@@ -101,13 +117,19 @@ async def request_goal_workflow_primitive(
                 metadata={
                     "continuation_id": updated_continuation.id,
                     "primitive": primitive_value,
-                    "workflow_id": updated_continuation.workflow_id,
-                    "workflow_run_id": updated_continuation.workflow_run_id,
+                    **(
+                        {
+                            "workflow_id": updated_continuation.workflow_id,
+                            "workflow_run_id": updated_continuation.workflow_run_id,
+                        }
+                        if updated_continuation.workflow_run_id is not None
+                        else {}
+                    ),
                 },
             ),
         )
         if snapshot.goal.status != "waiting":
-            raise GoalServiceError("Goal workflow primitive checkpoint did not mark the goal as waiting")
+            raise GoalServiceError("Goal wait checkpoint did not mark the goal as waiting")
     except Exception:
         await _close_failed_primitive_request(
             updated_continuation,
@@ -115,16 +137,8 @@ async def request_goal_workflow_primitive(
         )
         raise
 
-    if workflow_entry is None:
-        raise ToolError(
-            "Goal workflow primitive entry was not recorded",
-            tool_name=_TOOL_NAME,
-            is_retryable=False,
-            error_type="GOAL_WORKFLOW_PRIMITIVE_RESPONSE_INVALID",
-        )
     return GoalWorkflowPrimitiveResult(
         continuation=updated_continuation,
-        workflow_entry=workflow_entry,
         snapshot=snapshot,
     )
 
@@ -177,6 +191,67 @@ async def request_goal_workflow_primitive_via_api(
     return _required_entry_result(result)
 
 
+def _event_transport(
+    config: dict[str, Any],
+) -> tuple[GoalWorkflowPrimitiveType, dict[str, Any]] | None:
+    branches = config.get("branches")
+    if isinstance(branches, list):
+        event_branches = [branch for branch in branches if branch["waitType"] == "event"]
+        if not event_branches:
+            return None
+        if len(event_branches) == 1:
+            return "wait_until", {key: value for key, value in event_branches[0].items() if key not in {"id", "label"}}
+        return "wait_for_any", {"branches": event_branches}
+    if config.get("waitType") == "event":
+        return "wait_until", config
+    return None
+
+
+def _timer_branches(
+    continuation: GoalContinuationData,
+    *,
+    config: dict[str, Any],
+) -> list[tuple[str, datetime]]:
+    return [
+        (branch_id, _timer_fire_at(continuation.created_at, branch_config))
+        for branch_id, branch_config in timed_branch_configs(config)
+    ]
+
+
+def _timer_fire_at(created_at: datetime, config: dict[str, Any]) -> datetime:
+    if "durationMs" in config:
+        duration_ms = _positive_int(config.get("durationMs"), "config.durationMs")
+        return created_at + timedelta(milliseconds=duration_ms)
+    wait_type = config.get("waitType")
+    if wait_type == "timer":
+        duration_value = _positive_int(config.get("durationValue"), "config.durationValue")
+        duration_unit = config.get("durationUnit")
+        multipliers = {
+            "seconds": 1,
+            "minutes": 60,
+            "hours": 3600,
+            "days": 86400,
+        }
+        if duration_unit not in multipliers:
+            raise GoalServiceError("config.durationUnit must be seconds, minutes, hours, or days")
+        return created_at + timedelta(seconds=duration_value * multipliers[duration_unit])
+    if wait_type == "date":
+        target_date = config.get("targetDate")
+        if not isinstance(target_date, str):
+            raise GoalServiceError("config.targetDate must be an RFC3339 string")
+        parsed = datetime.fromisoformat(f"{target_date[:-1]}+00:00" if target_date.endswith("Z") else target_date)
+        if parsed.tzinfo is None:
+            raise GoalServiceError("config.targetDate must include a timezone")
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    raise GoalServiceError("Timer branch waitType must be timer or date")
+
+
+def _positive_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise GoalServiceError(f"{field_name} must be a positive integer")
+    return value
+
+
 def _continuation_metadata(
     continuation: GoalContinuationData,
     *,
@@ -194,23 +269,6 @@ def _continuation_metadata(
     if continuation.expected_event:
         metadata["expectedEvent"] = continuation.expected_event
     return metadata
-
-
-def _workflow_entry_from_continuation(continuation: GoalContinuationData) -> dict[str, Any]:
-    workflow_run_id = validate_exact_string(
-        continuation.workflow_run_id,
-        field_name="continuation.workflow_run_id",
-        tool_name=_TOOL_NAME,
-        max_length=255,
-    )
-    payload: dict[str, Any] = {
-        "entered": True,
-        "reason": "existing_continuation",
-        "instanceUuid": workflow_run_id,
-    }
-    if continuation.workflow_id is not None:
-        payload["journeyUuid"] = continuation.workflow_id
-    return payload
 
 
 def _required_entry_result(response: dict[str, Any]) -> dict[str, Any]:
@@ -253,11 +311,10 @@ async def _close_failed_primitive_request(
     *,
     captured_workflow_run_id: str | None,
 ) -> None:
-    workflow_run_id = continuation.workflow_run_id or captured_workflow_run_id
-    if workflow_run_id is not None:
+    if continuation.workflow_run_id is None and captured_workflow_run_id is not None:
         with suppress(Exception):
             await cancel_goal_workflow_instance(
-                workflow_run_id=workflow_run_id,
+                workflow_run_id=captured_workflow_run_id,
                 reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
             )
     with suppress(Exception):

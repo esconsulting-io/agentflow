@@ -396,7 +396,7 @@ class GoalEvent(Base):
 
 
 class GoalContinuation(Base):
-    """Durable external workflow continuation for a goal wait."""
+    """Durable goal wait."""
 
     __tablename__ = "goal_continuations"
     __mapper_args__ = {"eager_defaults": True}

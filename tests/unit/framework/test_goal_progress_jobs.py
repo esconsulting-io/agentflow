@@ -171,7 +171,10 @@ async def test_process_goal_progress_follow_up_job_runs_reassessment(
     run_progress.assert_awaited_once_with(
         snapshot,
         reason_key="reopened",
+        allow_waiting_start=False,
         run_user_id=_USER_ID,
+        wake_reason=None,
+        wake_payload=None,
     )
     save_results.assert_awaited_once()
     mark_completed.assert_awaited_once_with(_JOB_ID)
@@ -283,5 +286,8 @@ async def test_process_goal_progress_follow_up_job_uses_current_snapshot_after_v
     run_progress.assert_awaited_once_with(
         snapshot,
         reason_key="resumed",
+        allow_waiting_start=False,
         run_user_id=_USER_ID,
+        wake_reason=None,
+        wake_payload=None,
     )

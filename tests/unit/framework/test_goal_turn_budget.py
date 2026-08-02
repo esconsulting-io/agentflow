@@ -13,8 +13,8 @@ from framework.database.base import GoalBackgroundTurnCountsData
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.goal_background_run_guard import enforce_goal_background_turn_budget
 from framework.services.goal_continuation_runner import (
-    goal_continuation_follow_up_call_id,
-    run_goal_continuation_follow_up,
+    goal_wake_follow_up_call_id,
+    run_goal_wake_follow_up,
 )
 from framework.services.goal_progress_follow_up import goal_progress_follow_up_call_id, run_goal_progress_follow_up
 from framework.services.goal_service import GoalContinuationRequestRecord
@@ -269,7 +269,7 @@ async def test_continuation_callback_preserves_payload_and_open_wait_when_budget
     monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
 
-    result = await run_goal_continuation_follow_up(record)
+    result = await run_goal_wake_follow_up(record)
 
     assert result is waiting
     assert record.metadata == callback_payload
@@ -317,7 +317,7 @@ async def test_counting_query_covers_all_three_goal_driver_prefixes_in_one_round
     runs = [
         (goal_start_follow_up_call_id(_GOAL_ID), _NOW),
         (goal_progress_follow_up_call_id(_GOAL_ID, 4), _NOW),
-        (goal_continuation_follow_up_call_id(_continuation_record()), _NOW - timedelta(hours=25)),
+        (goal_wake_follow_up_call_id(_continuation_record()), _NOW - timedelta(hours=25)),
         (excluded_root_call_id, _NOW),
         (RealTestDataFactory.create_unique_id("user_turn"), _NOW),
     ]

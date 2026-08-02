@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -20,9 +21,10 @@ from framework.services.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
     goal_continuation_follow_up_job_id,
 )
-from framework.services.goal_continuation_runner import goal_continuation_follow_up_part_id
+from framework.services.goal_continuation_runner import goal_wake_follow_up_part_id
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
+from framework.services.goal_wake import WakeResult
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -78,6 +80,15 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
                 "attendee": "justin@example.com",
                 "responseStatus": "accepted",
             },
+            "wake": {
+                "reason": "event_fired",
+                "payload": {
+                    "actor_id": "workflow_run_calendar_acceptance",
+                    "summary": "Justin accepted the calendar invitation.",
+                    "source_event_id": "calendar_event_accepted_1",
+                    "idempotency_key": "calendar_event_accepted_1",
+                },
+            },
         },
         continuation_status="active",
     )
@@ -107,18 +118,19 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(continuation_jobs, "create_job", fake_create_job)
     monkeypatch.setattr(continuation_jobs, "get_current_tenant", lambda: "tenant_a")
 
-    async def fake_record_and_enqueue(*_args, **_kwargs):
+    async def fake_wake(*_args, **_kwargs):
         await continuation_jobs.enqueue_goal_continuation_follow_up(
             record,
             user_id=record.snapshot.goal.created_by_user_id,
         )
-        return record
+        return WakeResult(snapshot=record.snapshot, record=record)
 
     monkeypatch.setattr(
         goal_continuations.GoalService,
-        "record_continuation_request_and_enqueue_follow_up",
-        AsyncMock(side_effect=fake_record_and_enqueue),
+        "get_continuation",
+        AsyncMock(return_value=SimpleNamespace(goal_id="goal_1")),
     )
+    monkeypatch.setattr(goal_continuations, "wake_goal", AsyncMock(side_effect=fake_wake))
 
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(
@@ -126,7 +138,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
             summary="Justin accepted the calendar invitation.",
             source_event_id="calendar_event_accepted_1",
             idempotency_key="calendar_event_accepted_1",
-            metadata=record.metadata,
+            metadata={key: value for key, value in (record.metadata or {}).items() if key != "wake"},
         ),
         continuation_id=record.continuation_id,
         current_principal=_machine([MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE]),
@@ -161,7 +173,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     completed_snapshot = _snapshot(status="completed", version=3)
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
-            seed_part_id=goal_continuation_follow_up_part_id(record),
+            seed_part_id=goal_wake_follow_up_part_id(record),
             skipped=False,
             root_call_id="root_after_calendar_acceptance",
         )
@@ -217,7 +229,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
     assert follow_up_kwargs["conversation_id"] == "conv_1"
-    assert follow_up_kwargs["seed_part_id"] == goal_continuation_follow_up_part_id(record)
+    assert follow_up_kwargs["seed_part_id"] == goal_wake_follow_up_part_id(record)
     assert follow_up_kwargs["run_kwargs"]["request_context"].goal_mode_active is True
     assert "Justin accepted the calendar invitation." in follow_up_kwargs["prompt"]
     assert "google_calendar" in follow_up_kwargs["prompt"]
@@ -263,7 +275,7 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     monkeypatch.setattr(processor_module, "logger", processor_logger)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
     monkeypatch.setattr(
-        "framework.services.goal_continuation_runner.run_goal_continuation_follow_up",
+        "framework.services.goal_continuation_runner.run_goal_wake_follow_up",
         run_follow_up,
     )
 

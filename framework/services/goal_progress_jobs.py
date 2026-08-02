@@ -25,9 +25,13 @@ async def enqueue_goal_progress_follow_up(
     snapshot: GoalSnapshot,
     reason_key: str,
     run_user_id: str,
+    wake_reason: str | None = None,
+    wake_payload: dict[str, Any] | None = None,
 ) -> str:
     if not run_user_id:
         raise ValueError("Goal progress follow-up requires a run user.")
+    if (wake_reason is None) != (wake_payload is None):
+        raise ValueError("wake_reason and wake_payload must be provided together")
 
     job_id = goal_progress_follow_up_job_id(
         goal_id=snapshot.goal.id,
@@ -44,6 +48,9 @@ async def enqueue_goal_progress_follow_up(
     fixture_set = active_fixture_set()
     if fixture_set is not None:
         request_payload["eval_fixture_set"] = fixture_set
+    if wake_reason is not None:
+        request_payload["wake_reason"] = str(wake_reason)
+        request_payload["wake_payload"] = wake_payload
     metadata = JobMetadata(
         operation=GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         config=request_payload,

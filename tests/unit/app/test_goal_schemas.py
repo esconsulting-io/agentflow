@@ -386,25 +386,6 @@ def test_goal_action_request_allows_optional_status_message() -> None:
         GoalActionRequest(status_message=" Paused by user.")
 
 
-def test_goal_continuation_callback_request_builds_domain_payload() -> None:
-    request = GoalContinuationCallbackRequest(
-        actor_id="journey_1",
-        summary="Reply webhook received",
-        source_event_id="reply_1",
-        idempotency_key="reply_1",
-        metadata={"mailbox": "sales"},
-    )
-
-    payload = request.to_continuation_request()
-
-    assert payload.actor_type == "workflow"
-    assert payload.actor_id == "journey_1"
-    assert payload.summary == "Reply webhook received"
-    assert payload.source_event_id == "reply_1"
-    assert payload.idempotency_key == "reply_1"
-    assert payload.metadata == {"mailbox": "sales"}
-
-
 def test_goal_continuation_callback_request_rejects_noncanonical_summary() -> None:
     with pytest.raises(ValidationError, match="summary"):
         GoalContinuationCallbackRequest(idempotency_key="reply_1", summary=" Reply webhook received")
@@ -418,17 +399,3 @@ def test_goal_continuation_callback_request_requires_idempotency_key() -> None:
 def test_goal_continuation_callback_request_rejects_client_controlled_actor_type() -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         GoalContinuationCallbackRequest(idempotency_key="reply_1", actor_type="agent")
-
-
-def test_goal_continuation_callback_request_uses_workflow_actor_contract() -> None:
-    request = GoalContinuationCallbackRequest(
-        actor_id="journey_run_1",
-        summary="Contact A replied",
-        source_event_id="email_reply_1",
-        idempotency_key="email_reply_1",
-    )
-
-    payload = request.to_continuation_request()
-
-    assert payload.actor_type == "workflow"
-    assert payload.actor_id == "journey_run_1"

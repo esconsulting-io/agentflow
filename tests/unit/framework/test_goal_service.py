@@ -38,6 +38,7 @@ from framework.services.goal_service import (
     GoalServiceError,
     GoalVersionConflictError,
 )
+from framework.services.goal_wake import WakeReason, continuation_wake_event_type
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -1053,7 +1054,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
     snapshot = GoalSnapshot(goal=cancelled_goal)
     continuation = _continuation()
     calls: list[tuple[str, dict[str, Any]]] = []
-    workflow_cancellations: list[tuple[list[GoalContinuationData], str]] = []
+    transport_cancellations: list[tuple[list[GoalContinuationData], str]] = []
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -1091,12 +1092,12 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         assert goal_id == "goal_1"
         return snapshot
 
-    async def _cancel_workflows(
+    async def _cancel_transports(
         continuations: list[GoalContinuationData],
         *,
         reason: str,
     ) -> None:
-        workflow_cancellations.append((continuations, reason))
+        transport_cancellations.append((continuations, reason))
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
@@ -1115,8 +1116,8 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
     monkeypatch.setattr(
         GoalService,
-        "_cancel_workflow_instances_for_closed_continuations",
-        staticmethod(_cancel_workflows),
+        "_cancel_transports_for_closed_continuations",
+        staticmethod(_cancel_transports),
     )
 
     result = await GoalService.record_checkpoint(
@@ -1144,7 +1145,7 @@ async def test_record_cancel_checkpoint_closes_continuations_and_records_user_ev
         "status": "cancelled",
         "now": _now(),
     }
-    assert workflow_cancellations == [
+    assert transport_cancellations == [
         ([continuation], "AgentFlow goal checkpointed cancelled."),
     ]
 
@@ -1680,6 +1681,8 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
             idempotency_key="reply_1",
             metadata={"message_id": "msg_1"},
         ),
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert isinstance(result, GoalContinuationRequestRecord)
@@ -1800,6 +1803,8 @@ async def test_record_continuation_request_projects_ignored_events_for_panel_ref
             source_event_id="reply_2",
             idempotency_key="reply_2",
         ),
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result.snapshot is snapshot
@@ -1913,6 +1918,8 @@ async def test_record_continuation_request_accepts_active_continuation_armed_at_
     result = await GoalService.record_continuation_request(
         "gcont_1",
         GoalContinuationRequest(actor_id="run_1", source_event_id="reply_old", idempotency_key="reply_old"),
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result.snapshot is snapshot
@@ -1987,6 +1994,8 @@ async def test_record_continuation_request_ignores_workflow_run_mismatch(
     result = await GoalService.record_continuation_request(
         "gcont_1",
         GoalContinuationRequest(actor_id="wrong_run", source_event_id="reply_bad", idempotency_key="reply_bad"),
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result.snapshot is snapshot
@@ -2367,6 +2376,8 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
             idempotency_key="reply_1",
             metadata={"message_id": "retry_msg_1"},
         ),
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result.snapshot is snapshot
@@ -2436,6 +2447,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_commits_after_j
         "gcont_1",
         GoalContinuationRequest(idempotency_key="reply_1"),
         feature_enabled=True,
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result is record
@@ -2453,7 +2466,7 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
         snapshot=GoalSnapshot(goal=_goal().model_copy(update={"status": "waiting", "created_by_user_id": "user_1"})),
         continuation_id="gcont_1",
         idempotency_key="reply_1",
-        event_type="continuation_requested",
+        event_type="continuation_ignored",
         continuation_status="active",
     )
 
@@ -2472,6 +2485,8 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
         "gcont_1",
         GoalContinuationRequest(idempotency_key="reply_1"),
         feature_enabled=False,
+        goal_id="goal_1",
+        wake_reason=WakeReason.EVENT_FIRED,
     )
 
     assert result is record
@@ -2519,6 +2534,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit
             "gcont_1",
             GoalContinuationRequest(idempotency_key="reply_1"),
             feature_enabled=True,
+            goal_id="goal_1",
+            wake_reason=WakeReason.EVENT_FIRED,
         )
 
     assert session.committed is False
@@ -2563,6 +2580,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_o
             "gcont_1",
             GoalContinuationRequest(idempotency_key="reply_1"),
             feature_enabled=True,
+            goal_id="goal_1",
+            wake_reason=WakeReason.EVENT_FIRED,
         )
 
     assert enqueue_called is False
@@ -3041,26 +3060,29 @@ async def test_project_conversation_snapshot_raises_when_no_conversation_row_mat
 def test_continuation_request_ignores_paused_and_archived_goals() -> None:
     payload = GoalContinuationRequest(actor_type="workflow", idempotency_key="reply_1")
 
-    assert GoalService._continuation_request_event_type(
+    assert continuation_wake_event_type(
         goal=_goal().model_copy(update={"status": "paused"}),
         continuation=_continuation(),
         payload=payload,
+        reason=WakeReason.EVENT_FIRED,
         feature_enabled=True,
     ) == ("continuation_ignored", "goal_is_paused")
 
-    assert GoalService._continuation_request_event_type(
+    assert continuation_wake_event_type(
         goal=_goal().model_copy(update={"archived_at": _now()}),
         continuation=_continuation(),
         payload=payload,
+        reason=WakeReason.EVENT_FIRED,
         feature_enabled=True,
     ) == ("continuation_ignored", "goal_is_archived")
 
 
 def test_continuation_request_ignores_callback_when_goal_feature_is_disabled() -> None:
-    assert GoalService._continuation_request_event_type(
+    assert continuation_wake_event_type(
         goal=_goal().model_copy(update={"status": "waiting"}),
         continuation=_continuation(),
         payload=GoalContinuationRequest(actor_type="workflow", actor_id="run_1", idempotency_key="reply_1"),
+        reason=WakeReason.EVENT_FIRED,
         feature_enabled=False,
     ) == ("continuation_ignored", "feature_disabled")
 

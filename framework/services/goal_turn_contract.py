@@ -12,7 +12,8 @@ from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalS
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalNotFoundError, GoalService
-from framework.services.goal_system_recheck_jobs import enqueue_goal_system_recheck
+from framework.services.goal_timer_jobs import enqueue_goal_timer
+from framework.services.goal_wake import WakeReason
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -86,11 +87,13 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
     )
     job_id: str | None = None
     try:
-        job_id = await enqueue_goal_system_recheck(
+        job_id = await enqueue_goal_timer(
             goal_id=goal_id,
             conversation_id=snapshot.goal.conversation_id,
             continuation_id=continuation.id,
-            root_call_id=root_call_id,
+            branch_id="system_recheck",
+            reason=WakeReason.SYSTEM_RECHECK.value,
+            payload={"purpose": SYSTEM_RECHECK_SUMMARY, "root_call_id": root_call_id},
             user_id=snapshot.goal.created_by_user_id,
             run_after=recheck_at,
         )

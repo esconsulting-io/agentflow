@@ -16,14 +16,19 @@ from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
+from framework.batch.job_store import get_status, parse_metadata_dict
+from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
 from framework.evals.context import fixture_scope
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
-    goal_continuation_follow_up_call_id,
-    run_goal_continuation_follow_up,
+    goal_wake_follow_up_call_id,
+    run_goal_wake_follow_up,
 )
 from framework.services.goal_service import GoalService, GoalServiceError
 from framework.services.goal_start_follow_up import goal_start_follow_up_call_id
+from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
+from framework.services.goal_wake import WakeReason
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 
 
@@ -142,18 +147,66 @@ async def run_goal_turn_internal(
                     detail="Continuation eval turns require exactly one active continuation.",
                 )
             continuation = active_continuations[0]
-            if continuation.workflow_run_id is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Continuation eval turns require an active workflow-backed continuation.",
+            if request.trigger == "continuation":
+                if continuation.workflow_run_id is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Continuation eval turns require an active workflow-backed continuation.",
+                    )
+                record = await GoalService.record_continuation_request(
+                    continuation.id,
+                    request.continuation.to_continuation_request(actor_id=continuation.workflow_run_id),
+                    goal_id=snapshot.goal.id,
+                    wake_reason=WakeReason.EVENT_FIRED,
                 )
-            record = await GoalService.record_continuation_request(
-                continuation.id,
-                request.continuation.to_continuation_request(actor_id=continuation.workflow_run_id),
-            )
-            root_call_id = goal_continuation_follow_up_call_id(record)
-            with fixture_scope(fixture_set):
-                result = await run_goal_continuation_follow_up(record)
+                root_call_id = goal_wake_follow_up_call_id(record)
+                with fixture_scope(fixture_set):
+                    result = await run_goal_wake_follow_up(record)
+            else:
+                timer_job_id = goal_timer_job_id(continuation.id, request.branch_id)
+                timer_job = await get_status(timer_job_id)
+                if timer_job is None:
+                    raise HTTPException(status_code=409, detail="Active continuation has no matching persisted timer.")
+                metadata = parse_metadata_dict(timer_job.get("metadata"))
+                config = metadata.get("config") if metadata is not None else None
+                if (
+                    metadata is None
+                    or timer_job["status"] != "queued"
+                    or metadata.get("operation") != GOAL_TIMER_OPERATION
+                    or not isinstance(config, dict)
+                    or config.get("goal_id") != snapshot.goal.id
+                    or config.get("continuation_id") != continuation.id
+                    or config.get("branch_id") != request.branch_id
+                    or not isinstance(config.get("wake_reason"), str)
+                    or not isinstance(config.get("wake_payload"), dict)
+                ):
+                    raise HTTPException(status_code=409, detail="Active continuation has no matching persisted timer.")
+                with fixture_scope(fixture_set):
+                    wake = await process_goal_timer_job(
+                        job_id=timer_job_id,
+                        goal_id=snapshot.goal.id,
+                        continuation_id=continuation.id,
+                        branch_id=request.branch_id,
+                        wake_reason=config["wake_reason"],
+                        wake_payload=config["wake_payload"],
+                    )
+                    if wake is None or wake.record is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Goal timer is not due or was claimed concurrently.",
+                        )
+                    record = wake.record
+                    root_call_id = goal_wake_follow_up_call_id(record)
+                    await process_goal_continuation_follow_up_job(
+                        job_id=goal_continuation_follow_up_job_id(
+                            continuation_id=record.continuation_id,
+                            idempotency_key=record.idempotency_key,
+                        ),
+                        continuation_id=record.continuation_id,
+                        idempotency_key=record.idempotency_key,
+                        user_id=current_principal.user_id,
+                    )
+                result = await GoalService.get_goal(snapshot.goal.id)
             run = await ConversationService.get_run_by_root_call_id(root_call_id)
             if run is None:
                 raise RuntimeError("Goal continuation driver did not persist its conversation run.")

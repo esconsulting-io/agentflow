@@ -344,17 +344,23 @@ async def test_process_async_job_dispatches_goal_progress_payload():
         reason_key="resumed",
         user_id=_USER_123,
         eval_fixture_set="core",
+        wake_reason=None,
+        wake_payload=None,
     )
 
 
 @pytest.mark.asyncio
-async def test_process_async_job_dispatches_system_recheck_with_current_feature_decision():
+async def test_process_async_job_dispatches_goal_timer_wake():
+    wake_payload = {"purpose": "System re-check", "root_call_id": "root_1"}
     payload = {
-        "operation": "goal_system_recheck",
+        "operation": "goal_timer",
         "background_auth_mode": "internal_proxy",
         "conversation_id": "conv_1",
+        "goal_id": "goal_1",
         "continuation_id": "gcont_1",
-        "idempotency_key": "goal_system_recheck:goal_1:root_1",
+        "branch_id": "system_recheck",
+        "wake_reason": "system_recheck",
+        "wake_payload": wake_payload,
     }
 
     with (
@@ -365,11 +371,10 @@ async def test_process_async_job_dispatches_system_recheck_with_current_feature_
         ),
         patch("framework.batch.processor.set_full_context"),
         patch("framework.batch.processor.clear_context"),
-        patch("framework.batch.processor.is_goal_feature_enabled", return_value=False) as feature_enabled,
         patch(
-            "framework.batch.processor.process_goal_system_recheck_job",
+            "framework.batch.processor.process_goal_timer_job",
             new=AsyncMock(),
-        ) as process_system_recheck,
+        ) as process_goal_timer,
     ):
         await process_async_job(
             job_id="job_system_recheck_1",
@@ -378,12 +383,13 @@ async def test_process_async_job_dispatches_system_recheck_with_current_feature_
             user_id=_USER_123,
         )
 
-    feature_enabled.assert_called_once_with("tenant_a")
-    process_system_recheck.assert_awaited_once_with(
+    process_goal_timer.assert_awaited_once_with(
         job_id="job_system_recheck_1",
+        goal_id="goal_1",
         continuation_id="gcont_1",
-        idempotency_key="goal_system_recheck:goal_1:root_1",
-        feature_enabled=False,
+        branch_id="system_recheck",
+        wake_reason="system_recheck",
+        wake_payload=wake_payload,
     )
 
 

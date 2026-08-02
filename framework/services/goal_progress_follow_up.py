@@ -6,6 +6,7 @@ import hashlib
 from typing import Any
 
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
+from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
@@ -40,8 +41,12 @@ async def run_goal_progress_follow_up(
     allow_waiting_start: bool = False,
     run_user_id: str | None = None,
     expected_start_version: int | None = None,
+    wake_reason: str | None = None,
+    wake_payload: dict[str, Any] | None = None,
 ) -> GoalSnapshot | None:
     """Run one hidden follow-up turn for an active goal."""
+    if (wake_reason is None) != (wake_payload is None):
+        raise ValueError("wake_reason and wake_payload must be provided together")
     current = snapshot
     if current.goal.status != "in_progress" and not (allow_waiting_start and current.goal.status == "waiting"):
         return current
@@ -88,7 +93,12 @@ async def run_goal_progress_follow_up(
         )
         follow_up = await trigger_agent_follow_up(
             conversation_id=current.goal.conversation_id,
-            prompt=goal_progress_follow_up_prompt(current, seed_note=seed_note),
+            prompt=goal_progress_follow_up_prompt(
+                current,
+                seed_note=seed_note,
+                wake_reason=wake_reason,
+                wake_payload=wake_payload,
+            ),
             seed_part_id=seed_part_id,
             trigger_type=_TRIGGER_TYPE,
             trigger_display=_TRIGGER_DISPLAY,
@@ -98,6 +108,7 @@ async def run_goal_progress_follow_up(
                 "goal_id": current.goal.id,
                 "goal_version": current.goal.version,
                 **({"reason_key": reason_key} if reason_key else {}),
+                **({"wake_reason": wake_reason, "wake_payload": wake_payload} if wake_reason is not None else {}),
             },
             run_on_duplicate_seed=True,
             run_kwargs={"request_context": context.request_context},
@@ -202,38 +213,54 @@ def _goal_progress_follow_up_id_source(goal_id: str, version: int, reason_key: s
     return f"{goal_id}:{version}:{reason_key}"
 
 
-def goal_progress_follow_up_prompt(snapshot: GoalSnapshot, *, seed_note: str | None = None) -> str:
+def goal_progress_follow_up_prompt(
+    snapshot: GoalSnapshot,
+    *,
+    seed_note: str | None = None,
+    wake_reason: str | None = None,
+    wake_payload: dict[str, Any] | None = None,
+) -> str:
+    if (wake_reason is None) != (wake_payload is None):
+        raise ValueError("wake_reason and wake_payload must be provided together")
     open_criteria = [
         criterion.title
         for criterion in sorted(snapshot.criteria, key=lambda item: (item.ordinal, item.id))
         if criterion.status in {"pending", "in_progress"}
     ]
     open_lines = [f"- {title}" for title in open_criteria] or ["- No explicit open criteria remain."]
-    return "\n".join(
-        [
-            *([seed_note, ""] if seed_note is not None else []),
-            "Continue working on the active goal.",
-            "",
-            "Use the current durable goal state and conversation history to take the next useful step if one is "
-            "timely, including a "
-            "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
-            "system state is the real blocker.",
-            "End this turn in a declared state: a durable wait, a user request, a block, completion with evidence, "
-            "or cancellation. Waiting is a valid and often correct ending.",
-            "If this run started from a check-in, timeout, or stale external wait and waiting is still the right "
-            "professional move, re-arm the durable wait with delay, wait_until, or wait_for_any. If waiting is no "
-            "longer right, checkpoint the user-owned, blocked, complete, cancelled, or immediately actionable state "
-            "before ending.",
-            "",
-            f"Objective: {snapshot.goal.objective}",
-            "",
-            "Open criteria:",
-            *open_lines,
-            "",
-            "If the open criteria are now satisfied without violating the rules above, provide the final result or "
-            "summary in this response.",
-        ]
-    )
+    lines = [
+        *([seed_note, ""] if seed_note is not None else []),
+        "Continue working on the active goal.",
+        "",
+        "Use the current durable goal state and conversation history to take the next useful step if one is "
+        "timely, including a "
+        "durable wait or delay when tactful timing, another person's response, or an external "
+        "system state is the real blocker.",
+        "End this turn in a declared state: a durable wait, a user request, a block, completion with evidence, "
+        "or cancellation. Waiting is a valid and often correct ending.",
+        "If this run started from a check-in, timeout, or stale external wait and waiting is still the right "
+        "professional move, re-arm the durable wait with delay, wait_until, or wait_for_any. If waiting is no "
+        "longer right, checkpoint the user-owned, blocked, complete, cancelled, or immediately actionable state "
+        "before ending.",
+        "",
+        f"Objective: {snapshot.goal.objective}",
+        "",
+        "Open criteria:",
+        *open_lines,
+        "",
+        "If the open criteria are now satisfied without violating the rules above, provide the final result or "
+        "summary in this response.",
+    ]
+    if wake_reason is not None:
+        lines.extend(
+            [
+                "",
+                "<goal_wake>",
+                json_for_goal_prompt({"reason": wake_reason, "payload": wake_payload}),
+                "</goal_wake>",
+            ]
+        )
+    return "\n".join(lines)
 
 
 async def _record_progress_failure(snapshot: GoalSnapshot, error: dict[str, Any] | None) -> GoalSnapshot | None:

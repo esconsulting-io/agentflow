@@ -207,7 +207,7 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
             "The user just started a new goal for this conversation.",
             "",
             "Take the next useful step if one is timely. A useful step can be a "
-            "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
+            "durable wait or delay when tactful timing, another person's response, or an external "
             "system state is the real blocker. If the goal requires information, approval, review, or an external "
             "wait before progress can continue, ask for or request that next step instead of simulating it. Then end "
             "this turn in a declared state: a durable wait, a user request, a block, completion with evidence, or "

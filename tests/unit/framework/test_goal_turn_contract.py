@@ -8,13 +8,13 @@ import pytest
 
 from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.goal_system_recheck_jobs import enqueue_goal_system_recheck
 from framework.services.goal_turn_contract import (
     SYSTEM_RECHECK_SUMMARY,
     DeclarationResult,
     enforce_goal_turn_contract,
     goal_turn_is_declared,
 )
+from framework.services.goal_wake import WakeReason
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -26,7 +26,6 @@ _ROOT_CALL_ID = RealTestDataFactory.create_unique_id("root")
 _CONTINUATION_ID = RealTestDataFactory.create_unique_id("continuation")
 _JOB_ID = RealTestDataFactory.create_unique_id("job")
 _ARTIFACT_ID = RealTestDataFactory.create_unique_id("artifact")
-_TENANT_ID = RealTestDataFactory.create_unique_id("tenant")
 _IDEMPOTENCY_KEY = f"goal_system_recheck:{_GOAL_ID}:{_ROOT_CALL_ID}"
 
 
@@ -153,7 +152,7 @@ async def test_undeclared_turn_creates_a_delayed_system_continuation(
     )
     monkeypatch.setattr(goal_turn_contract.GoalService, "create_continuation", create_continuation)
     monkeypatch.setattr(goal_turn_contract.GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_turn_contract, "enqueue_goal_system_recheck", enqueue)
+    monkeypatch.setattr(goal_turn_contract, "enqueue_goal_timer", enqueue)
     monkeypatch.setattr(goal_turn_contract, "utc_now_naive", lambda: now)
 
     result = await enforce_goal_turn_contract(_GOAL_ID, _ROOT_CALL_ID)
@@ -177,7 +176,9 @@ async def test_undeclared_turn_creates_a_delayed_system_continuation(
         goal_id=_GOAL_ID,
         conversation_id=_CONVERSATION_ID,
         continuation_id=_CONTINUATION_ID,
-        root_call_id=_ROOT_CALL_ID,
+        branch_id="system_recheck",
+        reason=WakeReason.SYSTEM_RECHECK.value,
+        payload={"purpose": SYSTEM_RECHECK_SUMMARY, "root_call_id": _ROOT_CALL_ID},
         user_id=_OWNER_USER_ID,
         run_after=now + timedelta(hours=1),
     )
@@ -203,7 +204,7 @@ async def test_failed_system_recheck_setup_closes_its_continuation(
     )
     monkeypatch.setattr(
         goal_turn_contract,
-        "enqueue_goal_system_recheck",
+        "enqueue_goal_timer",
         AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
     monkeypatch.setattr(goal_turn_contract.GoalService, "close_continuation", close_continuation)
@@ -234,7 +235,7 @@ async def test_failed_system_recheck_checkpoint_cancels_job_and_closes_continuat
     )
     monkeypatch.setattr(
         goal_turn_contract,
-        "enqueue_goal_system_recheck",
+        "enqueue_goal_timer",
         AsyncMock(return_value=_JOB_ID),
     )
     monkeypatch.setattr(
@@ -253,30 +254,3 @@ async def test_failed_system_recheck_checkpoint_cancels_job_and_closes_continuat
         "Goal turn contract setup failed before checkpoint",
     )
     close_continuation.assert_awaited_once_with(_CONTINUATION_ID, status="failed")
-
-
-async def test_system_recheck_job_persists_exact_idempotency_and_due_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.services import goal_system_recheck_jobs
-
-    create_job = AsyncMock()
-    run_after = datetime(2030, 7, 28, 13, 0, 0)
-    monkeypatch.setattr(goal_system_recheck_jobs, "create_job", create_job)
-    monkeypatch.setattr(goal_system_recheck_jobs, "get_current_tenant", lambda: _TENANT_ID)
-
-    await enqueue_goal_system_recheck(
-        goal_id=_GOAL_ID,
-        conversation_id=_CONVERSATION_ID,
-        continuation_id=_CONTINUATION_ID,
-        root_call_id=_ROOT_CALL_ID,
-        user_id=_OWNER_USER_ID,
-        run_after=run_after,
-    )
-
-    _, user_id, items, metadata = create_job.await_args.args
-    assert user_id == _OWNER_USER_ID
-    assert items == []
-    assert metadata.idempotency_key == _IDEMPOTENCY_KEY
-    assert metadata.config["idempotency_key"] == metadata.idempotency_key
-    assert create_job.await_args.kwargs["run_after"].isoformat() == "2030-07-28T13:00:00+00:00"

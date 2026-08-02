@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 
 from app.schemas.goals import GoalContinuationCallbackRequest
-from framework.goals.models import GoalContinuationData, GoalRunData
+from framework.goals.models import GoalContinuationData, GoalContinuationRequest, GoalRunData
 from framework.services.goal_continuation_runner import _winning_wait_config
-from framework.services.goal_service import GoalService
+from framework.services.goal_wake import WakeReason, continuation_wake_event_type
 
 _FIXTURE_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "goal_continuation_callback.golden.json"
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -53,10 +53,18 @@ def _continuation() -> GoalContinuationData:
 
 
 def _event_type(callback: GoalContinuationCallbackRequest) -> tuple[str, str | None]:
-    return GoalService._continuation_request_event_type(
+    return continuation_wake_event_type(
         goal=_goal(),
         continuation=_continuation(),
-        payload=callback.to_continuation_request(),
+        payload=GoalContinuationRequest(
+            actor_type="workflow",
+            actor_id=callback.actor_id,
+            summary=callback.summary,
+            source_event_id=callback.source_event_id,
+            idempotency_key=callback.idempotency_key,
+            metadata=callback.metadata,
+        ),
+        reason=WakeReason.EVENT_FIRED,
         feature_enabled=True,
     )
 

@@ -13,7 +13,6 @@ from app.endpoints.principal_guards import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
-from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
@@ -22,6 +21,7 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
 )
+from framework.services.goal_wake import WakeReason, wake_goal
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])
 logger = get_logger()
@@ -45,11 +45,16 @@ async def request_goal_continuation(
     )
 
     try:
-        callback_record = await GoalService.record_continuation_request_and_enqueue_follow_up(
-            continuation_id,
-            request.to_continuation_request(),
-            feature_enabled=is_goal_feature_enabled(current_principal.tenant_name),
+        continuation = await GoalService.get_continuation(continuation_id)
+        wake = await wake_goal(
+            continuation.goal_id,
+            reason=WakeReason.EVENT_FIRED,
+            payload=request.model_dump(exclude_unset=True),
+            continuation_id=continuation_id,
         )
+        if wake.record is None:
+            raise GoalServiceError("Event wake did not record a continuation request")
+        callback_record = wake.record
     except GoalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except GoalServiceError as exc:

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 import sqlalchemy as sa
@@ -68,6 +68,9 @@ from framework.utils.conversation_stream_notifications import notify_conversatio
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
+
+if TYPE_CHECKING:
+    from framework.services.goal_wake import WakeReason
 
 _ACTIVE_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_ACTIVE_STATUS_VALUES) + ")"
 _OPEN_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_OPEN_STATUS_VALUES) + ")"
@@ -197,6 +200,7 @@ class GoalContinuationRequestRecord:
 class _GoalContinuationRequestMutation:
     record: GoalContinuationRequestRecord
     event_sequence: int | None = None
+    closed_continuation: GoalContinuationData | None = None
 
 
 def _new_id(prefix: str) -> str:
@@ -209,14 +213,6 @@ def _event_id_for_idempotency(goal_id: str, idempotency_key: str) -> str:
 
 def _json_dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
-
-
-def _nested_string(payload: Mapping[str, Any], parent_key: str, child_key: str) -> str | None:
-    parent = payload.get(parent_key)
-    if not isinstance(parent, Mapping):
-        return None
-    value = parent.get(child_key)
-    return value if isinstance(value, str) and value else None
 
 
 def _json_object_from_db(value: Any, field_name: str) -> dict[str, Any]:
@@ -561,7 +557,7 @@ class GoalService:
                     data={"actor_type": _USER_GOAL_ACTION_ACTOR_TYPE, "actor_id": user_id},
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
-                await GoalService._cancel_workflow_instances_for_closed_continuations(
+                await GoalService._cancel_transports_for_closed_continuations(
                     closed_continuations,
                     reason="AgentFlow goal archived.",
                 )
@@ -1113,7 +1109,7 @@ class GoalService:
                     },
                 )
                 await notify_conversation_stream_changed(goal.conversation_id)
-                await GoalService._cancel_workflow_instances_for_closed_continuations(
+                await GoalService._cancel_transports_for_closed_continuations(
                     closed_continuations,
                     reason=f"AgentFlow goal {event_type}.",
                 )
@@ -1367,6 +1363,25 @@ class GoalService:
             return [GoalService._continuation_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
+    async def get_continuation(continuation_id: str) -> GoalContinuationData:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT *
+                    FROM goal_continuations
+                    WHERE id = :continuation_id
+                    """
+                ),
+                {"continuation_id": continuation_id},
+            )
+            row = result.mappings().one_or_none()
+            if row is None:
+                raise GoalNotFoundError(f"Continuation {continuation_id} not found")
+            return GoalService._continuation_from_row(row)
+
+    @staticmethod
     async def close_continuation(
         continuation_id: str, *, status: GoalContinuationStatus
     ) -> GoalContinuationData | None:
@@ -1419,7 +1434,7 @@ class GoalService:
                         },
                     )
                     await notify_conversation_stream_changed(continuation.conversation_id)
-                    await GoalService._cancel_workflow_instances_for_closed_continuations(
+                    await GoalService._cancel_transports_for_closed_continuations(
                         [continuation],
                         reason=f"AgentFlow goal continuation {status}.",
                     )
@@ -1488,6 +1503,9 @@ class GoalService:
     async def record_continuation_request(
         continuation_id: str,
         payload: GoalContinuationRequest,
+        *,
+        goal_id: str,
+        wake_reason: WakeReason,
     ) -> GoalContinuationRequestRecord:
         now = utc_now_naive()
         db = await get_database()
@@ -1497,8 +1515,10 @@ class GoalService:
                     session,
                     continuation_id=continuation_id,
                     payload=payload,
+                    goal_id=goal_id,
                     now=now,
                     feature_enabled=True,
+                    wake_reason=wake_reason,
                 )
                 await session.commit()
         except (GoalNotFoundError, GoalServiceError):
@@ -1507,6 +1527,11 @@ class GoalService:
             logger.error(f"Failed to record request for goal continuation {continuation_id}: {exc}", exc_info=True)
             raise
         await GoalService._publish_continuation_request_commit(mutation)
+        if mutation.closed_continuation is not None:
+            await GoalService._cancel_transports_for_closed_continuations(
+                [mutation.closed_continuation],
+                reason="AgentFlow goal wait completed.",
+            )
         return mutation.record
 
     @staticmethod
@@ -1515,6 +1540,9 @@ class GoalService:
         payload: GoalContinuationRequest,
         *,
         feature_enabled: bool,
+        goal_id: str,
+        wake_reason: WakeReason,
+        winning_timer_job_id: str | None = None,
     ) -> GoalContinuationRequestRecord:
         """Record the callback and enqueue its follow-up in one database transaction."""
         now = utc_now_naive()
@@ -1526,10 +1554,12 @@ class GoalService:
                         session,
                         continuation_id=continuation_id,
                         payload=payload,
+                        goal_id=goal_id,
                         now=now,
                         feature_enabled=feature_enabled,
+                        wake_reason=wake_reason,
                     )
-                    if feature_enabled and mutation.record.should_run_follow_up:
+                    if mutation.record.should_run_follow_up:
                         owner_user_id = mutation.record.snapshot.goal.created_by_user_id
                         if not owner_user_id:
                             raise GoalServiceError("Goal continuation follow-up requires a goal owner.")
@@ -1571,6 +1601,12 @@ class GoalService:
             )
             raise
         await GoalService._publish_continuation_request_commit(mutation)
+        if mutation.closed_continuation is not None:
+            await GoalService._cancel_transports_for_closed_continuations(
+                [mutation.closed_continuation],
+                reason="AgentFlow goal wait completed.",
+                winning_timer_job_id=winning_timer_job_id,
+            )
         return mutation.record
 
     @staticmethod
@@ -1579,14 +1615,16 @@ class GoalService:
         *,
         continuation_id: str,
         payload: GoalContinuationRequest,
+        goal_id: str,
         now: datetime,
         feature_enabled: bool,
+        wake_reason: WakeReason,
     ) -> _GoalContinuationRequestMutation:
         # Serializes callback event decisions for this continuation; same-key retries can still re-run
         # the follow-up if a prior recorded callback failed after commit.
         continuation = await GoalService._fetch_continuation_for_update(session, continuation_id)
         goal = await GoalService._fetch_goal_for_update(session, continuation.goal_id)
-        if goal.conversation_id != continuation.conversation_id:
+        if goal.id != goal_id or goal.conversation_id != continuation.conversation_id:
             raise GoalNotFoundError(f"Continuation {continuation_id} not found")
 
         existing_event = await GoalService._fetch_event_by_idempotency_key(
@@ -1597,6 +1635,7 @@ class GoalService:
         if existing_event is not None:
             continuation_status = continuation.status
             event_sequence: int | None = None
+            closed_continuation: GoalContinuationData | None = None
             if existing_event.event_type == "continuation_requested":
                 completed = await GoalService._mark_continuation_completed(
                     session,
@@ -1604,6 +1643,7 @@ class GoalService:
                     now=now,
                 )
                 if completed is not None:
+                    closed_continuation = completed
                     continuation_status = completed.status
                     event_sequence = await GoalService._append_continuation_closed_event(
                         session,
@@ -1639,12 +1679,16 @@ class GoalService:
                     duplicate=True,
                 ),
                 event_sequence=event_sequence,
+                closed_continuation=closed_continuation,
             )
 
-        event_type, ignore_reason = GoalService._continuation_request_event_type(
+        from framework.services.goal_wake import continuation_wake_event_type
+
+        event_type, ignore_reason = continuation_wake_event_type(
             goal=goal,
             continuation=continuation,
             payload=payload,
+            reason=wake_reason,
             feature_enabled=feature_enabled,
         )
         event_payload: dict[str, Any] = {"continuation_id": continuation.id}
@@ -1673,6 +1717,7 @@ class GoalService:
             now=now,
         )
         continuation_status = continuation.status
+        closed_continuation: GoalContinuationData | None = None
         if event_type == "continuation_requested":
             completed = await GoalService._mark_continuation_completed(
                 session,
@@ -1680,6 +1725,7 @@ class GoalService:
                 now=now,
             )
             if completed is not None:
+                closed_continuation = completed
                 continuation_status = completed.status
                 event_sequence = await GoalService._append_continuation_closed_event(
                     session,
@@ -1711,6 +1757,7 @@ class GoalService:
                 continuation_status=continuation_status,
             ),
             event_sequence=event_sequence,
+            closed_continuation=closed_continuation,
         )
 
     @staticmethod
@@ -1970,7 +2017,7 @@ class GoalService:
                 if snapshot.goal.status == "completed":
                     await GoalService._add_goal_completed_system_event_best_effort(snapshot.goal)
                 await notify_conversation_stream_changed(goal.conversation_id)
-                await GoalService._cancel_workflow_instances_for_closed_continuations(
+                await GoalService._cancel_transports_for_closed_continuations(
                     closed_continuations,
                     reason=f"AgentFlow goal checkpointed {snapshot.goal.status}.",
                 )
@@ -2332,36 +2379,6 @@ class GoalService:
         )
 
     @staticmethod
-    def _continuation_request_event_type(
-        *,
-        goal: GoalRunData,
-        continuation: GoalContinuationData,
-        payload: GoalContinuationRequest,
-        feature_enabled: bool,
-    ) -> tuple[GoalEventType, str | None]:
-        if not feature_enabled:
-            return "continuation_ignored", "feature_disabled"
-        if goal.archived_at is not None:
-            return "continuation_ignored", "goal_is_archived"
-        if goal.status == "paused":
-            return "continuation_ignored", "goal_is_paused"
-        if goal.status not in GOAL_ACTIVE_STATUSES:
-            return "continuation_ignored", "goal_is_terminal"
-        if continuation.status not in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES:
-            return "continuation_ignored", "continuation_is_closed"
-        if continuation.workflow_id is not None:
-            callback_workflow_id = _nested_string(payload.metadata, "workflow", "journeyUuid")
-            if callback_workflow_id is not None and callback_workflow_id != continuation.workflow_id:
-                return "continuation_ignored", "workflow_mismatch"
-            if continuation.workflow_run_id is None:
-                return "continuation_ignored", "workflow_run_missing"
-        if continuation.workflow_run_id is not None:
-            callback_run_id = payload.actor_id or _nested_string(payload.metadata, "workflow", "instanceUuid")
-            if callback_run_id != continuation.workflow_run_id:
-                return "continuation_ignored", "workflow_run_mismatch"
-        return "continuation_requested", None
-
-    @staticmethod
     async def _close_continuation(
         session: Any,
         *,
@@ -2433,21 +2450,43 @@ class GoalService:
         return [GoalService._continuation_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
-    async def _cancel_workflow_instances_for_closed_continuations(
+    async def _cancel_transports_for_closed_continuations(
         continuations: Sequence[GoalContinuationData],
         *,
         reason: str,
+        winning_timer_job_id: str | None = None,
     ) -> None:
         if not continuations:
             return
+        from framework.batch.job_store import mark_cancelled
+        from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
         from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance_best_effort
 
-        seen: set[str] = set()
+        seen_workflow_runs: set[str] = set()
+        seen_timer_jobs: set[str] = set()
         for continuation in continuations:
+            for branch_id in timed_branch_ids(continuation):
+                timer_job_id = goal_timer_job_id(continuation.id, branch_id)
+                if timer_job_id == winning_timer_job_id or timer_job_id in seen_timer_jobs:
+                    continue
+                seen_timer_jobs.add(timer_job_id)
+                try:
+                    await mark_cancelled(timer_job_id, reason)
+                except Exception as exc:  # noqa: BLE001 - goal state is committed; timer cleanup is compensating.
+                    logger.warning(
+                        "Failed to cancel timer job for closed goal wait",
+                        event="goal_timer_cancellation_failed",
+                        data={
+                            "continuation_id": continuation.id,
+                            "job_id": timer_job_id,
+                            "error_type": type(exc).__name__,
+                        },
+                        exc_info=True,
+                    )
             workflow_run_id = continuation.workflow_run_id
-            if workflow_run_id is None or workflow_run_id in seen:
+            if workflow_run_id is None or workflow_run_id in seen_workflow_runs:
                 continue
-            seen.add(workflow_run_id)
+            seen_workflow_runs.add(workflow_run_id)
             await cancel_goal_workflow_instance_best_effort(workflow_run_id=workflow_run_id, reason=reason)
 
     @staticmethod

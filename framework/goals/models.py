@@ -358,7 +358,7 @@ class GoalCheckpoint(_StrictGoalModel):
 
 
 class GoalContinuationRequest(_StrictGoalModel):
-    """Durable callback request for a goal continuation."""
+    """Durable wake request for a goal wait."""
 
     actor_type: GoalActorType = "workflow"
     actor_id: str | None = Field(default=None, max_length=255)
@@ -389,7 +389,7 @@ class GoalContinuationRequest(_StrictGoalModel):
 
 
 class GoalContinuationCreate(_StrictGoalModel):
-    """Input contract for a durable external workflow continuation."""
+    """Input contract for a durable goal wait."""
 
     goal_id: str = Field(max_length=255)
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
@@ -480,7 +480,7 @@ class GoalEventData(_StrictGoalModel):
 
 
 class GoalContinuationData(_StrictGoalModel):
-    """Persisted external workflow continuation row."""
+    """Persisted goal wait row."""
 
     id: str
     goal_id: str

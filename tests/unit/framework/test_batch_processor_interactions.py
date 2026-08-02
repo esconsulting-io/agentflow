@@ -85,7 +85,7 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
     monkeypatch.setattr(processor, "mark_completed", mark_completed)
     monkeypatch.setattr(processor, "_heartbeat_processing_lease", _hold_processing_lease)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=_continuation_record()))
-    monkeypatch.setattr(goal_continuation_runner, "run_goal_continuation_follow_up", AsyncMock(side_effect=defer_error))
+    monkeypatch.setattr(goal_continuation_runner, "run_goal_wake_follow_up", AsyncMock(side_effect=defer_error))
 
     await processor.process_goal_continuation_follow_up_job(
         job_id="job_1",
@@ -119,7 +119,7 @@ async def test_goal_continuation_job_blocks_and_fails_when_conflict_retries_are_
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
     monkeypatch.setattr(GoalService, "get_goal", AsyncMock(return_value=record.snapshot))
     monkeypatch.setattr(GoalService, "record_checkpoint", record_checkpoint)
-    monkeypatch.setattr(goal_continuation_runner, "run_goal_continuation_follow_up", AsyncMock(side_effect=conflict))
+    monkeypatch.setattr(goal_continuation_runner, "run_goal_wake_follow_up", AsyncMock(side_effect=conflict))
 
     await processor.process_goal_continuation_follow_up_job(
         job_id="job_1",
@@ -317,64 +317,62 @@ async def test_goal_progress_job_blocks_and_fails_when_conflict_retries_are_exha
     processor.save_results.assert_awaited_once()
 
 
-async def test_due_system_recheck_enters_the_standard_continuation_path(
+async def test_due_system_recheck_enters_the_goal_wake_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services.goal_service import GoalService
+    from framework.services import goal_wake
+    from framework.services.goal_wake import WakeReason
 
-    record_request = AsyncMock()
+    wake = AsyncMock()
     mark_completed = AsyncMock()
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "save_results", AsyncMock())
     monkeypatch.setattr(processor, "mark_completed", mark_completed)
-    monkeypatch.setattr(
-        GoalService,
-        "record_continuation_request_and_enqueue_follow_up",
-        record_request,
-    )
+    monkeypatch.setattr(goal_wake, "wake_goal", wake)
 
-    await processor.process_goal_system_recheck_job(
-        job_id="goal_system_recheck_1",
+    payload = {"purpose": "System re-check", "root_call_id": "root_1"}
+    await processor.process_goal_timer_job(
+        job_id="goal_timer_1",
+        goal_id="goal_1",
         continuation_id="gcont_system_1",
-        idempotency_key="goal_system_recheck:goal_1:root_1",
-        feature_enabled=True,
+        branch_id="system_recheck",
+        wake_reason="system_recheck",
+        wake_payload=payload,
     )
 
-    continuation_id, request = record_request.await_args.args
-    assert continuation_id == "gcont_system_1"
-    assert request.actor_type == "system"
-    assert request.actor_id == "turn_contract"
-    assert request.idempotency_key == "goal_system_recheck:goal_1:root_1"
-    assert request.metadata == {"system_recheck": True}
-    assert record_request.await_args.kwargs == {"feature_enabled": True}
-    mark_completed.assert_awaited_once_with("goal_system_recheck_1")
+    wake.assert_awaited_once_with(
+        "goal_1",
+        reason=WakeReason.SYSTEM_RECHECK,
+        payload=payload,
+        continuation_id="gcont_system_1",
+        branch_id=None,
+    )
+    mark_completed.assert_awaited_once_with("goal_timer_1")
 
 
 async def test_system_recheck_job_requeues_a_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services.goal_service import GoalService
+    from framework.services import goal_wake
 
     retry = AsyncMock(return_value=True)
     monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
     monkeypatch.setattr(processor, "retry_processing_job", retry)
     monkeypatch.setattr(processor, "save_results", AsyncMock())
     monkeypatch.setattr(processor, "mark_failed", AsyncMock())
-    monkeypatch.setattr(
-        GoalService,
-        "record_continuation_request_and_enqueue_follow_up",
-        AsyncMock(side_effect=RuntimeError("database unavailable")),
-    )
+    monkeypatch.setattr(goal_wake, "wake_goal", AsyncMock(side_effect=RuntimeError("database unavailable")))
 
-    await processor.process_goal_system_recheck_job(
-        job_id="goal_system_recheck_1",
+    await processor.process_goal_timer_job(
+        job_id="goal_timer_1",
+        goal_id="goal_1",
         continuation_id="gcont_system_1",
-        idempotency_key="goal_system_recheck:goal_1:root_1",
-        feature_enabled=True,
+        branch_id="system_recheck",
+        wake_reason="system_recheck",
+        wake_payload={"purpose": "System re-check", "root_call_id": "root_1"},
     )
 
     retry.assert_awaited_once_with(
-        "goal_system_recheck_1",
+        "goal_timer_1",
         "database unavailable",
         max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
         retry_backoff_seconds=30,
