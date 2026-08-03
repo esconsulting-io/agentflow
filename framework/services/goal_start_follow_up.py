@@ -15,10 +15,10 @@ from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalCheckpoint, GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
+from framework.services.goal_turn_review import review_goal_turn_best_effort
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
@@ -162,19 +162,20 @@ async def run_goal_start_follow_up(
             error,
         )
     await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-    failure_snapshot = context.snapshot
     try:
-        checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+        await review_goal_turn_best_effort(
             conversation_id=context.snapshot.goal.conversation_id,
             root_call_id=follow_up.root_call_id,
             goal_id=context.snapshot.goal.id,
             expected_goal_version=context.snapshot.goal.version,
         )
-        failure_snapshot = checkpoint_result.snapshot or failure_snapshot
         return await enforce_goal_turn_contract(context.snapshot.goal.id, follow_up.root_call_id)
     except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
+        current = await GoalService.get_goal(context.snapshot.goal.id)
+        if current is None:
+            return None
         return await _record_follow_up_failure(
-            failure_snapshot,
+            current,
             error_payload_from_exception(exc),
         )
 

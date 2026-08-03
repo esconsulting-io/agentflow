@@ -41,7 +41,7 @@ ASYNC_JOB_OPERATIONS = {
     "goal_continuation_follow_up",
     "goal_progress_follow_up",
     "goal_start_follow_up",
-    "goal_checkpoint_after_run",
+    "goal_turn_review",
     "goal_timer",
 }
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})

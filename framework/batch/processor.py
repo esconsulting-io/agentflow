@@ -1283,7 +1283,7 @@ async def process_async_job(
         "goal_continuation_follow_up",
         GOAL_PROGRESS_FOLLOW_UP_OPERATION,
         "goal_start_follow_up",
-        "goal_checkpoint_after_run",
+        "goal_turn_review",
         "goal_timer",
     }:
         _require_async_job_internal_auth_marker(request_payload)
@@ -1416,18 +1416,19 @@ async def process_async_job(
                 wake_payload=wake_payload,
             )
             return
-        if operation == "goal_checkpoint_after_run":
+        if operation == "goal_turn_review":
             expected_goal_version = request_payload.get("expected_goal_version")
             if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
                 raise ValueError("expected_goal_version must be a positive integer")
             if expected_goal_version <= 0:
                 raise ValueError("expected_goal_version must be a positive integer")
-            await process_goal_checkpoint_after_run_job(
+            await process_goal_turn_review_job(
                 job_id=job_id,
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
                 root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
                 goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
                 expected_goal_version=expected_goal_version,
+                agent_id=resolved_agent_id,
             )
             return
 
@@ -2029,12 +2030,12 @@ async def process_goal_timer_job(
     except BatchJobClaimLost:
         return None
     except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
-        from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
+        from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS
 
         retry_outcome = await retry_processing_job(
             ownership,
             str(exc),
-            max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+            max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
             retry_backoff_seconds=30,
         )
         if retry_outcome is RetryProcessingOutcome.REQUEUED:
@@ -2077,105 +2078,76 @@ async def process_goal_timer_job(
         return None
 
 
-async def process_goal_checkpoint_after_run_job(
+async def process_goal_turn_review_job(
     *,
     job_id: str,
     conversation_id: str,
     root_call_id: str,
     goal_id: str,
     expected_goal_version: int,
+    agent_id: str,
 ) -> None:
-    """Run a persisted post-turn goal checkpoint."""
+    """Run a persisted advisory review of a completed goal turn."""
     try:
         ownership = await mark_processing(job_id)
     except (TypeError, ValueError, RuntimeError):
-        logger.warning(f"mark_processing raised for goal checkpoint job {job_id}; cleaning up", exc_info=True)
+        logger.warning(
+            "mark_processing raised for goal turn review job",
+            event="goal_turn_review_mark_processing_failed",
+            data={"job_id": job_id},
+            exc_info=True,
+        )
         return
     if ownership is None:
-        logger.info("Skipping goal checkpoint job because job is not queued", extra={"job_id": job_id})
+        logger.info(
+            "Skipping goal turn review job because job is not queued",
+            event="goal_turn_review_job_skipped",
+            data={"job_id": job_id},
+        )
         return
 
     heartbeat_stop = asyncio.Event()
     heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="goal-checkpoint", stop_event=heartbeat_stop
+        ownership=ownership, role="goal-turn-review", stop_event=heartbeat_stop
     )
     try:
-        from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
+        from framework.services.goal_turn_review import review_goal_turn
 
-        result = await checkpoint_active_goal_after_completed_run_result(
+        await review_goal_turn(
             conversation_id=conversation_id,
             root_call_id=root_call_id,
             goal_id=goal_id,
             expected_goal_version=expected_goal_version,
-        )
-        await save_results(
-            ownership,
-            _single_result(
-                True,
-                {
-                    "status": "completed",
-                    "goal_id": goal_id,
-                    "checkpoint_outcome": result.outcome,
-                    "goal_status": result.snapshot.goal.status if result.snapshot is not None else None,
-                },
-            ),
+            agent_id=agent_id,
         )
         await mark_completed(ownership)
     except BatchJobClaimLost:
         return
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
-        from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
+        from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS
 
         retry_outcome = await retry_processing_job(
             ownership,
             str(exc),
-            max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+            max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
+            retry_backoff_seconds=30,
         )
         if retry_outcome is RetryProcessingOutcome.REQUEUED:
             logger.warning(
-                "Goal checkpoint job failed and was requeued",
-                event="goal_checkpoint_after_run_job_requeued",
+                "Goal turn review job failed and was requeued",
+                event="goal_turn_review_job_requeued",
                 data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
                 exc_info=True,
             )
             return
         if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
             return
-        with contextlib.suppress(Exception):
-            from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint
-            from framework.services.goal_service import GoalService
-
-            snapshot = await GoalService.get_goal(goal_id)
-            if snapshot is not None and snapshot.goal.status in GOAL_ACTIVE_STATUSES:
-                await GoalService.record_checkpoint(
-                    goal_id,
-                    GoalCheckpoint(
-                        expected_version=snapshot.goal.version,
-                        outcome="block",
-                        actor_type="system",
-                        actor_id="goal_checkpoint_after_run",
-                        summary="Goal checkpoint failed.",
-                        status_message=(
-                            "I could not update this goal automatically. Review the latest conversation and continue."
-                        ),
-                        idempotency_key=f"goal_checkpoint_after_run_failure:{job_id}:{snapshot.goal.version}",
-                        metadata={"error_type": type(exc).__name__, "root_call_id": root_call_id},
-                    ),
-                )
         logger.error(
-            "Goal checkpoint job failed",
-            event="goal_checkpoint_after_run_job_failed",
+            "Goal turn review job failed",
+            event="goal_turn_review_job_failed",
             data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
             exc_info=True,
         )
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
-                ),
-            )
         await mark_failed(ownership, str(exc))
     finally:
         heartbeat_stop.set()
@@ -2427,10 +2399,10 @@ async def _trigger_agent_background_follow_up(
     if follow_up.skipped:
         return
     if goal_context is not None and follow_up.root_call_id is not None:
-        from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
         from framework.services.goal_turn_contract import enforce_goal_turn_contract
+        from framework.services.goal_turn_review import review_goal_turn_best_effort
 
-        await checkpoint_active_goal_after_completed_run_result(
+        await review_goal_turn_best_effort(
             conversation_id=conversation_id,
             root_call_id=follow_up.root_call_id,
             goal_id=goal_context.snapshot.goal.id,
@@ -3729,7 +3701,7 @@ __all__ = [
     "process_goal_continuation_follow_up_job",
     "process_goal_start_follow_up_job",
     "process_goal_timer_job",
-    "process_goal_checkpoint_after_run_job",
+    "process_goal_turn_review_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",
     "process_tool_job",

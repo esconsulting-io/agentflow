@@ -43,7 +43,7 @@ The goal runtime gives you durable state:
 
 Do not invent hidden criteria.
 
-The checkpoint controller reviews completed runs and may coach or correct drift when your durable updates are missing or inconsistent, but it is not a substitute for your own judgment. If you learn something material, persist it before ending the turn.
+The advisory judge may flag drift after a completed run, but it never corrects goal state for you. Unpersisted work is lost work: if you learn something material, persist it before ending the turn.
 
 ## Intake
 

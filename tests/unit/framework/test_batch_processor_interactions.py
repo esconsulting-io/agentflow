@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
-from config.settings import GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS, GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
+from config.settings import GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS
 from framework.batch import processor
 from framework.batch.job_store import RetryProcessingOutcome
 from framework.context.tool_context import clear_context
@@ -422,7 +422,7 @@ async def test_system_recheck_job_requeues_a_transient_failure(
     retry.assert_awaited_once_with(
         make_batch_job_ownership("goal_timer_1"),
         "database unavailable",
-        max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS,
+        max_attempts=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
         retry_backoff_seconds=30,
     )
     processor.save_results.assert_not_awaited()
@@ -502,7 +502,7 @@ async def test_artifact_progress_job_blocks_and_fails_when_conflict_retries_are_
 async def test_background_completion_enforces_the_turn_contract_for_an_active_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.services import goal_checkpoint_controller, goal_follow_up_context, goal_turn_contract
+    from framework.services import goal_follow_up_context, goal_turn_contract, goal_turn_review
 
     snapshot = _goal_snapshot()
     checkpoint = AsyncMock()
@@ -518,8 +518,8 @@ async def test_background_completion_enforces_the_turn_contract_for_an_active_go
         AsyncMock(return_value=SimpleNamespace(failed=False, skipped=False, root_call_id="root_1")),
     )
     monkeypatch.setattr(
-        goal_checkpoint_controller,
-        "checkpoint_active_goal_after_completed_run_result",
+        goal_turn_review,
+        "review_goal_turn_best_effort",
         checkpoint,
     )
     monkeypatch.setattr(goal_turn_contract, "enforce_goal_turn_contract", enforce_contract)

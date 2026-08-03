@@ -55,6 +55,7 @@ from framework.goals.models import (
     GoalRunData,
     GoalRunStatus,
     GoalSnapshot,
+    GoalTurnReviewFinding,
     goal_status_for_checkpoint,
     merge_json_objects,
     validate_completed_checkpoint,
@@ -1884,6 +1885,89 @@ class GoalService:
             raise
 
     @staticmethod
+    async def record_drift_flag(
+        goal_id: str,
+        *,
+        expected_version: int,
+        summary: str,
+        findings: list[GoalTurnReviewFinding],
+        source_event_id: str,
+        idempotency_key: str,
+    ) -> None:
+        if not summary or summary != summary.strip():
+            raise GoalServiceError("Goal drift summary must be non-empty without surrounding whitespace")
+        if not findings:
+            raise GoalServiceError("Goal drift findings cannot be empty")
+        finding_payloads = [finding.model_dump(mode="json") for finding in findings]
+
+        now = utc_now_naive()
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                goal = await GoalService._fetch_goal_for_update(session, goal_id)
+                if await GoalService._has_event_idempotency_key(
+                    session,
+                    goal_id=goal_id,
+                    idempotency_key=idempotency_key,
+                ):
+                    await session.commit()
+                    return
+                if goal.version != expected_version:
+                    raise GoalVersionConflictError(goal_id, expected_version, goal.version)
+
+                event_sequence = await GoalService._append_event(
+                    session,
+                    event_type="drift_flagged",
+                    goal_id=goal_id,
+                    conversation_id=goal.conversation_id,
+                    actor_type="system",
+                    actor_id="goal_judge",
+                    from_status=goal.status,
+                    to_status=goal.status,
+                    from_version=goal.version,
+                    to_version=goal.version,
+                    source_event_id=source_event_id,
+                    idempotency_key=idempotency_key,
+                    payload={"summary": summary, "findings": finding_payloads},
+                    evidence=[],
+                    now=now,
+                )
+                await GoalService._project_conversation_goal_snapshot(
+                    session,
+                    conversation_id=goal.conversation_id,
+                    goal_id=goal.id,
+                    status=goal.status,
+                    version=goal.version,
+                    event_sequence=event_sequence,
+                    now=now,
+                )
+                conversation_id = goal.conversation_id
+                goal_version = goal.version
+                await session.commit()
+        except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
+            raise
+        except SQLAlchemyError:
+            logger.error(
+                "Failed to record goal drift flag",
+                event="goal_drift_flag_record_failed",
+                data={"goal_id": goal_id},
+                exc_info=True,
+            )
+            raise
+
+        logger.info(
+            "Recorded advisory goal drift flag",
+            event="goal_drift_flag_recorded",
+            data={
+                "goal_id": goal_id,
+                "conversation_id": conversation_id,
+                "goal_version": goal_version,
+                "event_sequence": event_sequence,
+            },
+        )
+        await notify_conversation_stream_changed(conversation_id)
+
+    @staticmethod
     async def record_checkpoint(goal_id: str, payload: GoalCheckpoint) -> GoalSnapshot:
         if payload.actor_type != "user":
             reject_reserved_goal_autonomy_metadata(payload.metadata)
@@ -2117,6 +2201,35 @@ class GoalService:
             )
             events = [GoalService._event_from_row(row) for row in result.mappings().all()]
             return list(reversed(events))
+
+    @staticmethod
+    async def list_unresolved_drift_flags(goal_id: str) -> list[GoalEventData]:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT *
+                    FROM goal_events
+                    WHERE goal_id = :goal_id
+                      AND event_type = 'drift_flagged'
+                      AND sequence > COALESCE(
+                          (
+                              SELECT MAX(sequence)
+                              FROM goal_events
+                              WHERE goal_id = :goal_id
+                                AND event_type = 'checkpointed'
+                                AND actor_type = 'agent'
+                          ),
+                          0
+                      )
+                    ORDER BY sequence DESC
+                    LIMIT 2
+                    """
+                ),
+                {"goal_id": goal_id},
+            )
+            return [GoalService._event_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
     async def list_events_after_version(goal_id: str, *, after_version: int) -> list[GoalEventData]:

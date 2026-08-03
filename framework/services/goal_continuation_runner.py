@@ -16,10 +16,10 @@ from framework.services.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
+from framework.services.goal_turn_review import review_goal_turn_best_effort
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.utils.validation import validate_exact_string
 
@@ -137,16 +137,12 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
     else:
         await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
         contract_root_call_id = follow_up.root_call_id
-        try:
-            await checkpoint_active_goal_after_completed_run_result(
-                conversation_id=context.snapshot.goal.conversation_id,
-                root_call_id=contract_root_call_id,
-                goal_id=context.snapshot.goal.id,
-                expected_goal_version=context.snapshot.goal.version,
-            )
-        except Exception as exc:  # noqa: BLE001 - failed finalization must leave visible goal state.
-            await _record_follow_up_failure(record, error_payload_from_exception(exc))
-            raise GoalWakeFollowUpError("Goal continuation checkpoint finalization failed") from exc
+        await review_goal_turn_best_effort(
+            conversation_id=context.snapshot.goal.conversation_id,
+            root_call_id=contract_root_call_id,
+            goal_id=context.snapshot.goal.id,
+            expected_goal_version=context.snapshot.goal.version,
+        )
 
     try:
         return await enforce_goal_turn_contract(context.snapshot.goal.id, contract_root_call_id)

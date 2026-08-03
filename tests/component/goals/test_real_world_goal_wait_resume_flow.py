@@ -15,7 +15,6 @@ import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 import framework.services.goal_continuation_jobs as continuation_jobs
 from framework.services.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
@@ -179,7 +178,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
             root_call_id="root_after_calendar_acceptance",
         )
     )
-    checkpoint_goal = AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", completed_snapshot))
+    review_goal = AsyncMock()
     enforce_contract = AsyncMock(return_value=completed_snapshot)
     complete_continuation = AsyncMock()
     get_record = AsyncMock(return_value=record)
@@ -211,7 +210,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
     monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint_goal)
+    monkeypatch.setattr(goal_continuation_runner, "review_goal_turn_best_effort", review_goal)
     monkeypatch.setattr(goal_continuation_runner, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
@@ -235,7 +234,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     assert "Justin accepted the calendar invitation." in follow_up_kwargs["prompt"]
     assert "google_calendar" in follow_up_kwargs["prompt"]
     assert "accepted" in follow_up_kwargs["prompt"]
-    checkpoint_goal.assert_awaited_once_with(
+    review_goal.assert_awaited_once_with(
         conversation_id="conv_1",
         root_call_id="root_after_calendar_acceptance",
         goal_id="goal_1",

@@ -31,7 +31,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
+from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
 from framework.utils.request_dedup import RequestLockLease
 
@@ -698,7 +698,7 @@ async def consume_agent_chat_stream(
     finish_run_func: Callable[..., Any] | None = None,
     schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
-    checkpoint_active_goal_after_run_func: Callable[..., Any] | None = None,
+    review_goal_after_run_func: Callable[..., Any] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
 
@@ -711,9 +711,7 @@ async def consume_agent_chat_stream(
     finish_run = finish_run_func or finish_conversation_run_best_effort
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
-    checkpoint_active_goal_after_run = (
-        checkpoint_active_goal_after_run_func or checkpoint_active_goal_after_run_best_effort
-    )
+    review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
     workflow_llmobs_handle = start_llmobs_span(
@@ -834,21 +832,22 @@ async def consume_agent_chat_stream(
                     status=final_status,
                     error_info=error_info,
                 )
-                checkpoint_goal_id = (
+                review_goal_id = (
                     getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
                 )
-                checkpoint_goal_version = (
+                review_goal_version = (
                     getattr(active_goal_target, "goal_version", None)
                     if active_goal_target is not None
                     else active_goal_version
                 )
-                await checkpoint_active_goal_after_run(
+                await review_goal_after_run(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
                     status=final_status,
-                    goal_id=checkpoint_goal_id,
-                    expected_goal_version=checkpoint_goal_version,
+                    goal_id=review_goal_id,
+                    expected_goal_version=review_goal_version,
                     user_id=user_id,
+                    agent_id=agent_id,
                 )
             finally:
                 if lock_lease is not None:

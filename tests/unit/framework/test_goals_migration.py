@@ -24,6 +24,10 @@ def _load_deadline_journal_migration_module() -> Any:
     return importlib.reload(importlib.import_module("migrations.versions.0120_goal_deadline_and_journal_events"))
 
 
+def _load_drift_event_migration_module() -> Any:
+    return importlib.reload(importlib.import_module("migrations.versions.0170_goal_drift_flagged_event"))
+
+
 def _assert_downgrade_refuses_event_type(module: Any, *, event_type: str, error: str) -> None:
     calls: list[tuple[str, Any]] = []
 
@@ -248,3 +252,32 @@ def test_goal_journal_event_downgrade_refuses_semantic_data_loss() -> None:
     module = _load_deadline_journal_migration_module()
 
     _assert_downgrade_refuses_event_type(module, event_type="journal_updated", error="journal_updated rows")
+
+
+def test_goal_drift_event_migration_and_downgrade_guard() -> None:
+    module = _load_drift_event_migration_module()
+    calls: list[tuple[str, Any]] = []
+
+    class _FakeOp:
+        def drop_constraint(self, name: str, table_name: str, **kwargs: Any) -> None:
+            calls.append(("drop_constraint", (name, table_name, kwargs)))
+
+        def create_check_constraint(self, name: str, table_name: str, condition: str) -> None:
+            calls.append(("create_check_constraint", (name, table_name, condition)))
+
+    assert module.revision == "0170_goal_drift_flagged_event"
+    assert module.down_revision == "0169_batch_job_claim_fencing"
+    module.op = _FakeOp()  # type: ignore[attr-defined]
+    try:
+        module.upgrade()
+    finally:
+        module.op = importlib.import_module("alembic").op  # type: ignore[attr-defined]
+
+    assert calls[0] == (
+        "drop_constraint",
+        ("check_goal_events_event_type", "goal_events", {"type_": "check"}),
+    )
+    assert calls[1][0] == "create_check_constraint"
+    assert calls[1][1][:2] == ("check_goal_events_event_type", "goal_events")
+    assert "'drift_flagged'" in calls[1][1][2]
+    _assert_downgrade_refuses_event_type(module, event_type="drift_flagged", error="drift_flagged rows")

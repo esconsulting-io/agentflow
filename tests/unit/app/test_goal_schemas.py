@@ -83,6 +83,37 @@ def test_goal_overview_timeline_allows_non_checkpoint_events_without_checkpoint_
     assert timeline_item.status_message is None
 
 
+def test_goal_overview_serializes_drift_summary_for_the_timeline() -> None:
+    drift_event = _event(
+        {
+            "summary": "The response promised monitoring without an active wait. Persist a durable wait before ending.",
+            "findings": [
+                {
+                    "inconsistency": "No durable wait is armed.",
+                    "recommendation": "Persist a durable wait.",
+                    "evidence": [],
+                }
+            ],
+        }
+    ).model_copy(
+        update={
+            "event_type": "drift_flagged",
+            "actor_type": "system",
+            "actor_id": "goal_judge",
+            "from_version": 1,
+            "to_version": 1,
+        }
+    )
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(),
+        events=[drift_event],
+    )
+
+    assert response.model_dump(mode="json")["timeline"][0]["summary"] == drift_event.payload["summary"]
+
+
 def test_goal_overview_timestamps_identify_utc() -> None:
     snapshot = GoalSnapshot(
         goal=_snapshot().goal.model_copy(

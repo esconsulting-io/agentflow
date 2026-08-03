@@ -26,8 +26,7 @@ from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.database.connection import get_database
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.identity.principal import PrincipalRef
-from framework.services import ServiceRegistry, goal_checkpoint_controller
-from framework.services.goal_checkpoint_controller import GoalControllerDecision
+from framework.services import ServiceRegistry, goal_turn_review
 from framework.services.goal_service import GoalContinuationRequestRecord
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
 from framework.services.goal_turn_contract import goal_turn_is_declared
@@ -272,16 +271,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     register_runtime_catalog_modules()
-    scripted_judge = AsyncMock(
-        return_value=GoalControllerDecision(
-            should_checkpoint=False,
-            outcome="none",
-            summary="",
-            status_message="",
-            attention_marker_kind="none",
-        )
-    )
-    monkeypatch.setattr(goal_checkpoint_controller, "evaluate_goal_checkpoint", scripted_judge)
+    monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
     db = await get_database()
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
@@ -426,7 +416,6 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
 
     assert resumed.conversation_run_id != start.conversation_run_id
     assert resumed.goal.goal.status == "waiting"
-    scripted_judge.assert_awaited_once()
     assert any(part.part_type == "agent_text" and "resumed the goal" in part.content for part in resumed.transcript)
     completed = [item for item in resumed.continuations if item.id == continuation.id]
     assert len(completed) == 1

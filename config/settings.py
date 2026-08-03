@@ -34,6 +34,14 @@ def _model_env(name: str, default: str) -> str:
     return os.getenv(name, default)
 
 
+def _unit_fraction_env(name: str, default: str) -> float:
+    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
+    value = float(os.getenv(name, default))
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
+    return value
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
@@ -72,7 +80,7 @@ _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
 _PLANNING_LLM = LLMConfig("openai/gpt-5.4-mini", 0.5, 2048)
 _TITLE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 100)
-_GOAL_CHECKPOINT_LLM = LLMConfig(_model_env("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
+_GOAL_JUDGE_LLM = LLMConfig(_model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
 _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
 _TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
 _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
@@ -91,9 +99,9 @@ DEFAULT_REFLECTION_LLM_MODEL = _REFLECTION_LLM.model
 DEFAULT_TITLE_LLM_MODEL = _TITLE_LLM.model
 DEFAULT_TITLE_LLM_TEMPERATURE = _TITLE_LLM.temperature
 DEFAULT_TITLE_MAX_TOKENS = _TITLE_LLM.max_tokens
-DEFAULT_GOAL_CHECKPOINT_LLM_MODEL = _GOAL_CHECKPOINT_LLM.model
-DEFAULT_GOAL_CHECKPOINT_LLM_TEMPERATURE = _GOAL_CHECKPOINT_LLM.temperature
-DEFAULT_GOAL_CHECKPOINT_MAX_TOKENS = _GOAL_CHECKPOINT_LLM.max_tokens
+DEFAULT_GOAL_JUDGE_LLM_MODEL = _GOAL_JUDGE_LLM.model
+DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE = _GOAL_JUDGE_LLM.temperature
+DEFAULT_GOAL_JUDGE_MAX_TOKENS = _GOAL_JUDGE_LLM.max_tokens
 DEFAULT_RECOMMENDER_LLM_TEMPERATURE = _RECOMMENDER_LLM.temperature
 DEFAULT_RECOMMENDER_MAX_TOKENS = _RECOMMENDER_LLM.max_tokens
 DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = _AUTOCOMPLETE_LLM.temperature
@@ -123,10 +131,14 @@ GOAL_ATTENTION_NUDGE_AFTER_SECONDS = int(
 )
 GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = int(os.getenv("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", str(3 * 24 * 60 * 60)))
 GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS", "3"))
-GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS", "3"))
+GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = int(os.getenv("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3"))
 GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
 GOAL_MAX_BACKGROUND_TURNS_PER_DAY = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_PER_DAY", "20")
 GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_TOTAL", "200")
+GOAL_JUDGE_MODE = os.getenv("GOAL_JUDGE_MODE", "always")
+if GOAL_JUDGE_MODE not in {"always", "sample", "off"}:
+    raise ValueError("GOAL_JUDGE_MODE must be one of always, sample, off")
+GOAL_JUDGE_SAMPLE_RATE = _unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
 
 # Research phase configs (use existing LLM configs with custom temperatures)
 DEFAULT_RESEARCH_PLANNING_LLM_CONFIG: dict[str, Any] = {"model": _PLANNING_LLM.model, "temperature": 0.5}
@@ -292,14 +304,6 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
     "yes",
     "on",
 }
-
-
-def _unit_fraction_env(name: str, default: str) -> float:
-    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
-    value = float(os.getenv(name, default))
-    if not 0.0 <= value <= 1.0:
-        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
-    return value
 
 
 LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMPLE_RATE", "1.0")
@@ -727,9 +731,9 @@ __all__ = [
     "DEFAULT_TITLE_LLM_MODEL",
     "DEFAULT_TITLE_LLM_TEMPERATURE",
     "DEFAULT_TITLE_MAX_TOKENS",
-    "DEFAULT_GOAL_CHECKPOINT_LLM_MODEL",
-    "DEFAULT_GOAL_CHECKPOINT_LLM_TEMPERATURE",
-    "DEFAULT_GOAL_CHECKPOINT_MAX_TOKENS",
+    "DEFAULT_GOAL_JUDGE_LLM_MODEL",
+    "DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE",
+    "DEFAULT_GOAL_JUDGE_MAX_TOKENS",
     # Retrieval configuration
     "DEFAULT_RETRIEVAL_TOP_K",
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
@@ -752,7 +756,9 @@ __all__ = [
     "GOAL_FEATURE_TENANT_ALLOWLIST",
     "GOAL_ATTENTION_NUDGE_AFTER_SECONDS",
     "GOAL_BACKGROUND_RUN_CONFLICT_MAX_ATTEMPTS",
-    "GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS",
+    "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS",
+    "GOAL_JUDGE_MODE",
+    "GOAL_JUDGE_SAMPLE_RATE",
     "GOAL_CONTINUATION_RECONCILE_LIMIT",
     "GOAL_CONTINUATION_STALE_AFTER_SECONDS",
     "GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS",

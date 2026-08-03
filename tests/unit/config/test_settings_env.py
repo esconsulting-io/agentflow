@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 
@@ -21,18 +26,37 @@ def test_env_bool_rejects_ambiguous_values(monkeypatch):
         config_settings._env_bool("AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED", default=True)
 
 
-def test_goal_checkpoint_model_defaults_to_tool_model():
+def test_goal_judge_model_defaults_to_tool_model():
     from config import settings as config_settings
 
-    assert config_settings.DEFAULT_GOAL_CHECKPOINT_LLM_MODEL == config_settings.DEFAULT_TOOL_LLM_MODEL
+    assert config_settings.DEFAULT_GOAL_JUDGE_LLM_MODEL == config_settings.DEFAULT_TOOL_LLM_MODEL
 
 
-def test_goal_checkpoint_model_env_override_wins(monkeypatch):
+def test_goal_judge_model_env_override_wins(monkeypatch):
     from config import settings as config_settings
 
-    monkeypatch.setenv("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", "openai/custom-goal-checkpoint")
+    monkeypatch.setenv("DEFAULT_GOAL_JUDGE_LLM_MODEL", "openai/custom-goal-judge")
 
     assert (
-        config_settings._model_env("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", config_settings.DEFAULT_TOOL_LLM_MODEL)
-        == "openai/custom-goal-checkpoint"
+        config_settings._model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", config_settings.DEFAULT_TOOL_LLM_MODEL)
+        == "openai/custom-goal-judge"
     )
+
+
+def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
+    from config import settings as config_settings
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import config.settings"],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, "GOAL_JUDGE_MODE": "sometimes"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "GOAL_JUDGE_MODE must be one of always, sample, off" in result.stderr
+
+    monkeypatch.setenv("GOAL_JUDGE_SAMPLE_RATE", "1.1")
+    with pytest.raises(ValueError, match=r"GOAL_JUDGE_SAMPLE_RATE must be a float in \[0.0, 1.0\]"):
+        config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")

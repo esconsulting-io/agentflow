@@ -187,10 +187,10 @@ def _patch_automated_in_progress_response(monkeypatch, exec_mod) -> None:
 
 
 @pytest.mark.asyncio
-async def test_finish_conversation_run_checkpoints_captured_active_goal(monkeypatch):
+async def test_finish_conversation_run_reviews_captured_active_goal(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
 
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
     monkeypatch.setattr(
@@ -200,32 +200,34 @@ async def test_finish_conversation_run_checkpoints_captured_active_goal(monkeypa
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock())
 
-    async def _checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def _review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(
         exec_mod,
-        "checkpoint_active_goal_after_run_best_effort",
-        _checkpoint_active_goal_after_run,
+        "review_goal_after_run_best_effort",
+        _review_goal_after_run,
     )
 
     await exec_mod._finish_conversation_run_from_events(
         events=[],
         conversation_id="conv_1",
         user_id=canonical_test_user_id("auth0|user"),
+        agent_id="agent_1",
         run_id="run_1",
         root_call_id="root_1",
         active_goal_id="goal_old",
         active_goal_version=3,
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_1",
         "root_call_id": "root_1",
         "status": "completed",
         "goal_id": "goal_old",
         "expected_goal_version": 3,
         "user_id": canonical_test_user_id("auth0|user"),
+        "agent_id": "agent_1",
     }
 
 
@@ -233,7 +235,7 @@ async def test_finish_conversation_run_checkpoints_captured_active_goal(monkeypa
 async def test_finish_conversation_run_uses_refreshed_goal_target(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
 
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock())
     monkeypatch.setattr(
@@ -243,33 +245,35 @@ async def test_finish_conversation_run_uses_refreshed_goal_target(monkeypatch):
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock())
 
-    async def _checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def _review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(
         exec_mod,
-        "checkpoint_active_goal_after_run_best_effort",
-        _checkpoint_active_goal_after_run,
+        "review_goal_after_run_best_effort",
+        _review_goal_after_run,
     )
 
     await exec_mod._finish_conversation_run_from_events(
         events=[],
         conversation_id="conv_1",
         user_id=canonical_test_user_id("auth0|user"),
+        agent_id="agent_1",
         run_id="run_1",
         root_call_id="root_1",
         active_goal_id="goal_old",
         active_goal_version=3,
-        goal_checkpoint_target=exec_mod._GoalCheckpointTarget("goal_new", 7),
+        goal_review_target=exec_mod._GoalReviewTarget("goal_new", 7),
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_1",
         "root_call_id": "root_1",
         "status": "completed",
         "goal_id": "goal_new",
         "expected_goal_version": 7,
         "user_id": canonical_test_user_id("auth0|user"),
+        "agent_id": "agent_1",
     }
 
 

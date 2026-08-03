@@ -199,6 +199,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
         AsyncMock(side_effect=[_snapshot(), _snapshot(autonomy="autonomous")]),
     )
     monkeypatch.setattr(goal_follow_up_context.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_follow_up_context.GoalService, "list_unresolved_drift_flags", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_follow_up_context.ConversationService, "get_marker", AsyncMock(return_value=None))
 
     supervised = await load_goal_follow_up_context(conversation_id="conv_1", goal_id="goal_1")

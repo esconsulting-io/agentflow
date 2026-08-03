@@ -270,7 +270,7 @@ async def test_chat_run_refreshes_active_goal_prompt_under_serializer(_no_redis,
         conversation_id="conv-1",
         event_generator=_events("chat", [], hold=0),
         request_context=request_context,
-        goal_checkpoint_target=checkpoint_target,
+        goal_review_target=checkpoint_target,
     ):
         collected.append(event)
 

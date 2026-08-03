@@ -36,14 +36,14 @@ async def _events(*events: Any):
 
 
 @pytest.fixture(autouse=True)
-def _disable_goal_checkpoint_controller(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _noop_goal_checkpoint(**_kwargs: Any) -> None:
+def _disable_goal_turn_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _noop_goal_review(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(
         agent_chat_runtime,
-        "checkpoint_active_goal_after_run_best_effort",
-        _noop_goal_checkpoint,
+        "review_goal_after_run_best_effort",
+        _noop_goal_review,
     )
 
 
@@ -627,7 +627,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
     started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     annotated_spans: list[dict[str, Any]] = []
     closed_spans: list[bool] = []
@@ -652,8 +652,8 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         scheduled["args"] = args
         scheduled["kwargs"] = kwargs
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     async def record_marker(**_kwargs: Any) -> None:
         return None
@@ -690,7 +690,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         conversation_run_id="run_123",
         active_goal_id="goal_1",
         active_goal_version=2,
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
     assert result.status == "completed"
@@ -704,13 +704,14 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_1",
         "expected_goal_version": 2,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
     assert started_spans == [
         (
@@ -780,7 +781,7 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
         finish_run_func=finish_run,
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
     )
 
     assert result.status == "failed"
@@ -822,7 +823,7 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
         finish_run_func=finish_run,
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
     )
 
     assert result.status == "cancelled"
@@ -861,7 +862,7 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
         finish_run_func=finish_run,
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+        review_goal_after_run_func=AsyncMock(return_value=None),
     )
 
     assert result.status == "failed"
@@ -872,11 +873,11 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_consume_agent_chat_stream_checkpoints_captured_active_goal(monkeypatch) -> None:
-    checkpointed: dict[str, Any] = {}
+async def test_consume_agent_chat_stream_reviews_captured_active_goal(monkeypatch) -> None:
+    reviewed: dict[str, Any] = {}
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(
@@ -900,26 +901,27 @@ async def test_consume_agent_chat_stream_checkpoints_captured_active_goal(monkey
         finish_run_func=AsyncMock(return_value=None),
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_old",
         "expected_goal_version": 2,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
 
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch) -> None:
-    checkpointed: dict[str, Any] = {}
+    reviewed: dict[str, Any] = {}
     active_goal_target = SimpleNamespace(goal_id="goal_new", goal_version=7)
 
-    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
-        checkpointed.update(kwargs)
+    async def review_goal_after_run(**kwargs: Any) -> None:
+        reviewed.update(kwargs)
 
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
     monkeypatch.setattr(
@@ -944,16 +946,17 @@ async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch)
         finish_run_func=AsyncMock(return_value=None),
         schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
-        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+        review_goal_after_run_func=review_goal_after_run,
     )
 
-    assert checkpointed == {
+    assert reviewed == {
         "conversation_id": "conv_123",
         "root_call_id": "root",
         "status": "completed",
         "goal_id": "goal_new",
         "expected_goal_version": 7,
         "user_id": "auth0|u",
+        "agent_id": "agent_123",
     }
 
 

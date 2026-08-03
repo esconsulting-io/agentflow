@@ -20,7 +20,6 @@ from framework.artifacts.follow_up import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
@@ -235,9 +234,9 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up._checkpoint_goal_after_artifact_follow_up",
+            "framework.artifacts.follow_up._review_goal_after_artifact_follow_up",
             new=AsyncMock(),
-        ) as checkpoint_mock,
+        ) as review_mock,
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -275,10 +274,9 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     }
     assert "request_context" in runner_kwargs["run_kwargs"]
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
-    checkpoint_mock.assert_awaited_once_with(
+    review_mock.assert_awaited_once_with(
         snapshot,
         root_call_id="root_1",
-        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
     assert result.error is None
 
@@ -305,9 +303,13 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run_result",
-            new=AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", checkpoint_snapshot)),
+            "framework.artifacts.follow_up.review_goal_turn_best_effort",
+            new=AsyncMock(),
         ) as checkpoint_mock,
+        patch(
+            "framework.artifacts.follow_up.enforce_goal_turn_contract",
+            new=AsyncMock(return_value=checkpoint_snapshot),
+        ),
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",

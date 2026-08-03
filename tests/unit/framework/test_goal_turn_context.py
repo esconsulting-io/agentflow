@@ -7,7 +7,14 @@ import pytest
 
 from framework.database.base import ConversationMarkerData
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalRunData, GoalSnapshot
+from framework.goals.models import (
+    GoalContinuationData,
+    GoalCriterionData,
+    GoalEventData,
+    GoalEvidence,
+    GoalRunData,
+    GoalSnapshot,
+)
 from framework.goals.turn_context import (
     add_goal_prompt_blocks,
     build_goal_mode_prompt,
@@ -154,6 +161,41 @@ def test_prompt_snapshot_requires_success_criteria_before_substantive_work() -> 
         "No success criteria yet — define them with update_goal_criteria before substantive work; "
         "completion is impossible without criteria."
     )
+
+
+def test_prompt_snapshot_includes_unresolved_drift_flags() -> None:
+    drift = GoalEventData(
+        id="gevt_drift",
+        goal_id="goal_1",
+        conversation_id="conv_1",
+        sequence=4,
+        event_type="drift_flagged",
+        actor_type="system",
+        actor_id="goal_judge",
+        from_version=3,
+        to_version=3,
+        payload={
+            "summary": "The response promised monitoring without an active wait.",
+            "findings": [
+                {
+                    "inconsistency": "No durable wait is armed.",
+                    "recommendation": "Persist a durable wait.",
+                    "evidence": [],
+                }
+            ],
+        },
+        created_at=_now(),
+    )
+
+    payload = build_goal_prompt_snapshot(_snapshot(), drift_flags=[drift])
+
+    assert payload["recent_drift_flags"] == [
+        {
+            "summary": "The response promised monitoring without an active wait.",
+            "findings": drift.payload["findings"],
+            "created_at": _now().isoformat(),
+        }
+    ]
 
 
 def test_prompt_snapshot_includes_boundaries_and_caps_criterion_evidence() -> None:

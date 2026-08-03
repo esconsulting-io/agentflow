@@ -40,9 +40,10 @@ async def load_goal_follow_up_context(
     if snapshot.goal.conversation_id != conversation_id or not snapshot.is_agent_active:
         return None
 
-    marker, continuations = await asyncio.gather(
+    marker, continuations, drift_flags = await asyncio.gather(
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
+        GoalService.list_unresolved_drift_flags(snapshot.goal.id),
     )
     fixture_set = active_fixture_set()
     request_context = RuntimeContext(eval_fixture_set=fixture_set)
@@ -60,6 +61,7 @@ async def load_goal_follow_up_context(
             user_id=snapshot.goal.created_by_user_id,
         ),
         continuations=continuations,
+        drift_flags=drift_flags,
         include_progress_reminder=include_progress_reminder,
     )
     request_context.goal_unattended = True

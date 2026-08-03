@@ -908,9 +908,10 @@ async def _add_active_goal_runtime_prompt_block(
         return None
     assert snapshot.goal is not None
 
-    continuations, raw_marker = await asyncio.gather(
+    continuations, raw_marker, drift_flags = await asyncio.gather(
         GoalService.list_continuations(snapshot.goal.id, limit=20),
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
+        GoalService.list_unresolved_drift_flags(snapshot.goal.id),
     )
     marker = visible_goal_attention_marker(
         raw_marker,
@@ -927,6 +928,7 @@ async def _add_active_goal_runtime_prompt_block(
         snapshot=snapshot,
         attention_marker=marker,
         continuations=continuations,
+        drift_flags=drift_flags,
         include_progress_reminder=include_progress_reminder,
     )
     return snapshot
@@ -964,13 +966,13 @@ class _PreparedActiveGoal(NamedTuple):
     duration_ms: float | None
 
 
-async def _prepare_active_goal_checkpoint_target(
+async def _prepare_active_goal_review_target(
     conversation: ConversationData,
     *,
     conversation_id: str,
     surface: str,
 ) -> _PreparedActiveGoal:
-    """Prepare the goal snapshot that controls tool visibility and checkpointing."""
+    """Prepare the goal snapshot that controls tool visibility and post-run review."""
     if not _conversation_has_active_goal_projection(conversation):
         return _PreparedActiveGoal(snapshot=None, duration_ms=None)
     started_at = time.perf_counter()
@@ -1686,7 +1688,7 @@ async def _prepare_agent_chat_run(
     )
     request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
     if prepared_active_goal is None:
-        prepared_active_goal = await _prepare_active_goal_checkpoint_target(
+        prepared_active_goal = await _prepare_active_goal_review_target(
             conversation,
             conversation_id=conversation_id,
             surface=gather_label,

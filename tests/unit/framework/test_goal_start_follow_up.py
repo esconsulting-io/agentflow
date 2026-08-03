@@ -11,7 +11,6 @@ from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_start_follow_up import (
     create_goal_start_follow_up_run,
@@ -74,10 +73,6 @@ def _snapshot() -> GoalSnapshot:
     )
 
 
-def _checkpoint_result(snapshot: GoalSnapshot, outcome: str = "checkpointed") -> GoalCheckpointRunResult:
-    return GoalCheckpointRunResult(outcome, snapshot)
-
-
 def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
     request_context = RuntimeContext()
     add_goal_prompt_blocks(request_context, snapshot=snapshot)
@@ -111,14 +106,14 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
         )
     )
     checkpoint_snapshot = _snapshot()
-    checkpoint = AsyncMock(return_value=_checkpoint_result(checkpoint_snapshot))
+    review = AsyncMock()
     progress_snapshot = checkpoint_snapshot.model_copy(
         update={"goal": checkpoint_snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
     )
     enforce_contract = AsyncMock(return_value=progress_snapshot)
     finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
@@ -149,7 +144,7 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
         block.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") for block in request_context.user_prompt_reminder_blocks
     )
 
-    checkpoint.assert_awaited_once_with(
+    review.assert_awaited_once_with(
         conversation_id="conv_1",
         root_call_id="root_1",
         goal_id="goal_1",
@@ -181,8 +176,8 @@ async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
     )
     monkeypatch.setattr(
         goal_start_follow_up,
-        "checkpoint_active_goal_after_completed_run_result",
-        AsyncMock(return_value=_checkpoint_result(current)),
+        "review_goal_turn_best_effort",
+        AsyncMock(),
     )
     monkeypatch.setattr(
         goal_start_follow_up,
@@ -190,6 +185,7 @@ async def test_run_goal_start_follow_up_blocks_when_turn_contract_setup_fails(
         AsyncMock(side_effect=RuntimeError("recheck enqueue failed")),
     )
     record_checkpoint = AsyncMock(return_value=blocked)
+    monkeypatch.setattr(goal_start_follow_up.GoalService, "get_goal", AsyncMock(return_value=current))
     monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)
@@ -219,10 +215,10 @@ async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_prog
     terminal_snapshot = snapshot.model_copy(
         update={"goal": snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
     )
-    checkpoint = AsyncMock(return_value=_checkpoint_result(terminal_snapshot))
+    review = AsyncMock()
     enforce_contract = AsyncMock(return_value=terminal_snapshot)
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "review_goal_turn_best_effort", review)
     monkeypatch.setattr(goal_start_follow_up, "enforce_goal_turn_contract", enforce_contract)
     monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
     _stub_follow_up_context(monkeypatch, goal_start_follow_up, snapshot)

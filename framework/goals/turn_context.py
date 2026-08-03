@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from framework.database.base import ConversationMarkerData
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
-from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalSnapshot
+from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEventData, GoalEvidence, GoalSnapshot
 from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.prompts.block_registry import wrap_prompt_block
@@ -28,6 +29,7 @@ def build_goal_prompt_snapshot(
     *,
     attention_marker: ConversationMarkerData | None = None,
     continuations: list[GoalContinuationData] | None = None,
+    drift_flags: Sequence[GoalEventData] | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-serializable active-goal snapshot shown to the root agent."""
     now = utc_now_naive()
@@ -59,6 +61,7 @@ def build_goal_prompt_snapshot(
             for continuation in (continuations or [])
             if continuation.status == "active"
         ],
+        "recent_drift_flags": _drift_flag_payloads(drift_flags or []),
     }
 
 
@@ -67,12 +70,14 @@ def build_goal_runtime_prompt(
     *,
     attention_marker: ConversationMarkerData | None = None,
     continuations: list[GoalContinuationData] | None = None,
+    drift_flags: Sequence[GoalEventData] | None = None,
 ) -> str:
     """Render an active-goal prompt block safe for per-turn user-context injection."""
     payload = build_goal_prompt_snapshot(
         snapshot,
         attention_marker=attention_marker,
         continuations=continuations,
+        drift_flags=drift_flags,
     )
     return "\n".join(
         [
@@ -130,7 +135,8 @@ def goal_action_instruction_lines() -> list[str]:
         "checkpoint_goal for progress/evidence/user-attention/block/cancel states, and complete_goal only with "
         "completion-grade evidence.",
         "After material progress, evidence, user-attention requests, blocker discovery, criteria changes, journal "
-        "changes, or completion, persist the right goal state before ending; prose alone is not durable state. Every "
+        "changes, or completion, persist the right goal state before ending. No system records progress for you. "
+        "If you don't persist it with goal tools, it did not happen. Every "
         "goal turn must end in a declared state: an armed durable wait, a user request, a block, completion "
         "with evidence, or cancellation. If you end undeclared, the system parks the goal on an hourly re-check — "
         "prefer choosing your own wait.",
@@ -172,12 +178,14 @@ def build_goal_reminder_prompt(
     *,
     attention_marker: ConversationMarkerData | None = None,
     continuations: list[GoalContinuationData] | None = None,
+    drift_flags: Sequence[GoalEventData] | None = None,
 ) -> str:
     """Render a compact progress-focused reminder for longer active-goal conversations."""
     payload = build_goal_prompt_snapshot(
         snapshot,
         attention_marker=attention_marker,
         continuations=continuations,
+        drift_flags=drift_flags,
     )
     goal = payload["goal"]
     progress = payload["progress"]
@@ -214,6 +222,7 @@ def _add_goal_runtime_prompt_block(
     snapshot: GoalSnapshot,
     attention_marker: ConversationMarkerData | None = None,
     continuations: list[GoalContinuationData] | None = None,
+    drift_flags: Sequence[GoalEventData] | None = None,
 ) -> None:
     """Attach the active-goal snapshot to the current request context."""
     request_context.goal_mode_active = True
@@ -223,6 +232,7 @@ def _add_goal_runtime_prompt_block(
             snapshot,
             attention_marker=attention_marker,
             continuations=continuations,
+            drift_flags=drift_flags,
         ),
     )
 
@@ -233,6 +243,7 @@ def add_goal_prompt_blocks(
     snapshot: GoalSnapshot,
     attention_marker: ConversationMarkerData | None = None,
     continuations: list[GoalContinuationData] | None = None,
+    drift_flags: Sequence[GoalEventData] | None = None,
     include_progress_reminder: bool = False,
 ) -> None:
     """Attach all active-goal prompt blocks for this turn."""
@@ -249,6 +260,7 @@ def add_goal_prompt_blocks(
         snapshot=snapshot,
         attention_marker=attention_marker,
         continuations=continuations,
+        drift_flags=drift_flags,
     )
     if include_progress_reminder:
         _add_unique_user_reminder_block(
@@ -258,6 +270,7 @@ def add_goal_prompt_blocks(
                 snapshot,
                 attention_marker=attention_marker,
                 continuations=continuations,
+                drift_flags=drift_flags,
             ),
         )
 
@@ -289,6 +302,27 @@ def _criterion_prompt_payload(criterion: GoalCriterionData) -> dict[str, Any]:
     if omitted_count > 0:
         payload["evidence_omitted_count"] = omitted_count
     return payload
+
+
+def _drift_flag_payloads(events: Sequence[GoalEventData]) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
+    for event in events:
+        if event.event_type != "drift_flagged":
+            raise ValueError("drift flag prompt events must have event_type=drift_flagged")
+        summary = event.payload.get("summary")
+        findings = event.payload.get("findings")
+        if not isinstance(summary, str) or not summary:
+            raise ValueError("drift_flagged payload.summary must be a non-empty string")
+        if not isinstance(findings, list) or not findings:
+            raise ValueError("drift_flagged payload.findings must be a non-empty list")
+        payloads.append(
+            {
+                "summary": summary,
+                "findings": findings,
+                "created_at": _to_iso(event.created_at),
+            }
+        )
+    return payloads
 
 
 def _metadata_string(metadata: dict[str, Any], key: str) -> str | None:
