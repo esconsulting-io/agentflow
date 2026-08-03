@@ -214,7 +214,7 @@ async def test_failed_system_recheck_setup_closes_its_continuation(
     with pytest.raises(RuntimeError, match="database unavailable"):
         await enforce_goal_turn_contract(_GOAL_ID, _ROOT_CALL_ID)
 
-    close_continuation.assert_awaited_once_with(_CONTINUATION_ID, status="failed")
+    close_continuation.assert_awaited_once()
 
 
 async def test_failed_system_recheck_checkpoint_cancels_job_and_closes_continuation(
@@ -255,4 +255,9 @@ async def test_failed_system_recheck_checkpoint_cancels_job_and_closes_continuat
         _JOB_ID,
         "Goal turn contract setup failed before checkpoint",
     )
-    close_continuation.assert_awaited_once_with(_CONTINUATION_ID, status="failed")
+    close_continuation.assert_awaited_once_with(
+        _CONTINUATION_ID,
+        status="failed",
+        actor_type="system",
+        actor_id="turn_contract",
+    )

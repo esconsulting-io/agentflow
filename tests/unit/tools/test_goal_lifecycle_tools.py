@@ -125,7 +125,12 @@ async def test_cancel_wait_closes_active_continuation_and_cues_checkpoint(
         **_runtime_kwargs(),
     )
 
-    close_continuation.assert_awaited_once_with("gcont_1", status="cancelled")
+    close_continuation.assert_awaited_once_with(
+        "gcont_1",
+        status="cancelled",
+        actor_type="agent",
+        actor_id="tool_call_1",
+    )
     assert response["result"] == "wait_cancelled"
     assert response["cancelled_continuations"] == 1
     assert response["next_step"] == "checkpoint_goal"

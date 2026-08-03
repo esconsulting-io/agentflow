@@ -30,6 +30,8 @@ def _record() -> GoalContinuationRequestRecord:
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
         continuation_status="active",
     )
 

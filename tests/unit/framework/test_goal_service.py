@@ -1639,6 +1639,8 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
         assert kwargs["goal"].id == "goal_1"
         assert kwargs["continuation"].id == "gcont_1"
         assert kwargs["previous_status"] == "active"
+        assert kwargs["actor_type"] == "workflow"
+        assert kwargs["actor_id"] == "run_1"
         assert kwargs["now"] == _now()
         return 43
 
@@ -1703,6 +1705,7 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
     assert result.idempotency_key == "reply_1"
     assert result.summary == "Contact A replied"
     assert result.source_event_id == "reply_1"
+    assert result.actor_type == "workflow"
     assert result.actor_id == "run_1"
     assert result.metadata == {"message_id": "msg_1"}
     assert result.continuation_status == "completed"
@@ -2042,6 +2045,28 @@ class _CloseContinuationSession(_Session):
         return _CloseContinuationResult(self.row)
 
 
+@pytest.mark.parametrize(
+    ("actor_type", "actor_id", "message"),
+    [
+        ("invalid", "actor_1", "Unsupported goal actor type"),
+        ("system", None, "actor_id must be a non-empty exact string"),
+        ("system", " actor_1", "actor_id must be a non-empty exact string"),
+    ],
+)
+async def test_close_continuation_rejects_invalid_actor_identity_before_db(
+    actor_type: Any,
+    actor_id: str | None,
+    message: str,
+) -> None:
+    with pytest.raises(GoalServiceError, match=message):
+        await GoalService.close_continuation(
+            "gcont_1",
+            status="failed",
+            actor_type=actor_type,
+            actor_id=actor_id,
+        )
+
+
 async def test_close_continuation_marks_one_active_continuation_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2096,7 +2121,12 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         staticmethod(_project_conversation_goal_snapshot),
     )
 
-    result = await GoalService.close_continuation("gcont_1", status="failed")
+    result = await GoalService.close_continuation(
+        "gcont_1",
+        status="failed",
+        actor_type="system",
+        actor_id="goal_workflow_primitives",
+    )
 
     assert result is not None
     assert result.status == "failed"
@@ -2106,8 +2136,8 @@ async def test_close_continuation_marks_one_active_continuation_failed(
             "event_type": "continuation_closed",
             "goal_id": "goal_1",
             "conversation_id": "conv_1",
-            "actor_type": "workflow",
-            "actor_id": "run_1",
+            "actor_type": "system",
+            "actor_id": "goal_workflow_primitives",
             "from_status": None,
             "to_status": None,
             "from_version": 3,
@@ -2181,7 +2211,11 @@ async def test_complete_continuation_projects_closed_event_for_panel_refresh(
         staticmethod(_project_conversation_goal_snapshot),
     )
 
-    result = await GoalService.complete_continuation("gcont_1")
+    result = await GoalService.complete_continuation(
+        "gcont_1",
+        actor_type="workflow",
+        actor_id="callback_run_1",
+    )
 
     assert result is not None
     assert result.status == "completed"
@@ -2191,7 +2225,7 @@ async def test_complete_continuation_projects_closed_event_for_panel_refresh(
             "goal_id": "goal_1",
             "conversation_id": "conv_1",
             "actor_type": "workflow",
-            "actor_id": "run_1",
+            "actor_id": "callback_run_1",
             "from_status": None,
             "to_status": None,
             "from_version": 4,
@@ -2334,6 +2368,8 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
         assert kwargs["goal"].id == "goal_1"
         assert kwargs["continuation"].id == "gcont_1"
         assert kwargs["previous_status"] == "active"
+        assert kwargs["actor_type"] == "workflow"
+        assert kwargs["actor_id"] == "stored_run_1"
         assert kwargs["now"] == _now()
         return 8
 
@@ -2396,6 +2432,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     assert result.should_run_follow_up is True
     assert result.summary == "Stored reply summary"
     assert result.source_event_id == "stored_reply_1"
+    assert result.actor_type == "workflow"
     assert result.actor_id == "stored_run_1"
     assert result.metadata == {"message_id": "stored_msg_1"}
     assert result.continuation_status == "completed"
@@ -2426,6 +2463,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_commits_after_j
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
         continuation_status="active",
     )
 
@@ -2477,6 +2516,8 @@ async def test_record_continuation_request_does_not_enqueue_when_feature_is_disa
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_ignored",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
         continuation_status="active",
     )
 
@@ -2516,6 +2557,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
         source_event_id="reply_1",
         continuation_status="active",
     )
@@ -2565,6 +2608,8 @@ async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_o
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
         continuation_status="active",
     )
     enqueue_called = False
@@ -2605,6 +2650,8 @@ def test_continuation_request_record_does_not_auto_continue_blocked_goal() -> No
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
     )
 
     assert record.should_run_follow_up is False
@@ -2727,26 +2774,30 @@ async def test_append_event_uses_stable_idempotency_key_and_rejects_conflicts() 
 
 
 class _ListEventsResult:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
     def mappings(self) -> _ListEventsResult:
         return self
 
     def all(self) -> list[Any]:
-        return []
+        return self.rows
 
     def one_or_none(self) -> None:
         return None
 
 
 class _ListEventsSession(_Session):
-    def __init__(self) -> None:
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         super().__init__()
+        self.rows = rows or []
         self.sql: str | None = None
         self.params: dict[str, Any] | None = None
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> _ListEventsResult:
         self.sql = str(statement)
         self.params = dict(params)
-        return _ListEventsResult()
+        return _ListEventsResult(self.rows)
 
 
 async def test_list_events_uses_sequence_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2765,14 +2816,31 @@ async def test_list_events_uses_sequence_cursor(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_list_recent_events_reads_latest_events_before_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _ListEventsSession()
+    rows = [
+        {
+            "id": f"gevt_{sequence}",
+            "goal_id": "goal_1",
+            "conversation_id": "conv_1",
+            "sequence": sequence,
+            "event_type": "checkpointed",
+            "actor_type": "agent",
+            "actor_id": "call_1",
+            "payload": {},
+            "evidence": [],
+            "created_at": _now(),
+        }
+        for sequence in (40, 39, 38)
+    ]
+    session = _ListEventsSession(rows)
 
     async def _get_database() -> _Db:
         return _Db(session)
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
 
-    assert await GoalService.list_recent_events("goal_1", before_sequence=41, limit=101) == []
+    events = await GoalService.list_recent_events("goal_1", before_sequence=41, limit=101)
+
+    assert [event.sequence for event in events] == [38, 39, 40]
     assert session.sql is not None
     assert "sequence < :before_sequence" in session.sql
     assert "ORDER BY sequence DESC" in session.sql

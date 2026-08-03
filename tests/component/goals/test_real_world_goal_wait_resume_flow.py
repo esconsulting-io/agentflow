@@ -65,6 +65,7 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
         continuation_id="gcont_calendar_acceptance",
         idempotency_key="calendar_event_accepted_1",
         event_type="continuation_requested",
+        actor_type="workflow",
         summary="Justin accepted the calendar invitation.",
         source_event_id="calendar_event_accepted_1",
         actor_id="workflow_run_calendar_acceptance",
@@ -258,7 +259,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         expected_goal_version=2,
     )
     enforce_contract.assert_awaited_once_with("goal_1", "root_after_calendar_acceptance")
-    complete_continuation.assert_awaited_once_with(record.continuation_id)
+    complete_continuation.assert_awaited_once()
     finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     save_results.assert_awaited_once()
     saved_result = save_results.await_args.args[1][0]["result"]

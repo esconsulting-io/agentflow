@@ -117,7 +117,12 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
             if job_id is not None:
                 await mark_cancelled(job_id, "Goal turn contract setup failed before checkpoint")
         finally:
-            await GoalService.close_continuation(continuation.id, status="failed")
+            await GoalService.close_continuation(
+                continuation.id,
+                status="failed",
+                actor_type="system",
+                actor_id="turn_contract",
+            )
         raise
     return checkpoint
 

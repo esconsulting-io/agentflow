@@ -154,7 +154,11 @@ async def run_goal_wake_follow_up(record: GoalContinuationRequestRecord) -> Goal
 async def _complete_resuming_continuation(record: GoalContinuationRequestRecord) -> None:
     if record.event_type != "continuation_requested" or record.continuation_status != "active":
         return
-    await GoalService.complete_continuation(record.continuation_id)
+    await GoalService.complete_continuation(
+        record.continuation_id,
+        actor_type=record.actor_type,
+        actor_id=record.actor_id,
+    )
 
 
 async def _create_continuation_run(

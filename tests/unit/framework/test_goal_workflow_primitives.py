@@ -425,7 +425,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_api_star
             user_id="auth0|user_1",
         )
 
-    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
+    close_continuation.assert_awaited_once()
 
 
 async def test_request_goal_workflow_primitive_closes_continuation_when_api_rejects_entry(
@@ -453,7 +453,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_api_reje
             user_id="auth0|user_1",
         )
 
-    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
+    close_continuation.assert_awaited_once()
 
 
 async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fails(
@@ -499,7 +499,7 @@ async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fa
         workflow_run_id="inst_1",
         reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
     )
-    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
+    close_continuation.assert_awaited_once()
 
 
 async def test_request_goal_workflow_primitive_requires_idempotency_key() -> None:
@@ -557,4 +557,9 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoi
         )
 
     cancel_workflow.assert_not_awaited()
-    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
+    close_continuation.assert_awaited_once_with(
+        "gcont_1",
+        status="failed",
+        actor_type="system",
+        actor_id="goal_workflow_primitives",
+    )

@@ -468,7 +468,12 @@ async def cancel_wait(
             raise GoalServiceError("cancel_wait requires an active durable wait for the current goal")
         cancelled = []
         for continuation in active_continuations:
-            closed = await GoalService.close_continuation(continuation.id, status="cancelled")
+            closed = await GoalService.close_continuation(
+                continuation.id,
+                status="cancelled",
+                actor_type="agent",
+                actor_id=call_id,
+            )
             if closed is not None:
                 cancelled.append(closed)
     except GoalServiceError as exc:

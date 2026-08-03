@@ -82,6 +82,7 @@ def _callback_record(
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type=event_type,
+        actor_type="workflow",
         summary="Reply webhook received",
         source_event_id="reply_1",
         actor_id="journey_1",

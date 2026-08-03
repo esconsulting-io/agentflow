@@ -456,11 +456,14 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
         created_at=now,
         updated_at=now,
     )
+    assert continuation.workflow_run_id is not None
     record = GoalContinuationRequestRecord(
         snapshot=snapshot,
         continuation_id=continuation.id,
         idempotency_key=RealTestDataFactory.create_unique_id("event"),
         event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id=continuation.workflow_run_id,
         continuation_status="completed",
     )
     root_call_id = internal_evals.goal_wake_follow_up_call_id(record)

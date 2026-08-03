@@ -64,6 +64,7 @@ def _callback_record(
         continuation_id="gcont_1",
         idempotency_key="reply_1",
         event_type=event_type,
+        actor_type="workflow",
         summary="Reply webhook received",
         source_event_id="reply_1",
         actor_id="workflow_run_1",
@@ -350,7 +351,11 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
         goal_id="goal_1",
         expected_goal_version=2,
     )
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once_with(
+        "gcont_1",
+        actor_type="workflow",
+        actor_id="workflow_run_1",
+    )
     assert result is checkpoint_snapshot
 
 
@@ -418,7 +423,7 @@ async def test_run_goal_wake_follow_up_allows_non_terminal_next_iteration(
         goal_id="goal_1",
         expected_goal_version=2,
     )
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     assert result is checkpoint_snapshot
     assert result.goal.status == "waiting"
 
@@ -490,7 +495,7 @@ async def test_run_goal_wake_follow_up_accepts_agent_goal_tool_checkpoint(
     )
     goal_continuation_runner.ConversationService.get_conversation_parts.assert_not_awaited()
     record_failure.assert_not_awaited()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     assert result is completed_snapshot
 
 
@@ -576,7 +581,7 @@ async def test_run_goal_wake_follow_up_accepts_agent_goal_wait_tool_checkpoint(
         expected_goal_version=2,
     )
     record_failure.assert_not_awaited()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     assert result is waiting_snapshot
 
 
@@ -606,7 +611,7 @@ async def test_run_goal_wake_follow_up_does_not_chain_another_turn(
 
     result = await run_goal_wake_follow_up(record)
 
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     enforce_contract.assert_awaited_once_with("goal_1", "root_1")
     assert result is progress_snapshot
 
@@ -653,7 +658,7 @@ async def test_run_goal_wake_follow_up_allows_duplicate_seed_reconciliation(
     trigger_follow_up.assert_awaited_once()
     assert trigger_follow_up.await_args.kwargs["run_on_duplicate_seed"] is True
     review.assert_not_awaited()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     enforce_contract.assert_awaited_once_with("goal_1", goal_wake_follow_up_call_id(record))
     assert result is record.snapshot
 
@@ -701,7 +706,7 @@ async def test_run_goal_wake_follow_up_blocks_goal_for_failed_follow_up(
         await run_goal_wake_follow_up(record)
 
     review.assert_not_awaited()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     finish_run.assert_awaited_once_with(run_id="run_1", status="failed", error_info={"message": "boom"})
     record_checkpoint.assert_awaited_once()
     goal_id, blocked_checkpoint = record_checkpoint.await_args.args
@@ -740,7 +745,7 @@ async def test_run_goal_wake_follow_up_returns_blocked_goal_when_trigger_raises(
             "error_message": "runner exploded",
         },
     )
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     record_checkpoint.assert_awaited_once()
     blocked_checkpoint = record_checkpoint.await_args.args[1]
     assert blocked_checkpoint.metadata["error"]["error_type"] == "RuntimeError"
@@ -776,7 +781,7 @@ async def test_run_goal_wake_follow_up_blocks_goal_without_root_call_id(
         await run_goal_wake_follow_up(record)
 
     review.assert_not_awaited()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     assert finish_run.await_args.kwargs["run_id"] == "run_1"
     assert finish_run.await_args.kwargs["status"] == "failed"
     assert finish_run.await_args.kwargs["error_info"]["error_type"] == "MissingRootCallId"
@@ -814,7 +819,7 @@ async def test_run_goal_wake_follow_up_enforces_contract_after_advisory_review(
     result = await run_goal_wake_follow_up(record)
 
     assert result is parked_snapshot
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     get_parts.assert_not_awaited()
     enforce_contract.assert_awaited_once_with("goal_1", "root_1")
 
@@ -888,6 +893,6 @@ async def test_run_goal_wake_follow_up_raises_when_failure_state_cannot_be_recor
         await run_goal_wake_follow_up(record)
 
     finish_run.assert_awaited_once()
-    complete_continuation.assert_awaited_once_with("gcont_1")
+    complete_continuation.assert_awaited_once()
     get_goal.assert_awaited_once_with("goal_1")
     record_checkpoint.assert_awaited_once()

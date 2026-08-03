@@ -36,9 +36,11 @@ from framework.goals.models import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTIVE_STATUS_VALUES,
     GOAL_ACTIVE_STATUSES,
+    GOAL_ACTOR_TYPE_VALUES,
     GOAL_JOURNAL_MAX_CHARS,
     GOAL_OPEN_STATUS_VALUES,
     GOAL_TERMINAL_STATUSES,
+    GoalActorType,
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
@@ -181,9 +183,10 @@ class GoalContinuationRequestRecord:
     continuation_id: str
     idempotency_key: str
     event_type: GoalEventType | None
+    actor_type: GoalActorType
+    actor_id: str
     summary: str | None = None
     source_event_id: str | None = None
-    actor_id: str | None = None
     metadata: dict[str, Any] | None = None
     continuation_status: GoalContinuationStatus | None = None
     duplicate: bool = False
@@ -210,6 +213,14 @@ def _new_id(prefix: str) -> str:
 
 def _event_id_for_idempotency(goal_id: str, idempotency_key: str) -> str:
     return f"{_EVENT_ID_PREFIX}_{uuid.uuid5(uuid.NAMESPACE_URL, f'{goal_id}:{idempotency_key}').hex[:16]}"
+
+
+def _validate_continuation_actor(actor_type: GoalActorType, actor_id: str | None) -> str:
+    if actor_type not in GOAL_ACTOR_TYPE_VALUES:
+        raise GoalServiceError(f"Unsupported goal actor type: {actor_type!r}")
+    if not isinstance(actor_id, str) or not actor_id or actor_id != actor_id.strip():
+        raise GoalServiceError("Goal continuation actor_id must be a non-empty exact string")
+    return actor_id
 
 
 def _json_dumps(value: Any) -> str:
@@ -1384,9 +1395,14 @@ class GoalService:
 
     @staticmethod
     async def close_continuation(
-        continuation_id: str, *, status: GoalContinuationStatus
+        continuation_id: str,
+        *,
+        status: GoalContinuationStatus,
+        actor_type: GoalActorType,
+        actor_id: str,
     ) -> GoalContinuationData | None:
         """Close one active continuation after its external owner fails or is cancelled."""
+        _validate_continuation_actor(actor_type, actor_id)
         if status not in {"cancelled", "failed"}:
             raise GoalServiceError("continuation close status must be 'cancelled' or 'failed'")
         now = utc_now_naive()
@@ -1407,6 +1423,8 @@ class GoalService:
                         goal=goal,
                         continuation=continuation,
                         previous_status=existing.status,
+                        actor_type=actor_type,
+                        actor_id=actor_id,
                         now=now,
                     )
                     await GoalService._project_conversation_goal_snapshot(
@@ -1634,6 +1652,7 @@ class GoalService:
             idempotency_key=payload.idempotency_key,
         )
         if existing_event is not None:
+            existing_actor_id = _validate_continuation_actor(existing_event.actor_type, existing_event.actor_id)
             continuation_status = continuation.status
             event_sequence: int | None = None
             closed_continuation: GoalContinuationData | None = None
@@ -1651,6 +1670,8 @@ class GoalService:
                         goal=goal,
                         continuation=completed,
                         previous_status=continuation.status,
+                        actor_type=existing_event.actor_type,
+                        actor_id=existing_actor_id,
                         now=now,
                     )
                     await GoalService._project_conversation_goal_snapshot(
@@ -1674,7 +1695,8 @@ class GoalService:
                     event_type=existing_event.event_type,
                     summary=existing_summary if isinstance(existing_summary, str) else payload.summary,
                     source_event_id=existing_event.source_event_id,
-                    actor_id=existing_event.actor_id,
+                    actor_type=existing_event.actor_type,
+                    actor_id=existing_actor_id,
                     metadata=existing_metadata if isinstance(existing_metadata, dict) else payload.metadata,
                     continuation_status=continuation_status,
                     duplicate=True,
@@ -1700,13 +1722,17 @@ class GoalService:
         if event_type == "continuation_ignored":
             event_payload["reason"] = ignore_reason
 
+        actor_id = _validate_continuation_actor(
+            payload.actor_type,
+            payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+        )
         event_sequence = await GoalService._append_event(
             session,
             event_type=event_type,
             goal_id=goal.id,
             conversation_id=goal.conversation_id,
             actor_type=payload.actor_type,
-            actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+            actor_id=actor_id,
             from_status=None,
             to_status=None,
             from_version=goal.version,
@@ -1733,6 +1759,8 @@ class GoalService:
                     goal=goal,
                     continuation=completed,
                     previous_status=continuation.status,
+                    actor_type=payload.actor_type,
+                    actor_id=actor_id,
                     now=now,
                 )
         await GoalService._project_conversation_goal_snapshot(
@@ -1753,7 +1781,8 @@ class GoalService:
                 event_type=event_type,
                 summary=payload.summary,
                 source_event_id=payload.source_event_id,
-                actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+                actor_type=payload.actor_type,
+                actor_id=actor_id,
                 metadata=payload.metadata,
                 continuation_status=continuation_status,
             ),
@@ -1817,6 +1846,7 @@ class GoalService:
             raise
 
         event_payload = event.payload
+        actor_id = _validate_continuation_actor(event.actor_type, event.actor_id)
         summary = event_payload.get("summary")
         metadata = event_payload.get("metadata")
         return GoalContinuationRequestRecord(
@@ -1826,14 +1856,21 @@ class GoalService:
             event_type=event.event_type,
             summary=summary if isinstance(summary, str) else None,
             source_event_id=event.source_event_id,
-            actor_id=event.actor_id,
+            actor_type=event.actor_type,
+            actor_id=actor_id,
             metadata=metadata if isinstance(metadata, dict) else None,
             continuation_status=continuation.status,
         )
 
     @staticmethod
-    async def complete_continuation(continuation_id: str) -> GoalContinuationData | None:
+    async def complete_continuation(
+        continuation_id: str,
+        *,
+        actor_type: GoalActorType,
+        actor_id: str,
+    ) -> GoalContinuationData | None:
         """Mark an active continuation handled after its follow-up run checkpoints the goal."""
+        _validate_continuation_actor(actor_type, actor_id)
         now = utc_now_naive()
         db = await get_database()
         try:
@@ -1851,6 +1888,8 @@ class GoalService:
                         goal=goal,
                         continuation=continuation,
                         previous_status=existing.status,
+                        actor_type=actor_type,
+                        actor_id=actor_id,
                         now=now,
                     )
                     await GoalService._project_conversation_goal_snapshot(
@@ -2508,6 +2547,8 @@ class GoalService:
         goal: GoalRunData,
         continuation: GoalContinuationData,
         previous_status: GoalContinuationStatus,
+        actor_type: GoalActorType,
+        actor_id: str,
         now: Any,
     ) -> int:
         return await GoalService._append_event(
@@ -2515,8 +2556,8 @@ class GoalService:
             event_type="continuation_closed",
             goal_id=continuation.goal_id,
             conversation_id=continuation.conversation_id,
-            actor_type="workflow",
-            actor_id=continuation.workflow_run_id or continuation.workflow_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
             from_status=None,
             to_status=None,
             from_version=goal.version,

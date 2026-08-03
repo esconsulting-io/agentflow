@@ -69,6 +69,7 @@ def _continuation_record(
         continuation_id=RealTestDataFactory.create_unique_id("gcont"),
         idempotency_key=RealTestDataFactory.create_unique_id("callback"),
         event_type="continuation_requested",
+        actor_type="workflow",
         summary="Customer reply received",
         source_event_id=RealTestDataFactory.create_unique_id("evt"),
         actor_id=RealTestDataFactory.create_unique_id("workflow_run"),

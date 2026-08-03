@@ -319,7 +319,12 @@ async def _close_failed_primitive_request(
                 reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
             )
     with suppress(Exception):
-        await GoalService.close_continuation(continuation.id, status="failed")
+        await GoalService.close_continuation(
+            continuation.id,
+            status="failed",
+            actor_type="system",
+            actor_id="goal_workflow_primitives",
+        )
 
 
 def _primitive(value: Any) -> GoalWorkflowPrimitiveType:

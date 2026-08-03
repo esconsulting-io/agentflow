@@ -37,6 +37,7 @@ def _record(request: GoalContinuationRequest) -> GoalContinuationRequestRecord:
         continuation_id="gcont_1",
         idempotency_key=request.idempotency_key,
         event_type="continuation_requested",
+        actor_type=request.actor_type,
         summary=request.summary,
         source_event_id=request.source_event_id,
         actor_id=request.actor_id,
@@ -228,6 +229,8 @@ async def test_event_wake_preserves_callback_body_and_maps_single_external_branc
             continuation_id="gcont_1",
             idempotency_key=request.idempotency_key,
             event_type="continuation_requested",
+            actor_type=request.actor_type,
+            actor_id="run_1",
             metadata=request.metadata,
             continuation_status="completed",
         )
