@@ -25,7 +25,13 @@ from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.attachment_formats import ATTACHMENT_SOURCE_TAGS
-from framework.attachments import delete_attachment, get_attachment_content, ingest_file, search_attachment_files
+from framework.attachments import (
+    build_attachment_excerpt,
+    delete_attachment,
+    get_attachment_content,
+    ingest_file,
+    search_attachment_files,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.access_control_service import require_conversation_access
@@ -62,6 +68,16 @@ class AttachmentListResponse(BaseModel):
     attachments: list[AttachmentResponse]
     total_count: int
     query_params: dict
+
+
+class AttachmentExcerptResponse(BaseModel):
+    """Bounded attachment text for transient citation previews."""
+
+    filename: str
+    file_type: str
+    size: int
+    excerpt: str
+    truncated: bool
 
 
 @overload
@@ -631,6 +647,24 @@ async def get_universal_attachment_content(
 ):
     """Get full text content of an attachment for preview."""
     return await get_attachment_document_view(current_user=current_user, file_id=file_id)
+
+
+@universal_router.get("/{file_id}/excerpt", response_model=AttachmentExcerptResponse)
+async def get_universal_attachment_excerpt(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    file_id: str = Path(..., description="The file ID"),
+):
+    """Get a bounded text excerpt for a transient attachment citation preview."""
+    metadata = await get_authorized_attachment_metadata(file_id, current_user)
+    excerpt, overflow_truncated = build_attachment_excerpt(metadata.get("text_excerpt") or "")
+
+    return AttachmentExcerptResponse(
+        filename=metadata["original_name"],
+        file_type=metadata["file_type"].replace(".", ""),
+        size=metadata["file_size"],
+        excerpt=excerpt,
+        truncated=bool(metadata.get("text_excerpt_truncated")) or overflow_truncated,
+    )
 
 
 # Universal attachment deletion (no agent requirement)

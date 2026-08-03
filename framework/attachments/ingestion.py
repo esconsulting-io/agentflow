@@ -37,6 +37,20 @@ logger = get_logger()
 # Configuration constants
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
 MAX_CONTEXT_TOKENS = 50_000  # Reasonable context limit
+ATTACHMENT_EXCERPT_MAX_CHARS = 280
+
+
+def build_attachment_excerpt(text: str) -> tuple[str, bool]:
+    """Return normalized hover-card text within the public response bound."""
+    normalized = " ".join(str(text or "").split())
+    if len(normalized) <= ATTACHMENT_EXCERPT_MAX_CHARS:
+        return normalized, False
+
+    content_limit = ATTACHMENT_EXCERPT_MAX_CHARS - 1
+    candidate = normalized[: content_limit + 1]
+    final_space = candidate.rfind(" ")
+    cutoff = final_space if final_space >= int(content_limit * 0.7) else content_limit
+    return f"{normalized[:cutoff].rstrip()}…", True
 
 
 @contextlib.asynccontextmanager
@@ -259,6 +273,8 @@ async def ingest_file(
 
         logger.info(f"Uploaded file to S3: {s3_key}")
 
+        text_excerpt, text_excerpt_truncated = build_attachment_excerpt(parsed_content["text"])
+
         # Create file metadata
         metadata = {
             "file_id": file_id,
@@ -271,6 +287,8 @@ async def ingest_file(
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": token_count,
             "summary": parsed_content["summary"],
+            "text_excerpt": text_excerpt,
+            "text_excerpt_truncated": text_excerpt_truncated,
             "file_path": file_path,
             "s3_key": s3_key,  # Store S3 key if available
             "source": source,
@@ -329,6 +347,8 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
                 "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
                 "estimated_tokens": metadata.get("estimated_tokens"),
                 "summary": metadata.get("summary"),
+                "text_excerpt": metadata.get("text_excerpt"),
+                "text_excerpt_truncated": metadata.get("text_excerpt_truncated"),
                 "s3_key": metadata.get("s3_key"),
                 "source": metadata.get("source"),
                 "source_metadata": metadata.get("source_metadata"),
@@ -524,6 +544,8 @@ async def ingest_bytes(
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "estimated_tokens": 0,
             "summary": f"Materialized {cleaned_source}",
+            "text_excerpt": "",
+            "text_excerpt_truncated": False,
             "file_path": "",
             "s3_key": s3_key,
             "source": cleaned_source,
@@ -576,6 +598,10 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
             "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
             "summary": attachment.metadata.get("summary") if attachment.metadata else None,
+            "text_excerpt": attachment.metadata.get("text_excerpt") if attachment.metadata else None,
+            "text_excerpt_truncated": (
+                attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None
+            ),
             "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
             "source": attachment.metadata.get("source") if attachment.metadata else None,
         }

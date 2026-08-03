@@ -1,6 +1,7 @@
 """Contract tests for strict attachment ingestion/retrieval behavior."""
 
 import base64
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -8,6 +9,74 @@ from framework.attachments import ingestion as ingestion_module
 from framework.database.connection import get_current_tenant, set_current_tenant
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
+    text = "  Alpha\n\n beta\t" + ("gamma " * 100)
+
+    excerpt, truncated = ingestion_module.build_attachment_excerpt(text)
+
+    assert excerpt.startswith("Alpha beta gamma")
+    assert len(excerpt) <= ingestion_module.ATTACHMENT_EXCERPT_MAX_CHARS
+    assert excerpt.endswith("…")
+    assert truncated is True
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monkeypatch, tmp_path):
+    source_path = tmp_path / "pricing.txt"
+    source_path.write_text("Enterprise pricing and onboarding details. " * 20)
+    stored_rows = []
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {
+                "text": "Enterprise pricing and onboarding details. " * 20,
+                "summary": "Pricing details",
+            }
+
+    class _FakeS3:
+        async def upload_file(self, *_args, **_kwargs):
+            return "attachments/universal/conv-1/pricing.txt"
+
+        async def delete_file(self, _key: str):
+            raise AssertionError("successful persistence must not roll back S3")
+
+    class _FakeDb:
+        async def create_attachment(self, attachment_data):
+            stored_rows.append(attachment_data)
+            return attachment_data
+
+    async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
+        return 120
+
+    async def _get_database():
+        return _FakeDb()
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant: str):
+        yield
+
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _path: _FakeParser())
+    monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
+    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    result = await ingestion_module.ingest_file(
+        file_path=str(source_path),
+        original_filename="pricing.txt",
+        agent_id="universal",
+        conversation_id="conv-1",
+        tenant="tenant-a",
+        uploaded_by_user_id="user-1",
+    )
+
+    assert len(result["metadata"]["text_excerpt"]) <= ingestion_module.ATTACHMENT_EXCERPT_MAX_CHARS
+    assert result["metadata"]["text_excerpt_truncated"] is True
+    assert len(stored_rows) == 1
+    assert stored_rows[0].metadata["text_excerpt"] == result["metadata"]["text_excerpt"]
+    assert stored_rows[0].metadata["text_excerpt_truncated"] is True
 
 
 @pytest.mark.asyncio
@@ -96,7 +165,10 @@ async def test_get_attachment_metadata_includes_content_type(monkeypatch):
         file_size = 4096
         content_type = "audio/mpeg"
         conversation_id = "conv-1"
-        metadata = {}
+        metadata = {
+            "text_excerpt": "Quarterly security review findings.",
+            "text_excerpt_truncated": False,
+        }
         uploaded_at = None
         file_path = "attachments/file-1_briefing.mp3"
 
@@ -114,6 +186,8 @@ async def test_get_attachment_metadata_includes_content_type(monkeypatch):
     assert result is not None
     assert result["file_type"] == ".mp3"
     assert result["content_type"] == "audio/mpeg"
+    assert result["text_excerpt"] == "Quarterly security review findings."
+    assert result["text_excerpt_truncated"] is False
 
 
 @pytest.mark.asyncio

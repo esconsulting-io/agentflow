@@ -11,7 +11,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import attachments as attachments_endpoints, document_viewer as document_viewer_endpoints
+from app.endpoints import (
+    attachment_access as attachment_access_endpoints,
+    attachments as attachments_endpoints,
+    document_viewer as document_viewer_endpoints,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 import framework.services.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -47,6 +51,8 @@ def universal_attachments_harness(monkeypatch):
         "search_calls": [],
         "attachment_contents": {},
         "attachment_metadata": {},
+        "authorized_metadata_calls": [],
+        "content_calls": [],
         "delete_success_default": True,
         "delete_success_map": {},
         "delete_calls": [],
@@ -112,13 +118,20 @@ def universal_attachments_harness(monkeypatch):
         )
         return list(state["search_results"])
 
-    async def _get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+    async def _get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        state["content_calls"].append({"file_id": file_id, "tenant": tenant, "metadata": metadata})
         return state["attachment_contents"].get(file_id)
 
     async def _get_authorized_attachment_metadata(
         file_id: str,
         _current_user: AuthenticatedPrincipal,
     ) -> dict[str, Any]:
+        state["authorized_metadata_calls"].append(file_id)
         metadata = state["attachment_metadata"].get(file_id)
         if metadata is None and file_id in state["attachment_contents"]:
             metadata = state["attachment_contents"][file_id]["metadata"]
@@ -360,6 +373,119 @@ async def test_get_universal_attachment_content_formats_file_type(
     assert payload["filename"] == "report.pdf"
     assert payload["file_type"] == "pdf"
     assert payload["content"] == "pdf body"
+
+
+async def test_get_universal_attachment_excerpt_uses_persisted_bounded_metadata_without_s3(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    universal_attachments_harness["attachment_metadata"]["universal-file-excerpt"] = {
+        "file_id": "universal-file-excerpt",
+        "original_name": "pricing.pdf",
+        "file_type": ".pdf",
+        "file_size": 2048,
+        "text_excerpt": "Enterprise plans include priority onboarding. " * 20,
+        "text_excerpt_truncated": True,
+    }
+
+    response = await api_client.get("/api/v1/attachments/universal-file-excerpt/excerpt")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["filename"] == "pricing.pdf"
+    assert payload["file_type"] == "pdf"
+    assert payload["size"] == 2048
+    assert len(payload["excerpt"]) <= 280
+    assert payload["excerpt"].endswith("…")
+    assert payload["truncated"] is True
+    assert universal_attachments_harness["authorized_metadata_calls"] == ["universal-file-excerpt"]
+    assert universal_attachments_harness["content_calls"] == []
+
+
+async def test_get_universal_attachment_excerpt_does_not_parse_legacy_content_on_read(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    file_id = "legacy-file-excerpt"
+    metadata = {
+        "file_id": file_id,
+        "original_name": "legacy.txt",
+        "file_type": ".txt",
+        "file_size": 500,
+    }
+    universal_attachments_harness["attachment_metadata"][file_id] = metadata
+    universal_attachments_harness["attachment_contents"][file_id] = {
+        "metadata": metadata,
+        "content": {"summary": "legacy", "text": "word " * 100},
+    }
+
+    response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "filename": "legacy.txt",
+        "file_type": "txt",
+        "size": 500,
+        "excerpt": "",
+        "truncated": False,
+    }
+    assert universal_attachments_harness["content_calls"] == []
+
+
+async def test_get_universal_attachment_excerpt_rejects_missing_attachment_before_content_read(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.get("/api/v1/attachments/missing-file/excerpt")
+
+    assert response.status_code == 404
+    assert universal_attachments_harness["content_calls"] == []
+
+
+async def test_get_universal_attachment_excerpt_crosses_real_conversation_authorization(
+    api_client: AsyncClient, universal_attachments_harness, monkeypatch
+):
+    file_id = "conversation-scoped-excerpt"
+    metadata = {
+        "file_id": file_id,
+        "original_name": "security-review.docx",
+        "file_type": ".docx",
+        "file_size": 8192,
+        "conversation_id": "conv-1",
+        "text_excerpt": "The review found no critical issues.",
+        "text_excerpt_truncated": False,
+    }
+    allow_conversation = True
+    access_calls = []
+
+    async def _get_attachment_metadata(requested_file_id: str, tenant: str | None = None):
+        assert requested_file_id == file_id
+        assert tenant == "test-tenant"
+        return metadata
+
+    async def _is_tenant_admin(_current_user, *, detail: str):  # noqa: ARG001
+        return False
+
+    async def _require_conversation_access(conversation_id: str, user_id: str):
+        access_calls.append((conversation_id, user_id))
+        if not allow_conversation:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    monkeypatch.setattr(
+        attachments_endpoints,
+        "get_authorized_attachment_metadata",
+        attachment_access_endpoints.get_authorized_attachment_metadata,
+    )
+    monkeypatch.setattr(attachment_access_endpoints, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(attachment_access_endpoints, "is_tenant_admin_principal", _is_tenant_admin)
+    monkeypatch.setattr(attachment_access_endpoints, "require_conversation_access", _require_conversation_access)
+
+    allowed_response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+    allow_conversation = False
+    denied_response = await api_client.get(f"/api/v1/attachments/{file_id}/excerpt")
+
+    assert allowed_response.status_code == 200
+    assert allowed_response.json()["excerpt"] == "The review found no critical issues."
+    assert denied_response.status_code == 404
+    assert len(access_calls) == 2
+    assert universal_attachments_harness["content_calls"] == []
 
 
 async def test_universal_attachment_delete_success(api_client: AsyncClient, universal_attachments_harness):
