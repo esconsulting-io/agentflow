@@ -269,24 +269,6 @@ async def _load_config(
     )
 
 
-async def _persist_config(
-    config_key: str,
-    request: PromptConfigurationRequest,
-    current_user: AuthenticatedPrincipal,
-) -> dict[str, Any]:
-    """Publish the tenant-default prompt config row for an agent."""
-    prompt_config_service = await get_prompt_config_service()
-    persisted = await prompt_config_service.publish_tenant_prompt_config(
-        agent_id=config_key,
-        block_ids=request.block_ids,
-        custom_instructions=None,
-        actor_user_id=current_user.user_id,
-        expected_revision=request.expected_revision,
-        block_mutations=[mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations],
-    )
-    return prompt_config_service.to_runtime_config(persisted)
-
-
 async def _build_prompt_preview(
     agent_name: str,
     request: PromptConfigurationDraft,
@@ -408,6 +390,8 @@ async def _reset_config(
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     persisted = await prompt_config_service.reset_tenant_prompt_config(
         agent_id=config_key,
+        agent_name=agent_name,
+        role=role,
         default_block_ids=defaults["block_ids"],
         snapshot_blocks=snapshot_blocks,
         actor_user_id=current_user.user_id,
@@ -445,12 +429,15 @@ async def _save_and_persist(
             },
         )
     prompt_config_service = await get_prompt_config_service()
+    block_mutations = [mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations]
     try:
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
             agent_id=config_key,
+            agent_name=agent_name,
+            role=role,
             block_ids=request.block_ids,
             custom_instructions=None,
-            block_mutations=[mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations],
+            block_mutations=block_mutations,
         )
     except (ValueError, PromptBlockContractError) as exc:
         raise HTTPException(
@@ -475,7 +462,17 @@ async def _save_and_persist(
         ) from exc
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     try:
-        persisted = await _persist_config(config_key, request, current_user)
+        persisted_row = await prompt_config_service.publish_tenant_prompt_config(
+            agent_id=config_key,
+            agent_name=agent_name,
+            role=role,
+            block_ids=request.block_ids,
+            custom_instructions=None,
+            actor_user_id=current_user.user_id,
+            expected_revision=request.expected_revision,
+            block_mutations=block_mutations,
+        )
+        persisted = prompt_config_service.to_runtime_config(persisted_row)
     except (ValueError, PromptBlockContractError) as exc:
         raise HTTPException(
             status_code=400,
@@ -740,6 +737,8 @@ async def _preview_system_prompt_for_agent(
             try:
                 prompt_config, draft_db_prompt_blocks = await prompt_config_service.preview_tenant_prompt_state(
                     agent_id=agent_db_id,
+                    agent_name=agent.name,
+                    role=_role(agent),
                     block_ids=request.prompt_config.block_ids,
                     custom_instructions=None,
                     block_mutations=[
@@ -916,6 +915,7 @@ async def _preview_system_prompt_for_agent(
         rendered_content_by_id = dict(context_blocks_snapshot)
         if prompt_block_overrides:
             request_context.set_prompt_block_overrides(prompt_block_overrides)
+        request_context.set_db_prompt_block_rows(db_prompt_blocks)
         prompt_block_payloads = runtime_db_prompt_blocks(
             db_prompt_blocks,
             prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
@@ -943,6 +943,7 @@ async def _preview_system_prompt_for_agent(
             role=_role(agent),
             prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
             prompt_block_overrides=prompt_block_overrides,
+            db_prompt_blocks=db_prompt_blocks,
         )
         if memory_prompt_reminders:
             runtime_prompt_groups.add_reminders(memory_prompt_reminders, name_prefix="memory_reminder")

@@ -135,6 +135,7 @@ def test_catalog_uses_block_type_and_placement_for_lanes_and_source_kind() -> No
 
 
 def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
+    owner_agent_id = "agent-a"
     registration = PromptBlockRegistration(
         name="personalized",
         builder=lambda: None,
@@ -152,7 +153,7 @@ def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
         "ttl": 300,
         "enabled": True,
         "revision": 2,
-        "owner_agent_id": "agent-1",
+        "owner_agent_id": owner_agent_id,
         "body": "Hello {{ user_name }}",
     }
 
@@ -160,7 +161,7 @@ def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
 
     assert item.source_kind == "template"
     assert item.ownership == "agent"
-    assert item.owner_agent_id == "agent-1"
+    assert item.owner_agent_id == owner_agent_id
     assert item.capabilities.can_edit is True
     assert item.used_inputs == ["user_name"]
 
@@ -319,6 +320,76 @@ def test_default_snapshot_freezes_effective_authored_blocks_in_order() -> None:
     assert all("action" not in snapshot and "expected_revision" not in snapshot for snapshot in snapshots)
 
 
+def test_named_dynamic_block_is_available_without_inheriting_another_agents_default_or_metadata() -> None:
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="crm_context",
+            description="Code description",
+            builder=lambda: None,
+            agents=["MainAgent", "RecordsAgent"],
+            configurable=True,
+        )
+    )
+
+    custom_catalog = build_prompt_block_catalog(
+        agent_name="UserCreatedAgent",
+        role=ExecutionType.SUB_AGENT,
+        prompt_block_overrides={
+            "crm_context": {
+                "agents": ["MainAgent"],
+                "description": "MainAgent description",
+            }
+        },
+        registry=registry,
+    )
+    retargeted_catalog = build_prompt_block_catalog(
+        agent_name="UserCreatedAgent",
+        role=ExecutionType.SUB_AGENT,
+        prompt_block_overrides={
+            "crm_context": {
+                "agents": ["UserCreatedAgent"],
+                "description": "Custom agent description",
+            }
+        },
+        registry=registry,
+    )
+
+    assert [item.id for item in custom_catalog] == ["crm_context"]
+    assert custom_catalog[0].description == "Code description"
+    assert default_prompt_block_ids(custom_catalog) == []
+    assert default_prompt_block_ids(retargeted_catalog) == ["crm_context"]
+    assert retargeted_catalog[0].description == "Custom agent description"
+
+
+def test_prospective_custom_agent_defaults_exclude_named_agent_context() -> None:
+    catalog = build_prompt_block_catalog(
+        agent_name="__prospective_agent__",
+        role=ExecutionType.SUB_AGENT,
+    )
+    available_ids = {item.id for item in catalog}
+    named_agent_context = {"about_user", "company_context", "crm_context", "tasks_overview"}
+
+    assert named_agent_context <= available_ids
+    assert default_prompt_block_ids(catalog) == [
+        "context_model",
+        "sub_agent_context",
+        "communication",
+        "instructions",
+        "answer_format",
+        "tool_guidance",
+        "artifact_reuse",
+        "cached_results",
+        "mentions",
+        "citations",
+        "error_handling",
+        "available_artifacts",
+        "available_knowledge_bases",
+        "available_skills",
+        "available_wiki",
+    ]
+
+
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
     shared = {
         "name": "tenant_rules",
@@ -394,3 +465,44 @@ def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> 
     assert tenant_rules.enabled is True
     assert tenant_rules.body == "Creation-time rules"
     assert tenant_rules.has_shared_baseline is False
+
+
+def test_agent_catalog_only_offers_baselines_that_target_the_agent() -> None:
+    owned_role = {
+        "name": "role",
+        "description": "Custom role",
+        "message": "system",
+        "type": "static",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": 10,
+        "ttl": None,
+        "agents": [],
+        "owner_agent_id": "agent-1",
+        "enabled": True,
+        "revision": 1,
+        "body": "Custom role body",
+    }
+    main_agent_role = {
+        **owned_role,
+        "owner_agent_id": None,
+        "agents": ["MainAgent"],
+        "body": "MainAgent role body",
+    }
+    owned_crm_context = {
+        **owned_role,
+        "name": "crm_context",
+        "body": "Custom CRM context",
+    }
+
+    catalog = build_agent_prompt_block_catalog(
+        agent_name="UserCreatedAgent",
+        owner_agent_id="agent-1",
+        role=ExecutionType.SUB_AGENT,
+        db_prompt_blocks=[main_agent_role, owned_role, owned_crm_context],
+    )
+    baselines = {item.id: item.has_shared_baseline for item in catalog}
+
+    assert baselines["role"] is False
+    assert baselines["crm_context"] is True

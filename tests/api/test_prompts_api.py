@@ -236,10 +236,13 @@ class InMemoryPromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: Any,
         block_ids: list[str],
         custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        del agent_name, role
         if custom_instructions is not None:
             raise ValueError("custom_instructions is not supported by Prompt Builder")
         selected = list(validate_prompt_block_ids(block_ids, field_name="block_ids"))
@@ -261,13 +264,15 @@ class InMemoryPromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: Any,
         block_ids: list[str],
         custom_instructions: str | None,
         actor_user_id: str,
         expected_revision: int,
         block_mutations: list[dict[str, Any]],
     ) -> SimpleNamespace:
-        del actor_user_id
+        del actor_user_id, agent_name, role
         self.publish_calls.append(
             {
                 "agent_id": agent_id,
@@ -298,12 +303,14 @@ class InMemoryPromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: Any,
         default_block_ids: list[str],
         snapshot_blocks: list[dict[str, Any]],
         actor_user_id: str,
         expected_revision: int,
     ) -> SimpleNamespace:
-        del actor_user_id, snapshot_blocks
+        del actor_user_id, agent_name, role, snapshot_blocks
         config = {
             "block_ids": list(default_block_ids),
             "updated_at": datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
@@ -1451,148 +1458,53 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
     assert captures["vision_calls"][-1]["model"] == "vision-model"
 
 
-async def test_full_prompt_preview_routes_registered_dynamic_context_blocks(prompt_api_harness, monkeypatch):
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+async def test_full_prompt_preview_routes_database_defined_dynamic_block(prompt_api_harness, monkeypatch):
+    from framework.prompts.catalog import build_agent_prompt_block_catalog as real_build_agent_prompt_block_catalog
     from framework.prompts.runtime_blocks import route_configured_registered_prompt_blocks as real_route_configured
 
     agent_id = prompt_api_harness["agent_id"]
-    snapshot = dict(prompt_block_registry._blocks)
-    try:
-        prompt_block_registry._blocks = {}
+    database_block = {
+        "name": "browser_turn_context",
+        "description": "Browser context",
+        "type": "dynamic",
+        "body": "<browser_turn_context>current page</browser_turn_context>",
+        "message": "user",
+        "mode": "real_time",
+        "scope": "turn",
+        "tags": [],
+        "agents": [],
+        "order": 50,
+        "ttl": None,
+        "enabled": True,
+        "revision": 1,
+        "owner_agent_id": agent_id,
+    }
 
-        def dynamic_builder(**_kwargs: Any) -> str:
-            return ""
+    async def _load_db_prompt_blocks(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        return [database_block]
 
-        prompt_block_registry._register(
-            PromptBlockRegistration(
-                name="stable_context",
-                agents=["PromptAgent"],
-                builder=dynamic_builder,
-                configurable=True,
-                scope="conversation",
-                order=10,
-            )
-        )
-        prompt_block_registry._register(
-            PromptBlockRegistration(
-                name="turn_context",
-                agents=["PromptAgent"],
-                builder=dynamic_builder,
-                configurable=True,
-                scope="turn",
-                order=20,
-            )
-        )
-        prompt_block_registry._register(
-            PromptBlockRegistration(
-                name="turn_reminder",
-                agents=["PromptAgent"],
-                builder=dynamic_builder,
-                configurable=True,
-                scope="turn",
-                tags=["reminder"],
-                order=30,
-            )
-        )
+    async def _build_registered_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {}, [database_block]
 
-        async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
-            return (
-                {
-                    "stable_context": "<stable_context>stable preview</stable_context>",
-                    "turn_context": "<turn_context>turn preview</turn_context>",
-                    "turn_reminder": "<turn_reminder>remember preview</turn_reminder>",
-                },
-                [],
-            )
+    monkeypatch.setattr(prompts_endpoints, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(catalog_projection, "build_agent_prompt_block_catalog", real_build_agent_prompt_block_catalog)
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+    monkeypatch.setattr(prompts_endpoints, "route_configured_registered_prompt_blocks", real_route_configured)
+    prompt_api_harness["prompt_config_service"]._default_configs[agent_id] = {
+        "block_ids": [database_block["name"]],
+        "revision": 1,
+        "configuration_source": "tenant_custom",
+        "updated_at": datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
+    }
 
-        monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
-        original_catalog_builder = prompts_endpoints.build_prompt_block_catalog
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"message": "Hello there"},
+    )
 
-        def _catalog_with_registered_blocks(**kwargs: Any) -> list[PromptBlockCatalogItem]:
-            catalog = original_catalog_builder(**kwargs)
-            for block_id, message, scope, order in (
-                ("stable_context", "system", "conversation", 10),
-                ("turn_context", "user", "turn", 20),
-                ("turn_reminder", "user", "turn", 30),
-            ):
-                catalog.append(
-                    PromptBlockCatalogItem(
-                        id=block_id,
-                        label=block_id,
-                        description=block_id,
-                        category="context",
-                        block_type="dynamic",
-                        source_kind="managed_runtime",
-                        ownership="framework",
-                        lane="conversation_context" if message == "system" else "user_turn_context",
-                        body=None,
-                        message=message,
-                        mode="cached",
-                        scope=scope,
-                        tags=["reminder"] if block_id == "turn_reminder" else [],
-                        order=order,
-                        ttl=None,
-                        enabled=True,
-                        revision=None,
-                        owner_agent_id=None,
-                        has_shared_baseline=True,
-                        slot_id=f"slot:{block_id}",
-                        slot_index=order,
-                        used_inputs=[],
-                        capabilities=PromptBlockCapabilities(
-                            can_edit=False,
-                            can_remove=True,
-                            can_reorder=True,
-                            can_duplicate=False,
-                            can_change_placement=False,
-                        ),
-                    )
-                )
-            return catalog
-
-        monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _catalog_with_registered_blocks)
-
-        def _project_catalog_with_registered_blocks(
-            *,
-            agent_name: str,
-            owner_agent_id: str | None,
-            db_prompt_blocks: list[dict[str, Any]],
-            role: Any = None,
-        ) -> list[PromptBlockCatalogItem]:
-            del owner_agent_id
-            return _catalog_with_registered_blocks(
-                agent_name=agent_name,
-                role=role,
-                db_prompt_blocks=db_prompt_blocks,
-            )
-
-        monkeypatch.setattr(
-            catalog_projection,
-            "build_agent_prompt_block_catalog",
-            _project_catalog_with_registered_blocks,
-        )
-        monkeypatch.setattr(prompts_endpoints, "route_configured_registered_prompt_blocks", real_route_configured)
-        prompt_api_harness["prompt_config_service"]._default_configs[agent_id] = {
-            "block_ids": ["stable_context", "turn_context", "turn_reminder"],
-            "revision": 1,
-            "configuration_source": "tenant_custom",
-            "updated_at": datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
-        }
-
-        resp = await _request(
-            "POST",
-            f"/api/v1/agent/{agent_id}/prompts/full-preview",
-            json={"message": "Hello there"},
-        )
-    finally:
-        prompt_block_registry._blocks = snapshot
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "<stable_context>stable preview</stable_context>" in data["system_prompt"]
-    user_content = data["messages"][-1]["content"]
-    assert "<turn_context>turn preview</turn_context>" in user_content
-    assert "<turn_reminder>remember preview</turn_reminder>" in user_content
+    assert resp.status_code == 200, resp.text
+    assert database_block["body"] in resp.json()["messages"][-1]["content"]
 
 
 async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(prompt_api_harness, monkeypatch):

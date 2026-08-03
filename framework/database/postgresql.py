@@ -3717,6 +3717,7 @@ class PostgreSQLDatabase(
         self,
         *,
         agent_id: str,
+        agent_name: str,
         block_ids: list[str],
         custom_instructions: str | None,
         actor_user_id: str,
@@ -3859,11 +3860,20 @@ class PostgreSQLDatabase(
 
                 if db_backed_block_ids:
                     resolved_result = await session.execute(
-                        select(PromptBlock.name).where(
+                        select(PromptBlock.name)
+                        .where(
                             PromptBlock.name.in_(db_backed_block_ids),
                             PromptBlock.is_active.is_(True),
-                            or_(PromptBlock.owner_agent_id.is_(None), PromptBlock.owner_agent_id == agent_id),
+                            PromptBlock.enabled.is_(True),
+                            or_(
+                                PromptBlock.owner_agent_id == agent_id,
+                                and_(
+                                    PromptBlock.owner_agent_id.is_(None),
+                                    or_(PromptBlock.agents == [], PromptBlock.agents.contains([agent_name])),
+                                ),
+                            ),
                         )
+                        .with_for_update()
                     )
                     resolved_names = set(resolved_result.scalars().all())
                     missing = [name for name in db_backed_block_ids if name not in resolved_names]

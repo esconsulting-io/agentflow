@@ -10,7 +10,6 @@ from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
@@ -237,7 +236,7 @@ def test_configured_dynamic_block_names_rejects_unavailable_selection():
         )
 
 
-def test_configured_dynamic_block_names_rejects_non_targeted_disabled_override():
+def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -248,13 +247,12 @@ def test_configured_dynamic_block_names_rejects_non_targeted_disabled_override()
         )
     )
 
-    with pytest.raises(PromptBlockContractError, match="disabled blocks"):
-        configured_dynamic_block_names(
-            "TestAgent",
-            {"block_ids": ["shared_context"]},
-            prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
-            registry=registry,
-        )
+    assert configured_dynamic_block_names(
+        "TestAgent",
+        {"block_ids": ["shared_context"]},
+        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+        registry=registry,
+    ) == ["shared_context"]
 
 
 def test_default_dynamic_block_ids_honor_metadata_override_targeting():
@@ -446,30 +444,6 @@ def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_confi
         "<automatic_context>automatic</automatic_context>",
         "<selected_context>selected</selected_context>",
     ]
-
-
-def test_route_configured_registered_prompt_blocks_includes_agent_owned_db_dynamic_blocks():
-    groups = route_configured_registered_prompt_blocks(
-        {"agent_context": "<agent_context>agent-owned</agent_context>"},
-        agent_name="TestAgent",
-        role=ExecutionType.AGENT,
-        prompt_config={"block_ids": ["agent_context"]},
-        db_prompt_blocks=[
-            {
-                "name": "agent_context",
-                "type": "dynamic",
-                "message": "system",
-                "scope": "conversation",
-                "mode": "real_time",
-                "tags": [],
-                "order": 10,
-                "owner_agent_id": "db-agent-1",
-                "enabled": True,
-            }
-        ],
-    )
-
-    assert groups.sorted_system() == ["<agent_context>agent-owned</agent_context>"]
 
 
 def test_route_configured_registered_prompt_blocks_honors_agent_assignment():

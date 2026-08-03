@@ -77,6 +77,8 @@ async def _apply_prompt_composition_in_session(
     try:
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
             agent_id=agent_id,
+            agent_name=agent_name,
+            role=ExecutionType.SUB_AGENT,
             block_ids=block_ids,
             custom_instructions=None,
             block_mutations=block_mutations,

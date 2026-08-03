@@ -2,7 +2,7 @@
 roles:
 - sub_agent
 category: capabilities
-description: Delegation semantics and output syntax for sub-agents
+description: Delegation semantics and response behavior for sub-agents
 ---
 Treat the delegation payload (input message, entity context, IDs, prior tool results) as your full brief. Infer reasonable defaults (today's date, current user) when unspecified.
 
@@ -16,8 +16,6 @@ For simple retrieval, go straight to the first needed tool call. Emit progress o
 
 For cached retrieval results, follow the cached-result handoff and analysis rules.
 
-**Output syntax:**
-- Mentions / citations: use `<cite>` for tool-output URLs and `<mention>` for entities.
-- Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` payload syntax for 5+ rows. For 1–4 records, use bullets or mention tags. Never raw `<table>` or markdown pipe tables.
+For 5+ structured rows, use `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />`. For 1–4 records, use bullets or mention tags. Never use raw `<table>` or markdown pipe tables.
 
-For background work, report meaningful progress. State blockers plainly instead of guessing or stalling.
+State blockers plainly instead of guessing or stalling.

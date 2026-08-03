@@ -193,20 +193,6 @@ def test_prompt_configuration_response_requires_effective_projection_and_catalog
         )
 
 
-def test_default_config_is_configurable_only_in_canonical_cross_lane_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    catalog = [
-        SimpleNamespace(id="editable-static", enabled=True, capabilities=SimpleNamespace(can_remove=True)),
-        SimpleNamespace(id="locked", enabled=True, capabilities=SimpleNamespace(can_remove=False)),
-        SimpleNamespace(id="editable-dynamic", enabled=True, capabilities=SimpleNamespace(can_remove=True)),
-        SimpleNamespace(id="disabled", enabled=False, capabilities=SimpleNamespace(can_remove=True)),
-    ]
-    assert prompts_endpoint._get_default_prompt_config(catalog) == {
-        "block_ids": ["editable-static", "editable-dynamic"]
-    }
-
-
 def test_saved_config_fails_loudly_on_dangling_reference() -> None:
     catalog = [
         SimpleNamespace(
@@ -266,13 +252,12 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
     service = SimpleNamespace(
         preview_tenant_prompt_state=AsyncMock(),
         get_tenant_prompt_config=AsyncMock(),
+        publish_tenant_prompt_config=AsyncMock(),
     )
     monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: "b" * 64)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
-    persist = AsyncMock()
-    monkeypatch.setattr(prompts_endpoint, "_persist_config", persist)
 
     with pytest.raises(HTTPException) as exc_info:
         await prompts_endpoint._save_and_persist(
@@ -289,7 +274,7 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
         "catalog_revision": "b" * 64,
     }
     service.preview_tenant_prompt_state.assert_not_awaited()
-    persist.assert_not_awaited()
+    service.publish_tenant_prompt_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -297,17 +282,13 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
     service = SimpleNamespace(
         preview_tenant_prompt_state=AsyncMock(return_value=({"block_ids": [], "custom_instructions": None}, [])),
         get_tenant_prompt_config=AsyncMock(return_value=None),
+        publish_tenant_prompt_config=AsyncMock(side_effect=PromptConfigRevisionConflict(7, resource_id="role")),
     )
     monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "project_prompt_block_ids", lambda *_args: [])
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
-    monkeypatch.setattr(
-        prompts_endpoint,
-        "_persist_config",
-        AsyncMock(side_effect=PromptConfigRevisionConflict(7, resource_id="role")),
-    )
 
     with pytest.raises(HTTPException) as exc_info:
         await prompts_endpoint._save_and_persist(
@@ -338,13 +319,12 @@ async def test_save_maps_reset_of_baseline_less_block_to_400(monkeypatch: pytest
             return_value=({"block_ids": ["tenant_playbook"], "custom_instructions": None}, [])
         ),
         get_tenant_prompt_config=AsyncMock(return_value=None),
+        publish_tenant_prompt_config=AsyncMock(),
     )
     monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
-    persist = AsyncMock()
-    monkeypatch.setattr(prompts_endpoint, "_persist_config", persist)
 
     with pytest.raises(HTTPException) as exc_info:
         await prompts_endpoint._save_and_persist(
@@ -360,7 +340,7 @@ async def test_save_maps_reset_of_baseline_less_block_to_400(monkeypatch: pytest
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["message"] == "Invalid prompt composition"
     assert "tenant_playbook" in exc_info.value.detail["error"]
-    persist.assert_not_awaited()
+    service.publish_tenant_prompt_config.assert_not_awaited()
 
 
 @pytest.mark.asyncio

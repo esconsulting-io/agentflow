@@ -2,26 +2,17 @@
 agents:
 - MainAgent
 category: capabilities
-description: Tables, charts, artifacts, mentions, and citations
+description: Rich UI syntax for tables, charts, artifacts, and calendars
 ---
 <ui>
 Use XML tags for rich UI (auto-parsed). Mix with markdown.
-
-**IDs belong inside XML components, not in prose.**
-Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative text. Every ID-bearing reference goes inside one of the XML components below (`<mention>`, `<cite>`, `<tasks>`, `<meetings>`, `<calendar>`, etc.) — the UI parser extracts IDs into structured fields and renders interactive cards. In plain prose, refer to entities by their human-readable name only ("Acme Corp", "Justin's 1:1 with Priya", "the Q4 renewal task"). Exception: the user explicitly asked for the ID.
 
 **When to use:**
 - For display-only views, prefer emitting a rich UI/artifact tag directly when that tag's instructions say the frontend
   can hydrate its data from dates, filters, IDs, cache refs, or other metadata. Do not call tools or sub-agents first
   just to pre-fill data the rendered UI will fetch for the user. Use tools first only when you need exact records in
   your prose, IDs to reference/highlight, counts or analysis, eligibility checks, or action-specific payloads.
-- Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
-  Instead use bullets or a cite tag + accompanying list, for example:
-  `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
-  `- **Owner:** Justin Swansburg`
-  `- **Industry:** Agriculture`
-  `- **Type:** Competitor`
-  `- **Created:** 2025-02-13`
+- Tables → ONLY for 5+ rows of structured data. For 1-4 records, use bullets or a dedicated UI component.
 - Do not use markdown backticks for business metadata like IDs, names, or tags
 - Use `<code>`/`<json>` ONLY for actual code snippets or structured payloads
 - For markdown code fences, ALWAYS include an explicit language when known:

@@ -11,6 +11,7 @@ import uuid
 
 from framework.database.base import PromptConfigData, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, get_database
+from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import (
     default_prompt_block_message,
     default_prompt_block_mode,
@@ -80,6 +81,8 @@ class PromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: ExecutionType | str,
         block_ids: list[str],
         custom_instructions: str | None,
         actor_user_id: str,
@@ -89,9 +92,11 @@ class PromptConfigService:
         """Publish a tenant-default prompt config."""
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
-        rows = await db.list_prompt_blocks(owner_agent_id=agent_id)
+        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
+            agent_name=agent_name,
+            role=role,
             rows=rows,
             block_mutations=block_mutations,
         )
@@ -102,13 +107,18 @@ class PromptConfigService:
         try:
             persisted = await db.publish_tenant_prompt_config(
                 agent_id=agent_id,
+                agent_name=agent_name,
                 block_ids=validated_block_ids,
                 custom_instructions=validated_custom_instructions,
                 actor_user_id=actor_user_id,
                 expected_revision=expected_revision,
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
-                db_backed_block_ids=_db_backed_block_ids(validated_block_ids),
+                db_backed_block_ids=_db_backed_block_ids(
+                    validated_block_ids,
+                    agent_name=agent_name,
+                    role=role,
+                ),
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
@@ -122,15 +132,19 @@ class PromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: ExecutionType | str,
         block_ids: list[str],
         custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
-        rows = await db.list_prompt_blocks(owner_agent_id=agent_id)
+        rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
+            agent_name=agent_name,
+            role=role,
             rows=rows,
             block_mutations=block_mutations,
         )
@@ -179,11 +193,21 @@ class PromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: ExecutionType | str,
         rows: list[Any],
         block_mutations: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
+        registrations_by_name = {
+            registration.name: registration
+            for registration in prompt_block_registry.list(
+                agent_name,
+                role=role,
+                renderable_only=True,
+            )
+        }
         materialized: list[dict[str, Any]] = []
         for mutation in block_mutations:
             action = mutation.get("action")
@@ -191,7 +215,7 @@ class PromptConfigService:
                 block_id = mutation["block_id"]
                 owned = owned_by_name.get(block_id)
                 shared = shared_by_name.get(block_id)
-                registration = prompt_block_registry.get_block(block_id)
+                registration = registrations_by_name.get(block_id)
                 if owned is None:
                     raise ValueError(f"Prompt block {block_id!r} has no agent override to reset")
                 if shared is None and registration is None:
@@ -222,11 +246,11 @@ class PromptConfigService:
                     }
                 )
                 continue
-            if action not in {"create", "update", "upsert"}:
+            if action not in {"create", "update"}:
                 raise ValueError(f"Unsupported prompt block mutation action {action!r}")
             block_id = mutation["block_id"]
             base = owned_by_name.get(block_id) or shared_by_name.get(block_id)
-            registration = prompt_block_registry.get_block(block_id)
+            registration = registrations_by_name.get(block_id)
             if action == "create" and (base is not None or registration is not None):
                 raise ValueError(f"Prompt block {block_id!r} already exists")
             if action == "update" and base is None and registration is None:
@@ -240,15 +264,13 @@ class PromptConfigService:
                 raise ValueError(f"Prompt block {block_id!r} cannot change block type")
             if action == "create" and requested_type is None:
                 raise ValueError(f"Prompt block {block_id!r} create requires block_type")
-            block_type = (
-                base.type
-                if base is not None
-                else requested_type
-                if requested_type is not None
-                else registration.block_type
-                if registration is not None
-                else "static"
-            )
+            if base is not None:
+                block_type = base.type
+            elif registration is not None:
+                block_type = registration.block_type
+            else:
+                assert requested_type is not None
+                block_type = requested_type
             default_scope = (
                 base.scope if base is not None else registration.scope if registration is not None else "conversation"
             )
@@ -321,6 +343,8 @@ class PromptConfigService:
         self,
         *,
         agent_id: str,
+        agent_name: str,
+        role: ExecutionType | str,
         default_block_ids: list[str],
         snapshot_blocks: list[PromptBlockSnapshot],
         actor_user_id: str,
@@ -351,13 +375,18 @@ class PromptConfigService:
         try:
             persisted = await db.publish_tenant_prompt_config(
                 agent_id=agent_id,
+                agent_name=agent_name,
                 block_ids=validated_block_ids,
                 custom_instructions=None,
                 actor_user_id=actor_user_id,
                 expected_revision=expected_revision,
                 block_mutations=mutations,
                 configuration_source="system_default",
-                db_backed_block_ids=_db_backed_block_ids(validated_block_ids),
+                db_backed_block_ids=_db_backed_block_ids(
+                    validated_block_ids,
+                    agent_name=agent_name,
+                    role=role,
+                ),
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
@@ -387,9 +416,22 @@ async def get_prompt_config_service() -> PromptConfigService:
     return _prompt_config_service
 
 
-def _db_backed_block_ids(block_ids: list[str]) -> list[str]:
-    """Composition ids without a code registration; they must resolve to active block rows."""
-    return [block_id for block_id in block_ids if prompt_block_registry.get_block(block_id) is None]
+def _db_backed_block_ids(
+    block_ids: list[str],
+    *,
+    agent_name: str,
+    role: ExecutionType | str,
+) -> list[str]:
+    """Composition ids without a registration for this agent."""
+    registered = {
+        registration.name
+        for registration in prompt_block_registry.list(
+            agent_name,
+            role=role,
+            renderable_only=True,
+        )
+    }
+    return [block_id for block_id in block_ids if block_id not in registered]
 
 
 class PromptConfigRevisionConflict(RuntimeError):

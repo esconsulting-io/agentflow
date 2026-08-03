@@ -202,6 +202,7 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
             block_ids=["role", "context"],
             custom_instructions=None,
             actor_user_id="admin-new",
@@ -239,6 +240,7 @@ async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revi
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="UserCreatedAgent",
         block_ids=["role"],
         custom_instructions=None,
         actor_user_id="admin-new",
@@ -264,6 +266,7 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="UserCreatedAgent",
         block_ids=["role"],
         custom_instructions=None,
         actor_user_id="admin-new",
@@ -288,6 +291,7 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
             block_ids=["role", "tenant_playbook"],
             custom_instructions=None,
             actor_user_id="admin-new",
@@ -299,6 +303,9 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
     assert (exc_info.value.resource_id, exc_info.value.current_revision) == ("tenant_playbook", None)
     assert session.commit_count == 0
     assert config.revision == 4
+    resolution_select = str(session.statements[1].compile(dialect=postgresql.dialect()))
+    assert "prompt_blocks.enabled IS true" in resolution_select
+    assert "FOR UPDATE" in resolution_select
 
 
 @pytest.mark.asyncio
@@ -310,6 +317,7 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="UserCreatedAgent",
         block_ids=["role"],
         custom_instructions=None,
         actor_user_id="admin-new",
@@ -334,6 +342,7 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
             block_ids=["role"],
             custom_instructions=None,
             actor_user_id="admin-new",
@@ -371,6 +380,8 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
 
     persisted = await service.publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="UserCreatedAgent",
+        role="sub_agent",
         block_ids=[],
         custom_instructions=None,
         actor_user_id="admin-new",
@@ -383,6 +394,8 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
     with pytest.raises(PromptConfigRevisionConflict) as exc_info:
         await service.publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="sub_agent",
             block_ids=["role"],
             custom_instructions=None,
             actor_user_id="admin-new",
@@ -422,6 +435,8 @@ async def test_service_reset_updates_default_shadows_and_deactivates_removed_blo
 
     persisted = await service.reset_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="MainAgent",
+        role="agent",
         default_block_ids=["role"],
         snapshot_blocks=[_snapshot("role", body="Shared default")],
         actor_user_id="admin-new",

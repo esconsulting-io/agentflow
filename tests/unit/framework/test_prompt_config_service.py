@@ -70,6 +70,22 @@ def _block(
     )
 
 
+def _create_mutation(block_id: str, body: str) -> dict[str, Any]:
+    return {
+        "action": "create",
+        "block_id": block_id,
+        "block_type": "static",
+        "body": body,
+        "description": "",
+        "message": "system",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": None,
+        "enabled": True,
+    }
+
+
 class _FakePromptConfigDB:
     def __init__(self) -> None:
         self.default_configs = {"default-agent": _config(agent_id="default-agent", block_ids=["role", "crm_context"])}
@@ -136,6 +152,8 @@ async def test_publish_requires_tenant_context_before_database_mutation(
     with pytest.raises(RuntimeError, match="requires an active tenant context"):
         await PromptConfigService().publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="sub_agent",
             block_ids=["role"],
             custom_instructions=None,
             actor_user_id="admin-1",
@@ -252,18 +270,19 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     fake_prompt_config_db.prompt_blocks = [
         _block("role", owner_agent_id=None, body="Shared role"),
         _block("role", owner_agent_id="agent-a", body="Old agent A role", revision=3),
-        _block("role", owner_agent_id="agent-b", body="Agent B role", revision=8),
     ]
 
     persisted = await service.publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="UserCreatedAgent",
+        role="sub_agent",
         block_ids=["role"],
         custom_instructions=None,
         actor_user_id="admin-1",
         expected_revision=4,
         block_mutations=[
             {
-                "action": "upsert",
+                "action": "update",
                 "block_id": "role",
                 "expected_revision": 3,
                 "body": "New agent A role",
@@ -279,12 +298,15 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     )
 
     assert persisted.revision == 5
-    assert fake_prompt_config_db.prompt_block_queries == [{"owner_agent_id": "agent-a"}]
+    assert fake_prompt_config_db.prompt_block_queries == [
+        {"agent_name": "UserCreatedAgent", "owner_agent_id": "agent-a"}
+    ]
     assert len(fake_prompt_config_db.publish_calls) == 1
     published = fake_prompt_config_db.publish_calls[0]
     assert published["block_ids"] == ["role"]
     assert published["expected_revision"] == 4
     assert published["configuration_source"] == "tenant_custom"
+    assert published["db_backed_block_ids"] == ["role"]
     assert published["block_mutations"] == [
         {
             "action": "upsert",
@@ -316,6 +338,8 @@ async def test_reset_block_copies_shared_baseline_into_the_agent_snapshot(
 
     await service.publish_tenant_prompt_config(
         agent_id="agent-a",
+        agent_name="SameName",
+        role="sub_agent",
         block_ids=["role"],
         custom_instructions=None,
         actor_user_id="admin-1",
@@ -345,7 +369,9 @@ async def test_publish_maps_database_revision_conflicts_without_retry(
     with pytest.raises(PromptConfigRevisionConflict) as exc_info:
         await service.publish_tenant_prompt_config(
             agent_id="agent-a",
-            block_ids=[],
+            agent_name="MainAgent",
+            role="agent",
+            block_ids=["role"],
             custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=2,
@@ -355,21 +381,23 @@ async def test_publish_maps_database_revision_conflicts_without_retry(
     assert exc_info.value.resource_id == "role"
     assert exc_info.value.current_revision == 7
     assert len(fake_prompt_config_db.publish_calls) == 1
+    assert fake_prompt_config_db.publish_calls[0]["db_backed_block_ids"] == []
 
 
 @pytest.mark.asyncio
-async def test_preview_applies_only_target_agent_shadow_and_never_writes(
+async def test_preview_applies_reset_without_writing(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
     service = PromptConfigService()
     fake_prompt_config_db.prompt_blocks = [
         _block("role", owner_agent_id=None, body="Shared role"),
         _block("role", owner_agent_id="agent-a", body="Agent A role", revision=3),
-        _block("role", owner_agent_id="agent-b", body="Agent B role", revision=8),
     ]
 
     config, projected = await service.preview_tenant_prompt_state(
         agent_id="agent-a",
+        agent_name="SameName",
+        role="sub_agent",
         block_ids=["role"],
         custom_instructions=None,
         block_mutations=[
@@ -385,7 +413,6 @@ async def test_preview_applies_only_target_agent_shadow_and_never_writes(
     assert {(row["owner_agent_id"], row["body"]) for row in projected} == {
         (None, "Shared role"),
         ("agent-a", "Shared role"),
-        ("agent-b", "Agent B role"),
     }
     assert fake_prompt_config_db.publish_calls == []
 
@@ -399,6 +426,8 @@ async def test_blocks_authority_rejects_legacy_custom_instructions(
     with pytest.raises(ValueError, match="legacy prompt import"):
         await service.publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="sub_agent",
             block_ids=[],
             custom_instructions="Do the old thing",
             actor_user_id="admin-1",
@@ -419,28 +448,33 @@ async def test_create_mutation_rejects_existing_shared_block(
     with pytest.raises(ValueError, match="already exists"):
         await service.publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="SameName",
+            role="sub_agent",
             block_ids=[],
             custom_instructions=None,
             actor_user_id="admin-1",
             expected_revision=1,
-            block_mutations=[
-                {
-                    "action": "create",
-                    "block_id": "existing",
-                    "block_type": "static",
-                    "body": "Duplicate",
-                    "description": "",
-                    "message": "system",
-                    "mode": "cached",
-                    "scope": "conversation",
-                    "tags": [],
-                    "order": None,
-                    "enabled": True,
-                }
-            ],
+            block_mutations=[_create_mutation("existing", "Duplicate")],
         )
 
     assert fake_prompt_config_db.publish_calls == []
+
+
+@pytest.mark.asyncio
+async def test_create_mutation_rejects_id_in_target_agent_catalog(
+    fake_prompt_config_db: _FakePromptConfigDB,
+) -> None:
+    agent_id = "agent-a"
+
+    with pytest.raises(ValueError, match="already exists"):
+        await PromptConfigService().preview_tenant_prompt_state(
+            agent_id=agent_id,
+            agent_name="MainAgent",
+            role="agent",
+            block_ids=[],
+            custom_instructions=None,
+            block_mutations=[_create_mutation("role", "Duplicate role")],
+        )
 
 
 @pytest.mark.asyncio
@@ -452,6 +486,8 @@ async def test_update_mutation_rejects_unknown_block(
     with pytest.raises(ValueError, match="does not exist"):
         await service.publish_tenant_prompt_config(
             agent_id="agent-a",
+            agent_name="UserCreatedAgent",
+            role="sub_agent",
             block_ids=[],
             custom_instructions=None,
             actor_user_id="admin-1",

@@ -13,7 +13,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.configuration import project_prompt_composition
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
+from framework.prompts.metadata_overrides import prompt_block_agents, prompt_block_registrations_with_overrides
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
 
 logger = get_logger()
@@ -67,6 +67,7 @@ class PromptBlockCatalogItem(BaseModel):
     order: int | None
     ttl: int | None
     enabled: bool
+    selected_by_default: bool = Field(default=True, exclude=True)
     revision: int | None = Field(default=None, ge=1)
     owner_agent_id: str | None
     # True when a code registration or an active shared (non-agent-owned) row
@@ -117,6 +118,7 @@ def prompt_block_catalog_item(
     registration: PromptBlockRegistration | None,
     row: Mapping[str, Any] | None,
     shared_block_enabled: Mapping[str, bool] | None = None,
+    selected_by_default: bool = True,
 ) -> PromptBlockCatalogItem:
     if registration is None and row is None:
         raise ValueError("A prompt catalog item requires a registration or DB row")
@@ -147,8 +149,8 @@ def prompt_block_catalog_item(
     used_names = validate_user_prompt_template(body) if source_kind == "template" and isinstance(body, str) else set()
     if owner_agent_id is None:
         has_shared_baseline = True
-    elif shared_block_enabled is not None and name in shared_block_enabled:
-        has_shared_baseline = shared_block_enabled[name]
+    elif shared_block_enabled is not None:
+        has_shared_baseline = shared_block_enabled.get(name, False)
     else:
         has_shared_baseline = registration is not None and registration.enabled
     return PromptBlockCatalogItem(
@@ -168,6 +170,7 @@ def prompt_block_catalog_item(
         order=order if isinstance(order, int) and not isinstance(order, bool) else None,
         ttl=ttl if isinstance(ttl, int) and not isinstance(ttl, bool) else None,
         enabled=enabled,
+        selected_by_default=selected_by_default,
         revision=int(row["revision"]) if row is not None and "revision" in row else None,
         owner_agent_id=str(owner_agent_id) if owner_agent_id is not None else None,
         has_shared_baseline=has_shared_baseline,
@@ -215,10 +218,16 @@ def build_prompt_block_catalog(
     items = [
         prompt_block_catalog_item(
             registration=registration,
-            row=rows_by_name.get(registration.name) or overrides.get(registration.name),
+            row=override if overrides else rows_by_name.get(registration.name),
             shared_block_enabled=shared_block_enabled,
+            selected_by_default=not (
+                registration.block_type == "dynamic"
+                and registration.configurable
+                and (agents := prompt_block_agents(registration, override))
+                and agent_name not in agents
+            ),
         )
-        for registration, _override in registrations
+        for registration, override in registrations
     ]
     registered_names = {item.id for item in items}
     items.extend(
@@ -255,7 +264,23 @@ def build_agent_prompt_block_catalog(
     """Project shared rows plus one agent's owned snapshots into its catalog."""
     from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
 
-    shared_block_enabled = {row["name"]: row["enabled"] for row in db_prompt_blocks if row["owner_agent_id"] is None}
+    targeted_shared_rows = filter_db_prompt_blocks_for_agent(
+        db_prompt_blocks,
+        agent_name,
+        include_disabled=True,
+        include_all_dynamic_overrides=False,
+    )
+    shared_block_enabled = {
+        registration.name: registration.enabled
+        for registration in prompt_block_registry.list(
+            agent_name,
+            role=role,
+            renderable_only=True,
+        )
+    }
+    shared_block_enabled.update(
+        {row["name"]: row["enabled"] for row in targeted_shared_rows if row["owner_agent_id"] is None}
+    )
     rows = filter_db_prompt_blocks_for_agent(
         db_prompt_blocks,
         agent_name,
@@ -316,7 +341,7 @@ def project_prompt_block_ids(
 
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
     """Return the configurable portion of the current tenant defaults."""
-    return [item.id for item in items if item.enabled and item.capabilities.can_remove]
+    return [item.id for item in items if item.enabled and item.selected_by_default and item.capabilities.can_remove]
 
 
 def prompt_block_snapshots(
