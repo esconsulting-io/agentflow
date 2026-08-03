@@ -134,6 +134,11 @@ def _validate_future_utc_naive(value: datetime | None, field_name: str) -> datet
     return value
 
 
+def _require_attributable_actor(actor_type: GoalActorType, actor_id: str | None) -> None:
+    if actor_type != "system" and actor_id is None:
+        raise ValueError("actor_id is required unless actor_type is system")
+
+
 def _json_object(value: Mapping[str, Any], field_name: str) -> dict[str, Any]:
     if value is None:
         raise ValueError(f"{field_name} must be a JSON object")
@@ -254,6 +259,8 @@ class GoalCreate(_StrictGoalModel):
     conversation_id: str = Field(min_length=1, max_length=255)
     objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
     created_by_user_id: str | None = Field(default=None, max_length=255)
+    actor_type: GoalActorType
+    actor_id: str | None = Field(max_length=255)
     deadline_at: datetime | None = None
     criteria: list[GoalCriterionDraft] = Field(default_factory=list, max_length=50)
     metadata: JsonObject = Field(default_factory=dict)
@@ -268,15 +275,20 @@ class GoalCreate(_StrictGoalModel):
     def _validate_objective(cls, value: str) -> str:
         return _validate_canonical_string(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
 
-    @field_validator("created_by_user_id")
+    @field_validator("created_by_user_id", "actor_id")
     @classmethod
-    def _validate_created_by_user_id(cls, value: str | None) -> str | None:
-        return _validate_optional_canonical_string(value, "created_by_user_id", max_chars=255)
+    def _validate_optional_ids(cls, value: str | None, info) -> str | None:
+        return _validate_optional_canonical_string(value, info.field_name, max_chars=255)
 
     @field_validator("deadline_at")
     @classmethod
     def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
         return _validate_future_utc_naive(value, "deadline_at")
+
+    @model_validator(mode="after")
+    def _require_attributable_actor(self) -> GoalCreate:
+        _require_attributable_actor(self.actor_type, self.actor_id)
+        return self
 
 
 class GoalDetailsUpdate(_StrictGoalModel):
@@ -335,6 +347,7 @@ class GoalCheckpoint(_StrictGoalModel):
     actor_id: str | None = Field(default=None, max_length=255)
     status_message: str | None = Field(default=None, max_length=SUMMARY_MAX_CHARS)
     summary: str | None = Field(default=None, max_length=SUMMARY_MAX_CHARS)
+    expected_fire_at: datetime | None = None
     criterion_updates: list[GoalCriterionUpdate] = Field(default_factory=list, max_length=50)
     evidence: list[GoalEvidence] = Field(default_factory=list, max_length=20)
     source_event_id: str | None = Field(default=None, max_length=255)
@@ -420,6 +433,8 @@ class GoalContinuationCreate(_StrictGoalModel):
 
     goal_id: str = Field(max_length=255)
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
+    actor_type: GoalActorType
+    actor_id: str | None = Field(max_length=255)
     workflow_id: str | None = Field(default=None, max_length=255)
     workflow_run_id: str | None = Field(default=None, max_length=255)
     wait_kind: GoalContinuationWaitKind | None = None
@@ -439,7 +454,7 @@ class GoalContinuationCreate(_StrictGoalModel):
     def _validate_summary(cls, value: str) -> str:
         return _validate_canonical_string(value, "continuation.summary", max_chars=SUMMARY_MAX_CHARS)
 
-    @field_validator("workflow_id", "workflow_run_id")
+    @field_validator("actor_id", "workflow_id", "workflow_run_id")
     @classmethod
     def _validate_optional_ids(cls, value: str | None, info) -> str | None:
         return _validate_optional_canonical_string(value, info.field_name, max_chars=255)
@@ -448,6 +463,11 @@ class GoalContinuationCreate(_StrictGoalModel):
     @classmethod
     def _validate_idempotency_key(cls, value: str) -> str:
         return _validate_canonical_string(value, "idempotency_key", max_chars=255)
+
+    @model_validator(mode="after")
+    def _require_attributable_actor(self) -> GoalContinuationCreate:
+        _require_attributable_actor(self.actor_type, self.actor_id)
+        return self
 
 
 class GoalRunData(_StrictGoalModel):

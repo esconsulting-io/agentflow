@@ -554,6 +554,8 @@ def _continuation_payload(
     return GoalContinuationCreate(
         goal_id=goal_id,
         summary=purpose,
+        actor_type="agent",
+        actor_id=call_id,
         wait_kind=primitive,
         expected_fire_at=expected_fire_at,
         health_check_at=health_check_at,

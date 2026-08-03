@@ -117,11 +117,14 @@ def _evidence(index: int) -> GoalEvidence:
 
 
 async def _create_goal(conversation_id: str, criteria: list[GoalCriterionDraft]) -> GoalSnapshot:
+    user_id = f"auth0|{uuid4().hex}"
     return await GoalService.create_goal(
         GoalCreate(
             conversation_id=conversation_id,
             objective="Ship criterion persistence batching without changing goal behavior",
-            created_by_user_id=f"auth0|{uuid4().hex}",
+            created_by_user_id=user_id,
+            actor_type="user",
+            actor_id=user_id,
             criteria=criteria,
         )
     )

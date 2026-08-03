@@ -328,8 +328,8 @@ class GoalService:
                     event_type="created",
                     goal_id=goal_id,
                     conversation_id=payload.conversation_id,
-                    actor_type="user" if payload.created_by_user_id else "system",
-                    actor_id=payload.created_by_user_id,
+                    actor_type=payload.actor_type,
+                    actor_id=payload.actor_id,
                     from_status=None,
                     to_status="in_progress",
                     from_version=None,
@@ -1296,8 +1296,8 @@ class GoalService:
                     event_type="continuation_started",
                     goal_id=goal.id,
                     conversation_id=goal.conversation_id,
-                    actor_type="workflow",
-                    actor_id=continuation.workflow_run_id or continuation.workflow_id,
+                    actor_type=payload.actor_type,
+                    actor_id=payload.actor_id,
                     from_status=None,
                     to_status=None,
                     from_version=goal.version,
@@ -2021,6 +2021,8 @@ class GoalService:
                     event_payload["summary"] = payload.summary
                 if payload.status_message is not None:
                     event_payload["status_message"] = payload.status_message
+                if payload.expected_fire_at is not None:
+                    event_payload["expected_fire_at"] = payload.expected_fire_at.isoformat()
                 criterion_update_payload = _criterion_update_payload(payload.criterion_updates)
                 if criterion_update_payload:
                     event_payload["criterion_updates"] = criterion_update_payload
@@ -2182,9 +2184,16 @@ class GoalService:
             return [GoalService._event_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
-    async def list_recent_events(goal_id: str, *, limit: int = 20) -> list[GoalEventData]:
-        if limit <= 0 or limit > 100:
-            raise ValueError("limit must be between 1 and 100")
+    async def list_recent_events(
+        goal_id: str,
+        *,
+        before_sequence: int | None = None,
+        limit: int = 20,
+    ) -> list[GoalEventData]:
+        if limit <= 0 or limit > 500:
+            raise ValueError("limit must be between 1 and 500")
+        if before_sequence is not None and before_sequence <= 0:
+            raise ValueError("before_sequence must be positive")
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
@@ -2193,14 +2202,46 @@ class GoalService:
                     SELECT *
                     FROM goal_events
                     WHERE goal_id = :goal_id
+                      AND (:before_sequence IS NULL OR sequence < :before_sequence)
                     ORDER BY sequence DESC
                     LIMIT :limit
                     """
-                ),
-                {"goal_id": goal_id, "limit": limit},
+                ).bindparams(sa.bindparam("before_sequence", type_=sa.BigInteger())),
+                {
+                    "goal_id": goal_id,
+                    "before_sequence": before_sequence,
+                    "limit": limit,
+                },
             )
             events = [GoalService._event_from_row(row) for row in result.mappings().all()]
             return list(reversed(events))
+
+    @staticmethod
+    async def get_next_status_event(
+        goal_id: str,
+        *,
+        after_sequence: int,
+    ) -> GoalEventData | None:
+        if after_sequence <= 0:
+            raise ValueError("after_sequence must be positive")
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT *
+                    FROM goal_events
+                    WHERE goal_id = :goal_id
+                      AND sequence > :after_sequence
+                      AND to_status IS NOT NULL
+                    ORDER BY sequence ASC
+                    LIMIT 1
+                    """
+                ),
+                {"goal_id": goal_id, "after_sequence": after_sequence},
+            )
+            row = result.mappings().one_or_none()
+            return GoalService._event_from_row(row) if row is not None else None
 
     @staticmethod
     async def list_unresolved_drift_flags(goal_id: str) -> list[GoalEventData]:

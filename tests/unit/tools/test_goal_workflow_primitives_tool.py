@@ -501,6 +501,8 @@ async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest
     request_primitive.assert_awaited_once()
     payload = request_primitive.await_args.args[0]
     assert payload.goal_id == "goal_1"
+    assert payload.actor_type == "agent"
+    assert payload.actor_id == "tool_call_1"
     assert payload.workflow_id is None
     assert payload.summary == "Pause until tomorrow morning"
     assert payload.wait_kind == "delay"

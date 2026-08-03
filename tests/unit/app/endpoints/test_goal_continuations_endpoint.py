@@ -11,7 +11,7 @@ from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
-from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.services.goal_service import (
     GoalContinuationFollowUpEnqueueError,
     GoalContinuationRequestRecord,
@@ -59,6 +59,19 @@ def _snapshot(status: str = "waiting") -> GoalSnapshot:
     )
 
 
+def _event() -> GoalEventData:
+    return GoalEventData(
+        id="gevt_2",
+        goal_id="goal_1",
+        conversation_id="conv_1",
+        sequence=2,
+        event_type="continuation_requested",
+        actor_type="workflow",
+        actor_id="journey_1",
+        created_at=_now(),
+    )
+
+
 def _callback_record(
     event_type: str = "continuation_requested",
     *,
@@ -83,7 +96,7 @@ async def test_request_goal_continuation_records_callback_and_returns_overview(
     callback_record = _callback_record()
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)
-    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[_event()]))
     monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
 
@@ -109,6 +122,7 @@ async def test_request_goal_continuation_records_callback_and_returns_overview(
         },
         continuation_id="gcont_1",
     )
+    assert response.timeline_total == 2
     assert response.conversation_id == "conv_1"
     assert response.goal.id == "goal_1"
     assert response.goal.status == "waiting"
@@ -120,7 +134,7 @@ async def test_request_goal_continuation_does_not_follow_up_ignored_callback(
     callback_record = _callback_record(event_type="continuation_ignored")
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)
-    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[_event()]))
     monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
 
@@ -140,7 +154,7 @@ async def test_request_goal_continuation_runs_duplicate_callback_for_seed_idempo
     callback_record = _callback_record(duplicate=True)
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)
-    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[_event()]))
     monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
 
@@ -205,7 +219,7 @@ async def test_request_goal_continuation_allows_local_dev_bypass_principal(monke
     callback_record = _callback_record()
     wake = AsyncMock(return_value=WakeResult(snapshot=callback_record.snapshot, record=callback_record))
     monkeypatch.setattr(goal_continuations, "wake_goal", wake)
-    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[_event()]))
     monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
 

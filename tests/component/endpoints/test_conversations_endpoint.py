@@ -4569,6 +4569,7 @@ def test_get_conversation_goal_overview_returns_empty_shape_without_goal():
         "attention": None,
         "continuations": [],
         "timeline": [],
+        "timeline_total": 0,
     }
     goal_mock.assert_awaited_once_with("conv_goal")
     events_mock.assert_not_awaited()

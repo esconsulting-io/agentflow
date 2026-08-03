@@ -159,6 +159,8 @@ async def test_undeclared_turn_creates_a_delayed_system_continuation(
 
     assert result is parked
     continuation = create_continuation.await_args.args[0]
+    assert continuation.actor_type == "system"
+    assert continuation.actor_id == "turn_contract"
     assert continuation.wait_kind == "system_recheck"
     assert continuation.summary == SYSTEM_RECHECK_SUMMARY
     assert continuation.expected_fire_at == now + timedelta(hours=1)

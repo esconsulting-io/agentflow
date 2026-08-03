@@ -295,6 +295,8 @@ async def start_goal(
                 conversation_id=conversation_id,
                 objective=objective,
                 created_by_user_id=user_id,
+                actor_type="agent",
+                actor_id=call_id,
                 deadline_at=_goal_deadline(deadline_at, tool_name=tool_name),
                 criteria=_criterion_drafts(criteria, tool_name=tool_name),
                 metadata=metadata,

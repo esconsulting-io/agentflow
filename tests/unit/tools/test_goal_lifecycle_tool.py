@@ -52,6 +52,8 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
     payload = create_goal.await_args.args[0]
     assert payload.conversation_id == "conv_1"
     assert payload.created_by_user_id == "auth0|user_1"
+    assert payload.actor_type == "agent"
+    assert payload.actor_id == "call_1"
     assert payload.metadata == {
         "autonomy": "supervised",
         "created_by": "agent_tool",

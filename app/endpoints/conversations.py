@@ -57,9 +57,11 @@ from app.endpoints.sse_event_shapes import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import (
     GoalActionRequest,
+    GoalEventsResponse,
     GoalOverviewResponse,
     GoalStartRequest,
     GoalUpdateRequest,
+    goal_event_responses,
     goal_overview_response,
 )
 from framework.agents.agent import Agent
@@ -914,13 +916,18 @@ async def _goal_overview_for_snapshot(
     user_id: str,
 ) -> GoalOverviewResponse:
     if snapshot is None:
-        return goal_overview_response(conversation_id=conversation_id, snapshot=None)
+        return goal_overview_response(
+            conversation_id=conversation_id,
+            snapshot=None,
+            timeline_total=0,
+        )
 
     events, continuations, raw_marker = await asyncio.gather(
         GoalService.list_recent_events(snapshot.goal.id, limit=20),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
         ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
     )
+    timeline_total = events[-1].sequence
     marker = visible_goal_attention_marker(
         raw_marker,
         conversation_id=conversation_id,
@@ -930,6 +937,7 @@ async def _goal_overview_for_snapshot(
     return goal_overview_response(
         conversation_id=conversation_id,
         snapshot=snapshot,
+        timeline_total=timeline_total,
         events=events,
         continuations=continuations,
         attention_marker=marker,
@@ -2476,6 +2484,56 @@ async def get_conversation_goal_overview(
         conversation_id=conversation_id,
         user_id=current_user.user_id,
         snapshot=snapshot,
+    )
+
+
+@router.get("/{conversation_id}/goal/events", response_model=GoalEventsResponse)
+async def get_conversation_goal_events(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    before_sequence: int | None = Query(
+        None,
+        ge=1,
+        le=9_223_372_036_854_775_807,
+        description="Return events before this sequence",
+    ),
+    limit: int = Query(50, ge=1, le=100, description="Number of goal events to return"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> GoalEventsResponse:
+    """Page through events for the latest visible conversation goal."""
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(conversation_id, current_user.user_id)
+
+    snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no goal")
+
+    events = await GoalService.list_recent_events(
+        snapshot.goal.id,
+        before_sequence=before_sequence,
+        limit=limit + 1,
+    )
+    has_more = len(events) > limit
+    page_events = events[-limit:]
+    next_status_event = (
+        await GoalService.get_next_status_event(
+            snapshot.goal.id,
+            after_sequence=page_events[-1].sequence,
+        )
+        if before_sequence is not None and page_events
+        else None
+    )
+    return GoalEventsResponse(
+        goal_id=snapshot.goal.id,
+        events=list(
+            reversed(
+                goal_event_responses(
+                    snapshot,
+                    page_events,
+                    next_status_event=next_status_event,
+                )
+            )
+        ),
+        has_more=has_more,
     )
 
 

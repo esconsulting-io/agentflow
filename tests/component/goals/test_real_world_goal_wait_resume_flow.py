@@ -13,7 +13,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
 import framework.services.goal_continuation_jobs as continuation_jobs
 from framework.services.goal_continuation_jobs import (
@@ -112,7 +112,24 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         captured_job.update(kwargs)
         return None
 
-    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        goal_continuations.GoalService,
+        "list_recent_events",
+        AsyncMock(
+            return_value=[
+                GoalEventData(
+                    id="gevt_2",
+                    goal_id="goal_1",
+                    conversation_id="conv_1",
+                    sequence=2,
+                    event_type="continuation_requested",
+                    actor_type="workflow",
+                    actor_id="workflow_run_calendar_acceptance",
+                    created_at=_now(),
+                )
+            ]
+        ),
+    )
     monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
     monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
     monkeypatch.setattr(continuation_jobs, "create_job", fake_create_job)

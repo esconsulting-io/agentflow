@@ -78,6 +78,8 @@ async def enforce_goal_turn_contract(goal_id: str, root_call_id: str) -> GoalSna
         GoalContinuationCreate(
             goal_id=goal_id,
             summary=SYSTEM_RECHECK_SUMMARY,
+            actor_type="system",
+            actor_id="turn_contract",
             wait_kind="system_recheck",
             expected_fire_at=recheck_at,
             health_check_at=recheck_at + timedelta(seconds=GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS),

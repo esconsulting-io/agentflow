@@ -75,7 +75,12 @@ def _continuation(status: str = "active") -> GoalContinuationData:
 def test_goal_overview_timeline_allows_non_checkpoint_events_without_checkpoint_fields() -> None:
     created_event = _event({}).model_copy(update={"event_type": "created"})
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=_snapshot(), events=[created_event])
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(),
+        timeline_total=1,
+        events=[created_event],
+    )
 
     timeline_item = response.timeline[0]
     assert timeline_item.outcome is None
@@ -108,6 +113,7 @@ def test_goal_overview_serializes_drift_summary_for_the_timeline() -> None:
     response = goal_overview_response(
         conversation_id="conv_1",
         snapshot=_snapshot(),
+        timeline_total=1,
         events=[drift_event],
     )
 
@@ -152,6 +158,7 @@ def test_goal_overview_timestamps_identify_utc() -> None:
     response = goal_overview_response(
         conversation_id="conv_1",
         snapshot=snapshot,
+        timeline_total=1,
         events=[_event({})],
         continuations=[continuation],
         attention_marker=attention,
@@ -184,6 +191,7 @@ def test_goal_overview_continuation_terminal_timestamps_identify_utc(status: str
     response = goal_overview_response(
         conversation_id="conv_1",
         snapshot=_snapshot(),
+        timeline_total=0,
         continuations=[continuation],
     )
 
@@ -193,7 +201,7 @@ def test_goal_overview_continuation_terminal_timestamps_identify_utc(status: str
 def test_goal_overview_cancelled_timestamp_identifies_utc() -> None:
     snapshot = GoalSnapshot(goal=_snapshot().goal.model_copy(update={"status": "cancelled", "cancelled_at": _now()}))
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot)
+    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
 
     assert response.goal is not None
     assert response.goal.cancelled_at == "2026-06-18T12:00:00+00:00"
@@ -216,7 +224,12 @@ def test_goal_overview_timeline_rejects_invalid_checkpoint_payload_enum() -> Non
     event = _event({"outcome": "made_up"})
 
     with pytest.raises(ValueError, match="payload.outcome is invalid"):
-        goal_overview_response(conversation_id="conv_1", snapshot=_snapshot(), events=[event])
+        goal_overview_response(
+            conversation_id="conv_1",
+            snapshot=_snapshot(),
+            timeline_total=1,
+            events=[event],
+        )
 
 
 def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
@@ -273,6 +286,7 @@ def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
     response = goal_overview_response(
         conversation_id="conv_1",
         snapshot=snapshot,
+        timeline_total=3,
         events=[current_wait, stale_wait, progress],
     )
 
@@ -286,18 +300,48 @@ def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
     assert response.timeline[2].resolved_by_event_id is None
 
 
-def test_goal_overview_includes_continuations_without_workflow_plumbing() -> None:
+def test_goal_overview_includes_total_and_truthful_continuation_fields() -> None:
+    continuation = _continuation().model_copy(
+        update={
+            "workflow_id": "workflow_1",
+            "workflow_run_id": "run_1",
+        }
+    )
     response = goal_overview_response(
         conversation_id="conv_1",
         snapshot=_snapshot(),
-        continuations=[_continuation()],
+        timeline_total=60,
+        continuations=[continuation],
     )
 
-    continuation = response.continuations[0]
-    assert continuation.id == "gcont_1"
-    assert continuation.status == "active"
-    assert continuation.summary == "Waiting for Contact A to reply"
-    assert not hasattr(continuation, "workflow_run_id")
+    payload = response.model_dump()
+    assert payload["timeline_total"] == 60
+    assert payload["continuations"][0]["workflow_id"] == "workflow_1"
+    assert payload["continuations"][0]["workflow_run_id"] == "run_1"
+    assert "source" not in payload["continuations"][0]
+
+
+def test_goal_overview_timeline_exposes_actor_and_wait_fire_time() -> None:
+    expected_fire_at = _now() + timedelta(hours=1)
+    event = _event(
+        {
+            "outcome": "wait",
+            "summary": "Waiting before checking again.",
+            "expected_fire_at": expected_fire_at.isoformat(),
+        }
+    ).model_copy(update={"actor_type": "workflow", "actor_id": "run_1"})
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(),
+        timeline_total=1,
+        events=[event],
+    )
+
+    timeline_item = response.timeline[0]
+    assert timeline_item.actor_type == "workflow"
+    assert timeline_item.actor_id == "run_1"
+    assert timeline_item.expected_fire_at == expected_fire_at.isoformat()
 
 
 def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
@@ -311,7 +355,7 @@ def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
         )
     )
 
-    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot)
+    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
 
     assert response.goal is not None
     assert response.goal.archived_at == "2026-06-18T12:05:00+00:00"
@@ -332,6 +376,8 @@ def test_goal_start_request_builds_domain_create_payload() -> None:
 
     assert payload.conversation_id == "conv_1"
     assert payload.created_by_user_id == "auth0|user_test"
+    assert payload.actor_type == "user"
+    assert payload.actor_id == "auth0|user_test"
     assert payload.objective == "Book a meeting with Contact A at Account 1"
     assert payload.criteria[0].title == "Confirm Contact A's availability"
     assert payload.metadata == {

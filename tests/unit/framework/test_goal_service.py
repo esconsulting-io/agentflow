@@ -753,6 +753,8 @@ async def test_create_continuation_rejects_closed_duplicate_idempotency_key(
             GoalContinuationCreate(
                 goal_id="goal_1",
                 summary="Waiting for Contact A to reply",
+                actor_type="agent",
+                actor_id="call_1",
                 workflow_id="workflow_1",
                 idempotency_key="wait_reply_1",
             )
@@ -1155,6 +1157,8 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
+    append_calls: list[dict[str, Any]] = []
+    expected_fire_at = _now() + timedelta(hours=1)
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -1174,8 +1178,9 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
         assert kwargs["status"] == "waiting"
         return _goal(version=4).model_copy(update={"status": "waiting"})
 
-    async def _append_event(_session: _Session, **_kwargs: Any) -> int:
+    async def _append_event(_session: _Session, **kwargs: Any) -> int:
         assert _session is session
+        append_calls.append(kwargs)
         return 42
 
     async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
@@ -1210,12 +1215,17 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
     checkpoint = GoalCheckpoint(
         expected_version=3,
         outcome="wait",
-        actor_type="agent",
+        actor_type="workflow",
+        actor_id="run_1",
         summary="Waiting for Contact A to reply",
         status_message="Waiting for Contact A to reply",
+        expected_fire_at=expected_fire_at,
     )
 
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
+    assert append_calls[0]["actor_type"] == "workflow"
+    assert append_calls[0]["actor_id"] == "run_1"
+    assert append_calls[0]["payload"]["expected_fire_at"] == expected_fire_at.isoformat()
     assert session.committed is True
 
 
@@ -2723,6 +2733,9 @@ class _ListEventsResult:
     def all(self) -> list[Any]:
         return []
 
+    def one_or_none(self) -> None:
+        return None
+
 
 class _ListEventsSession(_Session):
     def __init__(self) -> None:
@@ -2751,7 +2764,7 @@ async def test_list_events_uses_sequence_cursor(monkeypatch: pytest.MonkeyPatch)
     assert session.params == {"goal_id": "goal_1", "after_sequence": 12, "limit": 20}
 
 
-async def test_list_recent_events_reads_latest_events(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_recent_events_reads_latest_events_before_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _ListEventsSession()
 
     async def _get_database() -> _Db:
@@ -2759,11 +2772,28 @@ async def test_list_recent_events_reads_latest_events(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
 
-    assert await GoalService.list_recent_events("goal_1", limit=20) == []
+    assert await GoalService.list_recent_events("goal_1", before_sequence=41, limit=101) == []
     assert session.sql is not None
+    assert "sequence < :before_sequence" in session.sql
     assert "ORDER BY sequence DESC" in session.sql
-    assert ":after_sequence" not in session.sql
-    assert session.params == {"goal_id": "goal_1", "limit": 20}
+    assert session.params == {"goal_id": "goal_1", "before_sequence": 41, "limit": 101}
+
+
+async def test_get_next_status_event_reads_first_newer_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _ListEventsSession()
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+
+    assert await GoalService.get_next_status_event("goal_1", after_sequence=40) is None
+    assert session.sql is not None
+    assert "sequence > :after_sequence" in session.sql
+    assert "to_status IS NOT NULL" in session.sql
+    assert "ORDER BY sequence ASC" in session.sql
+    assert "LIMIT 1" in session.sql
+    assert session.params == {"goal_id": "goal_1", "after_sequence": 40}
 
 
 async def test_list_events_after_version_reads_versioned_events(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2787,6 +2817,9 @@ class _ScalarResult:
         self._value = value
 
     def scalar_one_or_none(self) -> object | None:
+        return self._value
+
+    def scalar_one(self) -> object:
         return self._value
 
 

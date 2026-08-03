@@ -112,6 +112,7 @@ async def request_goal_workflow_primitive(
                 actor_id=updated_continuation.workflow_run_id or "goal_timer",
                 summary=updated_continuation.summary,
                 status_message=updated_continuation.summary,
+                expected_fire_at=updated_continuation.expected_fire_at,
                 source_event_id=updated_continuation.workflow_run_id or updated_continuation.id,
                 idempotency_key=f"goal_primitive_wait:{updated_continuation.id}",
                 metadata={

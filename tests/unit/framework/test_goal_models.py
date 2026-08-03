@@ -50,7 +50,31 @@ def _evidence(summary: str = "Verified in the conversation") -> GoalEvidence:
 
 def test_goal_create_rejects_noncanonical_objective() -> None:
     with pytest.raises(ValidationError, match="objective cannot include leading or trailing whitespace"):
-        GoalCreate(conversation_id="conv_1", objective=" ship the thing ")
+        GoalCreate(
+            conversation_id="conv_1",
+            objective=" ship the thing ",
+            actor_type="agent",
+            actor_id="call_1",
+        )
+
+
+def test_goal_creation_contracts_require_non_system_actor_ids() -> None:
+    with pytest.raises(ValidationError, match="actor_id is required unless actor_type is system"):
+        GoalCreate(
+            conversation_id="conv_1",
+            objective="Ship the thing",
+            actor_type="agent",
+            actor_id=None,
+        )
+
+    with pytest.raises(ValidationError, match="actor_id is required unless actor_type is system"):
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for reply",
+            actor_type="agent",
+            actor_id=None,
+            idempotency_key="wait_1",
+        )
 
 
 def test_goal_details_update_requires_meaningful_definition_change() -> None:
@@ -183,17 +207,31 @@ def test_continue_checkpoint_allows_progress_summary_without_status_message() ->
 
 def test_goal_metadata_rejects_nested_non_json_values() -> None:
     with pytest.raises(ValidationError, match="must be JSON serializable"):
-        GoalCreate(conversation_id="conv_1", objective="Ship the thing", metadata={"bad": object()})
+        GoalCreate(
+            conversation_id="conv_1",
+            objective="Ship the thing",
+            actor_type="agent",
+            actor_id="call_1",
+            metadata={"bad": object()},
+        )
 
 
 def test_goal_json_object_fields_reject_explicit_null() -> None:
     with pytest.raises(ValidationError, match="metadata must be a JSON object"):
-        GoalCreate(conversation_id="conv_1", objective="Ship the thing", metadata=None)
+        GoalCreate(
+            conversation_id="conv_1",
+            objective="Ship the thing",
+            actor_type="agent",
+            actor_id="call_1",
+            metadata=None,
+        )
 
     with pytest.raises(ValidationError, match="expected_event must be a JSON object"):
         GoalContinuationCreate(
             goal_id="goal_1",
             summary="Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
             expected_event=None,
             idempotency_key="wait_reply_1",
         )
@@ -213,6 +251,8 @@ def test_goal_continuation_create_requires_user_visible_summary() -> None:
     continuation = GoalContinuationCreate(
         goal_id="goal_1",
         summary="Waiting for Contact A to reply",
+        actor_type="agent",
+        actor_id="call_1",
         workflow_id="workflow_1",
         workflow_run_id="run_1",
         expected_event={"event": "email_reply"},
@@ -226,23 +266,48 @@ def test_goal_continuation_create_requires_user_visible_summary() -> None:
 
 def test_goal_continuation_create_requires_idempotency_key() -> None:
     with pytest.raises(ValidationError, match="idempotency_key"):
-        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply")
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
+        )
 
     with pytest.raises(ValidationError, match="idempotency_key cannot include leading or trailing whitespace"):
-        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply", idempotency_key=" wait_1")
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
+            idempotency_key=" wait_1",
+        )
 
 
 def test_goal_continuation_create_rejects_noncanonical_values() -> None:
     with pytest.raises(ValidationError, match="goal_id cannot include leading or trailing whitespace"):
-        GoalContinuationCreate(goal_id=" goal_1", summary="Waiting for reply", idempotency_key="wait_1")
+        GoalContinuationCreate(
+            goal_id=" goal_1",
+            summary="Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
+            idempotency_key="wait_1",
+        )
 
     with pytest.raises(ValidationError, match="continuation.summary cannot include leading or trailing whitespace"):
-        GoalContinuationCreate(goal_id="goal_1", summary=" Waiting for reply", idempotency_key="wait_1")
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary=" Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
+            idempotency_key="wait_1",
+        )
 
     with pytest.raises(ValidationError, match="expected_event must be a JSON object"):
         GoalContinuationCreate(
             goal_id="goal_1",
             summary="Waiting for reply",
+            actor_type="agent",
+            actor_id="call_1",
             expected_event=["email_reply"],
             idempotency_key="wait_1",
         )

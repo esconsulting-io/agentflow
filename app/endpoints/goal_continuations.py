@@ -80,6 +80,7 @@ async def request_goal_continuation(
         GoalService.list_recent_events(snapshot.goal.id, limit=20),
         GoalService.list_continuations(snapshot.goal.id, limit=20),
     )
+    timeline_total = events[-1].sequence
     raw_marker = await ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id))
     marker = visible_goal_attention_marker(
         raw_marker,
@@ -89,6 +90,7 @@ async def request_goal_continuation(
     return goal_overview_response(
         conversation_id=snapshot.goal.conversation_id,
         snapshot=snapshot,
+        timeline_total=timeline_total,
         events=events,
         continuations=continuations,
         attention_marker=marker,

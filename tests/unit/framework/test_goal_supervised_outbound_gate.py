@@ -235,7 +235,11 @@ def test_goal_autonomy_is_strict_and_round_trips_through_api_contracts() -> None
 
 
 def test_goal_overview_exposes_autonomy_and_runtime_snapshot_preserves_gate_fields() -> None:
-    overview = goal_overview_response(conversation_id="conv_1", snapshot=_snapshot(autonomy="autonomous"))
+    overview = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(autonomy="autonomous"),
+        timeline_total=0,
+    )
 
     assert overview.goal is not None
     assert overview.goal.autonomy == "autonomous"
@@ -258,7 +262,7 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
     legacy_snapshot = legacy_snapshot.model_copy(
         update={"goal": legacy_snapshot.goal.model_copy(update={"extra_metadata": {}})}
     )
-    overview = goal_overview_response(conversation_id="conv_1", snapshot=legacy_snapshot)
+    overview = goal_overview_response(conversation_id="conv_1", snapshot=legacy_snapshot, timeline_total=0)
     assert overview.goal is not None
     assert overview.goal.autonomy == "supervised"
 
@@ -267,7 +271,7 @@ def test_legacy_goal_defaults_to_supervised_and_invalid_persisted_autonomy_fails
         update={"goal": invalid_snapshot.goal.model_copy(update={"extra_metadata": {"autonomy": "yolo"}})}
     )
     with pytest.raises(ValueError, match="goal metadata autonomy.*supervised.*autonomous"):
-        goal_overview_response(conversation_id="conv_1", snapshot=invalid_snapshot)
+        goal_overview_response(conversation_id="conv_1", snapshot=invalid_snapshot, timeline_total=0)
 
 
 def test_runtime_context_rejects_non_enum_autonomy_without_coercion() -> None:
@@ -390,6 +394,8 @@ async def test_service_boundaries_reject_reserved_autonomy_metadata_before_datab
             GoalContinuationCreate(
                 goal_id="goal_1",
                 summary="Attempt an authority grant.",
+                actor_type="agent",
+                actor_id="call_1",
                 wait_kind="delay",
                 idempotency_key="goal_wait:goal_1:call_1",
                 metadata={"autonomy": "autonomous"},

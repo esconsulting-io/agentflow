@@ -85,6 +85,8 @@ class GoalStartRequest(BaseModel):
         GoalCreate(
             conversation_id=_VALIDATION_CONVERSATION_ID,
             objective=self.objective,
+            actor_type="system",
+            actor_id=None,
             deadline_at=self.deadline_at,
             criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
         )
@@ -105,6 +107,8 @@ class GoalStartRequest(BaseModel):
             conversation_id=conversation_id,
             objective=self.objective,
             created_by_user_id=created_by_user_id,
+            actor_type="user",
+            actor_id=created_by_user_id,
             deadline_at=self.deadline_at,
             criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
             metadata=goal_metadata,
@@ -272,10 +276,11 @@ class GoalOverviewContinuationResponse(BaseModel):
     goal_id: str
     status: GoalContinuationStatus
     summary: str
+    workflow_id: str | None
+    workflow_run_id: str | None
     wait_kind: GoalContinuationWaitKind | None = None
-    expected_fire_at: str | None = None
+    expected_fire_at: str | None
     health_check_at: str | None = None
-    source: str = "workflow"
     created_at: str
     updated_at: str
     completed_at: str | None = None
@@ -299,6 +304,7 @@ class GoalOverviewEventResponse(BaseModel):
     outcome: GoalCheckpointOutcome | None = None
     summary: str | None = None
     status_message: str | None = None
+    expected_fire_at: str | None
     is_current_status: bool = False
     resolved_by_event_id: str | None = None
     resolved_at: str | None = None
@@ -312,6 +318,7 @@ class GoalOverviewResponse(BaseModel):
     """Conversation-scoped goal overview for the right-side goal panel."""
 
     conversation_id: str
+    timeline_total: int = Field(ge=0)
     goal: GoalOverviewGoalResponse | None = None
     criteria: list[GoalOverviewCriterionResponse] = Field(default_factory=list)
     attention: GoalOverviewAttentionResponse | None = None
@@ -319,23 +326,33 @@ class GoalOverviewResponse(BaseModel):
     timeline: list[GoalOverviewEventResponse] = Field(default_factory=list)
 
 
+class GoalEventsResponse(BaseModel):
+    """Cursor page of events for the latest visible conversation goal."""
+
+    goal_id: str
+    events: list[GoalOverviewEventResponse]
+    has_more: bool
+
+
 def goal_overview_response(
     *,
     conversation_id: str,
     snapshot: GoalSnapshot | None,
+    timeline_total: int,
     events: Sequence[GoalEventData] = (),
     continuations: Sequence[GoalContinuationData] = (),
     attention_marker: ConversationMarkerData | None = None,
 ) -> GoalOverviewResponse:
     if snapshot is None:
-        return GoalOverviewResponse(conversation_id=conversation_id)
+        return GoalOverviewResponse(conversation_id=conversation_id, timeline_total=timeline_total)
     return GoalOverviewResponse(
         conversation_id=conversation_id,
+        timeline_total=timeline_total,
         goal=_goal_response(snapshot),
         criteria=_criterion_responses(snapshot),
         attention=_attention_response(attention_marker) if attention_marker is not None else None,
         continuations=[_continuation_response(continuation) for continuation in continuations],
-        timeline=_event_responses(snapshot, events),
+        timeline=goal_event_responses(snapshot, events),
     )
 
 
@@ -410,6 +427,8 @@ def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewCo
         goal_id=continuation.goal_id,
         status=continuation.status,
         summary=continuation.summary,
+        workflow_id=continuation.workflow_id,
+        workflow_run_id=continuation.workflow_run_id,
         wait_kind=continuation.wait_kind,
         expected_fire_at=iso_or_none(continuation.expected_fire_at, assume_utc=True),
         health_check_at=iso_or_none(continuation.health_check_at, assume_utc=True),
@@ -421,9 +440,17 @@ def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewCo
     )
 
 
-def _event_responses(snapshot: GoalSnapshot, events: Sequence[GoalEventData]) -> list[GoalOverviewEventResponse]:
+def goal_event_responses(
+    snapshot: GoalSnapshot,
+    events: Sequence[GoalEventData],
+    *,
+    next_status_event: GoalEventData | None = None,
+) -> list[GoalOverviewEventResponse]:
     ordered_events = sorted(events, key=lambda event: event.sequence)
-    next_status_events = _next_status_event_by_sequence(ordered_events)
+    next_status_events = _next_status_event_by_sequence(
+        ordered_events,
+        next_status_event=next_status_event,
+    )
     return [
         _event_response(
             event,
@@ -454,6 +481,7 @@ def _event_response(
         outcome=_payload_outcome(event.payload),
         summary=_payload_string(event.payload, "summary"),
         status_message=_payload_string(event.payload, "status_message"),
+        expected_fire_at=_payload_string(event.payload, "expected_fire_at"),
         is_current_status=is_current_status,
         resolved_by_event_id=resolved_by_event.id if resolved_by_event is not None else None,
         resolved_at=iso_or_none(resolved_by_event.created_at, assume_utc=True)
@@ -488,8 +516,11 @@ def _resolved_by_event(
     return next_status_events.get(event.sequence)
 
 
-def _next_status_event_by_sequence(events: Sequence[GoalEventData]) -> dict[int, GoalEventData | None]:
-    next_status_event: GoalEventData | None = None
+def _next_status_event_by_sequence(
+    events: Sequence[GoalEventData],
+    *,
+    next_status_event: GoalEventData | None = None,
+) -> dict[int, GoalEventData | None]:
     next_status_events: dict[int, GoalEventData | None] = {}
     for event in reversed(events):
         next_status_events[event.sequence] = next_status_event

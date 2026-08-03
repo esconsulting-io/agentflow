@@ -99,11 +99,14 @@ async def test_advisory_review_appends_one_idempotent_flag_without_mutating_goal
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with _goal_database(monkeypatch) as (database, conversation_id):
+        user_id = f"auth0|{uuid4().hex}"
         initial = await GoalService.create_goal(
             GoalCreate(
                 conversation_id=conversation_id,
                 objective="Keep the advisory judge out of authoritative goal state",
-                created_by_user_id=f"auth0|{uuid4().hex}",
+                created_by_user_id=user_id,
+                actor_type="user",
+                actor_id=user_id,
             )
         )
         monkeypatch.setattr(
@@ -191,11 +194,14 @@ async def test_unresolved_drift_flags_survive_timeline_volume_and_clear_after_ag
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with _goal_database(monkeypatch) as (database, conversation_id):
+        user_id = f"auth0|{uuid4().hex}"
         snapshot = await GoalService.create_goal(
             GoalCreate(
                 conversation_id=conversation_id,
                 objective="Keep review notes available until the agent records new state",
-                created_by_user_id=f"auth0|{uuid4().hex}",
+                created_by_user_id=user_id,
+                actor_type="user",
+                actor_id=user_id,
             )
         )
         goal_id = snapshot.goal.id

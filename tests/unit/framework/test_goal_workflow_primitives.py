@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -67,6 +67,16 @@ def _event_wait_config() -> dict[str, Any]:
         "eventType": "event_updated",
         "eventFilter": {"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]},
     }
+
+
+def _continuation_create() -> GoalContinuationCreate:
+    return GoalContinuationCreate(
+        goal_id="goal_1",
+        summary="Waiting for Justin to accept the meeting",
+        actor_type="agent",
+        actor_id="call_1",
+        idempotency_key="goal_runtime:wait_until:abc",
+    )
 
 
 async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
@@ -177,7 +187,8 @@ async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary(
 async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wait_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    continuation = _continuation()
+    expected_fire_at = _now() + timedelta(hours=1)
+    continuation = _continuation(expected_fire_at=expected_fire_at)
     updated_continuation = continuation.model_copy(update={"workflow_id": "journey_1", "workflow_run_id": "inst_1"})
     create_continuation = AsyncMock(return_value=continuation)
     request_via_api = AsyncMock(
@@ -193,11 +204,7 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
 
-    payload = GoalContinuationCreate(
-        goal_id="goal_1",
-        summary="Waiting for Justin to accept the meeting",
-        idempotency_key="goal_runtime:wait_until:abc",
-    )
+    payload = _continuation_create()
 
     result = await request_goal_workflow_primitive(
         payload,
@@ -222,6 +229,7 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     assert checkpoint.actor_type == "workflow"
     assert checkpoint.actor_id == "inst_1"
     assert checkpoint.status_message == "Waiting for Justin to accept the meeting"
+    assert checkpoint.expected_fire_at == expected_fire_at
     assert checkpoint.idempotency_key == "goal_primitive_wait:gcont_1"
     assert checkpoint.metadata == {
         "continuation_id": "gcont_1",
@@ -260,6 +268,8 @@ async def test_delay_arms_internal_timer_without_calling_workflow_api(
         GoalContinuationCreate(
             goal_id="goal_1",
             summary="Wait two hours",
+            actor_type="agent",
+            actor_id="call_1",
             wait_kind="delay",
             idempotency_key="goal_runtime:delay:abc",
             metadata={"waitSignature": {"config": {"durationMs": 7_200_000}}},
@@ -338,6 +348,8 @@ async def test_mixed_wait_arms_timer_and_compiles_only_the_event_branch(
         GoalContinuationCreate(
             goal_id="goal_1",
             summary=continuation.summary,
+            actor_type="agent",
+            actor_id="call_1",
             idempotency_key=continuation.idempotency_key or "wait_1",
             metadata=continuation.extra_metadata,
         ),
@@ -381,11 +393,7 @@ async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
 
     result = await request_goal_workflow_primitive(
-        GoalContinuationCreate(
-            goal_id="goal_1",
-            summary="Waiting for Justin to accept the meeting",
-            idempotency_key="goal_runtime:wait_until:abc",
-        ),
+        _continuation_create(),
         primitive="wait_until",
         config=_event_wait_config(),
         user_id="auth0|user_1",
@@ -411,11 +419,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_api_star
 
     with pytest.raises(ToolError, match="API unavailable"):
         await request_goal_workflow_primitive(
-            GoalContinuationCreate(
-                goal_id="goal_1",
-                summary="Waiting for Justin to accept the meeting",
-                idempotency_key="goal_runtime:wait_until:abc",
-            ),
+            _continuation_create(),
             primitive="wait_until",
             config=_event_wait_config(),
             user_id="auth0|user_1",
@@ -443,11 +447,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_api_reje
 
     with pytest.raises(ToolError, match="entry failed"):
         await request_goal_workflow_primitive(
-            GoalContinuationCreate(
-                goal_id="goal_1",
-                summary="Waiting for Justin to accept the meeting",
-                idempotency_key="goal_runtime:wait_until:abc",
-            ),
+            _continuation_create(),
             primitive="wait_until",
             config=_event_wait_config(),
             user_id="auth0|user_1",
@@ -489,11 +489,7 @@ async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fa
 
     with pytest.raises(GoalServiceError, match="database unavailable"):
         await request_goal_workflow_primitive(
-            GoalContinuationCreate(
-                goal_id="goal_1",
-                summary="Waiting for Justin to accept the meeting",
-                idempotency_key="goal_runtime:wait_until:abc",
-            ),
+            _continuation_create(),
             primitive="wait_until",
             config=_event_wait_config(),
             user_id="auth0|user_1",
@@ -508,7 +504,12 @@ async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fa
 
 async def test_request_goal_workflow_primitive_requires_idempotency_key() -> None:
     with pytest.raises(ValidationError, match="idempotency_key"):
-        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for Justin to accept the meeting")
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for Justin to accept the meeting",
+            actor_type="agent",
+            actor_id="call_1",
+        )
 
 
 async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoint_fails_after_workflow_start(
@@ -549,11 +550,7 @@ async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoi
 
     with pytest.raises(GoalServiceError, match="stale goal version"):
         await request_goal_workflow_primitive(
-            GoalContinuationCreate(
-                goal_id="goal_1",
-                summary="Waiting for Justin to accept the meeting",
-                idempotency_key="goal_runtime:wait_until:abc",
-            ),
+            _continuation_create(),
             primitive="wait_until",
             config=_event_wait_config(),
             user_id="auth0|user_1",
