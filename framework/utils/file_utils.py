@@ -321,7 +321,12 @@ async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
 
 
 async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str]:
-    """Save uploaded files and return their paths."""
+    """Stage uploaded files locally and return their paths.
+
+    The KB lifecycle that consumes these paths owns durable S3 persistence.
+    Uploading here would create a second, name-keyed object before indexing has
+    accepted the source and leave no exact object identity for compensation.
+    """
     # Create directory for this KB
     upload_dir = Path("uploads/knowledge_bases")
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -335,27 +340,6 @@ async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str
 
     for file in files:
         file_path = await save_uploaded_file(file, kb_dir)
-
-        # Upload to S3 if tenant context available
-        tenant = get_current_tenant()
-        if tenant:
-            try:
-                s3_service = get_s3_service(tenant)
-                s3_key = await s3_service.upload_file(
-                    str(file_path),
-                    "knowledge_bases",
-                    kb_name,
-                    file_path.name,
-                    metadata={
-                        "kb_name": kb_name,
-                        "original_name": file.filename,
-                        "file_type": "knowledge_base_source",
-                    },
-                )
-                logger.info(f"Uploaded knowledge base file to S3: {s3_key}")
-            except (ValueError, TypeError, RuntimeError) as e:
-                logger.warning(f"Failed to upload knowledge base file to S3: {e}")
-
         saved_files.append(str(file_path))
 
     return saved_files

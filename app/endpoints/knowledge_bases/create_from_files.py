@@ -42,6 +42,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
@@ -330,6 +331,7 @@ async def create_kb_from_files(
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []
     archive_temp_dirs: list[str] = []
+    kb: Any | None = None
     try:
         overlap_percentage = resolve_overlap_percentage(
             chunk_size=chunk_size,
@@ -599,6 +601,22 @@ async def create_kb_from_files(
         raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
+
+        if kb is not None:
+            try:
+                cleanup_result = await delete_kb_resources_by_identity(kb_id=kb.id, kb_name=kb.name)
+                if not cleanup_result.verified:
+                    logger.error(
+                        "Failed file-upload KB creation left cleanup work pending",
+                        event="knowledge_base_file_creation_cleanup_incomplete",
+                        data={"kb_id": str(kb.id)},
+                    )
+            except Exception:  # noqa: BLE001 - preserve the original creation failure
+                logger.exception(
+                    "Could not clean up failed file-upload knowledge base",
+                    event="knowledge_base_file_creation_cleanup_failed",
+                    data={"kb_id": str(kb.id)},
+                )
 
         # Cleanup on error
         try:

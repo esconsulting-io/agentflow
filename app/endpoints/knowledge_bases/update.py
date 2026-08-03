@@ -157,6 +157,21 @@ def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> lis
     return validated
 
 
+def _require_successful_content_update(result: dict, *, path: str) -> None:
+    if result.get("status") not in {"added", "skipped"}:
+        detail = result.get("message") or "Content update did not complete"
+        raise HTTPException(status_code=422, detail=f"Failed to append '{PathLib(path).name}': {detail}")
+
+
+def _cleanup_failed_uploads(paths: list[str]) -> None:
+    """Remove only request-staged files that ingestion did not accept."""
+    for path in paths:
+        try:
+            PathLib(path).unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(f"Failed to remove rejected KB upload '{path}': {exc}")
+
+
 class UpdateKnowledgeBaseRequest(BaseModel):
     """Body for ``PUT /knowledge-bases/{id}``.
 
@@ -456,10 +471,19 @@ async def update_kb_files(
     kb.updated_at = utc_now_naive()
 
     if action == "append":
-        for path in new_paths:
-            await kb.add_content(path=path, skip_if_exists=True)
+        for index, (path, upload) in enumerate(zip(new_paths, cast(list[UploadFile], files), strict=True)):
+            try:
+                result = await kb.add_content(path=path, skip_if_exists=True)
+                _require_successful_content_update(result, path=upload.filename or path)
+            except Exception:  # noqa: BLE001 - remove rejected request staging, then preserve the ingestion failure
+                _cleanup_failed_uploads(new_paths[index:])
+                raise
     elif action == "replace":
-        await kb.replace_files(new_paths)
+        try:
+            await kb.replace_files(new_paths)
+        except Exception:  # noqa: BLE001 - remove rejected request staging, then preserve the replace failure
+            _cleanup_failed_uploads(new_paths)
+            raise
     elif action == "remove":
         names = _parse_remove_filenames_form(remove_filenames)
         targets = await _resolve_remove_targets(kb, names)
@@ -521,7 +545,8 @@ async def update_kb_files_json(
 
         if request.action == "append":
             for path in validated_paths:
-                await kb.add_content(path=path, skip_if_exists=True)
+                result = await kb.add_content(path=path, skip_if_exists=True)
+                _require_successful_content_update(result, path=path)
         else:
             await kb.replace_files(validated_paths)
 

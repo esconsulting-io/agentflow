@@ -392,20 +392,16 @@ class KnowledgeBase:
         return None
 
     def _create_chunking_config(self) -> Any:
-        """Create a ChunkingConfig from KB settings."""
-        from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
+        """Apply KB overrides to the source type's canonical chunking defaults."""
+        from framework.knowledge.chunking import get_document_type_config
 
-        # Convert strategy string to enum if provided
-        strategy_enum = ChunkingStrategy.RECURSIVE  # Default
+        chunking_config = get_document_type_config(self.source_type)
+        chunking_config.chunk_size = self.chunk_size
+        chunking_config.overlap = self.chunk_overlap
         parsed_strategy = self._resolved_chunking_strategy()
         if parsed_strategy:
-            strategy_enum = parsed_strategy
-
-        return ChunkingConfig(
-            strategy=strategy_enum,
-            chunk_size=self.chunk_size,
-            overlap=self.chunk_overlap,
-        )
+            chunking_config.strategy = parsed_strategy
+        return chunking_config
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
@@ -475,22 +471,12 @@ class KnowledgeBase:
             raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
 
         # Import the knowledge sources here to avoid circular imports
-        from framework.knowledge.chunking import get_document_type_config
         from framework.knowledge.sources.docx import DocxKnowledgeSource
         from framework.knowledge.sources.file import FileKnowledgeSource
         from framework.knowledge.sources.pdf import PdfKnowledgeSource
         from framework.knowledge.sources.url import UrlKnowledgeSource
 
-        # Create chunking config based on document type
-        chunking_config = get_document_type_config(self.source_type)
-
-        # Override with KB-level settings
-        chunking_config.chunk_size = self.chunk_size
-        chunking_config.overlap = self.chunk_overlap  # KB stores as chunk_overlap, config uses overlap
-        # Override strategy if provided
-        parsed_strategy = self._resolved_chunking_strategy()
-        if parsed_strategy:
-            chunking_config.strategy = parsed_strategy
+        chunking_config = self._create_chunking_config()
 
         enrichment_kwargs = self._enrichment_source_kwargs()
 
@@ -975,12 +961,15 @@ class KnowledgeBase:
         previous_source_loaded = self._source_loaded
         self.source_paths = list(replacement_paths or [])
         self._source = self._create_source()
-        indexed = await self.build_or_load(force_rebuild=True)
-        if self.source_paths and not indexed:
+        try:
+            indexed = await self.build_or_load(force_rebuild=True)
+            if self.source_paths and not indexed:
+                raise ValueError("replacement source produced no searchable documents")
+        except Exception:
             self.source_paths = previous_source_paths
             self._source = previous_source
             self._source_loaded = previous_source_loaded
-            raise ValueError("replacement source produced no searchable documents")
+            raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
             await self.save_to_database()
@@ -1243,20 +1232,21 @@ class KnowledgeBase:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
 
             document_id = _document_id_for_source_identity(str(file_path))
-            if skip_if_exists and not force_reprocess:
-                existing = await self.vector_db.get_document_info(document_id)
-                if (
-                    existing
-                    and existing.get("file_hash") == file_hash
-                    and (not self._db_backed or existing.get("s3_key"))
-                ):
-                    await self._remember_source_path(str(file_path))
-                    return {
-                        "status": "skipped",
-                        "message": "Content already exists (hash match)",
-                        "document_id": document_id,
-                        "file_hash": file_hash,
-                    }
+            existing = await self.vector_db.get_document_info(document_id) if self._db_backed else None
+            if (
+                skip_if_exists
+                and not force_reprocess
+                and existing
+                and existing.get("file_hash") == file_hash
+                and (not self._db_backed or existing.get("s3_key"))
+            ):
+                await self._remember_source_path(str(file_path))
+                return {
+                    "status": "skipped",
+                    "message": "Content already exists (hash match)",
+                    "document_id": document_id,
+                    "file_hash": file_hash,
+                }
 
             from framework.knowledge.sources.file import FileKnowledgeSource
 
@@ -1281,14 +1271,26 @@ class KnowledgeBase:
             self._stamp_cache_fingerprint(chunks)
             s3_key = await self._upload_local_source_object(file_path)
 
-            await self.vector_db.add_document_chunks(
-                document_id=document_id,
-                chunks=chunks,
-                embeddings=embeddings,
-                file_hash=file_hash,
-                s3_key=s3_key,
-                source_file=file_path.name,
-            )
+            try:
+                await self.vector_db.add_document_chunks(
+                    document_id=document_id,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                    file_hash=file_hash,
+                    s3_key=s3_key,
+                    source_file=file_path.name,
+                )
+            except Exception:  # noqa: BLE001 - compensate the uploaded object, then preserve the indexing failure
+                if s3_key and existing is None:
+                    from framework.services.s3_service import get_s3_service
+
+                    try:
+                        await get_s3_service(self._storage_tenant()).delete_file(s3_key)
+                    except Exception as cleanup_error:  # noqa: BLE001 - cleanup must not mask the indexing failure
+                        logger.warning(
+                            f"Failed to delete unindexed source object '{s3_key}' for KB '{self.id}': {cleanup_error}"
+                        )
+                raise
 
             await self._remember_source_path(str(file_path))
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import uuid
 import zipfile
@@ -230,6 +231,69 @@ async def test_create_from_files_releases_archive_resources_after_save(
     )
 
     assert response["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_error", [None, RuntimeError("cleanup unavailable")])
+async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cleanup_error: RuntimeError | None,
+) -> None:
+    class _FakeKb:
+        id = "00000000-0000-0000-0000-000000000011"
+        name = "failed-kb"
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(*_args, **_kwargs) -> list[str]:
+        return [str(tmp_path / "source.txt")]
+
+    async def _fail_after_persistence(*_args, **_kwargs) -> dict[str, object]:
+        raise RuntimeError("embedding provider unavailable")
+
+    cleanup = AsyncMock(return_value=SimpleNamespace(verified=True), side_effect=cleanup_error)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(create_from_files, "create_kb_instance", lambda **_kwargs: _FakeKb())
+    monkeypatch.setattr(create_from_files, "process_and_index_kb", _fail_after_persistence)
+    monkeypatch.setattr(create_from_files, "delete_kb_resources_by_identity", cleanup, raising=False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await create_from_files.create_kb_from_files(
+            response=Response(),
+            files=[UploadFile(file=io.BytesIO(b"source"), filename="source.txt")],
+            archive=None,
+            archive_bytes=None,
+            name="failed-kb",
+            description="Failed KB",
+            tags="",
+            group="Knowledge Bases",
+            icon=None,
+            icon_color=None,
+            animation_type=None,
+            chunk_size=1000,
+            overlap_percentage=0.15,
+            chunk_overlap=None,
+            chunking_strategy=None,
+            vector_db_type="pgvector",
+            enable_llm_enrichment=False,
+            enrichment_schema=None,
+            chunk_context_model=None,
+            reranker_model=None,
+            multi_vector_fields=None,
+            kb_metadata=None,
+            default_title_alpha=None,
+            default_field_alphas=None,
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            ),
+        )
+
+    assert exc_info.value.status_code == 500
+    cleanup.assert_awaited_once_with(kb_id=_FakeKb.id, kb_name=_FakeKb.name)
 
 
 @pytest.mark.asyncio

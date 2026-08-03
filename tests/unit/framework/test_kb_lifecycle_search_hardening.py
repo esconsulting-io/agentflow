@@ -55,6 +55,67 @@ async def test_add_content_remembers_successful_s3_source_path(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing_info", "cleanup_error", "expect_delete"),
+    [
+        (None, None, True),
+        (None, RuntimeError("S3 delete failed"), True),
+        ({"file_hash": "previous", "s3_key": "knowledge_bases/kb-id/source.txt"}, None, False),
+    ],
+)
+async def test_add_content_compensates_new_source_without_deleting_existing_source(
+    monkeypatch,
+    tmp_path,
+    existing_info,
+    cleanup_error,
+    expect_delete,
+):
+    source_path = tmp_path / "source.txt"
+    source_path.write_text("content long enough to index")
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    kb._initialized = True
+    kb._db_backed = True
+
+    class SingleDocumentSource:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def load(self):
+            yield Document(id="source-0", content="content long enough to index", metadata={})
+
+    vector_db = AsyncMock()
+    vector_db.get_document_info.return_value = existing_info
+    vector_db.add_document_chunks.side_effect = RuntimeError("vector write failed")
+    embedder = AsyncMock()
+    embedder.embed_documents.return_value = [[0.1]]
+    s3_service = AsyncMock()
+    if cleanup_error is not None:
+        s3_service.delete_file.side_effect = cleanup_error
+
+    kb._vector_db = vector_db
+    kb._embedder = embedder
+    monkeypatch.setattr(
+        "framework.knowledge.sources.file.FileKnowledgeSource",
+        SingleDocumentSource,
+    )
+    monkeypatch.setattr(
+        kb,
+        "_upload_local_source_object",
+        AsyncMock(return_value="knowledge_bases/kb-id/source.txt"),
+    )
+    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service)
+
+    with pytest.raises(RuntimeError, match="vector write failed"):
+        await kb.add_content(path=str(source_path))
+
+    if expect_delete:
+        s3_service.delete_file.assert_awaited_once_with("knowledge_bases/kb-id/source.txt")
+    else:
+        s3_service.delete_file.assert_not_awaited()
+    assert kb.source_paths == []
+
+
+@pytest.mark.asyncio
 async def test_kb_search_applies_top_level_timeout(monkeypatch):
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
 

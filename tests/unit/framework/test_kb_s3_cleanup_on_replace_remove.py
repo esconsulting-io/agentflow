@@ -195,6 +195,31 @@ async def test_replace_files_preserves_published_documents_when_rebuild_is_empty
 
 
 @pytest.mark.asyncio
+async def test_replace_files_restores_previous_source_state_when_rebuild_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vector_db = _FakeVectorDB(documents=[])
+    kb = _make_kb(monkeypatch, vector_db, _FakeS3Service())
+    original_paths = list(kb.source_paths)
+    original_source = object()
+    kb._source = original_source
+    kb._source_loaded = True
+
+    async def _fail_rebuild(*, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is True
+        raise RuntimeError("replacement indexing failed")
+
+    monkeypatch.setattr(kb, "build_or_load", _fail_rebuild)
+
+    with pytest.raises(RuntimeError, match="replacement indexing failed"):
+        await kb.replace_files(["/uploads/replacement.pdf"])
+
+    assert kb.source_paths == original_paths
+    assert kb._source is original_source
+    assert kb._source_loaded is True
+
+
+@pytest.mark.asyncio
 async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pytest.MonkeyPatch) -> None:
     vector_db = _FakeVectorDB(
         documents=[

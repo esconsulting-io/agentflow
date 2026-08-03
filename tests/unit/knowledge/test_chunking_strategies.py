@@ -17,6 +17,7 @@ from framework.knowledge.chunking import (
     parse_chunking_strategy,
 )
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_extractor import DocumentMetadata
 
 pytestmark = pytest.mark.unit
@@ -103,6 +104,27 @@ def test_supported_strategy_metadata_matches_parser() -> None:
 
     with pytest.raises(ValueError):
         parse_chunking_strategy("made-up")
+
+
+def test_incremental_file_chunking_uses_full_ingestion_quality_defaults() -> None:
+    kb = KnowledgeBase(
+        name="incremental-config",
+        description="",
+        source_paths=["source.txt"],
+        source_type="file",
+        chunk_size=512,
+        chunking_strategy="recursive",
+    )
+    content = (
+        "Project Iris current audit exports are retained for ninety days. "
+        "The replacement policy identifier is IRIS-NEW-90."
+    )
+
+    full_ingestion = DocumentSplitter.create_chunker(kb._create_source().chunking_config)
+    incremental = DocumentSplitter.create_chunker(kb._create_chunking_config())
+
+    assert len(full_ingestion.chunk_text(content, {"source_file": "source.txt"})) == 1
+    assert len(incremental.chunk_text(content, {"source_file": "source.txt"})) == 1
 
 
 def _document_metadata(page_count: int | None) -> DocumentMetadata:
