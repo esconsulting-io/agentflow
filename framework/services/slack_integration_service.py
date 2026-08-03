@@ -35,6 +35,7 @@ from framework.database.migration_models import (
     SlackUserLink,
     TenantIntegrationModel,
 )
+from framework.identity.principal import parse_canonical_principal_id
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.shared_grants import (
     SharedIntegrationCapabilityGrant,
@@ -193,6 +194,10 @@ class SlackInstallationDisabledError(SlackIntegrationError):
 
 class SlackUserEmailMismatchError(SlackIntegrationError):
     """Raised when a Slack user email does not match the AgentFlow user email."""
+
+
+class SlackUserLinkAssignmentConflictError(SlackIntegrationError):
+    """Raised when an admin link would violate one-to-one workspace ownership."""
 
 
 @dataclass(frozen=True)
@@ -610,6 +615,12 @@ class SlackIntegrationService:
             params["redirect_uri"] = resolved_redirect_uri
         user_scopes = _normalize_optional(settings.SLACK_USER_SCOPES)
         if user_scopes:
+            requested_user_scopes = {scope.strip() for scope in user_scopes.split(",")}
+            conflicting_scopes = requested_user_scopes & {"openid", "profile", "email"}
+            if conflicting_scopes:
+                raise ValueError(
+                    "Sign in with Slack scopes must use the separate Slack user-linking OpenID Connect flow."
+                )
             params["user_scope"] = user_scopes
         return f"{SLACK_OAUTH_AUTHORIZE_URL}?{urlencode(params)}"
 
@@ -1059,37 +1070,66 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str,
         slack_user_id: str,
-        auth0_user_id: str,
+        principal_id: str,
         email: str | None,
         display_name: str | None = None,
         linked_by_user_id: str | None = None,
     ) -> SlackUserLink:
         team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
         user_id = _normalize_non_empty(slack_user_id, field_name="slack_user_id", max_length=64)
-        normalized_auth0_user_id = _normalize_non_empty(auth0_user_id, field_name="auth0_user_id", max_length=255)
+        normalized_principal_id = _normalize_non_empty(principal_id, field_name="principal_id", max_length=255)
+        try:
+            principal = parse_canonical_principal_id(normalized_principal_id)
+        except ValueError as exc:
+            raise ValueError("principal_id must be a canonical AgentFlow principal ID") from exc
+        if principal.kind != "human":
+            raise ValueError("principal_id must identify a human principal")
         normalized_email = _normalize_email(email)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(SlackUserLink).where(
+                sa.select(SlackUserLink)
+                .where(
                     SlackUserLink.slack_team_id == team_id,
-                    SlackUserLink.slack_user_id == user_id,
                     SlackUserLink.is_active,
+                    sa.or_(
+                        SlackUserLink.slack_user_id == user_id,
+                        SlackUserLink.principal_id == normalized_principal_id,
+                    ),
                 )
+                .with_for_update()
             )
-            link = result.scalar_one_or_none()
+            existing = [cast(Any, link) for link in result.scalars().all()]
+            link = next(
+                (
+                    row
+                    for row in existing
+                    if row.slack_user_id == user_id and row.principal_id == normalized_principal_id
+                ),
+                None,
+            )
+            if existing and link is None:
+                raise SlackUserLinkAssignmentConflictError(
+                    "The Slack user or principal is already linked to another identity in this workspace."
+                )
             if link is None:
                 link = SlackUserLink(slack_team_id=team_id, slack_user_id=user_id)
                 session.add(link)
 
-            link.auth0_user_id = normalized_auth0_user_id
+            link.principal_id = normalized_principal_id
             link.email = normalized_email
             link.display_name = _normalize_optional(display_name, max_length=255)
             link.linked_by_user_id = _normalize_optional(linked_by_user_id, max_length=255)
             link.is_active = True
             link.updated_at = utc_now_aware()
 
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise SlackUserLinkAssignmentConflictError(
+                    "The Slack user or principal is already linked to another identity in this workspace."
+                ) from exc
             await session.refresh(link)
             return link
 
@@ -1100,7 +1140,7 @@ class SlackIntegrationService:
         slack_team_id: str,
         slack_user_id: str,
         slack_email: str | None,
-        auth0_user_id: str,
+        principal_id: str,
         auth0_email: str | None,
         display_name: str | None = None,
     ) -> SlackUserLink:
@@ -1110,31 +1150,10 @@ class SlackIntegrationService:
             tenant_id=tenant_id,
             slack_team_id=slack_team_id,
             slack_user_id=slack_user_id,
-            auth0_user_id=auth0_user_id,
+            principal_id=principal_id,
             email=auth0_email,
             display_name=display_name,
-            linked_by_user_id=auth0_user_id,
-        )
-
-    async def link_installing_admin(
-        self,
-        *,
-        tenant_id: str,
-        slack_team_id: str,
-        slack_user_id: str,
-        user_id: str,
-        auth0_email: str | None,
-        display_name: str | None = None,
-    ) -> SlackUserLink:
-        """Link the Slack user that completed OAuth to the current AgentFlow admin."""
-        return await self.upsert_user_link(
-            tenant_id=tenant_id,
-            slack_team_id=slack_team_id,
-            slack_user_id=slack_user_id,
-            auth0_user_id=user_id,
-            email=auth0_email,
-            display_name=display_name,
-            linked_by_user_id=user_id,
+            linked_by_user_id=principal_id,
         )
 
     async def find_user_link_by_slack_user(

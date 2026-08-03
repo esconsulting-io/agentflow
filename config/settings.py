@@ -545,6 +545,7 @@ class Settings(BaseSettings):
     # legacy shared callback route.
     SLACK_SIGNING_SECRET: str | None = None
     SLACK_REDIRECT_URI: str | None = None
+    SLACK_USER_LINK_REDIRECT_URIS: str | None = None
     SLACK_EVENT_TENANTS: str | None = None
     SLACK_EVENT_MAX_AGE_SECONDS: int = 300
     SLACK_SOCKET_MODE_CONCURRENCY: int = 8

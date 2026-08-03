@@ -616,7 +616,7 @@ class SlackOAuthState(Base):
 
 
 class SlackUserLink(Base):
-    """Link between a Slack workspace user and an AgentFlow/Auth0 user."""
+    """Link between raw Slack identity keys and one canonical AgentFlow principal."""
 
     __tablename__ = "slack_user_links"
     __mapper_args__ = {"eager_defaults": True}
@@ -624,7 +624,7 @@ class SlackUserLink(Base):
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     slack_team_id = Column(String(64), nullable=False)
     slack_user_id = Column(String(64), nullable=False)
-    auth0_user_id = Column(String(255), nullable=False)
+    principal_id = Column(String(255), nullable=False)
     email = Column(String(320), nullable=True)
     display_name = Column(String(255), nullable=True)
     linked_by_user_id = Column(String(255), nullable=True)
@@ -640,8 +640,66 @@ class SlackUserLink(Base):
             unique=True,
             postgresql_where=sa.text("is_active"),
         ),
-        Index("idx_slack_user_links_auth0_user", "auth0_user_id"),
+        sa.CheckConstraint(
+            "principal_id = btrim(principal_id) AND principal_id LIKE 'afp:v1:human:%'",
+            name="ck_slack_user_links_human_principal",
+        ),
+        Index("idx_slack_user_links_principal", "principal_id"),
+        Index(
+            "uq_slack_user_links_active_principal",
+            "slack_team_id",
+            "principal_id",
+            unique=True,
+            postgresql_where=sa.text("is_active"),
+        ),
         Index("idx_slack_user_links_email", "slack_team_id", "email"),
+    )
+
+
+class SlackUserLinkOAuthState(Base):
+    """Short-lived hashed state for a human Slack OIDC self-link flow."""
+
+    __tablename__ = "slack_user_link_oauth_states"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
+    state_hash = Column(String(64), nullable=False)
+    tenant_id = Column(String(255), nullable=False)
+    principal_id = Column(String(255), nullable=False)
+    expected_slack_team_id = Column(String(64), nullable=False)
+    redirect_uri = Column(String(2048), nullable=False)
+    nonce_hash = Column(String(64), nullable=False)
+    encrypted_code_verifier = Column(Text, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            "state_hash = btrim(state_hash) AND length(state_hash) = 64",
+            name="ck_slack_link_state_hash",
+        ),
+        sa.CheckConstraint(
+            "tenant_id = btrim(tenant_id) AND tenant_id <> ''",
+            name="ck_slack_link_state_tenant",
+        ),
+        sa.CheckConstraint(
+            "principal_id = btrim(principal_id) AND principal_id LIKE 'afp:v1:human:%'",
+            name="ck_slack_link_state_principal",
+        ),
+        sa.CheckConstraint(
+            "expected_slack_team_id = btrim(expected_slack_team_id) AND expected_slack_team_id <> ''",
+            name="ck_slack_link_state_team",
+        ),
+        sa.CheckConstraint(
+            "redirect_uri = btrim(redirect_uri) AND redirect_uri <> ''",
+            name="ck_slack_link_state_redirect",
+        ),
+        sa.CheckConstraint(
+            "nonce_hash = btrim(nonce_hash) AND length(nonce_hash) = 64",
+            name="ck_slack_link_nonce_hash",
+        ),
+        sa.UniqueConstraint("state_hash", name="uq_slack_user_link_oauth_state_hash"),
+        Index("idx_slack_user_link_oauth_states_expires", "expires_at"),
     )
 
 

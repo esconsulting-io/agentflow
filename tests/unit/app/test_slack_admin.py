@@ -301,7 +301,7 @@ async def test_oauth_install_url_rejects_invalid_redirect_uri(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
+async def test_oauth_exchange_consumes_state_and_keeps_user_linking_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
@@ -322,24 +322,6 @@ async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
             calls.append("exchange")
             return _installation()
 
-        async def link_installing_admin(
-            self,
-            *,
-            tenant_id,
-            slack_team_id,
-            slack_user_id,
-            user_id,
-            auth0_email,
-            display_name,
-        ):
-            assert tenant_id == "tenant-a"
-            assert slack_team_id == "T123"
-            assert slack_user_id == "U123"
-            assert user_id == "auth0|admin"
-            assert auth0_email == "admin@example.com"
-            assert display_name == "Admin User"
-            calls.append("link")
-
     monkeypatch.setattr(slack_admin, "get_slack_integration_service", lambda: FakeSlackService())
 
     result = await slack_admin.exchange_slack_oauth_code(
@@ -351,7 +333,7 @@ async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
         current_user=_admin_user(),
     )
 
-    assert calls == ["consume", "exchange", "link"]
+    assert calls == ["consume", "exchange"]
     assert result.slack_team_id == "T123"
 
 

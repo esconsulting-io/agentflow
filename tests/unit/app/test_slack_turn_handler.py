@@ -38,8 +38,6 @@ _CANONICAL_ALICE_ID = PrincipalRef(
 
 @pytest.fixture(autouse=True)
 def _default_agent_resolver(monkeypatch) -> None:
-    monkeypatch.setattr("app.slack_turn_handler.settings.AUTH0_ISSUER", "https://tenant.auth0.test/")
-
     async def resolve_agent(agent_ref: str) -> str | None:
         assert agent_ref == MAIN_AGENT_NAME
         return "agent-db-main"
@@ -225,7 +223,7 @@ async def test_slack_thread_editor_grant_skips_existing_owner_grant(monkeypatch)
         integration_service=FakeIntegrationService(),
     )
 
-    await handler._grant_thread_editor(conversation_id="conv-owner", auth0_user_id="auth0|alice")
+    await handler._grant_thread_editor(conversation_id="conv-owner", principal_id=_CANONICAL_ALICE_ID)
 
 
 async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(monkeypatch) -> None:
@@ -236,7 +234,7 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
             assert tenant_id == "tenant-a"
             assert slack_team_id == "T123"
             assert slack_user_id == "U123"
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             captured["binding_lookup"] = kwargs
@@ -309,7 +307,7 @@ async def test_slack_turn_handler_sets_follow_up_prompts_after_response(monkeypa
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(conversation_id="conv-slack-thread")
@@ -412,7 +410,7 @@ async def test_slack_turn_handler_does_not_claim_blank_lifecycle_turn(monkeypatc
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             captured["binding_lookup"] = kwargs
@@ -467,7 +465,7 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             captured["binding_lookup"] = kwargs
@@ -545,7 +543,7 @@ async def test_slack_turn_handler_patches_assistant_context_after_binding_claim_
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return None
@@ -605,7 +603,7 @@ async def test_slack_turn_handler_rehydrates_stored_assistant_context_for_messag
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(
@@ -668,7 +666,7 @@ async def test_slack_turn_handler_clears_inaccessible_stored_assistant_context(m
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(
@@ -746,7 +744,7 @@ async def test_slack_turn_handler_does_not_sync_context_refs_when_binding_contex
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(
@@ -787,7 +785,7 @@ async def test_slack_turn_handler_does_not_sync_context_refs_when_binding_contex
 async def test_slack_turn_handler_rejects_malformed_stored_assistant_context_before_sync(monkeypatch) -> None:
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(
@@ -838,7 +836,7 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return None
@@ -925,7 +923,7 @@ async def test_slack_regenerate_redispatches_with_marker(monkeypatch) -> None:
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(conversation_id="conv-slack-thread")
@@ -995,7 +993,7 @@ async def test_slack_second_regenerate_off_override_part_succeeds(monkeypatch) -
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(
@@ -1064,7 +1062,7 @@ async def test_slack_regenerate_proceeds_when_notice_disable_fails(monkeypatch) 
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(conversation_id="conv-slack-thread", extra_metadata={"route": "message.im"})
@@ -1118,7 +1116,7 @@ async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failur
 
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(conversation_id="conv-slack-thread", extra_metadata={"route": "message.im"})
@@ -1167,7 +1165,7 @@ async def test_slack_regenerate_restores_interrupted_notice_on_pre_stream_failur
 async def test_slack_regenerate_no_ops_on_already_replaced_part(monkeypatch) -> None:
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return SimpleNamespace(conversation_id="conv-slack-thread")
@@ -1203,7 +1201,7 @@ async def test_slack_regenerate_no_ops_on_already_replaced_part(monkeypatch) -> 
 async def test_slack_regenerate_handles_missing_thread_binding(monkeypatch) -> None:
     class LinkedIntegrationService(FakeIntegrationService):
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
-            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+            return SimpleNamespace(principal_id=_CANONICAL_ALICE_ID, email="alice@example.com", display_name="Alice")
 
         async def get_thread_binding(self, **kwargs):
             return None
@@ -1244,7 +1242,7 @@ async def test_slack_turn_handler_rejects_mismatched_origin_id_before_claim(monk
     turn = replace(_message_turn(), origin_id="slack:T123:D123:forged")
 
     with pytest.raises(ValueError, match="origin_id"):
-        await handler._claim_thread_conversation(turn, auth0_user_id="auth0|alice", agent_id="agent-db")
+        await handler._claim_thread_conversation(turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db")
 
 
 async def test_slack_turn_handler_rejects_invalid_route_before_claim(monkeypatch) -> None:
@@ -1261,7 +1259,7 @@ async def test_slack_turn_handler_rejects_invalid_route_before_claim(monkeypatch
     turn = replace(_message_turn(), route="forged.route")
 
     with pytest.raises(ValueError, match="route"):
-        await handler._claim_thread_conversation(turn, auth0_user_id="auth0|alice", agent_id="agent-db")
+        await handler._claim_thread_conversation(turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db")
 
 
 async def test_binding_route_carries_persisted_route() -> None:
