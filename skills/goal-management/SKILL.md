@@ -60,7 +60,7 @@ Use the narrowest durable tool that matches what changed:
 - `update_goal_criteria`: add, retire, or update success criteria when the user's objective becomes clearer.
 - `checkpoint_goal`: record ordinary progress, evidence, needing the user, being blocked, cancelling, or other non-completion checkpoints.
 - `complete_goal`: finish only when completion-grade evidence proves the objective and criteria are done.
-- `cancel_wait`: stop an active durable wait when new user input or external evidence makes that wait moot, then checkpoint the now-current state.
+- `cancel_wait`: stop a wait listed in `active_continuations` when new input or evidence makes it moot, then checkpoint the now-current state. Artifact review actions resolve their own review wait; do not cancel them here.
 
 Only use a state tool that is present in your toolset. If the tool that matches what changed (for example `update_goal` or `update_goal_criteria`) is unavailable, report that limitation in your status instead of claiming a state change you could not persist.
 
@@ -112,7 +112,7 @@ Use the right waiting mechanism:
 - For record/status/field changes, query the catalog for the owned `event_id` and filter fields; do not invent property-change wait types or filters.
 - For email reply waits after `send_email`, use the returned `available_goal_waits[].wait_for_any_branch` and confirm `mail.email_received` with `list_goal_wait_events(event_id="mail.email_received")`; do not approximate same-thread replies with subject text. If no canonical `thread_id`/wait recipe is available, get the canonical thread id or ask.
 - Do not use `deadline_at` for reply-or-timeout timers; it is only a true goal due date.
-- `wait_for_artifact_response`: when the next step is the user's review/send/approve/edit decision on an artifact.
+- `wait_for_artifact_response`: create the artifact first, then wait on its `artifact_id` when the next step is the user's review/send/approve/edit decision. Do not also checkpoint the same review request.
 - `ask_question` or approval tools: when missing information or explicit permission is the next blocker.
 
 For external event or object waits, set `check_in_after_seconds` when the appropriate reassessment cadence is shorter or longer than the default.

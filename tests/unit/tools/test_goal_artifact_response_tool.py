@@ -66,6 +66,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
     assert checkpoint.expected_version == 4
     assert checkpoint.outcome == "ask_user"
     assert checkpoint.attention_marker_kind == "needs_review"
+    assert checkpoint.summary == "Review the email draft and send it or reply with edits."
     assert checkpoint.status_message == "Review the email draft and send it or reply with edits."
     assert checkpoint.source_event_id == "artifact:art_1"
     assert checkpoint.metadata == {
@@ -119,6 +120,29 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     assert response["artifact_ids"] == ["art_2"]
 
 
+async def test_wait_for_artifact_response_missing_type_teaches_create_then_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(artifact_response.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
+    monkeypatch.setattr(
+        artifact_response.ArtifactService,
+        "get_artifacts_by_conversation",
+        AsyncMock(return_value=[]),
+    )
+
+    with pytest.raises(ToolError) as exc_info:
+        await wait_for_artifact_response(
+            artifact_type="report",
+            summary="Review the report.",
+            runtime=_RUNTIME,
+        )
+
+    message = str(exc_info.value)
+    assert "Create the artifact first" in message
+    assert "retry wait_for_artifact_response with its artifact_id" in message
+    assert "do not substitute checkpoint_goal" in message
+
+
 async def test_wait_for_artifact_response_requires_artifact_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -147,13 +171,18 @@ async def test_wait_for_artifact_response_rejects_artifact_from_other_conversati
         AsyncMock(return_value=_artifact(conversation_id="conv_other")),
     )
 
-    with pytest.raises(ToolError, match="was not found in this conversation"):
+    with pytest.raises(ToolError) as exc_info:
         await wait_for_artifact_response(
             artifact_id="art_1",
             summary="Review the draft.",
             runtime=_RUNTIME,
         )
 
+    message = str(exc_info.value)
+    assert "was not found in this conversation" in message
+    assert "Create the artifact first" in message
+    assert "retry wait_for_artifact_response with its artifact_id" in message
+    assert "do not substitute checkpoint_goal" in message
     record_checkpoint.assert_not_awaited()
 
 

@@ -1229,12 +1229,13 @@ async def test_record_checkpoint_wait_keeps_active_continuation_open(
     assert session.committed is True
 
 
-async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker(
+async def test_record_checkpoint_ask_user_persists_review_contract_and_projects_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
     update_calls: list[dict[str, Any]] = []
+    append_calls: list[dict[str, Any]] = []
     marker_calls: list[dict[str, Any]] = []
 
     async def _get_database() -> _Db:
@@ -1256,8 +1257,9 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
         assert kwargs["status"] == "waiting"
         return _goal(version=4).model_copy(update={"status": "waiting"})
 
-    async def _append_event(_session: _Session, **_kwargs: Any) -> int:
+    async def _append_event(_session: _Session, **kwargs: Any) -> int:
         assert _session is session
+        append_calls.append(kwargs)
         return 42
 
     async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
@@ -1295,14 +1297,20 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
         expected_version=3,
         outcome="ask_user",
         actor_type="agent",
-        status_message="Approve the invite before I send it.",
-        attention_marker_kind="needs_approval",
-        metadata={"kept": True},
+        summary="Review the email draft and send it or reply with edits.",
+        status_message="Review the email draft and send it or reply with edits.",
+        attention_marker_kind="needs_review",
+        source_event_id="artifact:art_email_1",
+        metadata={"waiting_on_artifact": {"artifact_id": "art_email_1"}},
     )
 
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
-    assert update_calls[0]["metadata"] == {"kept": True}
-    assert marker_calls[0]["marker_kind"] == "needs_approval"
+    assert update_calls[0]["summary"] == checkpoint.summary
+    assert update_calls[0]["metadata"] == checkpoint.metadata
+    assert append_calls[0]["source_event_id"] == "artifact:art_email_1"
+    assert append_calls[0]["payload"]["summary"] == checkpoint.summary
+    assert append_calls[0]["payload"]["metadata"] == checkpoint.metadata
+    assert marker_calls[0]["marker_kind"] == "needs_review"
     assert session.committed is True
 
 

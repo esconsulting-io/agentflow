@@ -344,6 +344,31 @@ def test_goal_overview_timeline_exposes_actor_and_wait_fire_time() -> None:
     assert timeline_item.expected_fire_at == expected_fire_at.isoformat()
 
 
+def test_goal_overview_timeline_exposes_artifact_review_contract() -> None:
+    summary = "Review the email draft and send it or reply with edits."
+    event = _event(
+        {
+            "outcome": "ask_user",
+            "summary": summary,
+            "status_message": summary,
+            "attention_marker_kind": "needs_review",
+            "metadata": {"waiting_on_artifact": {"artifact_id": "art_email_1"}},
+        }
+    ).model_copy(update={"source_event_id": "artifact:art_email_1", "to_status": "waiting"})
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=_snapshot(),
+        timeline_total=1,
+        events=[event],
+    )
+
+    timeline_item = response.timeline[0]
+    assert timeline_item.source_event_id == "artifact:art_email_1"
+    assert timeline_item.summary == summary
+    assert timeline_item.status_message == summary
+
+
 def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
     archived_at = _now() + timedelta(minutes=5)
     snapshot = GoalSnapshot(

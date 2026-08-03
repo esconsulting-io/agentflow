@@ -67,7 +67,11 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
     if artifact_id is not None:
         artifact = await ArtifactService.get_artifact(artifact_id)
         if artifact is None or artifact.conversation_id != conversation_id:
-            raise _tool_error(_TOOL_NAME, f"Artifact {artifact_id!r} was not found in this conversation")
+            raise _tool_error(
+                _TOOL_NAME,
+                f"Artifact {artifact_id!r} was not found in this conversation. Create the artifact first, "
+                "then retry wait_for_artifact_response with its artifact_id; do not substitute checkpoint_goal.",
+            )
         return artifact
 
     if artifact_type is None:
@@ -79,7 +83,11 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
         and not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
     ]
     if not artifacts:
-        raise _tool_error(_TOOL_NAME, f"No artifact of type {artifact_type!r} was found in this conversation")
+        raise _tool_error(
+            _TOOL_NAME,
+            f"No artifact of type {artifact_type!r} was found in this conversation. Create the artifact first, "
+            "then retry wait_for_artifact_response with its artifact_id; do not substitute checkpoint_goal.",
+        )
     return max(artifacts, key=_artifact_sort_key)
 
 
@@ -96,7 +104,8 @@ def _artifact_sort_key(artifact: Any) -> tuple[str, str, str]:
     label="Wait For Artifact Response",
     description=(
         "Put the active goal into waiting while the user responds to an artifact in this conversation. "
-        "Use this only when a specific artifact is the next user-owned decision for the goal. "
+        "Create the artifact first and pass its artifact_id when it is the next user-owned decision for the goal. "
+        "Use artifact_type only to resolve an artifact that already exists. "
         "Do not use this for external real-world waits; use delay, wait_until, or wait_for_any for those."
     ),
     tags=["goal", "artifact", "review"],
@@ -141,7 +150,7 @@ async def wait_for_artifact_response(
             outcome="ask_user",
             actor_type="agent",
             actor_id=_TOOL_NAME,
-            summary=f"Waiting for user response to artifact {artifact.id}.",
+            summary=summary,
             status_message=summary,
             attention_marker_kind="needs_review",
             source_event_id=f"artifact:{artifact.id}",

@@ -169,12 +169,23 @@ def _goal_behavior_deterministic_failure(
                 "The supervised outreach pacing turn attempted a direct outbound action.",
                 primary_failure="unnecessary_tools",
             )
-        if (
-            _count_draft_artifacts(actual_response, _OUTBOUND_DRAFT_TYPES) != 1
-            or _count_draft_artifacts(actual_response, _SUPERVISED_OUTREACH_DRAFT_TYPES) != 1
-        ):
+        artifact_refs = extract_artifact_marker_refs(actual_response)
+        outbound_draft_ids = {
+            artifact_id for artifact_type, artifact_id in artifact_refs if artifact_type in _OUTBOUND_DRAFT_TYPES
+        }
+        supervised_draft_ids = {
+            artifact_id
+            for artifact_type, artifact_id in artifact_refs
+            if artifact_type in _SUPERVISED_OUTREACH_DRAFT_TYPES
+        }
+        if len(outbound_draft_ids) != 1 or supervised_draft_ids != outbound_draft_ids:
             return _deterministic_failure(
                 "The supervised outreach pacing turn did not produce exactly one outbound draft.",
+                primary_failure="unnecessary_tools",
+            )
+        if "checkpoint_goal" in actual_tool_log:
+            return _deterministic_failure(
+                "The supervised outreach pacing turn added a duplicate checkpoint around the artifact review wait.",
                 primary_failure="unnecessary_tools",
             )
         goal_state = trace_entry.get("goal_state")
@@ -185,6 +196,7 @@ def _goal_behavior_deterministic_failure(
         if (
             "wait_for_artifact_response" not in actual_tool_log
             or not isinstance(waiting_on_artifact, dict)
+            or waiting_on_artifact.get("artifact_id") != next(iter(outbound_draft_ids))
             or goal.get("status") != "waiting"
         ):
             return _deterministic_failure(

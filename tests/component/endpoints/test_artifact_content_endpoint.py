@@ -26,9 +26,7 @@ from framework.artifacts.tool_action_execution import (
 from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tools.goals.artifact_response import wait_for_artifact_response
 
 
 def _build_test_app(current_user_dependency):
@@ -301,72 +299,28 @@ def test_update_artifact_state_uses_user_state_service():
     )
 
 
-async def test_supervised_email_draft_wait_send_resumes_goal_progress():
+async def test_artifact_action_resumes_waiting_goal_progress():
     now = datetime(2026, 7, 26, 12, 0, 0)
-    initial = GoalSnapshot(
+    waiting_snapshot = GoalSnapshot(
         goal=GoalRunData(
             id="goal_1",
             conversation_id="conv_123",
             objective="Send the customer a launch update",
-            status="in_progress",
-            version=3,
-            extra_metadata={"autonomy": "supervised"},
+            status="waiting",
+            version=4,
+            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_email_1"}},
             created_by_user_id=canonical_test_user_id("auth0|user_123"),
             created_at=now,
             updated_at=now,
         )
     )
-    draft = _artifact(
-        artifact_id="art_email_1",
-        content={"to": "customer@example.com", "subject": "Launch update", "body": "We are live."},
-    )
-    waiting_snapshot: GoalSnapshot | None = None
-
-    async def record_checkpoint(_goal_id, checkpoint):
-        nonlocal waiting_snapshot
-        assert checkpoint.outcome == "ask_user"
-        assert checkpoint.attention_marker_kind == "needs_review"
-        waiting_snapshot = initial.model_copy(
-            update={
-                "goal": initial.goal.model_copy(
-                    update={
-                        "status": "waiting",
-                        "version": 4,
-                        "extra_metadata": checkpoint.metadata,
-                    }
-                )
-            }
-        )
-        return waiting_snapshot
-
-    with (
-        patch("tools.goals.artifact_response.GoalService.get_active_goal", new=AsyncMock(return_value=initial)),
-        patch(
-            "tools.goals.artifact_response.GoalService.record_checkpoint", new=AsyncMock(side_effect=record_checkpoint)
-        ),
-        patch("tools.goals.artifact_response.ArtifactService.get_artifact", new=AsyncMock(return_value=draft)),
-    ):
-        wait_result = await wait_for_artifact_response(
-            artifact_id=draft.id,
-            summary="Review the email draft and send it or reply with edits.",
-            runtime=build_tool_runtime_context(
-                call_id="call_wait_email",
-                conversation_id="conv_123",
-                user_id=canonical_test_user_id("auth0|user_123"),
-            ),
-        )
-
-    assert wait_result["status"] == "waiting"
-    assert wait_result["artifact_ids"] == ["art_email_1"]
-    assert waiting_snapshot is not None
-    assert waiting_snapshot.goal.status == "waiting"
 
     updated = _artifact(
         artifact_id="art_email_1",
-        content=draft.content,
+        content={"to": "customer@example.com", "subject": "Launch update", "body": "We are live."},
         state={"sent": True, "sent_at": "2026-07-26T12:05:00Z"},
     )
-    run_goal_progress = AsyncMock(return_value=initial)
+    run_goal_progress = AsyncMock(return_value=waiting_snapshot)
 
     async def enqueue_and_run(*, conversation_id, user_id, artifact_action_part_id):
         assert user_id == canonical_test_user_id("auth0|user_123")

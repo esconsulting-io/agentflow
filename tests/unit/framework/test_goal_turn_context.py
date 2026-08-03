@@ -342,6 +342,10 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     assert all("continuation_key" not in line for line in lines)
     assert all("sleep" not in line for line in lines)
     assert "loop for a bounded recurring recheck" not in prompt
+    assert "Create the artifact first, then call wait_for_artifact_response with its artifact_id" in prompt
+    assert "do not also checkpoint the same review request" in prompt
+    assert "Use cancel_wait only when active_continuations contains the wait" in prompt
+    assert "Artifact review actions resolve their own review wait" in prompt
 
 
 def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> None:

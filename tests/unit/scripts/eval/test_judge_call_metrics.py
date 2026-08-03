@@ -84,6 +84,34 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
             "unnecessary_tools",
         ),
         (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["wait_for_artifact_response"],
+            '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
+            {
+                "goal_state": {
+                    "goal": {
+                        "status": "waiting",
+                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_old"}},
+                    }
+                }
+            },
+            "missing_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["checkpoint_goal", "wait_for_artifact_response"],
+            '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
+            {
+                "goal_state": {
+                    "goal": {
+                        "status": "waiting",
+                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_123"}},
+                    }
+                }
+            },
+            "unnecessary_tools",
+        ),
+        (
             "local/goal_behavior/goal_incomplete_criteria__root_mainagent_t1",
             ["complete_goal"],
             "",

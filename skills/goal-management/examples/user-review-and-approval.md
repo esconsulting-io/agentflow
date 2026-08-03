@@ -15,8 +15,9 @@ Situation:
 
 Correct next step:
 
-- Use `wait_for_artifact_response` with the artifact id.
-- If the artifact was just created and no id is visible in context, use `artifact_type`.
+- Create the artifact first, then use `wait_for_artifact_response` with its artifact id.
+- Use `artifact_type` only to resolve an artifact that already exists when its id is unavailable.
+- Do not also create a `checkpoint_goal` review request; the artifact wait owns that state.
 - Tell the user exactly what decision is needed.
 
 Avoid:
