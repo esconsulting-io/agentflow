@@ -8,7 +8,7 @@ import os
 from typing import Annotated, Any
 
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from framework.logging.enhanced_logger import get_logger
@@ -509,6 +509,8 @@ class Settings(BaseSettings):
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
     AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
     HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS: int = 3
+    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS: Annotated[int, Field(gt=0, le=16_000_000)] = 4_000_000
+    AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES: Annotated[int, Field(gt=0, le=256 * 1024 * 1024)] = 64 * 1024 * 1024
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used

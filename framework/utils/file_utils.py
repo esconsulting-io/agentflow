@@ -19,6 +19,7 @@ from fastapi import HTTPException, UploadFile
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
+from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 
@@ -37,9 +38,7 @@ SUPPORTED_FILE_TYPES = {
     # Office documents
     ".pdf",
     ".docx",
-    ".doc",
     ".pptx",
-    ".ppt",
     ".xlsx",
     ".xls",
     # Web content
@@ -352,32 +351,39 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
     import tempfile
 
     fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
+    os.close(fd)
+
+    def _write() -> None:
+        Path(path).write_bytes(content)
+
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(content)
-    except Exception:
-        # Ensure descriptor closed on error
-        with contextlib.suppress(Exception):
-            os.close(fd)
+        await run_with_timeout(
+            _write,
+            timeout_type="file_operations",
+            wrap_errors=False,
+        )
+    except BaseException:
+        # A timed-out worker may still hold its own file handle, but the caller
+        # owns no descriptor and unlinking prevents a partial temp-file leak.
+        with contextlib.suppress(OSError):
+            Path(path).unlink()
         raise
     return path
 
 
 def determine_source_type(file_paths: list[str]) -> str:
     """Determine the appropriate source type based on file extensions."""
-    extensions = [Path(path).suffix.lower() for path in file_paths]
-
-    # Priority: PDF > Office documents > generic file
-    if any(ext == ".pdf" for ext in extensions):
-        return "pdf"
-    elif any(ext in [".docx", ".doc"] for ext in extensions):
-        return "docx"
-    elif any(ext in [".pptx", ".ppt"] for ext in extensions):
-        return "powerpoint"
-    elif any(ext in [".xlsx", ".xls"] for ext in extensions):
-        return "excel"
-    else:
-        return "file"
+    source_types = {
+        {
+            ".pdf": "pdf",
+            ".docx": "docx",
+            ".pptx": "powerpoint",
+            ".xlsx": "excel",
+            ".xls": "excel",
+        }.get(Path(path).suffix.lower(), "file")
+        for path in file_paths
+    }
+    return source_types.pop() if len(source_types) == 1 else "file"
 
 
 async def cleanup_kb_data(kb_name: str) -> None:

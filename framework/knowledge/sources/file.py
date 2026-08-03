@@ -20,6 +20,70 @@ from framework.utils.file_utils import safe_extract_zip
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
+STRUCTURED_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx", ".xls", ".xlsx"})
+
+
+async def extract_file_text(
+    file_path: str,
+    *,
+    chunking_config: ChunkingConfig | None = None,
+    full_source: bool = False,
+) -> str:
+    """Extract the same unchunked text used when a file enters a KB."""
+    ext = Path(file_path).suffix.lower()
+    config = chunking_config or ChunkingConfig()
+
+    if ext == ".docx":
+        from framework.knowledge.sources.docx import DocxKnowledgeSource
+
+        source = DocxKnowledgeSource(paths=[file_path], chunking_config=config)
+        content, _ = await source._read_docx(file_path)
+        return content
+    if ext == ".pdf":
+        from framework.knowledge.sources.pdf import PdfKnowledgeSource
+
+        source = PdfKnowledgeSource(paths=[file_path], chunking_config=config)
+        content, _ = await source._read_pdf(file_path)
+        return content
+    if ext in {".xlsx", ".xls"}:
+        from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+
+        source = ExcelKnowledgeSource(paths=[file_path], chunking_config=config)
+        content, _ = await source._read_excel(
+            file_path,
+            max_rows=None if full_source else 1000,
+            full_content=full_source,
+        )
+        return content
+    if ext == ".pptx":
+        from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
+
+        source = PowerPointKnowledgeSource(paths=[file_path], chunking_config=config)
+        content, _ = await source._read_powerpoint(file_path)
+        return content
+
+    return await run_with_timeout(
+        Path(file_path).read_text,
+        encoding="utf-8",
+        timeout_type="general",
+        wrap_errors=False,
+    )
+
+
+async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
+    """Extract KB-ingestion text from source bytes, owning temporary-file cleanup."""
+    suffix = Path(source_name).suffix.lower()
+    if suffix not in STRUCTURED_FILE_SUFFIXES:
+        return content.decode("utf-8")
+
+    from framework.utils.file_utils import save_temp_file
+
+    temp_path = await save_temp_file(content, suffix=suffix, prefix="kb_source_")
+    try:
+        return await extract_file_text(temp_path, full_source=True)
+    finally:
+        with contextlib.suppress(OSError):
+            Path(temp_path).unlink()
 
 
 @dataclass(frozen=True)
@@ -94,38 +158,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         For structured files like DOCX/PDF, delegate to specialized handlers.
         For plain text, read directly.
         """
-        ext = os.path.splitext(file_path)[1].lower()
-
-        # Delegate to specialized handlers for structured formats
-        if ext == ".docx":
-            from framework.knowledge.sources.docx import DocxKnowledgeSource
-
-            source = DocxKnowledgeSource(
-                paths=[file_path],
-                chunking_config=self.chunking_config,
-                enrichment_schema=None,  # We'll handle enrichment at the batch level
-            )
-            content, _ = await source._read_docx(file_path)
-            return content
-
-        elif ext == ".pdf":
-            from framework.knowledge.sources.pdf import PdfKnowledgeSource
-
-            source = PdfKnowledgeSource(
-                paths=[file_path],
-                chunking_config=self.chunking_config,
-                enrichment_schema=None,
-            )
-            content, _ = await source._read_pdf(file_path)
-            return content
-
-        # Default: read as plain text
-        with open(file_path, encoding="utf-8") as f:
-            return await run_with_timeout(
-                f.read,
-                timeout_type="general",
-                wrap_errors=False,
-            )
+        return await extract_file_text(file_path, chunking_config=self.chunking_config)
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """Load and chunk files, yielding Documents with batch enrichment."""

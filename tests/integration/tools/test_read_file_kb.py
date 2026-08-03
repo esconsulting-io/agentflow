@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 import os
+from pathlib import Path
+import sys
 from typing import Any
 import uuid
 
@@ -54,6 +57,7 @@ class _FakeS3Service:
     def __init__(self, contents: dict[str, bytes]) -> None:
         self._contents = contents
         self.downloads: list[str] = []
+        self.uploads: list[str] = []
 
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         if s3_key not in self._contents:
@@ -67,6 +71,18 @@ class _FakeS3Service:
         if s3_key not in self._contents:
             raise FileNotFoundError(f"missing fake S3 object: {s3_key}")
         return self._contents[s3_key]
+
+    async def upload_kb_file(
+        self,
+        *,
+        kb_id: str,
+        local_file_path: str,
+        original_filename: str,
+    ) -> tuple[str, str]:
+        s3_key = f"knowledge_bases/{kb_id}/{original_filename}"
+        self._contents[s3_key] = Path(local_file_path).read_bytes()
+        self.uploads.append(s3_key)
+        return s3_key, "test-etag"
 
 
 @pytest.fixture
@@ -185,6 +201,208 @@ async def test_read_file_kb_uri_round_trip(seeded_kb_with_fake_s3):
     assert fixture["kb_id"] in result
     assert fixture["document_id"] in result
     assert fixture["fake_s3"].downloads == [fixture["s3_key"]]
+
+
+def _structured_source_bytes(source_name: str) -> tuple[bytes, str]:
+    if source_name.endswith(".pdf"):
+        import pymupdf
+
+        document = pymupdf.open()
+        page = document.new_page()
+        sentinel = "PDF source sentinel from persisted KB bytes"
+        page.insert_text((72, 72), sentinel)
+        payload = document.tobytes()
+        document.close()
+        return payload, sentinel
+    if source_name.endswith(".docx"):
+        import docx
+
+        document = docx.Document()
+        sentinel = "DOCX source sentinel from persisted KB bytes"
+        document.add_paragraph(sentinel)
+        buffer = BytesIO()
+        document.save(buffer)
+        return buffer.getvalue(), sentinel
+    if source_name.endswith(".xlsx"):
+        import openpyxl
+
+        workbook = openpyxl.Workbook()
+        worksheet = workbook.active
+        worksheet.append(["row", "value"])
+        for row_number in range(1, 1206):
+            worksheet.append([row_number, f"persisted-xlsx-value-{row_number}"])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue(), "persisted-xlsx-value-1205"
+    if source_name.endswith(".pptx"):
+        import pptx
+
+        presentation = pptx.Presentation()
+        slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+        sentinel = "PPTX source sentinel from persisted KB bytes"
+        slide.shapes.title.text = sentinel
+        buffer = BytesIO()
+        presentation.save(buffer)
+        return buffer.getvalue(), sentinel
+    raise AssertionError(f"Unsupported structured source fixture: {source_name}")
+
+
+async def _replace_seeded_source(fixture: dict[str, Any], *, source_name: str, payload: bytes) -> str:
+    from framework.database.connection import get_database
+    from framework.database.migration_models import KBDocumentModel
+
+    s3_key = f"knowledge_bases/{fixture['kb_id']}/{source_name}"
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.update(KBDocumentModel)
+            .where(KBDocumentModel.document_id == fixture["document_id"])
+            .values(
+                source_file=f"uploads/{source_name}",
+                s3_key=s3_key,
+                chunk_metadata={"source_file": f"uploads/{source_name}"},
+            )
+        )
+        await session.commit()
+    fixture["fake_s3"]._contents.clear()
+    fixture["fake_s3"]._contents[s3_key] = payload
+    fixture["fake_s3"].downloads.clear()
+    return s3_key
+
+
+async def test_read_file_kb_uri_pages_without_skipping_content_above_character_cap(seeded_kb_with_fake_s3):
+    fixture = seeded_kb_with_fake_s3
+    lines = [f"SOURCE-LINE-{index:05d}-" + ("x" * 980) for index in range(1, 5_001)]
+    await _replace_seeded_source(
+        fixture,
+        source_name="large-source.txt",
+        payload="\n".join(lines).encode(),
+    )
+
+    first_page = await read_file(f"kb://{fixture['kb_id']}/{fixture['document_id']}")
+    assert lines[0] in first_page
+    next_start_line = int(first_page.rsplit("start_line=", 1)[1].split("]", 1)[0])
+    assert lines[next_start_line - 2] in first_page
+    assert lines[next_start_line - 1] not in first_page
+
+    second_page = await read_file(
+        f"kb://{fixture['kb_id']}/{fixture['document_id']}",
+        start_line=next_start_line,
+    )
+    assert lines[next_start_line - 2] not in second_page
+    assert lines[next_start_line - 1] in second_page
+    assert lines[-1] in second_page
+    assert "more content available" not in second_page
+
+
+async def test_mixed_file_creation_persists_every_uploaded_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.database.connection import get_database, set_current_tenant
+    from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
+    from framework.knowledge import creation_runtime, kb_registry
+    from framework.knowledge.base import BaseEmbedder
+    from framework.services import s3_service
+    from framework.utils.file_utils import determine_source_type
+
+    class _DeterministicEmbedder(BaseEmbedder):
+        async def embed_documents(self, documents: list[str]) -> list[list[float]]:
+            return [[float(index), *([0.0] * 1534), 1.0] for index, _document in enumerate(documents)]
+
+        async def embed_query(self, _query: str) -> list[float]:
+            return [*([0.0] * 1535), 1.0]
+
+        def get_embedding_dimension(self) -> int:
+            return 1536
+
+    import pymupdf
+
+    monkeypatch.setitem(sys.modules, "fitz", pymupdf)
+    source_specs = [
+        ("source.pdf", *_structured_source_bytes("source.pdf")),
+        ("source.docx", *_structured_source_bytes("source.docx")),
+        ("source.xlsx", *_structured_source_bytes("source.xlsx")),
+        ("source.pptx", *_structured_source_bytes("source.pptx")),
+        ("source.txt", b"TXT source sentinel from persisted KB bytes", "TXT source sentinel"),
+    ]
+    source_paths: list[str] = []
+    for source_name, payload, _sentinel in source_specs:
+        source_path = tmp_path / source_name
+        source_path.write_bytes(payload)
+        source_paths.append(str(source_path))
+
+    kb = KnowledgeBase(
+        name=f"mixed-file-regression-{uuid.uuid4().hex[:8]}",
+        description="mixed-file-regression",
+        source_paths=source_paths,
+        source_type=determine_source_type(source_paths),
+        tenant="syncly",
+        is_public=True,
+    )
+    kb._embedder = _DeterministicEmbedder()
+    fake_s3 = _FakeS3Service({})
+    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
+
+    set_current_tenant("syncly")
+    db = await get_database()
+    agent_id = f"mixed-file-agent-{uuid.uuid4().hex[:8]}"
+    try:
+        result = await creation_runtime.process_and_index_kb(kb, source_paths, "pgvector", "syncly")
+        async with db.async_session_factory() as session:
+            session.add(Agent(id=agent_id, name=agent_id, description="mixed-file creation regression"))
+            session.add(
+                AgentKnowledgeBases(
+                    agent_id=agent_id,
+                    knowledge_base_id=uuid.UUID(kb.id),
+                    is_active=True,
+                )
+            )
+            await session.commit()
+            rows = (
+                await session.execute(
+                    sa.select(
+                        KBDocumentModel.document_id,
+                        KBDocumentModel.source_file,
+                        KBDocumentModel.content,
+                    ).where(KBDocumentModel.kb_id == uuid.UUID(kb.id))
+                )
+            ).all()
+
+        persisted_extensions = {Path(row.source_file).suffix for row in rows}
+        assert result["files_uploaded"] == 5
+        assert len(rows) == 5
+        assert persisted_extensions == {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}
+
+        await creation_runtime.register_kb_in_registry(kb, strict=True)
+        monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: fake_s3)
+        set_full_context_fixture(
+            bearer_token=None,
+            tenant_id="syncly",
+            user_id=canonical_test_user_id("auth0|mixed-file-reader"),
+            agent_id=agent_id,
+        )
+        document_ids_by_extension: dict[str, str] = {}
+        for row in rows:
+            document_ids_by_extension.setdefault(Path(row.source_file).suffix, row.document_id)
+        for source_name, _payload, sentinel in source_specs:
+            extension = Path(source_name).suffix
+            loaded_source = await read_file(f"kb://{kb.id}/{document_ids_by_extension[extension]}")
+            assert sentinel in loaded_source
+    finally:
+        clear_context()
+        kb_registry.unregister_if_current(kb)
+        await kb.close()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.delete(AgentKnowledgeBases).where(AgentKnowledgeBases.knowledge_base_id == uuid.UUID(kb.id))
+            )
+            await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == uuid.UUID(kb.id)))
+            await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == uuid.UUID(kb.id)))
+            await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
+            await session.commit()
+        set_current_tenant(None)
 
 
 async def test_read_file_kb_uri_missing_document_raises_tool_error(seeded_kb_with_fake_s3):

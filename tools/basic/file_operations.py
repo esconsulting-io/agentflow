@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal, get_args
 from fastapi import HTTPException
 from pydantic import Field
 
+from config.settings import settings
 from framework.attachments import get_attachment_content, get_attachment_metadata, search_attachment_files
 from framework.context.tool_context import (
     get_agent_id,
@@ -67,10 +68,13 @@ TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
 ).resolve()
 MAX_FILE_READ_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_READ_CHARS", "262144"))
+MAX_KB_DOCUMENT_READ_CHARS = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS
 MAX_FILE_WRITE_CHARS = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_WRITE_CHARS", "262144"))
 MAX_FILE_PATH_CHARS = 512
 MAX_FILE_MAX_LINES = 10000
-MAX_KB_DOCUMENT_BYTES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(MAX_FILE_READ_CHARS * 4)))
+MAX_KB_DOCUMENT_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
+MAX_KB_DOCUMENT_LINE_CHARS = 1024
+MAX_FILE_START_LINE = 2_147_483_647
 MAX_DIRECTORY_ENTRIES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_DIRECTORY_ENTRIES", "200"))
 MAX_ATTACHMENT_SEARCH_CHARS = 200
 MAX_ATTACHMENT_CONVERSATION_ID_CHARS = 256
@@ -89,6 +93,7 @@ ALLOWED_DIRECTORY_PATTERNS = get_args(DirectoryPattern)
 FileToolPath = Annotated[str, Field(min_length=1, max_length=MAX_FILE_PATH_CHARS)]
 FileToolContent = Annotated[str, Field(max_length=MAX_FILE_WRITE_CHARS)]
 FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
+FileToolStartLine = Annotated[int, Field(ge=1, le=MAX_FILE_START_LINE)]
 AttachmentSearchText = Annotated[str, Field(max_length=MAX_ATTACHMENT_SEARCH_CHARS)]
 AttachmentConversationId = Annotated[str, Field(max_length=MAX_ATTACHMENT_CONVERSATION_ID_CHARS)]
 AttachmentSearchLimit = Annotated[int, Field(ge=1, le=MAX_ATTACHMENT_SEARCH_LIMIT)]
@@ -245,6 +250,7 @@ async def _read_kb_document(
     kb_id: str,
     document_id: str,
     max_lines: int = 0,
+    start_line: int = 1,
     *,
     tool_name: str = "read_file",
 ) -> str:
@@ -326,37 +332,69 @@ async def _read_kb_document(
             message="KB document storage is temporarily unavailable. Try again later.",
         ) from exc
     content_bytes = source_object.content
+    source_name = str(reference["file_path"] or source_object.key)
+    from framework.knowledge.sources.file import extract_file_bytes
 
     try:
-        text = content_bytes.decode("utf-8")
+        text = await extract_file_bytes(content_bytes, source_name=source_name)
     except UnicodeDecodeError:
         raise ToolError(tool_name=tool_name, message="KB document is not UTF-8 text") from None
+    except Exception as exc:  # noqa: BLE001 - normalize parser-specific failures at the tool boundary
+        suffix = Path(source_name).suffix.lower() or "unknown"
+        raise ToolError(
+            tool_name=tool_name,
+            message=f"KB document text extraction failed for {suffix} source",
+        ) from exc
 
-    truncated = len(text) > MAX_FILE_READ_CHARS
-    if truncated:
-        text = text[:MAX_FILE_READ_CHARS]
+    source_lines = [
+        line_part
+        for line in text.splitlines()
+        for line_part in (
+            [line]
+            if len(line) <= MAX_KB_DOCUMENT_LINE_CHARS
+            else [
+                line[offset : offset + MAX_KB_DOCUMENT_LINE_CHARS]
+                for offset in range(0, len(line), MAX_KB_DOCUMENT_LINE_CHARS)
+            ]
+        )
+    ]
+    start_index = start_line - 1
+    if start_index >= len(source_lines) and source_lines:
+        raise ToolError(
+            tool_name=tool_name,
+            message=f"start_line {start_line} is beyond the document's {len(source_lines)} extracted lines",
+        )
+    requested_end_index = len(source_lines) if max_lines == 0 else min(len(source_lines), start_index + max_lines)
+    page_lines: list[str] = []
+    page_chars = 0
+    end_index = start_index
+    while end_index < requested_end_index:
+        line = source_lines[end_index]
+        added_chars = len(line) + bool(page_lines)
+        if page_lines and page_chars + added_chars > MAX_KB_DOCUMENT_READ_CHARS:
+            break
+        page_lines.append(line)
+        page_chars += added_chars
+        end_index += 1
+    text = "\n".join(page_lines)
+    has_more_lines = end_index < len(source_lines)
+    truncated = end_index < requested_end_index
 
     header_lines = [
         f"**Knowledge Base Document:** {reference['file_path']}",
         f"**KB ID:** {kb_id}",
         f"**Document ID:** {reference['document_id']}",
         f"**Size:** {len(content_bytes):,} bytes",
+        f"**Lines:** {start_line}-{end_index} of {len(source_lines)}",
         "",
         "**Content:**",
         text,
     ]
     if truncated:
-        header_lines.append(f"... [truncated to first {MAX_FILE_READ_CHARS} chars] ...")
-    full_content = "\n".join(header_lines)
-
-    if max_lines > 0:
-        lines = full_content.split("\n")
-        if len(lines) > max_lines:
-            limited_lines = lines[:max_lines]
-            limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
-            full_content = "\n".join(limited_lines)
-
-    return full_content
+        header_lines.append(f"... [content truncated to first {MAX_KB_DOCUMENT_READ_CHARS} chars] ...")
+    if has_more_lines:
+        header_lines.append(f"... [more content available: call again with start_line={end_index + 1}] ...")
+    return "\n".join(header_lines)
 
 
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:
@@ -397,15 +435,21 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     name="read_kb_document",
     label="Read Knowledge Base Document",
     description=(
-        "Read a full source document from an assigned knowledge base using only a "
-        "kb://<kb_id>/<document_id> URI. This tool cannot read workspace files, attachments, or query results."
+        "Read source text from an assigned knowledge base using only a kb://<kb_id>/<document_id> URI. "
+        "Large sources are automatically truncated to the model's available context; use max_lines and start_line "
+        "for smaller sequential reads. "
+        "This tool cannot read workspace files, attachments, or query results."
     ),
     tags=["read", "kb", "knowledge_base"],
     group="Agent Capabilities",
     icon="aws_s3",
     evictable=True,
 )
-async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
+async def read_kb_document(
+    source: FileToolPath,
+    max_lines: FileToolMaxLines = 0,
+    start_line: FileToolStartLine = 1,
+) -> str:
     """Read only an assigned KB source document; reject every other path kind."""
     source = _validate_text_field(
         source,
@@ -422,6 +466,13 @@ async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0
         minimum=0,
         maximum=MAX_FILE_MAX_LINES,
     )
+    start_line = validate_integer_range(
+        start_line,
+        field_name="start_line",
+        tool_name="read_kb_document",
+        minimum=1,
+        maximum=MAX_FILE_START_LINE,
+    )
     try:
         kb_id, document_id = parse_kb_document_locator(source)
     except ValueError:
@@ -433,6 +484,7 @@ async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0
         kb_id,
         document_id,
         max_lines=max_lines,
+        start_line=start_line,
         tool_name="read_kb_document",
     )
 
@@ -444,14 +496,19 @@ async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0
         "Read file contents using a `kb://<kb_id>/<document_id>` URI, an attachment UUID, "
         "an SQL query result UUID, or a workspace file path. For uploaded attachments use the "
         "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. For KB "
-        "source documents, copy the `source` field returned by retrieval chunks."
+        "source documents, copy the `source` field returned by retrieval chunks. Large KB sources are automatically "
+        "truncated to the model's available context; use max_lines and start_line for smaller sequential reads."
     ),
     tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
     group="File Operations",
     icon="aws_s3",
     evictable=True,
 )
-async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
+async def read_file(
+    path: FileToolPath,
+    max_lines: FileToolMaxLines = 0,
+    start_line: FileToolStartLine = 1,
+) -> str:
     """Read a file from disk, an attachment, an SQL query result, or a KB source document.
 
     IMPORTANT: For uploaded attachments, always use the UUID identifier, not the filename.
@@ -462,6 +519,7 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             UUID of an uploaded attachment or saved SQL query result,
             or a workspace file path.
         max_lines: Maximum number of lines to read (0 means read entire file).
+        start_line: First extracted line for a KB source document (1-based).
 
     Returns:
         File contents as string
@@ -492,6 +550,13 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             minimum=0,
             maximum=MAX_FILE_MAX_LINES,
         )
+        start_line = validate_integer_range(
+            start_line,
+            field_name="start_line",
+            tool_name="read_file",
+            minimum=1,
+            maximum=MAX_FILE_START_LINE,
+        )
         if path.startswith("kb://"):
             try:
                 kb_id, doc_id = parse_kb_document_locator(path)
@@ -500,7 +565,10 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
                     tool_name="read_file",
                     message="kb:// URI must be 'kb://<kb_id>/<document_id>'",
                 ) from None
-            return await _read_kb_document(kb_id, doc_id, max_lines=max_lines)
+            return await _read_kb_document(kb_id, doc_id, max_lines=max_lines, start_line=start_line)
+
+        if start_line != 1:
+            raise ToolError(tool_name="read_file", message="start_line is supported only for kb:// source documents")
 
         # Check if path looks like a UUID
         if UUID_PATTERN.match(path):

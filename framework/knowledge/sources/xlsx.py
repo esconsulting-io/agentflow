@@ -41,7 +41,13 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
         self.chunking_config = chunking_config
         self.chunker = DocumentSplitter.create_chunker(chunking_config)
 
-    async def _read_excel(self, file_path: str, max_rows: int = 1000) -> tuple[str, dict]:
+    async def _read_excel(
+        self,
+        file_path: str,
+        max_rows: int | None = 1000,
+        *,
+        full_content: bool = False,
+    ) -> tuple[str, dict]:
         """
         Reads an Excel file and returns its content with metadata.
 
@@ -49,7 +55,8 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
 
         Args:
             file_path: Path to the Excel file
-            max_rows: Maximum rows to read per sheet (default 1000)
+            max_rows: Maximum rows to read per sheet (default 1000; None reads all rows)
+            full_content: Include every loaded row and column instead of the ingestion preview
         """
 
         def read_sync() -> tuple[str, dict]:
@@ -81,11 +88,16 @@ class ExcelKnowledgeSource(BaseKnowledgeSource):
                     # Add column headers
                     sheet_content.append(f"Columns: {', '.join(map(str, df.columns))}")
 
-                    # Add sample of data (first few rows)
-                    sheet_content.append("\nData preview:")
+                    sheet_content.append("\nData:" if full_content else "\nData preview:")
 
                     # Convert to string representation, handling various data types
-                    df_str = df.head(10).to_string(index=True, na_rep="", max_cols=20)
+                    rows = df if full_content else df.head(10)
+                    df_str = rows.to_string(
+                        index=True,
+                        na_rep="",
+                        max_cols=None if full_content else 20,
+                        max_rows=None if full_content else 10,
+                    )
                     sheet_content.append(df_str)
 
                     # Add summary statistics for numeric columns

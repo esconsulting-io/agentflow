@@ -60,3 +60,18 @@ def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
     monkeypatch.setenv("GOAL_JUDGE_SAMPLE_RATE", "1.1")
     with pytest.raises(ValueError, match=r"GOAL_JUDGE_SAMPLE_RATE must be a float in \[0.0, 1.0\]"):
         config_settings._unit_fraction_env("GOAL_JUDGE_SAMPLE_RATE", "0.2")
+
+
+@pytest.mark.parametrize(
+    ("setting_name", "invalid_value"),
+    [
+        ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_CHARS", "0"),
+        ("AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES", str(257 * 1024 * 1024)),
+    ],
+)
+def test_kb_source_limits_reject_unsafe_configuration(monkeypatch, setting_name, invalid_value):
+    from config.settings import Settings
+
+    monkeypatch.setenv(setting_name, invalid_value)
+    with pytest.raises(ValueError, match=setting_name):
+        Settings()

@@ -20,6 +20,7 @@ durable-row idempotency, not a re-implementation.
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import litellm
@@ -2469,11 +2470,19 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
 async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     """C4 wiring: the real ``_dispatch_tool_calls`` must capture the pre-tool
     preamble so the forced-final fallback has something to surface."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=3)
+    agent = Agent(
+        name="ResilientAgent",
+        enable_reflection=False,
+        max_turns=3,
+        llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0, "max_tokens": 4321},
+    )
     context = _context()
     run_state = _run_state(max_turns=3)
+    run_state.injection_invariants.request_scoped_context_blocks.append("DISTINCTIVE_RUNTIME_CONTEXT")
+    executor_kwargs: dict[str, Any] = {}
 
-    async def _empty_executor(*_args, **_kwargs):
+    async def _empty_executor(*_args, **kwargs):
+        executor_kwargs.update(kwargs)
         if False:
             yield None
 
@@ -2517,6 +2526,10 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     # The pre-tool preamble is flushed to the live stream, so the forced-final
     # fallback must treat it as already streamed.
     assert run_state.turn_state.last_assistant_content_streamed is True
+    assert executor_kwargs["system_messages"] is run_state.system_messages
+    assert executor_kwargs["tools"] is run_state.tools
+    assert "DISTINCTIVE_RUNTIME_CONTEXT" in str(executor_kwargs["runtime_context_messages"])
+    assert executor_kwargs["response_reserve_tokens"] == 4321
 
 
 @pytest.mark.asyncio

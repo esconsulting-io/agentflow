@@ -8,11 +8,15 @@ and for tool messages persisted into conversation history (via JSON strings).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
+import re
 from typing import Any
 
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.llm.litellm_service import _litellm_token_counter
+from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
 from framework.utils.sse import safe_json_serialize
@@ -30,6 +34,12 @@ TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 1
 _COMPACT_ERROR_RESULT_KEYS = frozenset({"error_message", "error_type", "retryable"})
 VALID_RETRIEVAL_SOURCES = frozenset({"tool_response", "sub_agent_response"})
+KB_DOCUMENT_CONTEXT_WINDOW_FRACTION = 0.25
+KB_DOCUMENT_RESPONSE_RESERVE_FRACTION = 0.10
+KB_DOCUMENT_MESSAGE_OVERHEAD_TOKENS = 256
+_KB_DOCUMENT_PAGE_HEADER = re.compile(
+    r"\*\*Lines:\*\* (?P<start>\d+)-(?P<end>\d+) of (?P<total>\d+)\n\n\*\*Content:\*\*\n"
+)
 _RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR = (
     "retrieval_source requires include_retrieval_hint=True; "
     "only pass retrieval_source when a retrieval hint should be emitted."
@@ -261,6 +271,98 @@ def tool_result_fits_history(result: Any) -> bool:
     return not truncated
 
 
+@dataclass(frozen=True)
+class _ContextBoundToolResult:
+    """A string already token-bounded for the next model request."""
+
+    value: str
+    error_type: str | None = None
+
+
+def kb_document_context_budget_unavailable() -> _ContextBoundToolResult:
+    """Return a compact failure when safe token accounting is unavailable."""
+    return _ContextBoundToolResult(
+        "The document could not be loaded safely because the model context budget could not be determined. "
+        "Try again with a smaller max_lines value.",
+        error_type="ContextBudgetUnavailable",
+    )
+
+
+def fit_kb_document_result_to_context_window(
+    result: str,
+    *,
+    model: str,
+    occupied_context_tokens: int = 0,
+    response_reserve_tokens: int | None = None,
+) -> _ContextBoundToolResult | str:
+    """Fit a KB source result to the safe room remaining for the next request."""
+    try:
+        context_window = get_model_context_window(model)
+    except Exception:  # noqa: BLE001 - never inject an unmeasured document
+        return kb_document_context_budget_unavailable()
+    if context_window is None:
+        return kb_document_context_budget_unavailable()
+    response_reserve = max(
+        int(context_window * KB_DOCUMENT_RESPONSE_RESERVE_FRACTION),
+        response_reserve_tokens or 0,
+    )
+    available_tokens = context_window - occupied_context_tokens - response_reserve - KB_DOCUMENT_MESSAGE_OVERHEAD_TOKENS
+    token_budget = min(int(context_window * KB_DOCUMENT_CONTEXT_WINDOW_FRACTION), available_tokens)
+    if token_budget <= 0:
+        return _ContextBoundToolResult(
+            "The document could not be loaded into the model context because this conversation "
+            "leaves no safe room for it. Start a new conversation or use a model with a larger context window.",
+            error_type="ContextBudgetExceeded",
+        )
+
+    def _tokens(value: str) -> int:
+        return _litellm_token_counter(model=model, text=json.dumps(value, ensure_ascii=False))
+
+    try:
+        result_tokens = _tokens(result)
+    except Exception:  # noqa: BLE001 - never inject an unmeasured document
+        return kb_document_context_budget_unavailable()
+    if result_tokens <= token_budget:
+        return _ContextBoundToolResult(result)
+
+    page_header = _KB_DOCUMENT_PAGE_HEADER.search(result)
+    if page_header is None:
+        return _ContextBoundToolResult(
+            "The document page could not be safely truncated because its pagination metadata was missing. "
+            "Try again with a smaller max_lines value.",
+            error_type="ContextBudgetUnavailable",
+        )
+
+    # Estimate a prefix, align it to a complete extracted line, and publish the
+    # exact next cursor. Head/tail previews would make the omitted middle
+    # unrecoverable because the source tool's original cursor advances past it.
+    keep_chars = max(1, int(len(result) * token_budget / result_tokens * 0.95))
+    while keep_chars > 0:
+        cut = result.rfind("\n", page_header.end(), keep_chars)
+        if cut <= page_header.end():
+            keep_chars //= 2
+            continue
+        retained_line_count = result[page_header.end() : cut].count("\n") + 1
+        next_start_line = int(page_header.group("start")) + retained_line_count
+        adjusted_header = (
+            f"**Lines:** {page_header.group('start')}-{next_start_line - 1} of {page_header.group('total')}\n\n"
+            "**Content:**\n"
+        )
+        marker = f"\n\n... [context limit reached: continue this source with start_line={next_start_line}] ..."
+        candidate = result[: page_header.start()] + adjusted_header + result[page_header.end() : cut] + marker
+        try:
+            if _tokens(candidate) <= token_budget:
+                return _ContextBoundToolResult(candidate)
+        except Exception:  # noqa: BLE001 - never inject an unmeasured document
+            return kb_document_context_budget_unavailable()
+        keep_chars //= 2
+    return _ContextBoundToolResult(
+        "The document could not be loaded into the model context because the remaining safe token budget is too small. "
+        "Start a new conversation or use a model with a larger context window.",
+        error_type="ContextBudgetExceeded",
+    )
+
+
 def sub_agent_result_for_parent(result: Any) -> Any:
     """Move server-validated child artifact selections onto the parent result."""
     if not isinstance(result, str):
@@ -322,6 +424,13 @@ def tool_result_to_json_string(
         else:
             content_to_serialize = result
 
+        if isinstance(content_to_serialize, _ContextBoundToolResult) and content_to_serialize.error_type:
+            error_info = {
+                "error_message": content_to_serialize.value,
+                "error_type": content_to_serialize.error_type,
+                "retryable": False,
+            }
+
         if error_info is not None:
             payload = _bound_payload_for_history(
                 error_info,
@@ -332,13 +441,16 @@ def tool_result_to_json_string(
             )
             return json.dumps(payload, ensure_ascii=False)
 
-        payload = _bound_payload_for_history(
-            content_to_serialize,
-            tool_name=tool_name,
-            tool_call_id=tool_call_id,
-            include_retrieval_hint=include_retrieval_hint,
-            retrieval_source=retrieval_source,
-        )
+        if isinstance(content_to_serialize, _ContextBoundToolResult):
+            payload = content_to_serialize.value
+        else:
+            payload = _bound_payload_for_history(
+                content_to_serialize,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                include_retrieval_hint=include_retrieval_hint,
+                retrieval_source=retrieval_source,
+            )
         return json.dumps(payload, ensure_ascii=False)
 
     except ToolResultContractError:

@@ -4096,6 +4096,11 @@ class Agent(PromptMixin, Executable):
         )
         yield dispatch_phase.start_event()
         forwarded_event_count = 0
+        runtime_context_messages = self._inject_runtime_context_into_messages(
+            messages=[{"role": MessageRole.USER, "content": ""}],
+            request_context=run_state.request_context,
+            invariants=run_state.injection_invariants,
+        )
         try:
             try:
                 batch_tool_call_ids = {call["id"] for call in turn_result.tool_calls if call.get("id")}
@@ -4109,6 +4114,14 @@ class Agent(PromptMixin, Executable):
                     params=run_state.params,
                     mcp_use_user_credential=run_state.mcp_use_user_credential,
                     request_context=run_state.request_context,
+                    system_messages=run_state.system_messages,
+                    runtime_context_messages=runtime_context_messages,
+                    tools=run_state.tools,
+                    response_reserve_tokens=(
+                        run_state.params.max_tokens
+                        if run_state.params.max_tokens is not None
+                        else self.config.llm_config.get("max_tokens")
+                    ),
                 ):
                     if context.cancellation_token and context.cancellation_token.is_set():
                         # The executor drains the in-flight batch on cancel so every

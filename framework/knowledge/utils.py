@@ -54,7 +54,6 @@ DOCUMENT_TYPE_MAPPING = {
     # Document files
     ".pdf": "pdf",
     ".docx": "docx",
-    ".doc": "docx",
     ".rtf": "text",
     ".odt": "text",
 }

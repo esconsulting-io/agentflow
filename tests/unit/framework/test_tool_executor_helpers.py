@@ -15,7 +15,7 @@ from pydantic import BaseModel
 import pytest
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig, count_message_tokens
 from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
@@ -1996,6 +1996,11 @@ async def _execute_terminal_result_tool(
     monkeypatch: pytest.MonkeyPatch,
     tool_name: str,
     result: Any,
+    active_model: str | None = None,
+    tool_arguments: str = "{}",
+    system_messages: list[dict[str, Any]] | None = None,
+    runtime_context_messages: list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> tuple[ExecutionContext, _ToolCallBatch, list[dict[str, Any]]]:
     cache_calls: list[dict[str, Any]] = []
 
@@ -2010,12 +2015,196 @@ async def _execute_terminal_result_tool(
         agent_name="TestAgent",
     )
     ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    ctx.active_model = active_model
 
-    async for _ in executor.execute(tool_calls=[_tool_call(tool_name)], context=ctx):
+    async for _ in executor.execute(
+        tool_calls=[_tool_call(tool_name, arguments=tool_arguments)],
+        context=ctx,
+        system_messages=system_messages,
+        runtime_context_messages=runtime_context_messages,
+        tools=tools,
+    ):
         pass
 
     assert executor.captured_batch is not None
     return ctx, executor.captured_batch, cache_calls
+
+
+def _kb_document_page(source_lines: list[str], *, start_line: int = 1) -> str:
+    end_line = start_line + len(source_lines) - 1
+    return (
+        "**Knowledge Base Document:** source.txt\n"
+        "**KB ID:** kb-1\n"
+        "**Document ID:** doc-1\n"
+        "**Size:** 1,000,000 bytes\n"
+        f"**Lines:** {start_line}-{end_line} of {end_line}\n\n"
+        "**Content:**\n" + "\n".join(source_lines)
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_history_preserves_more_than_the_legacy_character_cap(monkeypatch):
+    source_text = "source paragraph\n" * 20_000
+    assert len(source_text) > 262_144
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result=source_text,
+        active_model="openai/gpt-5.4",
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert json.loads(tool_message["content"]) == source_text
+
+
+@pytest.mark.asyncio
+async def test_read_file_kb_locator_uses_context_bounded_serialization(monkeypatch):
+    source_lines = [f"SOURCE-LINE-{index:06d} " + ("alpha beta gamma " * 8) for index in range(1, 20_001)]
+    source_text = _kb_document_page(source_lines)
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_file",
+        result=source_text,
+        active_model="openai/gpt-5.4-mini",
+        tool_arguments='{"path":"kb://kb-1/doc-1"}',
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert isinstance(decoded, str)
+    assert len(decoded) < len(source_text)
+    assert decoded.startswith(source_text[:100])
+    next_start_line = int(decoded.rsplit("start_line=", 1)[1].split("]", 1)[0])
+    assert f"**Lines:** 1-{next_start_line - 1} of {len(source_lines)}" in decoded
+    assert source_lines[next_start_line - 2] in decoded
+    assert source_lines[next_start_line - 1] not in decoded
+    assert source_lines[-1] not in decoded
+
+
+@pytest.mark.asyncio
+async def test_read_file_workspace_path_keeps_the_generic_history_bound(monkeypatch):
+    source_text = "workspace result " * 100_000
+
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_file",
+        result=source_text,
+        active_model="openai/gpt-5.4",
+        tool_arguments='{"path":"notes.txt"}',
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_returns_a_graceful_history_error_when_context_has_no_room(monkeypatch):
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result="document source text " * 10_000,
+        active_model="openai/gpt-5.4-mini",
+        system_messages=[{"role": MessageRole.SYSTEM, "content": "occupied " * 300_000}],
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "ContextBudgetExceeded"
+    assert decoded["retryable"] is False
+
+
+@pytest.mark.parametrize("failure_stage", ["occupied_history", "document_result"])
+@pytest.mark.asyncio
+async def test_read_kb_document_returns_a_graceful_history_error_when_token_accounting_fails(
+    monkeypatch,
+    failure_stage,
+):
+    if failure_stage == "occupied_history":
+
+        async def _fail_token_count(*_args, **_kwargs):
+            raise RuntimeError("tokenizer unavailable")
+
+        monkeypatch.setattr("framework.agents.tool_executor.count_message_tokens", _fail_token_count)
+    else:
+
+        def _fail_result_token_count(**_kwargs):
+            raise RuntimeError("tokenizer unavailable")
+
+        monkeypatch.setattr(result_serialization, "_litellm_token_counter", _fail_result_token_count)
+    ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="read_kb_document",
+        result="document source text " * 10_000,
+        active_model="openai/gpt-5.4-mini",
+    )
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    decoded = json.loads(tool_message["content"])
+    assert decoded["error_type"] == "ContextBudgetUnavailable"
+    assert decoded["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_read_kb_document_result_fits_the_real_recent_history_budget(monkeypatch):
+    source_text = _kb_document_page(["large source sentence with varied tokens" for _ in range(100_000)])
+    prior_context = "prior conversation detail " * 75_000
+
+    async def _skip_cache_large_result(**_kwargs):
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(  # type: ignore[arg-type]
+            _TerminalResultTool(name="read_kb_document", result=source_text)
+        ),
+        memory_manager=ConversationMemoryManager(
+            config=MemoryConfig(enable_summarization=False, recent_tail_pct=0.40),
+        ),
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    ctx.active_model = "openai/gpt-5.4-mini"
+    ctx.conversation_history.append({"role": MessageRole.USER, "content": prior_context})
+
+    system_messages = [{"role": MessageRole.SYSTEM, "content": "system policy " * 2_000}]
+    runtime_context_messages = [{"role": MessageRole.USER, "content": "runtime page and memory context " * 2_000}]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"tool_{index}",
+                "description": "tool description " * 50,
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+            },
+        }
+        for index in range(20)
+    ]
+
+    async for _ in executor.execute(
+        tool_calls=[_tool_call("read_kb_document")],
+        context=ctx,
+        system_messages=system_messages,
+        runtime_context_messages=runtime_context_messages,
+        tools=tools,
+        response_reserve_tokens=20_000,
+    ):
+        pass
+
+    tool_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+    assert "context limit reached" in json.loads(tool_message["content"])
+    context_window = result_serialization.get_model_context_window(ctx.active_model)
+    assert context_window is not None
+    complete_request = [
+        *ctx.conversation_history,
+        *system_messages,
+        *runtime_context_messages,
+        {"role": MessageRole.SYSTEM, "content": json.dumps(tools, ensure_ascii=False)},
+    ]
+    complete_request_tokens = await count_message_tokens(complete_request, ctx.active_model)
+    assert complete_request_tokens <= int(context_window - 20_000)
 
 
 @pytest.mark.asyncio

@@ -163,9 +163,9 @@ def _source_type_from_ext(path: str) -> str:
     ext = Path(path).suffix.lower()
     if ext == ".pdf":
         return "pdf"
-    elif ext in (".docx", ".doc"):
+    elif ext == ".docx":
         return "docx"
-    elif ext in (".pptx", ".ppt"):
+    elif ext == ".pptx":
         return "powerpoint"
     elif ext in (".xlsx", ".xls"):
         return "excel"

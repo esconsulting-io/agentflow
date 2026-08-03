@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import ValidationError
 
 from framework.agents._models import LLMCallOverrides
-from framework.agents.conversation_memory import HistoryBudgetExceeded
+from framework.agents.conversation_memory import HistoryBudgetExceeded, count_message_tokens
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
@@ -104,6 +104,8 @@ from framework.tools.clean_validation import (
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
+    fit_kb_document_result_to_context_window,
+    kb_document_context_budget_unavailable,
     sub_agent_result_for_parent,
     tool_result_artifact_ids,
     tool_result_to_json_string,
@@ -1092,6 +1094,10 @@ class ToolExecutor:
         params: LLMCallOverrides = LLMCallOverrides(),
         mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
+        system_messages: list[dict[str, Any]] | None = None,
+        runtime_context_messages: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        response_reserve_tokens: int | None = None,
     ) -> "AsyncIterator[Event]":
         """Execute tool calls concurrently and yield events."""
         if not tool_calls:
@@ -1472,6 +1478,44 @@ class ToolExecutor:
                 history_result = cached if cached is not None else llm_result
                 if retrieval_source == _response_part_type_for_dispatch(True):
                     history_result = sub_agent_result_for_parent(history_result)
+                active_model = batch.params.model or context.active_model
+                is_success = result["success"]
+                is_kb_document_result = tool_name == "read_kb_document" and is_success
+                if tool_name == "read_file" and is_success:
+                    arguments = tool_call["function"]["arguments"]
+                    if not isinstance(arguments, str):
+                        raise RuntimeError("Executed tool call arguments must be a JSON string")
+                    parsed_arguments = json.loads(arguments)
+                    if not isinstance(parsed_arguments, dict):
+                        raise RuntimeError("Executed tool call arguments must decode to an object")
+                    path = parsed_arguments.get("path")
+                    if not isinstance(path, str):
+                        raise RuntimeError("Executed read_file path must be a string")
+                    is_kb_document_result = path.startswith("kb://")
+                if is_kb_document_result and isinstance(history_result, str) and active_model:
+                    try:
+                        request_messages = list(context.conversation_history)
+                        request_messages.extend(system_messages or [])
+                        request_messages.extend(runtime_context_messages or [])
+                        if tools:
+                            request_messages.append(
+                                {
+                                    "role": MessageRole.SYSTEM,
+                                    "content": json.dumps(tools, ensure_ascii=False),
+                                }
+                            )
+                        occupied_context_tokens = await count_message_tokens(request_messages, active_model)
+                    except Exception as exc:  # noqa: BLE001 - return a compact error instead of unmeasured source text
+                        logger.warning(f"Unable to determine KB document context budget: {exc}")
+                        history_result = kb_document_context_budget_unavailable()
+                    else:
+                        history_result = await asyncio.to_thread(
+                            fit_kb_document_result_to_context_window,
+                            history_result,
+                            model=active_model,
+                            occupied_context_tokens=occupied_context_tokens,
+                            response_reserve_tokens=response_reserve_tokens,
+                        )
                 content_for_history = tool_result_to_json_string(
                     history_result,
                     tool_name=tool_name,
