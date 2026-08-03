@@ -1582,13 +1582,17 @@ class PostgreSQLDatabase(
         status: str | None = None,
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
         try:
             statuses_tuple = tuple(statuses) if statuses is not None else None
+            message_ids_tuple = tuple(message_ids) if message_ids is not None else None
             if statuses_tuple == ():
+                return []
+            if message_ids_tuple == ():
                 return []
             async with self.async_session_factory() as session:
                 stmt = select(ConversationRun).where(ConversationRun.conversation_id == conversation_id)
@@ -1598,6 +1602,8 @@ class PostgreSQLDatabase(
                     stmt = stmt.where(ConversationRun.status.in_(statuses_tuple))
                 if message_id is not None:
                     stmt = stmt.where(ConversationRun.message_id == message_id)
+                if message_ids_tuple is not None:
+                    stmt = stmt.where(ConversationRun.message_id.in_(message_ids_tuple))
                 stmt = stmt.order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
                 result = await session.execute(stmt)
                 return [self._conversation_run_to_data(run) for run in result.scalars().all()]

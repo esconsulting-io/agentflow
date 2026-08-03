@@ -4836,6 +4836,12 @@ class LiteLLMService:
                 if send_reasoning_effort:
                     litellm_params["reasoning_effort"] = mapped_effort
 
+        # Some models accept other sampling controls but reject Top P alone.
+        # Enforce that independent capability on the shared Chat Completions
+        # boundary as well as the Responses boundary.
+        if target_spec is not None and not target_spec.supports_top_p:
+            litellm_params.pop("top_p", None)
+
         with _diagnostic_span(
             response_metadata,
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -6500,6 +6506,11 @@ class LiteLLMService:
             if has_variable_temperature:
                 params["temperature"] = temperature
 
+            # LiteLLM currently advertises top_p for GPT-5.4/5.4-mini even
+            # though OpenAI rejects it. Keep the code-owned parameter contract
+            # authoritative without coupling top_p to temperature or penalties.
+            effective_top_p = top_p if spec is None or spec.supports_top_p else None
+
             if use_previous:
                 params["previous_response_id"] = previous_response_id
 
@@ -6519,7 +6530,7 @@ class LiteLLMService:
             params.update(
                 _optional_generation_params(
                     max_tokens=max_tokens,
-                    top_p=top_p,
+                    top_p=effective_top_p,
                     frequency_penalty=frequency_penalty,
                     presence_penalty=presence_penalty,
                     stop=stop,

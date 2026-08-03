@@ -21,8 +21,9 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationRunData, ConversationRunStatus
 from framework.database.connection import get_database
+from framework.llm.model_registry import supports_top_p
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.services.access_control_service import require_conversation_access
@@ -89,7 +90,7 @@ class AgentLabLane(BaseModel):
     conversation_id: str
 
 
-class AgentLabMessageLane(BaseModel):
+class AgentLabStoredMessageLane(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_id: str
@@ -97,6 +98,14 @@ class AgentLabMessageLane(BaseModel):
     message_id: str
     recommended: bool = False
     recommended_reason: str | None = Field(default=None, max_length=2000)
+
+
+class AgentLabMessageLane(AgentLabStoredMessageLane):
+    # None means no exact ConversationRun exists for this persisted lane
+    # message. Do not synthesize queued: message creation and execution are
+    # separate client requests, so an abandoned dispatch has no queued run.
+    status: ConversationRunStatus | None = None
+    error_info: dict[str, Any] | None = None
 
 
 class AgentLabMessage(BaseModel):
@@ -226,14 +235,10 @@ class AgentLabUpdateMessageLaneRequest(BaseModel):
         return _validate_exact_string(value, "recommended_reason", max_chars=2000)
 
 
-def _agent_lab_message_lane_payload(lane: AgentLabMessageLane) -> dict[str, Any]:
-    return lane.model_dump()
-
-
 class AgentLabUpdateMessageLaneResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    lane: AgentLabMessageLane
+    lane: AgentLabStoredMessageLane
 
 
 def _iso(value: datetime | None) -> str:
@@ -509,7 +514,7 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
     )
     visible_parts = parts[:_SESSION_MESSAGE_PART_LIMIT]
     has_more = len(parts) > _SESSION_MESSAGE_PART_LIMIT
-    messages: list[AgentLabMessage] = []
+    stored_messages: list[tuple[Any, list[AgentLabStoredMessageLane]]] = []
     for part in visible_parts:
         metadata = part.extra_metadata or {}
         if not isinstance(metadata, dict):
@@ -517,7 +522,50 @@ async def _session_messages(session_id: str) -> tuple[list[AgentLabMessage], boo
         if metadata.get(_AGENT_LAB_EVENT_KEY) != _AGENT_LAB_MESSAGE_EVENT:
             continue
         raw_lanes = metadata.get("lanes")
-        lanes = [AgentLabMessageLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
+        lanes = (
+            [AgentLabStoredMessageLane.model_validate(item) for item in raw_lanes]
+            if isinstance(raw_lanes, list)
+            else []
+        )
+        stored_messages.append((part, lanes))
+
+    message_ids_by_conversation: dict[str, list[str]] = {}
+    for _, lanes in stored_messages:
+        for lane in lanes:
+            message_ids_by_conversation.setdefault(lane.conversation_id, []).append(lane.message_id)
+    unique_message_ids_by_conversation = {
+        conversation_id: tuple(dict.fromkeys(message_ids))
+        for conversation_id, message_ids in message_ids_by_conversation.items()
+    }
+    run_groups = await asyncio.gather(
+        *(
+            ConversationService.list_runs(
+                conversation_id,
+                message_ids=message_ids,
+                limit=len(message_ids),
+            )
+            for conversation_id, message_ids in unique_message_ids_by_conversation.items()
+        )
+    )
+    runs_by_lane_message_id: dict[tuple[str, str], ConversationRunData] = {}
+    for conversation_id, runs in zip(unique_message_ids_by_conversation, run_groups, strict=True):
+        for run in runs:
+            if run.message_id is not None:
+                runs_by_lane_message_id.setdefault((conversation_id, run.message_id), run)
+
+    messages: list[AgentLabMessage] = []
+    for part, stored_lanes in stored_messages:
+        metadata = part.extra_metadata
+        lanes = []
+        for lane in stored_lanes:
+            run = runs_by_lane_message_id.get((lane.conversation_id, lane.message_id))
+            lanes.append(
+                AgentLabMessageLane(
+                    **lane.model_dump(),
+                    status=run.status if run is not None else None,
+                    error_info=run.error_info if run is not None else None,
+                )
+            )
         messages.append(
             AgentLabMessage(
                 id=str(metadata.get("message_id") or part.id),
@@ -723,6 +771,28 @@ async def update_agent_lab_target_overrides(
     matched_target = False
     for target in _stored_targets(conversation, payload=payload):
         if target.id == target_id:
+            if request.runtime_overrides is not None and request.runtime_overrides.top_p is not None:
+                effective_model = request.runtime_overrides.model
+                if effective_model is None:
+                    db = await get_database()
+                    agent = await db.get_agent(target.agent_id)
+                    if agent is None:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Agent Lab target agent '{target.agent_id}' no longer exists",
+                        )
+                    configured_model = agent.llm_config.get("model")
+                    if not isinstance(configured_model, str):
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail=f"Agent Lab target '{target_id}' has no configured model",
+                        )
+                    effective_model = configured_model
+                if not supports_top_p(effective_model):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"Model '{effective_model}' does not support Top P overrides",
+                    )
             target = target.model_copy(update={"runtime_overrides": request.runtime_overrides})
             matched_target = True
         updated_targets.append(target)
@@ -765,8 +835,8 @@ async def create_agent_lab_message(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Agent Lab session has invalid lane count")
 
     message_id = f"labmsg_{uuid.uuid4().hex[:12]}"
-    lane_messages = [
-        AgentLabMessageLane(
+    stored_lane_messages = [
+        AgentLabStoredMessageLane(
             target_id=lane.target_id,
             conversation_id=lane.conversation_id,
             message_id=f"{message_id}_{index}",
@@ -780,7 +850,7 @@ async def create_agent_lab_message(
         extra_metadata={
             _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
             "message_id": message_id,
-            "lanes": [_agent_lab_message_lane_payload(lane) for lane in lane_messages],
+            "lanes": [lane.model_dump() for lane in stored_lane_messages],
         },
     )
     await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
@@ -791,7 +861,7 @@ async def create_agent_lab_message(
             "session_id": session_id,
             "message_id": message_id,
             "user_id": current_user.user_id,
-            "lane_count": len(lane_messages),
+            "lane_count": len(stored_lane_messages),
         },
     )
     return AgentLabCreateMessageResponse(
@@ -799,7 +869,7 @@ async def create_agent_lab_message(
             id=message_id,
             prompt=request.message,
             created_at=_iso(datetime.now(timezone.utc)),
-            lanes=lane_messages,
+            lanes=[AgentLabMessageLane(**lane.model_dump()) for lane in stored_lane_messages],
         )
     )
 
@@ -825,9 +895,11 @@ async def update_agent_lab_message_lane(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
 
     raw_lanes = metadata.get("lanes")
-    lanes = [AgentLabMessageLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
-    updated_lanes: list[AgentLabMessageLane] = []
-    updated_lane: AgentLabMessageLane | None = None
+    lanes = (
+        [AgentLabStoredMessageLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
+    )
+    updated_lanes: list[AgentLabStoredMessageLane] = []
+    updated_lane: AgentLabStoredMessageLane | None = None
     for lane in lanes:
         if lane.target_id != target_id:
             if request.recommended is True and lane.recommended:
@@ -867,7 +939,7 @@ async def update_agent_lab_message_lane(
         extra_metadata={
             **metadata,
             "message_id": stored_message_id,
-            "lanes": [_agent_lab_message_lane_payload(lane) for lane in updated_lanes],
+            "lanes": [lane.model_dump() for lane in updated_lanes],
         },
     )
     logger.info(

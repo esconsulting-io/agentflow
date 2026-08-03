@@ -1022,8 +1022,7 @@ def test_required_response_format_rejects_litellm_support_lookup_failure():
         )
 
 
-@pytest.mark.asyncio
-async def test_unsupported_litellm_params_are_stripped_and_metered(service):
+async def _chat_completion_request(service, resolved_model: str) -> tuple[dict, list[tuple[str, list[str] | None]]]:
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -1043,7 +1042,7 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
         patch("framework.observability.metrics.MetricsClient.get"),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6")),
+            new=AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -1062,7 +1061,7 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model="anthropic/claude-sonnet-4-6",
+            model=resolved_model,
             temperature=0.7,
             stream=False,
             top_p=0.8,
@@ -1071,12 +1070,43 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
             reasoning_effort="none",
         )
 
-    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    return mock_litellm.acompletion.call_args.kwargs, safe_increment_calls
+
+
+@pytest.mark.asyncio
+async def test_unsupported_litellm_params_are_stripped_and_metered(service):
+    call_kwargs, safe_increment_calls = await _chat_completion_request(
+        service,
+        "anthropic/claude-sonnet-4-6",
+    )
+
     assert call_kwargs["top_p"] == 0.8
     assert "frequency_penalty" not in call_kwargs
     assert "seed" not in call_kwargs
     assert ("llm.param_dropped", ["param:frequency_penalty", "provider:anthropic"]) in safe_increment_calls
     assert ("llm.param_dropped", ["param:seed", "provider:anthropic"]) in safe_increment_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resolved_model", "expected_top_p"),
+    [
+        ("anthropic/claude-sonnet-4-6", 0.8),
+        ("openai/gpt-5.4", None),
+        ("openai/gpt-5.5", 0.8),
+    ],
+)
+async def test_chat_completion_honors_code_owned_top_p_support(
+    service,
+    resolved_model,
+    expected_top_p,
+):
+    call_kwargs, _ = await _chat_completion_request(service, resolved_model)
+
+    if expected_top_p is None:
+        assert "top_p" not in call_kwargs
+    else:
+        assert call_kwargs["top_p"] == expected_top_p
 
 
 @pytest.mark.asyncio

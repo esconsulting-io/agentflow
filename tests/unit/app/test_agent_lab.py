@@ -22,6 +22,7 @@ from app.endpoints.agent_lab import (
     _session_messages,
     create_agent_lab_message,
     create_agent_lab_session,
+    get_agent_lab_session,
     list_agent_lab_sessions,
     list_agent_lab_targets,
     update_agent_lab_message_lane,
@@ -33,6 +34,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPES,
     ConversationData,
     ConversationPartData,
+    ConversationRunData,
 )
 from framework.database.migration_models import Conversation
 from framework.models.agent_models import AgentConfig
@@ -259,6 +261,11 @@ def test_agent_lab_runtime_overrides_reject_non_strict_nested_object():
         AgentRuntimeOverrides(response_format=response_format)
 
 
+def test_agent_lab_runtime_overrides_reject_top_p_for_unsupported_model():
+    with pytest.raises(ValidationError, match="does not support Top P overrides"):
+        AgentRuntimeOverrides(model="openai/gpt-5.4-mini", top_p=0.8)
+
+
 def test_agent_lab_override_update_uses_null_as_the_clear_contract():
     assert AgentLabUpdateTargetOverridesRequest(runtime_overrides=None).runtime_overrides is None
 
@@ -425,6 +432,60 @@ async def test_update_target_overrides_persists_response_format_and_preserves_me
         "model": "openai/gpt-5.4",
         "response_format": _strict_response_format(),
     }
+
+
+@pytest.mark.asyncio
+async def test_update_target_overrides_rejects_top_p_against_target_default_model(monkeypatch):
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[
+                {
+                    "id": "agent-main",
+                    "kind": "agent",
+                    "agent_id": "agent-main",
+                    "name": "MainAgent",
+                    "display_name": "Main Agent",
+                }
+            ],
+            lanes=[],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    database = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab._require_agent_lab_session",
+        AsyncMock(return_value=conversation),
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    update_conversation = AsyncMock()
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        update_conversation,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await update_agent_lab_target_overrides(
+            AgentLabUpdateTargetOverridesRequest(runtime_overrides=AgentRuntimeOverrides(top_p=0.8)),
+            "conv_lab",
+            "agent-main",
+            SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc_info.value.status_code == 422
+    assert "gpt-5.4-mini" in exc_info.value.detail
+    assert "Top P" in exc_info.value.detail
+    update_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -599,6 +660,160 @@ async def test_session_messages_skips_non_dict_metadata(monkeypatch):
 
     assert [message.id for message in messages] == ["msg_good"]
     assert has_more is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("run_status", "run_error"),
+    [
+        (
+            "failed",
+            {
+                "error_type": "ProviderBadRequest",
+                "error_message": "Agent run failed.",
+                "error_category": "configuration",
+                "retryable": False,
+            },
+        ),
+        ("cancelled", None),
+    ],
+)
+async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
+    monkeypatch,
+    run_status,
+    run_error,
+):
+    now = datetime.now(timezone.utc)
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Saved comparison",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    message_part = SimpleNamespace(
+        id="part_one",
+        content="Compare these",
+        started_at=now,
+        completed_at=None,
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": "labmsg_one",
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "conv_lane_main",
+                    "message_id": "labmsg_one_0",
+                }
+            ],
+        },
+    )
+    database = SimpleNamespace(
+        list_conversation_runs=AsyncMock(
+            return_value=[
+                ConversationRunData(
+                    id="failed_run",
+                    conversation_id="conv_lane_main",
+                    message_id="labmsg_one_0",
+                    status=run_status,
+                    started_at=now,
+                    updated_at=now,
+                    completed_at=now,
+                    error_info=run_error,
+                ),
+            ]
+        )
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", AsyncMock(return_value=conversation))
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=[message_part]),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.get_database",
+        AsyncMock(return_value=database),
+    )
+
+    session = await get_agent_lab_session("conv_lab", SimpleNamespace(user_id="auth0|user"))
+
+    lane = session.messages[0].lanes[0]
+    assert lane.status == run_status
+    assert lane.error_info == run_error
+
+
+@pytest.mark.asyncio
+async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispatch(monkeypatch):
+    now = datetime.now(timezone.utc)
+    parts = [
+        SimpleNamespace(
+            id=f"part_{message_id}",
+            content="Compare these",
+            started_at=now,
+            completed_at=None,
+            extra_metadata={
+                "agent_lab_event": "message",
+                "message_id": message_id,
+                "lanes": [
+                    {
+                        "target_id": "agent-main",
+                        "conversation_id": "conv_lane_main",
+                        "message_id": lane_message_id,
+                    }
+                ],
+            },
+        )
+        for message_id, lane_message_id in [
+            ("labmsg_missing", "lane_missing"),
+            ("labmsg_queued", "lane_queued"),
+            ("labmsg_failed", "lane_failed"),
+        ]
+    ]
+    list_runs = AsyncMock(
+        return_value=[
+            ConversationRunData(
+                id="run_failed",
+                conversation_id="conv_lane_main",
+                message_id="lane_failed",
+                status="failed",
+                started_at=now,
+                updated_at=now,
+                completed_at=now,
+                error_info={"error_message": "Provider rejected the request."},
+            ),
+            ConversationRunData(
+                id="run_queued",
+                conversation_id="conv_lane_main",
+                message_id="lane_queued",
+                status="queued",
+                started_at=now,
+                updated_at=now,
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        AsyncMock(return_value=parts),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_runs",
+        list_runs,
+    )
+
+    messages, has_more = await _session_messages("conv_lab")
+
+    assert has_more is False
+    assert [message.id for message in messages] == ["labmsg_missing", "labmsg_queued", "labmsg_failed"]
+    assert [message.lanes[0].status for message in messages] == [None, "queued", "failed"]
+    assert messages[0].lanes[0].error_info is None
+    assert messages[2].lanes[0].error_info == {"error_message": "Provider rejected the request."}
+    list_runs.assert_awaited_once_with(
+        "conv_lane_main",
+        message_ids=("lane_missing", "lane_queued", "lane_failed"),
+        limit=3,
+    )
 
 
 @pytest.mark.asyncio
@@ -1063,6 +1278,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     )
 
     assert response.message.created_at.endswith("+00:00")
+    assert all(lane.status is None for lane in response.message.lanes)
     assert add_system_event_part.await_count == 1
     info.assert_called_once_with(
         f"Created Agent Lab message: {response.message.id}",

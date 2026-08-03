@@ -99,6 +99,20 @@ def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
 
 
+@pytest.mark.parametrize("model", ["openai/gpt-5.4", "openai/gpt-5.4-mini"])
+def test_build_llm_config_preserves_legacy_top_p_for_provider_boundary_compatibility(model: str) -> None:
+    config = build_llm_config({"model": model, "top_p": 0.8})
+
+    assert config == {"model": model, "top_p": 0.8}
+
+
+def test_build_llm_config_preserves_top_p_for_fixed_temperature_model_that_supports_it() -> None:
+    config = build_llm_config({"model": "openai/gpt-5.5", "temperature": 1.0, "top_p": 0.8})
+
+    assert config["temperature"] == 1.0
+    assert config["top_p"] == 0.8
+
+
 def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
     canonical = get_model_spec("openai/gpt-5.4-mini")
 

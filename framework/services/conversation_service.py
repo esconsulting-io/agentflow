@@ -902,12 +902,15 @@ class ConversationService:
         status: str | None = None,
         statuses: Sequence[str] | None = None,
         message_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List conversation runs, newest first."""
         if status is not None and statuses is not None:
             raise ValueError("Pass either status or statuses, not both")
+        if message_id is not None and message_ids is not None:
+            raise ValueError("Pass either message_id or message_ids, not both")
         if status is not None:
             ConversationService._validate_run_status(status)
         statuses_tuple: tuple[str, ...] | None = None
@@ -917,12 +920,16 @@ class ConversationService:
                 return []
             for candidate in statuses_tuple:
                 ConversationService._validate_run_status(candidate)
+        message_ids_tuple = tuple(message_ids) if message_ids is not None else None
+        if message_ids_tuple == ():
+            return []
         db = await get_database()
         return await db.list_conversation_runs(
             conversation_id,
             status=status,
             statuses=statuses_tuple,
             message_id=message_id,
+            message_ids=message_ids_tuple,
             limit=limit,
             offset=offset,
         )

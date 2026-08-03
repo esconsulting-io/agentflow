@@ -2827,6 +2827,53 @@ class TestCreateResponse:
             assert "tool_choice" not in call_kwargs
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "expected_top_p"),
+        [
+            ("openai/gpt-5.4", None),
+            ("openai/gpt-5.4-mini", None),
+            # GPT-5.5 also fixes temperature at 1.0, proving top_p support is
+            # not inferred from variable-temperature support.
+            ("openai/gpt-5.5", 0.8),
+        ],
+    )
+    async def test_responses_request_honors_code_owned_top_p_support(self, model, expected_top_p):
+        """The outgoing Responses request honors the provider contract, not LiteLLM's stale capability map."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_sampling", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model=model,
+                temperature=1.0,
+                top_p=0.8,
+                stream=True,
+                execution_role="sub_agent",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            if expected_top_p is None:
+                assert "temperature" not in call_kwargs
+                assert "top_p" not in call_kwargs
+            else:
+                assert "temperature" not in call_kwargs
+                assert call_kwargs["top_p"] == expected_top_p
+
+    @pytest.mark.asyncio
     async def test_reasoning_params_passed_in_both_formats(self):
         """OpenAI Responses calls carry both reasoning and reasoning_effort."""
         service = LiteLLMService()

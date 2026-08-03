@@ -59,6 +59,7 @@ from framework.llm.model_registry import (
     ReasoningEffortValue,
     SupportedModelId,
     supports_json_schema_response_format,
+    supports_top_p,
     validate_llm_config_update,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
@@ -1004,7 +1005,9 @@ class AgentRuntimeOverrides(BaseModel):
         return validate_response_format(value)
 
     @model_validator(mode="after")
-    def validate_response_format_model(self) -> Self:
+    def validate_model_capabilities(self) -> Self:
+        if self.top_p is not None and self.model is not None and not supports_top_p(self.model):
+            raise ValueError(f"Model {self.model!r} does not support Top P overrides")
         if (
             self.response_format is not None
             and self.response_format["type"] == "json_schema"

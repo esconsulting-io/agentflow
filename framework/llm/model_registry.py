@@ -78,6 +78,10 @@ class ModelSpec:
     # supports_sampling_params=false but forwards the values verbatim), so
     # the chat path must omit them for these models even without thinking.
     supports_sampling_params: bool = True
+    # Provider support for nucleus sampling is independent from temperature
+    # and the other sampling controls. Keep this separate so one rejected
+    # parameter does not silently disable valid penalties or future controls.
+    supports_top_p: bool = True
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
     # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
@@ -232,6 +236,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supports_top_p=False,
         released_at="2026-03-05",
     ),
     "openai/gpt-5.4-mini": ModelSpec(
@@ -249,6 +254,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_tools=True,
         supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
+        supports_top_p=False,
         released_at="2026-03-17",
     ),
     "openai/gpt-5.4-nano": ModelSpec(
@@ -1638,6 +1644,12 @@ def supports_json_schema_response_format(model: str) -> bool:
     """Check if a model supports strict JSON-schema response_format."""
     spec = get_model_spec(model)
     return spec.supports_json_schema_response_format if spec else False
+
+
+def supports_top_p(model: str) -> bool:
+    """Check whether a model accepts an explicit Top P override."""
+    spec = get_model_spec(model)
+    return spec.supports_top_p if spec else False
 
 
 def get_model_context_window(model: str) -> int | None:
