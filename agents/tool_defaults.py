@@ -106,6 +106,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "post_meeting_notes_to_slack",
         "read_file",
         "read_kb_document",
+        "read_settings",
         "resume_automation",
         "retrieval",
         "run_automation_now",
