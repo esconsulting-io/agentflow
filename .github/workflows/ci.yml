@@ -48,7 +48,7 @@ jobs:
           protected_files=()
           for file in "${changed_files[@]}"; do
             case "$file" in
-              .github/workflows/deploy.y*ml|.github/scripts/*)
+              .github/workflows/deploy.y*ml|.github/workflows/publish-image.yml|.github/workflows/provision-tenant.yml|.github/scripts/*)
                 protected_files+=("$file")
                 ;;
             esac

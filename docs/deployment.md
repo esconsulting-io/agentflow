@@ -106,6 +106,28 @@ the prod `agentflow-infra` deploy with that same image tag.
 The app repo's `dev` and `prod` GitHub environments must provide
 `WORKFLOW_DISPATCH_TOKEN` so the image workflow can dispatch the infra workflow.
 
+### Tenant Provisioning
+
+Create net-new tenants through the manual `.github/workflows/provision-tenant.yml`
+workflow in this repository. Select `dev` or `prod`, enter the lowercase tenant
+slug, and repeat it in `confirm_tenant`. The selected GitHub environment provides
+the production approval boundary and `WORKFLOW_DISPATCH_TOKEN`.
+
+The app workflow dispatches the matching `agentflow-infra` workflow and waits for
+it to finish. Infra verifies the AWS account, reuses the active AgentFlow service
+network, and runs the Terraform-managed migration task with:
+
+```text
+python -m framework.database.tenant_provisioning <tenant>
+```
+
+That command creates and hardens the tenant S3 bucket, creates the PostgreSQL
+database, runs Alembic migrations, and bootstraps system data. The executor
+refuses to run when the migration-task image differs from the active API image,
+and it does not update or restart ECS services. Tenant bootstrap therefore does
+not require an Auth0 Management API client or an AgentFlow machine token; Auth0
+organization setup and membership remain separate identity-plane operations.
+
 The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
 there is one deployment authority for ECS.
 
@@ -131,6 +153,8 @@ backup and the matching older image is the only full rollback.
 The deploy workflow and repo-local GitHub scripts are intentionally protected:
 
 - `.github/workflows/deploy.y*ml`
+- `.github/workflows/publish-image.yml`
+- `.github/workflows/provision-tenant.yml`
 - `.github/scripts/**/*`
 
 The active GitHub push ruleset `block-deploy-workflow-file-changes` rejects

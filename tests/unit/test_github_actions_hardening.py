@@ -75,6 +75,8 @@ def test_ci_reports_protected_deploy_file_changes() -> None:
     guard_script = next(step["run"] for step in job["steps"] if step.get("name") == "Report deployment file changes")
     assert "--diff-filter=ACMRD" in guard_script
     assert ".github/workflows/deploy.y*ml" in guard_script
+    assert ".github/workflows/publish-image.yml" in guard_script
+    assert ".github/workflows/provision-tenant.yml" in guard_script
     assert ".github/scripts/*" in guard_script
     assert "::notice file=$file::Deployment-sensitive file changed" in guard_script
     assert "Review these deployment-sensitive files carefully" in guard_script
@@ -223,6 +225,33 @@ def test_publish_image_workflow_pushes_only_pinned_ecr_images() -> None:
     push_script = next(step["run"] for step in steps if step.get("name") == "Push image")
     assert 'docker push "${{ steps.image.outputs.image }}"' in push_script
     assert 'docker push "${{ steps.image.outputs.latest_image }}"' in push_script
+
+
+def test_provision_tenant_workflow_dispatches_infra_for_dev_or_prod() -> None:
+    workflow = _workflow("provision-tenant.yml")
+
+    assert workflow["permissions"] == {"contents": "read"}
+    dispatch_inputs = _triggers(workflow)["workflow_dispatch"]["inputs"]
+    assert set(dispatch_inputs) == {"environment", "tenant", "confirm_tenant"}
+    assert dispatch_inputs["environment"]["default"] == "dev"
+    assert dispatch_inputs["environment"]["options"] == ["dev", "prod"]
+
+    job = workflow["jobs"]["dispatch"]
+    assert job["environment"] == "${{ inputs.environment }}"
+    assert "AWS_ROLE_TO_ASSUME" not in job["env"]
+
+    validate_script = next(step["run"] for step in job["steps"] if step.get("name") == "Validate request")
+    assert "confirm_tenant must exactly match tenant" in validate_script
+    assert "^[a-z0-9][a-z0-9_-]{0,62}$" in validate_script
+    assert "WORKFLOW_DISPATCH_TOKEN" in validate_script
+
+    dispatch_step = next(step for step in job["steps"] if step.get("name") == "Dispatch infrastructure provisioning")
+    assert dispatch_step["uses"] == "esconsulting-io/actions/workflow-dispatch@main"
+    assert dispatch_step["with"]["repository"] == "esconsulting-io/agentflow-infra"
+    assert dispatch_step["with"]["workflow"] == "provision-tenant.yml"
+    assert dispatch_step["with"]["ref"] == "main"
+    assert dispatch_step["with"]["wait"] == "true"
+    assert "steps.request.outputs.tenant" in dispatch_step["with"]["inputs-json"]
 
 
 def test_deploy_workflow_does_not_depend_on_shared_ecs_env_script() -> None:
