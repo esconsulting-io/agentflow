@@ -134,6 +134,16 @@ class TestRemovedFieldsRejected:
         with pytest.raises(ValidationError, match="block_ids"):
             SystemPromptPreviewRequest(message="Preview this", block_ids=["role"])
 
+    def test_sub_agent_request_rejects_response_variants(self):
+        """A sub-agent call returns one result, so variants have nowhere to go."""
+        with pytest.raises(ValidationError, match="response_variants"):
+            SubAgentCallRequest(
+                message="Run sub-agent",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                response_variants=[{"model": "openai/gpt-5.5"}, {"model": "anthropic/claude-opus-4-8"}],
+            )
+
     def test_sub_agent_request_accepts_response_preference_overrides(self):
         request = SubAgentCallRequest(
             message="Run sub-agent",

@@ -451,6 +451,42 @@ class ConversationMarkerData(BaseModel):
 
 
 AGENT_TEXT_PART_TYPE = "agent_text"
+
+# Compare variants are distinct root executions of ONE user turn. Variant 0
+# keeps the turn's own root_call_id and later variants are suffixed "__v1",
+# "__v2". Defined here because the timeline, the LLM history rebuilder, and the
+# conversation service all parse this format and must not drift apart.
+COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR = "__v"
+
+
+def split_compare_variant_root_call_id(root_call_id: str | None) -> tuple[str, int] | None:
+    """Split a variant handle into (base, index), or None if it is not one.
+
+    Only a numeric suffix counts, so a handle that merely contains the
+    separator is left alone.
+    """
+    if not isinstance(root_call_id, str) or not root_call_id:
+        return None
+    base, separator, suffix = root_call_id.partition(COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR)
+    if not separator or not base or not suffix.isdigit():
+        return None
+    return base, int(suffix)
+
+
+def compare_variant_group(root_call_id: str | None) -> str | None:
+    """Group key for a root execution: its variant base, or itself."""
+    if not isinstance(root_call_id, str) or not root_call_id:
+        return None
+    split = split_compare_variant_root_call_id(root_call_id)
+    return split[0] if split else root_call_id
+
+
+def compare_variant_index(root_call_id: str | None) -> int:
+    """Variant position for a root execution. Variant 0 owns the turn handle."""
+    split = split_compare_variant_root_call_id(root_call_id)
+    return split[1] if split else 0
+
+
 AGENT_REASONING_PART_TYPE = "agent_reasoning"
 AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
 SYSTEM_EVENT_PART_TYPE = "system_event"

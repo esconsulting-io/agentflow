@@ -1019,6 +1019,21 @@ class AgentRuntimeOverrides(BaseModel):
         return self
 
 
+class ChatResponseVariant(BaseModel):
+    """One variant of a multi-response (compare) turn.
+
+    A variant overrides only what makes it distinct; anything left unset falls
+    back to the turn's own overrides and then the agent default. An empty
+    object is therefore a legitimate "same as the turn" variant, which is what
+    a compare picker left untouched should send — never an empty-string model.
+    """
+
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    model: SupportedModelId | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+
+
 class BaseAgentRequest(AgentRuntimeOverrides):
     """Clean request model with file attachment support."""
 
@@ -1088,6 +1103,16 @@ class BaseAgentRequest(AgentRuntimeOverrides):
         default=None,
         max_length=2,
     )
+
+    # Compare variants. When set, the turn runs one completion per entry from
+    # one prepared history — same user part, same checkpoint — each with its own
+    # root_call_id and variant_index. Entries carry their own model/temperature
+    # so the variants can actually differ; that per-variant override is the
+    # point of compare, not an extra. ``None`` means the ordinary single
+    # completion. The length bound is enforced rather than clamped: each entry
+    # multiplies both token spend and tool side effects, so an out-of-range
+    # list is a client bug and must not be repaired into a billable run.
+    response_variants: list[ChatResponseVariant] | None = Field(default=None, min_length=2, max_length=3)
 
     # Fine-grained generation overrides
     max_turns: int | None = None
@@ -1360,6 +1385,20 @@ class SubAgentCallRequest(BaseAgentRequest):
     @classmethod
     def validate_style_override(cls, value: str | None) -> str | None:
         return validate_style(value) if value is not None else None
+
+    @field_validator("response_variants")
+    @classmethod
+    def reject_response_variants(cls, value: list[ChatResponseVariant] | None) -> None:
+        """Compare variants are a chat-surface feature.
+
+        A direct sub-agent call returns exactly one result to its caller, so
+        there is nowhere to put variants 2..N. Reject rather than silently
+        ignoring the field, which would bill one completion while the client
+        believes it asked for several.
+        """
+        if value is not None:
+            raise ValueError("'response_variants' is not supported for sub-agent calls")
+        return None
 
 
 class ReflectionCapabilityRequest(BaseModel):

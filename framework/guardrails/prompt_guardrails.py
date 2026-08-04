@@ -90,6 +90,17 @@ class PromptGuardrailJob:
     target_user_seq: int
     target_assistant_seq: int
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None
+    # Compare variants beyond the first, as (root_call_id, target_assistant_seq).
+    # Every variant answers the SAME user prompt, so one verdict governs all of
+    # them: a block must cancel and replace each variant, not just the one whose
+    # root_call_id happens to own the turn. Empty for ordinary single-completion
+    # turns, which keeps their behaviour identical.
+    variant_targets: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def all_targets(self) -> tuple[tuple[str, int], ...]:
+        """Every (root_call_id, assistant_seq) this verdict applies to."""
+        return ((self.root_call_id, self.target_assistant_seq), *self.variant_targets)
 
 
 @dataclass(frozen=True)
@@ -152,6 +163,7 @@ async def prepare_prompt_guardrails(
     target_user_seq: int,
     target_assistant_seq: int,
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
+    variant_targets: tuple[tuple[str, int], ...] = (),
 ) -> GuardrailExecutionPlan:
     """Resolve one run plan, then launch only its background prompt checks."""
     from framework.guardrails.execution import resolve_guardrail_execution_plan
@@ -168,6 +180,7 @@ async def prepare_prompt_guardrails(
         target_user_seq=target_user_seq,
         target_assistant_seq=target_assistant_seq,
         model_policy_overlay=model_policy_overlay,
+        variant_targets=variant_targets,
     )
     is_first_message = await _is_first_target_message(job)
     if is_first_message is None:
@@ -816,13 +829,21 @@ async def apply_prompt_guardrail_block(
 
     retry_delay = _BLOCK_RETRY_INITIAL_DELAY_SECONDS
     while True:
-        await cancel_call(job.root_call_id, tenant=job.tenant, user_id=job.user_id)
-        settled = await wait_for_call_inactive(
-            job.root_call_id,
-            timeout=_BLOCK_SETTLE_WAIT_SECONDS,
-            poll_interval=_BLOCK_SETTLE_POLL_INTERVAL_SECONDS,
+        for target_root_call_id, _ in job.all_targets:
+            await cancel_call(target_root_call_id, tenant=job.tenant, user_id=job.user_id)
+        # The targets wind down in parallel, so waiting on them one at a time
+        # would cost a whole settle window per compare variant.
+        settlements = await asyncio.gather(
+            *(
+                wait_for_call_inactive(
+                    target_root_call_id,
+                    timeout=_BLOCK_SETTLE_WAIT_SECONDS,
+                    poll_interval=_BLOCK_SETTLE_POLL_INTERVAL_SECONDS,
+                )
+                for target_root_call_id, _ in job.all_targets
+            )
         )
-        if settled:
+        if all(settlements):
             break
         if not await _target_is_latest_visible_user(job):
             return PromptGuardrailBlockOutcome.SUPERSEDED
@@ -883,7 +904,6 @@ async def _replace_or_insert_blocked_assistant_part(
     replacement_message: str,
 ) -> bool:
     db = await get_database()
-    block_part_id = _blocked_part_id(job.root_call_id)
     now = utc_now_naive()
 
     async with db.async_session_factory() as session, session.begin():
@@ -902,49 +922,19 @@ async def _replace_or_insert_blocked_assistant_part(
         if latest_user_id != job.message_id or latest_user_seq != job.target_user_seq:
             return False
 
-        assistant_parts = await _assistant_part_rows_for_root(session, job)
-        visible_parts = [
-            part
-            for part in assistant_parts
-            if is_user_visible_part(
-                cast(str | None, part.part_type),
-                parent_call_id=cast(str | None, part.parent_call_id),
-                extra_metadata=cast(dict[str, Any] | None, part.extra_metadata),
-            )
-        ]
-        if visible_parts:
-            block_part = visible_parts[0]
-        elif assistant_parts:
-            block_part = assistant_parts[0]
-        else:
-            seq = await _next_available_part_seq(
+        # One verdict, every variant. Compare variants all answer the same user
+        # prompt, so a block that only replaced the turn-owning root would leave
+        # the remaining variants on screen with unscreened content.
+        for target_root_call_id, target_assistant_seq in job.all_targets:
+            await _apply_block_to_target(
                 session,
-                conversation_id=job.conversation_id,
-                minimum_seq=job.target_assistant_seq,
+                job=job,
+                verdict=verdict,
+                replacement_message=replacement_message,
+                target_root_call_id=target_root_call_id,
+                target_assistant_seq=target_assistant_seq,
+                now=now,
             )
-            block_part = ConversationPart(
-                id=block_part_id,
-                conversation_id=job.conversation_id,
-                part_type=AGENT_TEXT_PART_TYPE,
-                seq=seq,
-                content=replacement_message,
-                call_id=job.root_call_id,
-                parent_call_id=None,
-                root_call_id=job.root_call_id,
-                status="completed",
-                started_at=now,
-                completed_at=now,
-                display_metadata={},
-                extra_metadata={},
-            )
-            session.add(block_part)
-            assistant_parts = [block_part]
-
-        block_part_row_id = cast(str, block_part.id)
-        _apply_blocked_assistant_row(block_part, verdict, replacement_message, now)
-        for part in assistant_parts:
-            if cast(str, part.id) != block_part_row_id:
-                _hide_assistant_row(part, block_part_id=block_part_row_id, verdict=verdict, now=now)
         await _bump_conversation_for_visible_guardrail_block(session, job.conversation_id, now)
 
     await _notify_guardrail_block_applied(job)
@@ -981,7 +971,66 @@ async def _latest_visible_user_row(session: AsyncSession, conversation_id: str) 
     return result.scalar_one_or_none()
 
 
-async def _assistant_part_rows_for_root(session: AsyncSession, job: PromptGuardrailJob) -> list[ConversationPart]:
+async def _apply_block_to_target(
+    session: AsyncSession,
+    *,
+    job: PromptGuardrailJob,
+    verdict: GuardrailVerdict,
+    replacement_message: str,
+    target_root_call_id: str,
+    target_assistant_seq: int,
+    now: datetime,
+) -> None:
+    """Replace one root execution's visible answer with the blocked message."""
+    block_part_id = _blocked_part_id(target_root_call_id)
+    assistant_parts = await _assistant_part_rows_for_root(session, job, target_root_call_id)
+    visible_parts = [
+        part
+        for part in assistant_parts
+        if is_user_visible_part(
+            cast(str | None, part.part_type),
+            parent_call_id=cast(str | None, part.parent_call_id),
+            extra_metadata=cast(dict[str, Any] | None, part.extra_metadata),
+        )
+    ]
+    if visible_parts:
+        block_part = visible_parts[0]
+    elif assistant_parts:
+        block_part = assistant_parts[0]
+    else:
+        seq = await _next_available_part_seq(
+            session,
+            conversation_id=job.conversation_id,
+            minimum_seq=target_assistant_seq,
+        )
+        block_part = ConversationPart(
+            id=block_part_id,
+            conversation_id=job.conversation_id,
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=seq,
+            content=replacement_message,
+            call_id=target_root_call_id,
+            parent_call_id=None,
+            root_call_id=target_root_call_id,
+            status="completed",
+            started_at=now,
+            completed_at=now,
+            display_metadata={},
+            extra_metadata={},
+        )
+        session.add(block_part)
+        assistant_parts = [block_part]
+
+    block_part_row_id = cast(str, block_part.id)
+    _apply_blocked_assistant_row(block_part, verdict, replacement_message, now)
+    for part in assistant_parts:
+        if cast(str, part.id) != block_part_row_id:
+            _hide_assistant_row(part, block_part_id=block_part_row_id, verdict=verdict, now=now)
+
+
+async def _assistant_part_rows_for_root(
+    session: AsyncSession, job: PromptGuardrailJob, root_call_id: str
+) -> list[ConversationPart]:
     result = await session.execute(
         select(ConversationPart)
         .where(
@@ -989,7 +1038,7 @@ async def _assistant_part_rows_for_root(session: AsyncSession, job: PromptGuardr
             ConversationPart.conversation_id == job.conversation_id,
             ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
             ConversationPart.parent_call_id.is_(None),
-            ConversationPart.root_call_id == job.root_call_id,
+            ConversationPart.root_call_id == root_call_id,
         )
         .order_by(ConversationPart.seq, ConversationPart.id)
         .with_for_update()

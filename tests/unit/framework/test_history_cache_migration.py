@@ -612,6 +612,85 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
 
 
+def _compare_variant_parts() -> tuple[SimpleNamespace, SimpleNamespace, SimpleNamespace, SimpleNamespace]:
+    """One user turn answered by three compare variants.
+
+    Variant 0 keeps the turn's ``root_call_id``; the rest are suffixed. Each
+    variant reserves its own 65536-wide seq block, so siblings sit far apart on
+    the seq axis even though they answer the same turn.
+    """
+    user_turn = _part(1, "user", "compare these", root_call_id="agent_397500f5")
+    variant_0 = _part(2, "agent_text", "variant 0 answer", call_id="agent_397500f5", root_call_id="agent_397500f5")
+    variant_1 = _part(
+        65538,
+        "agent_text",
+        "variant 1 answer",
+        call_id="agent_397500f5__v1",
+        root_call_id="agent_397500f5__v1",
+    )
+    variant_2 = _part(
+        131074,
+        "agent_text",
+        "variant 2 answer",
+        call_id="agent_397500f5__v2",
+        root_call_id="agent_397500f5__v2",
+    )
+    return user_turn, variant_0, variant_1, variant_2
+
+
+@pytest.mark.asyncio
+async def test_delta_window_of_later_compare_variants_keeps_one_answer(monkeypatch):
+    """A snapshot taken between variants must not grow a second answer.
+
+    Variant 0 finished fast and was cached; variants 1 and 2 landed afterwards
+    in their own far-away seq blocks. The delta window sees only those two, so
+    resolving compare groups inside it keeps variant 1 and appends it after the
+    cached variant 0 — two consecutive assistant messages for one user turn,
+    exactly what ``drop_superseded_compare_variants`` exists to prevent.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    user_turn, variant_0, variant_1, variant_2 = _compare_variant_parts()
+    get_parts = AsyncMock(
+        side_effect=[
+            [user_turn, variant_0],
+            [variant_1, variant_2],
+            [user_turn, variant_0, variant_1, variant_2],
+        ]
+    )
+    with patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts):
+        first = await history_rebuilder.rebuild("conv-compare")
+        second = await history_rebuilder.rebuild("conv-compare")
+
+    assert [message["content"] for message in first if message["role"] == MessageRole.ASSISTANT] == ["variant 0 answer"]
+    assert [message["content"] for message in second if message["role"] == MessageRole.ASSISTANT] == [
+        "variant 0 answer"
+    ]
+    # The split group forces the delta read to be re-taken over all active rows.
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2, None]
+
+
+@pytest.mark.asyncio
+async def test_delta_window_holding_a_whole_compare_group_stays_on_the_delta_path(monkeypatch):
+    """A window that holds every variant resolves the group by itself.
+
+    The compare-group guard must not turn ordinary compare turns into full
+    rebuilds — only the interleaving where the winner is already cached.
+    """
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    user_turn, variant_0, variant_1, variant_2 = _compare_variant_parts()
+    get_parts = AsyncMock(side_effect=[[user_turn], [variant_0, variant_1, variant_2]])
+    with patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts):
+        await history_rebuilder.rebuild("conv-compare")
+        history = await history_rebuilder.rebuild("conv-compare")
+
+    assert [message["content"] for message in history if message["role"] == MessageRole.ASSISTANT] == [
+        "variant 0 answer"
+    ]
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 1]
+
+
 @pytest.mark.asyncio
 async def test_cache_keys_are_tenant_scoped(monkeypatch):
     tenant = {"current": "tenant-a"}

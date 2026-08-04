@@ -8,8 +8,10 @@ This module contains endpoints for executing agents, tools, and sub-agents
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import functools
 import time
 from typing import Any, NamedTuple, Protocol
 
@@ -36,6 +38,7 @@ from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
     _cancel_preflight_detached_stream,
     _consume_detached_chat_stream,
+    _detached_stream_error_payload,
     _DetachedSseRelay,
     _fail_preflight_detached_stream,
     _recover_duplicate_detached_stream,
@@ -61,6 +64,7 @@ from app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
+    ChatResponseVariant,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
@@ -89,7 +93,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
-from framework.cancellation import is_call_active
+from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
 from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
@@ -107,6 +111,7 @@ from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationData,
+    compare_variant_group,
     conversation_access_satisfies,
 )
 from framework.evals.context import fixture_eval_tool_catalog_scope
@@ -125,6 +130,7 @@ from framework.execution.scoped_runtime import (
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.executable import Event, EventMetadata
 from framework.models.memory_policy import resolve_memory_policy
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
@@ -141,6 +147,7 @@ from framework.services.agent_chat_error_classifier import (
 )
 from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.conversation_service import (
+    COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     ConversationService,
 )
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
@@ -1347,6 +1354,432 @@ async def _finish_conversation_run_from_events(
     return final_status, error_info
 
 
+def _compare_variant_root_call_id(turn_root_call_id: str, variant_index: int) -> str:
+    """Derive a per-variant cancellation handle from the turn's root call id.
+
+    Variant 0 reuses the turn id so the ``conversation_runs`` row, the
+    cancellation handle the client already received via ``run.started``, and
+    ``derive_run_status_from_events`` all keep pointing at a real execution.
+    Later variants need distinct ids because the runtime call registry rejects
+    a second in-flight run under the same handle.
+    """
+    if variant_index == 0:
+        return turn_root_call_id
+    return f"{turn_root_call_id}{COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR}{variant_index}"
+
+
+def _compare_group_id(turn_root_call_id: str) -> str:
+    """The group key streamed live, identical to the one a reload rebuilds.
+
+    ``TimelineService`` publishes ``compare_variant_group(root_call_id)`` on the
+    rebuilt assistant message. Streaming any other key (a decorated id, say)
+    would make one turn look like two different groups depending on whether the
+    client watched it live or reloaded the conversation.
+    """
+    group_id = compare_variant_group(turn_root_call_id)
+    if group_id is None:
+        raise ValueError("turn_root_call_id must be a non-empty string")
+    return group_id
+
+
+def _variant_runtime_kwargs(base_kwargs: dict[str, Any], variant: ChatResponseVariant) -> dict[str, Any]:
+    """Layer one variant's LLM overrides over the turn's own overrides.
+
+    Only fields the variant actually set are applied, so an empty variant runs
+    with the turn's settings (and then the agent default) rather than being
+    forced onto some placeholder model or temperature.
+    """
+    variant_kwargs = dict(base_kwargs)
+    if variant.model is not None:
+        variant_kwargs["model"] = variant.model
+    if variant.temperature is not None:
+        variant_kwargs["temperature"] = variant.temperature
+    return variant_kwargs
+
+
+def _clone_runtime_context_for_variant(request_context: RuntimeContext) -> RuntimeContext:
+    """Give a variant its own RuntimeContext.
+
+    ``RuntimeContext`` is documented as per-run and is mutated during the run
+    (the resolved model is pinned onto it, response preferences and timings are
+    written). Concurrent variants sharing one instance would race, so each gets
+    a deep copy of the prepared context rather than a reference to it.
+    """
+    return copy.deepcopy(request_context)
+
+
+def _tag_compare_variant_event(
+    event: Any,
+    *,
+    variant_index: int,
+    compare_group_id: str,
+    variant_root_call_id: str,
+) -> Any:
+    """Stamp variant identity where the client actually receives it.
+
+    ``Agent.run`` yields ``Event`` dataclasses and ``event_to_base_dict`` is a
+    field whitelist, so an extra attribute (or a key set on the event object)
+    never reaches the wire. ``metadata.additional_data`` is the one channel the
+    serializer splats through verbatim, and it lands the tags under
+    ``metadata`` — the same place a reload publishes them from
+    ``TimelineService`` — so the live and rebuilt contracts agree.
+    """
+    identity = {"compare_group_id": compare_group_id, "variant_index": variant_index}
+    if isinstance(event, Event):
+        # An event without metadata still has to be demultiplexable, so
+        # synthesize the container rather than dropping the tags.
+        event_metadata = event.metadata or EventMetadata()
+        return replace(
+            event,
+            metadata=replace(event_metadata, additional_data={**event_metadata.additional_data, **identity}),
+        )
+    if isinstance(event, dict):
+        dict_metadata = event.get("metadata")
+        return {
+            **event,
+            "root_call_id": event.get("root_call_id") or variant_root_call_id,
+            "metadata": {**dict_metadata, **identity} if isinstance(dict_metadata, dict) else dict(identity),
+        }
+    return event
+
+
+def _compare_variant_error_event(variant_root_call_id: str, exc: BaseException) -> dict[str, Any]:
+    """Report a dead variant in the canonical root-error shape.
+
+    ``is_root_error_event`` matches ``call_id == root_call_id`` and reads
+    ``content.error_type``/``content.error_message``; a bespoke shape leaves
+    variant 0 — the variant that owns the turn's ``conversation_runs`` row —
+    finalizing as ``completed`` after it blew up. The exception text is
+    redacted because this payload is client-visible.
+    """
+    error_info = enrich_error_info(
+        {
+            "error_type": redact_text(type(exc).__name__, max_chars=256),
+            "error_message": redact_text(str(exc)),
+            "root_call_id": variant_root_call_id,
+        },
+        exc=exc,
+        request_id=variant_root_call_id,
+    )
+    return _detached_stream_error_payload(variant_root_call_id, error_info)
+
+
+async def _merged_compare_variant_stream(
+    *,
+    variant_streams: list[tuple[int, str, AsyncIterator[Any]]],
+    compare_group_id: str,
+) -> AsyncIterator[Any]:
+    """Interleave N compare variant runs into one tagged event stream.
+
+    Presenting the fan-out as a single generator keeps every consumer below it
+    (``consume_agent_chat_stream`` and its run/lock/watchdog/memory handling)
+    unchanged — it still sees one stream for one turn.
+
+    Each event is stamped with ``variant_index`` and ``compare_group_id`` so the
+    client can demultiplex, and carries the variant's own ``root_call_id`` so
+    persisted parts stay groupable per variant.
+
+    Variants fail independently: a variant that raises yields a variant-scoped
+    error event and the remaining variants keep streaming.
+    """
+    queue: asyncio.Queue[tuple[int, str, Any] | None] = asyncio.Queue()
+
+    async def _pump(variant_index: int, variant_root_call_id: str, events: AsyncIterator[Any]) -> None:
+        try:
+            async with contextlib.aclosing(events) as guarded:
+                async for event in guarded:
+                    await queue.put((variant_index, variant_root_call_id, event))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one variant failing must not abort the others
+            logger.error(
+                "Compare variant run failed",
+                data={
+                    "compare_group_id": compare_group_id,
+                    "variant_index": variant_index,
+                    "root_call_id": variant_root_call_id,
+                    "error": redact_text(str(exc)),
+                },
+                exc_info=True,
+            )
+            error_event = _compare_variant_error_event(variant_root_call_id, exc)
+            await queue.put((variant_index, variant_root_call_id, error_event))
+        finally:
+            await queue.put(None)
+
+    pumps = [
+        asyncio.create_task(
+            _pump(variant_index, variant_root_call_id, events),
+            name=f"compare_variant_{compare_group_id}_{variant_index}",
+        )
+        for variant_index, variant_root_call_id, events in variant_streams
+    ]
+
+    remaining = len(pumps)
+    try:
+        while remaining > 0:
+            item = await queue.get()
+            if item is None:
+                remaining -= 1
+                continue
+            variant_index, variant_root_call_id, event = item
+            yield _tag_compare_variant_event(
+                event,
+                variant_index=variant_index,
+                compare_group_id=compare_group_id,
+                variant_root_call_id=variant_root_call_id,
+            )
+    finally:
+        for pump in pumps:
+            if not pump.done():
+                pump.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+
+
+def _build_chat_variant_run(
+    *,
+    agent: Any,
+    request: BaseAgentRequest,
+    prepared_run: Any,
+    conversation_id: str,
+    message_id: str,
+    persist_trace_phases: bool,
+    guardrail_execution_plan: Any,
+    conversation_run_id: str | None,
+    variant_root_call_id: str,
+    variant_initial_seq: int,
+    variant_request_context: RuntimeContext,
+    variant_kwargs: dict[str, Any],
+    variant_cancellation_token: asyncio.Event | None = None,
+) -> AsyncIterator[Any]:
+    """Start one completion for a turn.
+
+    The single-completion path and every compare variant go through here, so a
+    variant differs from an ordinary answer only in its call id, seq slot,
+    context, and LLM overrides — never in how it is run.
+
+    Passing ``variant_cancellation_token`` hands the run a token somebody else
+    owns, so it neither registers nor deregisters its own handle; leaving it
+    ``None`` keeps the default self-registration.
+    """
+    return agent.run(
+        input=prepared_run.agent_input,
+        stream=True,
+        verbose=request.verbose,
+        call_id=variant_root_call_id,
+        cancellation_token=variant_cancellation_token,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        conversation_history=prepared_run.conversation_history,
+        request_context=variant_request_context,
+        initial_seq=variant_initial_seq,
+        user_turn_started_at=prepared_run.user_turn_started_at,
+        persist_trace_phases=persist_trace_phases,
+        history_preloaded=True,
+        preloaded_last_response=prepared_run.preloaded_last_response,
+        last_response_prechecked=True,
+        allow_background_cold_start_summary=True,
+        guardrail_execution_plan=guardrail_execution_plan,
+        prompt_background_job_scheduled=True,
+        guardrail_run_id=conversation_run_id,
+        guardrail_user_prompt=request.message,
+        **variant_kwargs,
+    )
+
+
+class _CompareVariantSlot(NamedTuple):
+    """One variant's pre-reserved execution resources."""
+
+    variant_index: int
+    root_call_id: str
+    initial_seq: int
+    request_context: RuntimeContext
+    variant: ChatResponseVariant
+
+
+async def _allocate_compare_variant_slots(
+    *,
+    response_variants: list[ChatResponseVariant],
+    turn_root_call_id: str,
+    conversation_id: str,
+    base_initial_seq: int,
+    base_request_context: RuntimeContext,
+) -> list[_CompareVariantSlot]:
+    """Reserve each variant's seq block, cancellation handle, and context.
+
+    Allocated before the run starts because prompt guardrails need every
+    variant's assistant seq up front — a verdict has to be able to reach all of
+    them, not just the one that inherits the turn's identity.
+
+    Variant 0 inherits the turn's seq slot, handle, and prepared context; the
+    rest get their own so concurrent runs cannot collide or share mutable state.
+    """
+    slots: list[_CompareVariantSlot] = []
+    for variant_index, variant in enumerate(response_variants):
+        variant_root_call_id = _compare_variant_root_call_id(turn_root_call_id, variant_index)
+        if variant_index == 0:
+            variant_initial_seq = base_initial_seq
+            variant_request_context = base_request_context
+        else:
+            await _ensure_runtime_call_id_available(variant_root_call_id)
+            variant_initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+            variant_request_context = _clone_runtime_context_for_variant(base_request_context)
+        slots.append(
+            _CompareVariantSlot(
+                variant_index=variant_index,
+                root_call_id=variant_root_call_id,
+                initial_seq=variant_initial_seq,
+                request_context=variant_request_context,
+                variant=variant,
+            )
+        )
+    return slots
+
+
+def _compare_variant_guardrail_targets(slots: list[_CompareVariantSlot]) -> tuple[tuple[str, int], ...]:
+    """Variant targets beyond the first, for the prompt-guardrail job."""
+    return tuple((slot.root_call_id, slot.initial_seq) for slot in slots[1:])
+
+
+def _build_compare_variant_streams(
+    *,
+    slots: list[_CompareVariantSlot],
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+    turn_cancellation_token: asyncio.Event,
+) -> list[tuple[int, str, AsyncIterator[Any]]]:
+    """Start every variant over the shared prepared history.
+
+    Each variant replays the SAME history and the SAME persisted user part, so
+    they are true alternatives from one checkpoint rather than a sequence.
+
+    Variant 0 runs on the turn's own cancellation token (owned by
+    ``_compare_variant_fan_out``); the rest register their own handles, which is
+    what lets the prompt-guardrail block path cancel a single variant by id.
+    """
+    return [
+        (
+            slot.variant_index,
+            slot.root_call_id,
+            build_run(
+                variant_root_call_id=slot.root_call_id,
+                variant_initial_seq=slot.initial_seq,
+                variant_request_context=slot.request_context,
+                variant_kwargs=_variant_runtime_kwargs(base_kwargs, slot.variant),
+                variant_cancellation_token=turn_cancellation_token if slot.variant_index == 0 else None,
+            ),
+        )
+        for slot in slots
+    ]
+
+
+async def _cancel_compare_variants_on_turn_cancel(
+    *,
+    turn_cancellation_token: asyncio.Event,
+    sibling_root_call_ids: list[str],
+) -> None:
+    """Fan a cancel of the turn out to the variant handles nobody else knows.
+
+    A turn has exactly one ``conversation_runs`` row and its ``root_call_id`` is
+    variant 0's handle, so /cancel/run and regenerate's preflight
+    (``cancel_active_runs_for_conversation``) can only ever flip that one token.
+    Without this mirror, variants 1..N keep running tools, burning tokens, and
+    writing parts after the turn they belong to was stopped or replaced.
+
+    Cancelling here is the internal cascade of an already-authorized turn
+    cancel, so it uses the registry's admin wildcard the way the SSE-disconnect
+    path does rather than re-resolving an owner.
+    """
+    await turn_cancellation_token.wait()
+    for sibling_root_call_id in sibling_root_call_ids:
+        try:
+            await cancel_call(sibling_root_call_id)
+        except Exception as exc:  # noqa: BLE001 - one sibling failing must not strand the others
+            logger.warning(
+                "Failed to cancel compare variant alongside its turn",
+                data={"root_call_id": sibling_root_call_id, "error": redact_text(str(exc))},
+            )
+
+
+async def _compare_variant_fan_out(
+    *,
+    slots: list[_CompareVariantSlot],
+    turn_root_call_id: str,
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+) -> AsyncIterator[Any]:
+    """Run the compare fan-out under the turn's single cancellation handle.
+
+    The handle is registered here instead of by variant 0's own ``Agent.run``
+    for two reasons: it stays registered while ANY variant is live, so a stop
+    that lands after variant 0 already finished still finds something to
+    cancel; and variant 0 then runs on that same token, so cancelling the turn
+    stops it directly instead of through a second hop.
+    """
+    turn_cancellation_token = await register_call(turn_root_call_id)
+    cancel_mirror = asyncio.create_task(
+        _cancel_compare_variants_on_turn_cancel(
+            turn_cancellation_token=turn_cancellation_token,
+            sibling_root_call_ids=[slot.root_call_id for slot in slots if slot.variant_index != 0],
+        ),
+        name=f"compare_variant_cancel_mirror_{turn_root_call_id}",
+    )
+    try:
+        merged = _merged_compare_variant_stream(
+            variant_streams=_build_compare_variant_streams(
+                slots=slots,
+                base_kwargs=base_kwargs,
+                build_run=build_run,
+                turn_cancellation_token=turn_cancellation_token,
+            ),
+            compare_group_id=_compare_group_id(turn_root_call_id),
+        )
+        async with contextlib.aclosing(merged) as guarded:
+            async for event in guarded:
+                yield event
+    finally:
+        cancel_mirror.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cancel_mirror
+        await deregister_call(turn_root_call_id)
+
+
+def _build_turn_event_generator(
+    *,
+    slots: list[_CompareVariantSlot] | None,
+    turn_root_call_id: str,
+    base_initial_seq: int,
+    base_request_context: RuntimeContext,
+    base_kwargs: dict[str, Any],
+    build_run: Callable[..., AsyncIterator[Any]],
+) -> AsyncIterator[Any]:
+    """Build the turn's event stream: one completion, or a merged compare fan-out."""
+    if slots is None:
+        return build_run(
+            variant_root_call_id=turn_root_call_id,
+            variant_initial_seq=base_initial_seq,
+            variant_request_context=base_request_context,
+            variant_kwargs=base_kwargs,
+        )
+    return _compare_variant_fan_out(
+        slots=slots,
+        turn_root_call_id=turn_root_call_id,
+        base_kwargs=base_kwargs,
+        build_run=build_run,
+    )
+
+
+def _reject_response_variants_without_stream(request: BaseAgentRequest) -> None:
+    """Compare variants require SSE.
+
+    The non-stream response shape carries exactly one assistant answer, so there
+    is nowhere to put variants 2..N. Reject rather than silently running (and
+    billing) every variant and returning one.
+    """
+    if request.response_variants is not None and not request.stream:
+        raise HTTPException(status_code=422, detail="response_variants requires stream=true.")
+
+
 def _completed_lock_acquire_succeeded(lock_task: asyncio.Task[Any]) -> bool:
     if not lock_task.done() or lock_task.cancelled():
         return False
@@ -2219,6 +2652,8 @@ async def _chat_with_agent_impl(
                     persist_model=False,
                 )
 
+        _reject_response_variants_without_stream(request)
+
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")
             lifecycle.runtime_call_id = runtime_call_id
@@ -2316,6 +2751,20 @@ async def _chat_with_agent_impl(
                             conversation_run_id=conversation_run_id,
                         )
                     )
+                    # Reserve variant slots before guardrails so the prompt
+                    # verdict can reach every variant's assistant seq, not just
+                    # the one that inherits the turn's root_call_id.
+                    compare_slots = (
+                        None
+                        if request.response_variants is None
+                        else await _allocate_compare_variant_slots(
+                            response_variants=request.response_variants,
+                            turn_root_call_id=runtime_call_id,
+                            conversation_id=conversation_id,
+                            base_initial_seq=prepared_run.initial_seq,
+                            base_request_context=prepared_run.request_context,
+                        )
+                    )
                     guardrail_execution_plan = await prepare_prompt_guardrails(
                         tenant=current_user.tenant_name,
                         user_id=current_user.user_id,
@@ -2328,6 +2777,9 @@ async def _chat_with_agent_impl(
                         target_user_seq=prepared_run.initial_seq - 1,
                         target_assistant_seq=prepared_run.initial_seq,
                         model_policy_overlay=runtime_model_policy_overlay(current_user),
+                        variant_targets=(
+                            () if compare_slots is None else _compare_variant_guardrail_targets(compare_slots)
+                        ),
                     )
                     dispatch_ms = _record_agent_run_dispatch_latency(
                         prepared_run.request_context,
@@ -2337,27 +2789,26 @@ async def _chat_with_agent_impl(
                         f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
                         f"conversation_id={conversation_id} root_call_id={runtime_call_id}"
                     )
-                    event_generator = agent.run(
-                        input=prepared_run.agent_input,
-                        stream=True,
-                        verbose=request.verbose,
-                        call_id=runtime_call_id,
+
+                    _build_variant_run = functools.partial(
+                        _build_chat_variant_run,
+                        agent=agent,
+                        request=request,
+                        prepared_run=prepared_run,
                         conversation_id=conversation_id,
                         message_id=message_id,
-                        conversation_history=prepared_run.conversation_history,
-                        request_context=prepared_run.request_context,
-                        initial_seq=prepared_run.initial_seq,
-                        user_turn_started_at=prepared_run.user_turn_started_at,
                         persist_trace_phases=persist_trace_phases,
-                        history_preloaded=True,
-                        preloaded_last_response=prepared_run.preloaded_last_response,
-                        last_response_prechecked=True,
-                        allow_background_cold_start_summary=True,
                         guardrail_execution_plan=guardrail_execution_plan,
-                        prompt_background_job_scheduled=True,
-                        guardrail_run_id=conversation_run_id,
-                        guardrail_user_prompt=request.message,
-                        **kwargs,
+                        conversation_run_id=conversation_run_id,
+                    )
+
+                    event_generator = _build_turn_event_generator(
+                        slots=compare_slots,
+                        turn_root_call_id=runtime_call_id,
+                        base_initial_seq=prepared_run.initial_seq,
+                        base_request_context=prepared_run.request_context,
+                        base_kwargs=kwargs,
+                        build_run=_build_variant_run,
                     )
                     consume_started = True
                     goal_review_target = _GoalReviewTarget(

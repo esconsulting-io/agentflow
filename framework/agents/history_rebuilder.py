@@ -23,6 +23,8 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     SYSTEM_EVENT_PART_TYPES,
+    compare_variant_index,
+    split_compare_variant_root_call_id,
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -456,6 +458,14 @@ async def rebuild(
         limit=None,
         min_seq=cached_max_seq if cached_history is not None else min_seq,
     )
+    if cached_history is not None and _delta_window_splits_compare_group(all_parts):
+        # One compare group has to be resolved by a single pass over every
+        # variant, and this window can only see the later ones — abandon the
+        # snapshot and rebuild from all active rows.
+        logger.debug(f"history cache: compare variants span the delta window for {conversation_id}; full rebuild")
+        all_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None, min_seq=min_seq)
+        cached_history = None
+        cached_max_seq = None
     if not all_parts:
         return list(cached_history) if cached_history is not None else []
 
@@ -659,6 +669,73 @@ def _is_history_hidden_system_event_part(part: Any) -> bool:
     return False
 
 
+def drop_superseded_compare_variants(parts: list[Any]) -> list[Any]:
+    """Keep at most one compare variant per group in LLM history.
+
+    Compare variants are alternative answers to ONE user turn, each its own root
+    execution. Every active ``agent_text`` row becomes an assistant message, so
+    an unresolved group would put N consecutive assistant messages into the
+    model's context for a single user turn — malformed history that some
+    providers reject outright, and that at best teaches the model it answers
+    more than once per turn.
+
+    The UI deliberately keeps every variant visible until the user selects one
+    (selection soft-replaces the losers), so this filter is what lets those two
+    requirements coexist. The lowest variant index wins: variant 0 owns the
+    turn's root_call_id, so it is the one every other subsystem already points
+    at. Once the user selects, the discarded rows are ``replaced_at`` and never
+    reach this function at all.
+    """
+    variant_roots_by_group: dict[str, str] = {}
+    for part in parts:
+        root_call_id = getattr(part, "root_call_id", None)
+        split = split_compare_variant_root_call_id(root_call_id)
+        group = split[0] if split else root_call_id
+        if not isinstance(group, str) or not group:
+            continue
+        incumbent = variant_roots_by_group.get(group)
+        if incumbent is None or compare_variant_index(root_call_id) < compare_variant_index(incumbent):
+            variant_roots_by_group[group] = root_call_id
+
+    def _keeps(part: Any) -> bool:
+        root_call_id = getattr(part, "root_call_id", None)
+        split = split_compare_variant_root_call_id(root_call_id)
+        if split is None:
+            return True
+        return variant_roots_by_group.get(split[0]) == root_call_id
+
+    return [part for part in parts if _keeps(part)]
+
+
+def _delta_window_splits_compare_group(parts: list[Any]) -> bool:
+    """Report whether this delta window holds variants it cannot resolve alone.
+
+    ``drop_superseded_compare_variants`` picks a winner out of the parts handed
+    to it. A delta window is only the rows newer than the cached snapshot, so a
+    group whose winner already landed in that snapshot gets resolved a second
+    time here: the window's own lowest variant survives and is appended after
+    the message the snapshot kept — the two consecutive assistant messages per
+    user turn that filter exists to prevent.
+
+    Variants reserve their seq blocks in index order, so a group's earlier
+    variants always sit below the window. A variant handle whose group base has
+    no rows in the window therefore means the rest of the group is behind the
+    snapshot cursor, and only a rebuild over all active rows can weigh every
+    variant at once.
+    """
+    variant_groups: set[str] = set()
+    root_call_ids: set[str] = set()
+    for part in parts:
+        root_call_id = getattr(part, "root_call_id", None)
+        if not isinstance(root_call_id, str) or not root_call_id:
+            continue
+        root_call_ids.add(root_call_id)
+        split = split_compare_variant_root_call_id(root_call_id)
+        if split is not None:
+            variant_groups.add(split[0])
+    return not variant_groups.issubset(root_call_ids)
+
+
 @dataclass
 class _TextSegment:
     """One ``agent_text`` row's contribution to the rebuilt history.
@@ -714,7 +791,9 @@ class _HistoryRebuilder:
         requested parent_call_id."""
         # Hidden compaction context is UI/metadata-only in every rebuilt
         # history scope; the visible compaction event remains replayable.
-        filtered_parts = [p for p in all_parts if not _is_history_hidden_system_event_part(p)]
+        filtered_parts = drop_superseded_compare_variants(
+            [p for p in all_parts if not _is_history_hidden_system_event_part(p)]
+        )
 
         root_parts: list[Any] = []
         children_by_parent: dict[str, list[Any]] = {}

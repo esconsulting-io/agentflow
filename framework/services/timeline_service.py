@@ -19,8 +19,11 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
+    compare_variant_group,
+    compare_variant_index,
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
+    split_compare_variant_root_call_id,
 )
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
@@ -394,6 +397,7 @@ class TimelineBuilder:
         self._root_parts: list[ConversationPartData] = []
         self._children_by_parent: dict[str, list[ConversationPartData]] = {}
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
+        self._compare_group_root_counts: dict[str, int] = {}
         self._system_generated: bool = False
         self._first_user_part_id: str | None = None
         self._prepared = False
@@ -478,6 +482,7 @@ class TimelineBuilder:
         self._metrics_by_call_id = {m.call_id: m for m in self._metrics}
 
         # Partition parts into root vs nested
+        compare_group_roots: dict[str, set[str]] = {}
         for p in self._parts:
             if p.parent_call_id is None:
                 self._root_parts.append(p)
@@ -489,6 +494,14 @@ class TimelineBuilder:
                 and p.call_id.strip()
             ):
                 self._response_parts_by_call_id[p.call_id] = p
+            # Every assistant message asks whether its root execution shares a
+            # compare group with siblings. Counting the distinct roots per group
+            # once keeps that an O(1) lookup instead of a parts scan per message.
+            root_call_id = p.root_call_id
+            compare_group = compare_variant_group(root_call_id)
+            if root_call_id and compare_group:
+                compare_group_roots.setdefault(compare_group, set()).add(root_call_id)
+        self._compare_group_root_counts = {group: len(roots) for group, roots in compare_group_roots.items()}
 
         self._add_interaction_only_root_anchors()
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
@@ -564,7 +577,38 @@ class TimelineBuilder:
                 current_turn.append(p)
         if current_turn:
             turns.append(current_turn)
-        return turns
+        return [split for turn in turns for split in self._split_compare_variant_turn(turn)]
+
+    @staticmethod
+    def _split_compare_variant_turn(turn: list[ConversationPartData]) -> list[list[ConversationPartData]]:
+        """Give each compare variant in a turn its own assistant message.
+
+        A turn collects every non-user part after its user part, so without this
+        the variants of one compare turn would concatenate into a single
+        assistant message and the UI would never see cards to choose between.
+        Variants are distinct root executions sharing one user part, so the turn
+        is split by root execution — variant 0 keeps the user part (it anchors
+        the turn), and each later variant becomes a standalone assistant turn.
+
+        Only parts that carry a root execution decide the split. Turn-level
+        parts are written without one — the user part, plus system events such
+        as the model-change and cancellation pills — and a model change is the
+        very thing that triggers a compare turn, so treating an unattributed
+        root as its own group would collapse the split on reload.
+        """
+        roots = {part.root_call_id for part in turn if part.part_type != "user" and part.root_call_id}
+        if len(roots) < 2 or len({compare_variant_group(root) for root in roots}) != 1:
+            return [turn]
+
+        by_variant: dict[int, list[ConversationPartData]] = {}
+        for part in turn:
+            if part.part_type == "user":
+                by_variant.setdefault(0, []).insert(0, part)
+                continue
+            # An unattributed part indexes to variant 0, so it rides with the
+            # user part in the turn-anchoring message rather than duplicating.
+            by_variant.setdefault(compare_variant_index(part.root_call_id), []).append(part)
+        return [by_variant[index] for index in sorted(by_variant)]
 
     # ------------------------------------------------------------------
     # Phase 3: Build execution event trees
@@ -1078,6 +1122,20 @@ class TimelineBuilder:
             if guardrail_review is not None:
                 asst_metadata["guardrails"] = guardrail_review
                 break
+
+        if root_call_id:
+            # The client addresses a variant server-side by its root execution,
+            # and groups the cards by the shared base handle. Both are derived
+            # here so a reload reconstructs the same grouping the live stream
+            # showed via variant_index.
+            asst_metadata["root_call_id"] = root_call_id
+            compare_group_id = compare_variant_group(root_call_id)
+            if compare_group_id and (
+                split_compare_variant_root_call_id(root_call_id) is not None
+                or self._compare_group_root_counts.get(compare_group_id, 0) > 1
+            ):
+                asst_metadata["compare_group_id"] = compare_group_id
+                asst_metadata["variant_index"] = compare_variant_index(root_call_id)
 
         asst_msg: dict[str, Any] = {
             "type": "message",

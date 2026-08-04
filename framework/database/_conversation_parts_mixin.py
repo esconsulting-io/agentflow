@@ -11,7 +11,7 @@ from sqlalchemy import and_, bindparam, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._postgresql_helpers import _attachment_link_conflicts
+from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
@@ -1520,6 +1520,122 @@ class _ConversationPartsMixin:
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
+            )
+            raise
+
+    async def list_conversation_root_call_ids_with_prefix(
+        self,
+        *,
+        conversation_id: str,
+        base_root_call_id: str,
+        variant_separator: str,
+    ) -> list[str]:
+        """List active root executions that are the base handle or its variants.
+
+        Matches exactly ``base_root_call_id`` plus ``base + separator + suffix``,
+        never a mere string prefix — so a handle that happens to start with
+        another handle's text is not pulled into the group.
+
+        Handles embed ``_`` (``agent_<8hex>``) and the variant separator is
+        ``__v``, every one of which LIKE would otherwise read as a
+        single-character wildcard and widen the match. The caller drives the
+        returned ids into a soft delete, so the literal part of the pattern is
+        escaped and matched under an explicit ``ESCAPE`` clause.
+        """
+        async with self.async_session_factory() as session:
+            rows = await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT root_call_id
+                      FROM conversation_parts
+                     WHERE conversation_id = :conversation_id
+                       AND replaced_at IS NULL
+                       AND root_call_id IS NOT NULL
+                       AND (root_call_id = :base OR root_call_id LIKE :variant_pattern ESCAPE '\\')
+                     ORDER BY root_call_id
+                    """
+                ),
+                {
+                    "conversation_id": conversation_id,
+                    "base": base_root_call_id,
+                    "variant_pattern": _escape_like_pattern(f"{base_root_call_id}{variant_separator}") + "%",
+                },
+            )
+            return [str(row.root_call_id) for row in rows]
+
+    async def mark_conversation_parts_replaced_by_root_call_ids(
+        self,
+        conversation_id: str,
+        root_call_ids: Sequence[str],
+    ) -> list[tuple[str, str | None]]:
+        """Mark every active part under the given root executions as replaced.
+
+        The compare-variant counterpart to ``mark_conversation_parts_replaced``.
+        Selecting a variant discards its siblings, and siblings are interleaved
+        with the winner by ``seq`` — so a seq-range cascade cannot express it.
+        Each variant is its own root execution, which makes ``root_call_id`` the
+        natural key.
+
+        Returns ``(part_id, call_id)`` for each part flipped to ``replaced_at``,
+        so the caller can drive the discarded variants' artifacts to a terminal
+        status exactly as the regenerate path does.
+
+        Takes the same conversations-row ``SELECT ... FOR UPDATE`` as the
+        regenerate cascade so a select racing a regenerate (or an in-flight part
+        insert) serializes at the conversation level, and bumps the same version
+        counters so streaming subscribers observe the change.
+        """
+        if not root_call_ids:
+            return []
+        now = utc_now_naive()
+        try:
+            replaced_parts: list[tuple[str, str | None]] = []
+            async with self.async_session_factory() as session, session.begin():
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": conversation_id},
+                )
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_parts
+                           SET replaced_at = :now
+                         WHERE conversation_id = :conversation_id
+                           AND root_call_id = ANY(:root_call_ids)
+                           AND replaced_at IS NULL
+                        RETURNING id, call_id
+                        """
+                    ),
+                    {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                        "root_call_ids": list(root_call_ids),
+                    },
+                )
+                replaced_parts = [
+                    (str(row.id), str(row.call_id) if row.call_id is not None else None) for row in result
+                ]
+                if replaced_parts:
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE conversations
+                               SET replay_version = replay_version + 1,
+                                   append_seq = append_seq + 1,
+                                   structural_version = structural_version + 1,
+                                   updated_at = :now
+                             WHERE id = :conversation_id
+                            """
+                        ),
+                        {"now": now, "conversation_id": conversation_id},
+                    )
+            if replaced_parts:
+                await notify_conversation_stream_changed(conversation_id)
+            return replaced_parts
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to mark conversation parts replaced by root_call_ids "
+                f"conversation_id={conversation_id} root_call_ids={list(root_call_ids)}: {e}"
             )
             raise
 

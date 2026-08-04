@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -1227,6 +1228,62 @@ async def test_apply_block_can_replace_after_call_already_became_inactive(monkey
     assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
     assert wait_for_inactive.await_args.kwargs["timeout"] == prompt_guardrails._BLOCK_SETTLE_WAIT_SECONDS
     replace.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_waits_for_every_variant_at_once(monkeypatch) -> None:
+    """One settle window covers the whole compare group, not one window each.
+
+    The barrier only releases once all three targets are inside their wait, so a
+    sequential wait deadlocks instead of quietly costing three times the window.
+    """
+    job = replace(
+        _job(),
+        variant_targets=(("call_1__v1", 2), ("call_1__v2", 3)),
+    )
+    barrier = asyncio.Barrier(len(job.all_targets))
+
+    async def wait_for_inactive(_call_id: str, *, timeout: float, poll_interval: float) -> bool:
+        await asyncio.wait_for(barrier.wait(), timeout=2)
+        return True
+
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    replace_part = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace_part)
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert prompt_guardrails.cancel_call.await_count == 3
+    replace_part.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_retries_while_any_variant_is_still_active(monkeypatch) -> None:
+    """All variants must settle before the replacement lands, not just the first."""
+    job = replace(_job(), variant_targets=(("call_1__v1", 2),))
+    settlements = {"call_1": [True, True], "call_1__v1": [False, True]}
+
+    async def wait_for_inactive(call_id: str, *, timeout: float, poll_interval: float) -> bool:
+        return settlements[call_id].pop(0)
+
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", wait_for_inactive)
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "_touch_prompt_guardrail_block_application", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails.asyncio, "sleep", AsyncMock())
+    replace_part = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", replace_part)
+
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert settlements == {"call_1": [], "call_1__v1": []}
+    replace_part.assert_awaited_once()
 
 
 @pytest.mark.asyncio

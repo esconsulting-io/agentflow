@@ -8,7 +8,7 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -36,6 +36,7 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import (
+    CALL_ID_MAX_LENGTH,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -65,6 +66,7 @@ from app.schemas.goals import (
     goal_overview_response,
 )
 from framework.agents.agent import Agent
+from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
@@ -153,6 +155,8 @@ STALE_GUARDRAIL_SETTLEMENT_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
+COMPARE_VARIANT_SETTLE_WAIT_SECONDS = 1.0
+COMPARE_VARIANT_SETTLE_POLL_INTERVAL_SECONDS = 0.05
 
 
 def _strip_string(value: Any) -> Any:
@@ -2365,6 +2369,145 @@ def _require_goal_feature_tenant(current_user: AuthenticatedPrincipal) -> None:
         require_goal_feature_enabled(current_user.tenant_name)
     except GoalFeatureDisabledError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+class CompareVariantSelectRequest(BaseModel):
+    """Keep one compare variant and discard its siblings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    root_call_id: str = Field(..., min_length=1, max_length=CALL_ID_MAX_LENGTH)
+
+
+class CompareVariantSelectResponse(BaseModel):
+    """Outcome of selecting a compare variant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conversation_id: str
+    kept_root_call_id: str
+    discarded_root_call_ids: list[str]
+    parts_replaced: int
+
+
+async def _cancel_compare_variant_runs(
+    root_call_ids: Sequence[str],
+    *,
+    tenant: str | None,
+    user_id: str | None,
+) -> list[str]:
+    """Flip the cancel token on each losing variant; return the ones that were live.
+
+    Compare variants are sibling root executions of a single turn and only
+    variant 0 owns the turn's ``conversation_runs`` row, so the conversation-wide
+    helper cannot express "stop these two, keep that one" — each loser is
+    cancelled by its own handle. A handle the registry no longer knows has
+    already finished and needs no settle wait.
+    """
+    cancelled: list[str] = []
+    for root_call_id in root_call_ids:
+        if await cancel_call(root_call_id, tenant=tenant, user_id=user_id):
+            cancelled.append(root_call_id)
+    return cancelled
+
+
+async def _wait_for_compare_variant_runs_to_stop(root_call_ids: Sequence[str]) -> list[str]:
+    """Return the handles still active after one bounded settle window.
+
+    Waited concurrently because the losers wind down in parallel: one wait per
+    variant in sequence would multiply the window by the size of the group.
+    """
+    if not root_call_ids:
+        return []
+    settled = await asyncio.gather(
+        *(
+            wait_for_call_inactive(
+                root_call_id,
+                timeout=COMPARE_VARIANT_SETTLE_WAIT_SECONDS,
+                poll_interval=COMPARE_VARIANT_SETTLE_POLL_INTERVAL_SECONDS,
+            )
+            for root_call_id in root_call_ids
+        )
+    )
+    return [root_call_id for root_call_id, is_settled in zip(root_call_ids, settled, strict=True) if not is_settled]
+
+
+@router.post("/{conversation_id}/compare/select", response_model=CompareVariantSelectResponse)
+async def select_compare_variant(
+    payload: CompareVariantSelectRequest = Body(...),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> CompareVariantSelectResponse:
+    """Keep one compare variant and supersede the rest.
+
+    Selection has to be durable. Both chat clients used to drop the losing
+    variants from local state only, so every discarded variant stayed in
+    ``conversation_parts`` and came back on reload.
+
+    Discarded variants are soft-replaced (``replaced_at``), matching regenerate:
+    active-view readers stop showing them, while cost and usage rows survive —
+    the variants really were generated and really were billed.
+
+    Picking early is the point of the feature, so the common case is selecting
+    mid-stream: the losing runs are cancelled before their parts are replaced,
+    because a run that outlives the UPDATE keeps inserting fresh active rows
+    that reappear on reload.
+    """
+    # Selecting discards the sibling variants, so this is a write.
+    await require_conversation_access(
+        conversation_id,
+        current_user.user_id,
+        required_access_level="editor",
+    )
+
+    sibling_root_call_ids = await ConversationService.list_compare_variant_root_call_ids(
+        conversation_id=conversation_id,
+        root_call_id=payload.root_call_id,
+    )
+    if payload.root_call_id not in sibling_root_call_ids:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No compare variant {payload.root_call_id!r} in conversation {conversation_id}.",
+        )
+
+    discarded = [root_call_id for root_call_id in sibling_root_call_ids if root_call_id != payload.root_call_id]
+    # Cancel before replacing. In-flight part inserts take no lock on the
+    # conversation row, so an UPDATE that lands first cannot stop a losing run
+    # from writing more ``replaced_at IS NULL`` rows behind it.
+    cancelled = await _cancel_compare_variant_runs(
+        discarded,
+        tenant=current_user.tenant_name,
+        user_id=current_user.user_id,
+    )
+    unsettled = await _wait_for_compare_variant_runs_to_stop(cancelled)
+    parts_replaced = await ConversationService.mark_parts_replaced_by_root_call_ids(conversation_id, discarded)
+    if unsettled:
+        # A loser still running when the UPDATE ran may have inserted rows that
+        # UPDATE could not see, so give it one more settle window and sweep.
+        unsettled = await _wait_for_compare_variant_runs_to_stop(unsettled)
+        parts_replaced += await ConversationService.mark_parts_replaced_by_root_call_ids(conversation_id, discarded)
+    if unsettled:
+        logger.warning(
+            "Compare variant runs did not settle before their parts were replaced",
+            event="compare_variant_cancellation_not_settled",
+            data={"conversation_id": conversation_id, "root_call_ids": unsettled},
+        )
+    logger.info(
+        "Compare variant selected",
+        data={
+            "conversation_id": conversation_id,
+            "kept_root_call_id": payload.root_call_id,
+            "discarded_root_call_ids": discarded,
+            "cancelled_root_call_ids": cancelled,
+            "parts_replaced": parts_replaced,
+        },
+    )
+    return CompareVariantSelectResponse(
+        conversation_id=conversation_id,
+        kept_root_call_id=payload.root_call_id,
+        discarded_root_call_ids=discarded,
+        parts_replaced=parts_replaced,
+    )
 
 
 @router.post("/{conversation_id}/goal", response_model=GoalOverviewResponse, status_code=201)
