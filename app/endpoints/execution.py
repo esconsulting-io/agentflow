@@ -116,7 +116,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
@@ -1807,7 +1807,7 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
     to the real turn's cacheable region without fragmenting the cache per user or
     per navigation.
     """
-    request_context = RuntimeContext()
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
     prompt_configs = await _load_prompt_configs(user_id)
     if prompt_configs:
         request_context.prompt_configs = prompt_configs

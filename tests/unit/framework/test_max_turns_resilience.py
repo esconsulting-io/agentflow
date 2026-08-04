@@ -39,7 +39,7 @@ from framework.agents.agent import Agent, _segment_part_id
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.trace_phases import TracePhase, is_trace_phase_event
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import (
@@ -100,7 +100,7 @@ def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str 
 
 def _run_state(*, max_turns: int, response_format: dict | None = None) -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
         response_chain=None,  # type: ignore[arg-type]  # real-LLM forced-final test lets chat() build its own chain
         executor=SimpleNamespace(),
         params=LLMCallOverrides(response_format=response_format),

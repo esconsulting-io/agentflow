@@ -73,7 +73,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_database
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
@@ -545,6 +545,8 @@ def _record_first_llm_chunk_latency(
 
 
 def _record_request_context_custom_metrics(context: ExecutionContext, request_context: RuntimeContext) -> None:
+    if request_context.agent_invocation_mode is not None:
+        context.add_custom_metric("agent_invocation_mode", request_context.agent_invocation_mode.value)
     if request_context.context_blocks_injected:
         context.add_custom_metric("context_blocks_injected", request_context.context_blocks_injected)
     if request_context.preparation_timings_ms:
@@ -1307,6 +1309,8 @@ class Agent(PromptMixin, Executable):
         build_phase = TracePhase.start(context, "build_model_request", "Build model request")
         yield build_phase.start_event(), None
         try:
+            if request_context is None:
+                request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
             if params is None:
                 params = LLMCallOverrides()
             if tools is None:
@@ -2928,7 +2932,7 @@ class Agent(PromptMixin, Executable):
         """
         trace_recorder = TracePhaseRecorder(context)
         if request_context is None:
-            request_context = RuntimeContext()
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
 
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(

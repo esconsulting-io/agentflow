@@ -24,7 +24,7 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
@@ -499,6 +499,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     # bare user message and the reminder block lands in the request context.
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
+    assert InputCapturingSubAgent.captured_request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
     assert InputCapturingSubAgent.captured_request_context.memory_policy["archival_auto_recall"] is True
     assert InputCapturingSubAgent.captured_request_context.archival_recall_items == [
         {

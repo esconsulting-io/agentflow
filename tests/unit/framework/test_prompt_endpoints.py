@@ -352,6 +352,8 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
         tokens_estimated=2,
         assigned_blocks=[{"block_id": "role", "label": "Role"}],
         rendered_blocks=[{"block_id": "role", "body": "Role"}],
+        invocation_mode="direct",
+        unavailable_sections=[],
     )
     preview = AsyncMock(return_value=expected)
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=agent))
@@ -386,6 +388,8 @@ async def test_subagent_full_preview_wrapper_uses_canonical_selected_subagent(
         tokens_estimated=3,
         assigned_blocks=[{"block_id": "role", "label": "Role"}],
         rendered_blocks=[{"block_id": "role", "body": "Sub role"}],
+        invocation_mode="direct",
+        unavailable_sections=[],
     )
     preview = AsyncMock(return_value=expected)
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=parent))

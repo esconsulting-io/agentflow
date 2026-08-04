@@ -55,6 +55,7 @@ from framework.database.base import (
     ConversationPartData,
     validate_conversation_grant_values,
 )
+from framework.execution.runtime_context import AgentInvocationMode
 from framework.llm.model_registry import (
     ReasoningEffortValue,
     SupportedModelId,
@@ -1784,7 +1785,7 @@ class PromptBlockCreateMutation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["create"]
-    block_id: str
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
     block_type: Literal["static", "dynamic"]
     body: str = Field(max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
     description: str = Field(max_length=1024)
@@ -1826,7 +1827,7 @@ class PromptBlockUpdateMutation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["update"]
-    block_id: str
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
     expected_revision: int | None = Field(default=None, ge=1, strict=True)
     body: str | None = Field(default=None, max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
     description: str | None = Field(default=None, max_length=1024)
@@ -1881,7 +1882,7 @@ class PromptBlockResetMutation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["reset"]
-    block_id: str
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
     expected_revision: int = Field(ge=1, strict=True)
 
     @field_validator("block_id")
@@ -1901,8 +1902,8 @@ class PromptConfigurationDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    block_ids: list[str]
-    block_mutations: list[PromptBlockMutation] = Field(default_factory=list)
+    block_ids: list[str] = Field(max_length=PROMPT_BLOCK_MAX_ITEMS)
+    block_mutations: list[PromptBlockMutation] = Field(default_factory=list, max_length=PROMPT_BLOCK_MAX_ITEMS)
 
     @field_validator("block_ids", mode="before")
     @classmethod
@@ -1961,6 +1962,7 @@ class SystemPromptPreviewRequest(BaseModel):
     memory_policy: MemoryPolicy | None = None
     prompt_blocks: list[InlinePromptBlock] | None = None
     prompt_config: PromptConfigurationDraft | None = None
+    invocation_mode: AgentInvocationMode = AgentInvocationMode.DIRECT
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
@@ -1983,6 +1985,43 @@ class SystemPromptPreviewRequest(BaseModel):
         return _validate_session_context(v)
 
 
+class ProspectiveSystemPromptPreviewRequest(BaseModel):
+    """Full prompt preview for a not-yet-persisted agent definition."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=255)
+    description: str
+    voice: str
+    style: str
+    verbosity: str
+    invocation_mode: AgentInvocationMode
+    prompt_config: PromptConfigurationDraft
+    message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
+    client_timezone: str | None = None
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
+
+    @model_validator(mode="after")
+    def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":
+        if any(mutation.action != "create" for mutation in self.prompt_config.block_mutations):
+            raise ValueError("Prospective prompt preview accepts create mutations only")
+        return self
+
+
 class RenderedPromptBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1997,6 +2036,13 @@ class AssignedPromptBlock(BaseModel):
     label: str
 
 
+class UnavailablePromptSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section: Literal["tools", "skills", "artifacts", "knowledge_bases", "sub_agents"]
+    reason: str
+
+
 class SystemPromptPreviewResponse(BaseModel):
     """Response model for the outbound LLM prompt preview."""
 
@@ -2005,6 +2051,8 @@ class SystemPromptPreviewResponse(BaseModel):
     tokens_estimated: int
     assigned_blocks: list[AssignedPromptBlock]
     rendered_blocks: list[RenderedPromptBlock]
+    invocation_mode: AgentInvocationMode
+    unavailable_sections: list[UnavailablePromptSection]
 
 
 class PromptBlocksResponse(BaseModel):

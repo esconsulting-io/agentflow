@@ -27,7 +27,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from framework.agents.agent import Agent
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -402,7 +402,11 @@ class SubAgent(Agent):
         elif payload_kwargs:
             message = json.dumps({"message": message, **payload_kwargs})
         message = self._extract_message_from_tool_input(message)
-        run_request_context = request_context.copy() if request_context is not None else RuntimeContext()
+        run_request_context = (
+            request_context.copy()
+            if request_context is not None
+            else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+        )
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
             voice = validate_voice(voice)

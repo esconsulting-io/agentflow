@@ -2156,7 +2156,7 @@ class ToolExecutor:
             ),
         )
         delegated_query_seq, child_initial_seq = seq_block
-        child_context = batch.request_context.for_child_agent() if batch.request_context is not None else None
+        child_context = (batch.request_context or RuntimeContext()).for_child_agent()
         await _apply_delegated_agent_memory(
             child_context,
             sub_agent=sub_agent,
@@ -2165,7 +2165,7 @@ class ToolExecutor:
             conversation_id=context.conversation_id,
         )
         archival_recall_metadata = build_archival_recall_metadata(
-            child_context.archival_recall_items if child_context is not None else [],
+            child_context.archival_recall_items,
             owner_user_id=context.user_id,
         )
         sub_agent_setup_task = self._start_sub_agent_setup_task(

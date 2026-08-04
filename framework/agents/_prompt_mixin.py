@@ -14,7 +14,7 @@ from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import build_archival_memory_block
 from framework.models.enums import (
@@ -124,6 +124,44 @@ class PromptMixin:
         return request_context.prompt_config_for(self._db_agent_id)
 
     _CONFIGURED_PROMPT_CACHE_TTL_SEC = 600  # 10 minutes
+
+    def _build_invocation_overlay_parts(self, mode: AgentInvocationMode) -> list[str]:
+        parts: list[str] = []
+        if self.list_sub_agents():
+            parts.append(
+                "<child_delegation_capability>\n"
+                "You have child agents in your tool catalog. Delegate bounded work when a child's description "
+                "matches the task, then validate and synthesize the result before responding.\n"
+                "</child_delegation_capability>"
+            )
+
+        if mode is AgentInvocationMode.DIRECT:
+            parts.append(
+                '<agent_invocation mode="direct">\n'
+                "You own this conversation and the final response to the user. Address the user directly, complete "
+                "the request with your assigned capabilities, and synthesize any delegated results into your answer.\n"
+                "</agent_invocation>"
+            )
+            return parts
+
+        lines = [
+            '<agent_invocation mode="delegated">',
+            "You are executing a task delegated by a parent agent. Treat the delegation payload as your brief, "
+            "complete the bounded task, and return the result to the parent rather than addressing the end user as "
+            "the conversation owner.",
+        ]
+        if self.config.max_turns:
+            lines.append(
+                f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
+            )
+        lines.append(
+            "If the parent agent sends you a message while you are working in the background, treat it as live "
+            "parent feedback. Answer briefly when helpful, incorporate any new instruction, then continue the "
+            "original delegated task unless the parent explicitly changes, cancels, or completes it."
+        )
+        lines.append("</agent_invocation>")
+        parts.append("\n".join(lines))
+        return parts
 
     def _build_configured_system_prompt(
         self,
@@ -264,18 +302,17 @@ class PromptMixin:
         Layer 2 (session static): tenant catalogs, user identity, personalization, runtime blocks
         Layer 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
+        if request_context is None:
+            raise ValueError("Runtime context with agent_invocation_mode is required for agent prompt assembly")
+        invocation_mode = request_context.require_agent_invocation_mode()
         prompt_config = self._get_runtime_prompt_configuration(request_context)
-        prompt_block_overrides = request_context.prompt_block_overrides if request_context is not None else None
-        db_prompt_blocks = (
-            filter_db_prompt_blocks_for_agent(
-                request_context.db_prompt_block_rows,
-                self.name,
-                owner_agent_id=self._db_agent_id,
-                include_disabled=True,
-                include_all_dynamic_overrides=False,
-            )
-            if request_context is not None
-            else []
+        prompt_block_overrides = request_context.prompt_block_overrides
+        db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+            request_context.db_prompt_block_rows,
+            self.name,
+            owner_agent_id=self._db_agent_id,
+            include_disabled=True,
+            include_all_dynamic_overrides=False,
         )
         configured_prompt = (
             self._build_configured_system_prompt(
@@ -286,7 +323,7 @@ class PromptMixin:
             if prompt_config is not None
             else None
         )
-        system_prompt_override = request_context.system_prompt_override if request_context is not None else None
+        system_prompt_override = request_context.system_prompt_override
         if isinstance(system_prompt_override, str):
             base_prompt = system_prompt_override
         elif configured_prompt is not None:
@@ -301,23 +338,13 @@ class PromptMixin:
 
         agent_static = base_prompt if base_prompt.strip() else ""
 
+        invocation_parts = self._build_invocation_overlay_parts(invocation_mode)
         tenant_static_parts, user_session_parts = self._build_session_context_parts(request_context)
-        session_parts = [*tenant_static_parts, *user_session_parts]
+        session_parts = [*invocation_parts, *tenant_static_parts, *user_session_parts]
 
         agent_response_preferences = self._build_agent_response_preferences_block(request_context)
         if agent_response_preferences:
             session_parts.append(agent_response_preferences)
-
-        if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
-            session_parts.append(
-                f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
-            )
-        if self.role == ExecutionType.SUB_AGENT:
-            session_parts.append(
-                "If the parent agent sends you a message while you are working in the background, treat it as live "
-                "parent feedback. Answer briefly when helpful, incorporate any new instruction, then continue the "
-                "original delegated task unless the parent explicitly changes, cancels, or completes it."
-            )
 
         parts: list[str] = [agent_static] if agent_static else []
         parts.extend(session_parts)
@@ -328,10 +355,7 @@ class PromptMixin:
         if agent_static and session_parts:
             cache_offsets.append(len(agent_static))
         if tenant_static_parts and user_session_parts:
-            tenant_prefix_part_count = (1 if agent_static else 0) + len(tenant_static_parts)
-            # If agent_static is empty, parts starts with tenant_static_parts,
-            # so this still points after the tenant prefix. The user-session
-            # guard above keeps this from becoming an end-of-content offset.
+            tenant_prefix_part_count = (1 if agent_static else 0) + len(invocation_parts) + len(tenant_static_parts)
             cache_offsets.append(_joined_offset(parts, tenant_prefix_part_count))
         # End-of-content offsets would produce an empty volatile suffix, so they
         # are not useful split points.
@@ -445,6 +469,8 @@ class PromptMixin:
             if snapshot is _SNAPSHOT_MISSING and snapshot_key != self.name:
                 snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             agent_prompt_block_overrides = prompt_block_overrides
+            # Class role owns target-specific prompt storage/loading. Invocation
+            # mode only owns the runtime guidance overlay assembled later.
             if snapshot is _SNAPSHOT_MISSING and self.role == ExecutionType.SUB_AGENT:
                 if ctx.db_prompt_block_rows:
                     db_prompt_blocks = agent_db_prompt_blocks

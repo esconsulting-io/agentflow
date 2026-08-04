@@ -50,7 +50,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.exceptions import ToolError, ToolExecutionError
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -60,6 +60,7 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
+from framework.models.memory_policy import MemoryPolicy
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -1711,6 +1712,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
 
     assert setup_task is None
     background_context = RuntimeContext.from_payload(background_config["request_context"])
+    assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert background_context.archival_recall_items == []
     assert background_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
 
@@ -1718,6 +1720,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         pass
     assert sub_agent.run_kwargs is not None
     blocking_context = sub_agent.run_kwargs["request_context"]
+    assert blocking_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert blocking_context.archival_recall_items == []
     assert blocking_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
     assert request_context.archival_recall_items[0]["content"] == "Only the parent agent may use this memory."
@@ -1972,6 +1975,8 @@ class _TerminalStringSubAgent:
     args_schema = _NoArgs
     control_field_names = frozenset()
     approval_config = None
+    config = SimpleNamespace(memory_policy=MemoryPolicy())
+    _db_agent_id = None
 
     def __init__(self, *, name: str, result: str) -> None:
         self.id = f"sub_agent_{name}"

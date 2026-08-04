@@ -37,7 +37,7 @@ prompts/
   static/
     10-soul/PROMPT.md           # numbered: agent prompt-render order
     20-role/PROMPT.md
-    25-sub_agent_context/PROMPT.md
+    40-communication/PROMPT.md
     ...
     99-ui_core/PROMPT.md
     _template/PROMPT.md         # copy-starter, skipped by discovery
@@ -92,9 +92,9 @@ value automatically. Use these bands so authors don't guess:
 
 | Range | Purpose | Examples |
 |---|---|---|
-| `10-29` | Identity | `10-soul`, `20-role`, `25-sub_agent_context` |
+| `10-29` | Identity | `10-soul`, `20-role` |
 | `30-49` | Behaviour | `30-constitution`, `40-communication` |
-| `50-69` | Task framing | `50-instructions`, `60-answer_format` |
+| `50-69` | Task framing | `50-execution_protocol`, `60-answer_format` |
 | `70-89` | Output guidance | `70-tool_guidance`, `75-action_guidance`, `80-cached_results`, `85-mentions`, `87-citations` |
 | `90-99` | Chrome | `90-error_handling`, `99-ui_core` |
 

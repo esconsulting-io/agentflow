@@ -16,7 +16,6 @@ from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
 from framework.artifacts import Artifact
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
-from framework.prompts.errors import PromptBlockContractError
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
@@ -34,12 +33,6 @@ def test_prompts_for_main_agent_includes_core_blocks() -> None:
     assert "ui_core" in static_names
     orders = [b["order"] for b in result["static"] if b["order"] is not None]
     assert orders == sorted(orders)
-
-
-def test_prompts_for_unknown_agent_requires_role() -> None:
-    """The manifest endpoint resolves agents before building role-targeted prompt metadata."""
-    with pytest.raises(PromptBlockContractError, match="role is required"):
-        prompts("NotARealAgent")
 
 
 def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:

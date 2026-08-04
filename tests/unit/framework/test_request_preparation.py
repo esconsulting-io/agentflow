@@ -12,7 +12,7 @@ from framework.execution.request_preparation import (
     _render_page_context,
     _render_selection_context,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -398,6 +398,21 @@ def test_runtime_context_serializes_automated_origin_metadata():
     assert payload["origin_type"] == "workflow_chat"
     assert restored.automated is True
     assert restored.origin_type == "workflow_chat"
+
+
+def test_runtime_context_serializes_exact_agent_invocation_mode():
+    context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED)
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["agent_invocation_mode"] == "delegated"
+    assert restored.agent_invocation_mode is AgentInvocationMode.DELEGATED
+
+
+def test_runtime_context_rejects_unknown_agent_invocation_mode():
+    with pytest.raises(ValueError, match="agent_invocation_mode.*direct.*delegated"):
+        RuntimeContext.from_payload({"agent_invocation_mode": "child"})
 
 
 def test_runtime_context_from_payload_rejects_non_boolean_manager_flag():

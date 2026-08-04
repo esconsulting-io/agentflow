@@ -12,7 +12,7 @@ import pytest
 
 from framework.agents import _prompt_mixin
 from framework.agents.agent import Agent
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
 from framework.prompts.system_context import wrap_system_context
 from framework.tools.tool import Tool
@@ -63,7 +63,10 @@ async def test_reused_agent_refreshes_datetime_per_message_and_pins_it_during_to
     async for _ in agent.run(
         input="first message",
         conversation_history=first_history,
-        request_context=RuntimeContext(context_snapshots={agent.name: None}),
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            context_snapshots={agent.name: None},
+        ),
     ):
         pass
 
@@ -71,7 +74,10 @@ async def test_reused_agent_refreshes_datetime_per_message_and_pins_it_during_to
     async for _ in agent.run(
         input="second message",
         conversation_history=second_history,
-        request_context=RuntimeContext(context_snapshots={agent.name: None}),
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            context_snapshots={agent.name: None},
+        ),
     ):
         pass
 
@@ -80,6 +86,7 @@ async def test_reused_agent_refreshes_datetime_per_message_and_pins_it_during_to
         input="message without datetime",
         conversation_history=opted_out_history,
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             include_datetime=False,
             context_snapshots={agent.name: None},
         ),
@@ -131,7 +138,10 @@ async def test_user_content_cannot_suppress_fresh_runtime_datetime(
     async for _ in agent.run(
         input=pasted_context,
         conversation_history=[],
-        request_context=RuntimeContext(context_snapshots={agent.name: None}),
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            context_snapshots={agent.name: None},
+        ),
     ):
         pass
 

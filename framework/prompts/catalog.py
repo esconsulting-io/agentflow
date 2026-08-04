@@ -13,7 +13,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
 from framework.prompts.configuration import project_prompt_composition
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.metadata_overrides import prompt_block_agents, prompt_block_registrations_with_overrides
+from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
 
 logger = get_logger()
@@ -26,6 +26,18 @@ PROMPT_BLOCK_LANE_ORDER: tuple[PromptBlockLane, ...] = (
     "reminders",
 )
 _PROMPT_BLOCK_LANE_RANK = {lane: index for index, lane in enumerate(PROMPT_BLOCK_LANE_ORDER)}
+DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
+    "context_model",
+    "communication",
+    "execution_protocol",
+    "answer_format",
+    "tool_guidance",
+    "artifact_reuse",
+    "cached_results",
+    "mentions",
+    "citations",
+    "error_handling",
+)
 
 
 class PromptBlockCapabilities(BaseModel):
@@ -67,7 +79,6 @@ class PromptBlockCatalogItem(BaseModel):
     order: int | None
     ttl: int | None
     enabled: bool
-    selected_by_default: bool = Field(default=True, exclude=True)
     revision: int | None = Field(default=None, ge=1)
     owner_agent_id: str | None
     # True when a code registration or an active shared (non-agent-owned) row
@@ -118,7 +129,6 @@ def prompt_block_catalog_item(
     registration: PromptBlockRegistration | None,
     row: Mapping[str, Any] | None,
     shared_block_enabled: Mapping[str, bool] | None = None,
-    selected_by_default: bool = True,
 ) -> PromptBlockCatalogItem:
     if registration is None and row is None:
         raise ValueError("A prompt catalog item requires a registration or DB row")
@@ -170,7 +180,6 @@ def prompt_block_catalog_item(
         order=order if isinstance(order, int) and not isinstance(order, bool) else None,
         ttl=ttl if isinstance(ttl, int) and not isinstance(ttl, bool) else None,
         enabled=enabled,
-        selected_by_default=selected_by_default,
         revision=int(row["revision"]) if row is not None and "revision" in row else None,
         owner_agent_id=str(owner_agent_id) if owner_agent_id is not None else None,
         has_shared_baseline=has_shared_baseline,
@@ -220,12 +229,6 @@ def build_prompt_block_catalog(
             registration=registration,
             row=override if overrides else rows_by_name.get(registration.name),
             shared_block_enabled=shared_block_enabled,
-            selected_by_default=not (
-                registration.block_type == "dynamic"
-                and registration.configurable
-                and (agents := prompt_block_agents(registration, override))
-                and agent_name not in agents
-            ),
         )
         for registration, override in registrations
     ]
@@ -340,8 +343,14 @@ def project_prompt_block_ids(
 
 
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
-    """Return the configurable portion of the current tenant defaults."""
-    return [item.id for item in items if item.enabled and item.selected_by_default and item.capabilities.can_remove]
+    """Return the exact neutral composition for every new agent."""
+    by_id = {item.id: item for item in items}
+    unavailable = [
+        block_id for block_id in DEFAULT_AGENT_PROMPT_BLOCK_IDS if block_id not in by_id or not by_id[block_id].enabled
+    ]
+    if unavailable:
+        raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
+    return list(DEFAULT_AGENT_PROMPT_BLOCK_IDS)
 
 
 def prompt_block_snapshots(

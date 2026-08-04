@@ -18,7 +18,7 @@ from framework.batch.processor import (
 )
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.database.connection import set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -972,7 +972,10 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "reasoning_effort": "high",
         "verbosity": "low",
         "persist_trace_phases": True,
-        "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
+        "request_context": RuntimeContext(
+            user_timezone="UTC",
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+        ).to_payload(),
         "approval_config": {
             "enabled": True,
             "timeout_seconds": 60,
@@ -1040,7 +1043,10 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         skip_initial_pending_injection_check=False,
         mcp_use_user_credential=False,
         persist_trace_phases=True,
-        request_context=RuntimeContext(user_timezone="UTC"),
+        request_context=RuntimeContext(
+            user_timezone="UTC",
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+        ),
         approval_config=ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )

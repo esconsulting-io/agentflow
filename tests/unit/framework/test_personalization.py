@@ -5,7 +5,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import clear_context, set_personalization
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.personalization import (
     extract_personalization,
     normalize_personalization_update,
@@ -103,7 +103,9 @@ def test_root_agent_renders_its_own_response_defaults():
         verbosity="high",
     )
 
-    content = agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
+    content = agent._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
     assert "Voice: Candid - Plainspoken, direct, and honest." in content
     assert "Style: Narrative - Use smooth prose paragraphs rather than lists." in content
@@ -118,7 +120,9 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
         verbosity="low",
     )
 
-    content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
+    content = sub_agent._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
     assert "Voice: Friendly - Warm, approachable, and encouraging." in content
     assert "Style: Balanced - Use a natural mix of short prose and scannable lists." in content
@@ -126,7 +130,8 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
 
     overridden = sub_agent._build_system_messages(
         request_context=RuntimeContext(
-            agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"}
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            agent_response_preferences={"voice": "candid", "style": "step-by-step", "verbosity": "high"},
         )
     )[0]["content"]
 

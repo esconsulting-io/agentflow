@@ -5,9 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Any
 
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+
+
+class AgentInvocationMode(StrEnum):
+    """The caller-owned execution position that determines prompt guidance."""
+
+    DIRECT = "direct"
+    DELEGATED = "delegated"
 
 
 @dataclass
@@ -23,6 +31,7 @@ class RuntimeContext:
     user_is_manager: bool = False
     personalization: dict[str, str] | None = None
     system_prompt_override: str | None = None
+    agent_invocation_mode: AgentInvocationMode | None = None
     include_datetime: bool | None = None
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
@@ -62,6 +71,7 @@ class RuntimeContext:
         self.user_is_manager = _bool_or_default(self.user_is_manager, "user_is_manager", default=False)
         self.personalization = _string_dict(self.personalization, "personalization")
         self.system_prompt_override = _optional_string(self.system_prompt_override, "system_prompt_override")
+        self.agent_invocation_mode = _optional_agent_invocation_mode(self.agent_invocation_mode)
         self.include_datetime = _optional_bool(self.include_datetime, "include_datetime")
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
@@ -122,6 +132,11 @@ class RuntimeContext:
     def copy(self) -> RuntimeContext:
         return RuntimeContext.from_payload(self.to_payload())
 
+    def require_agent_invocation_mode(self) -> AgentInvocationMode:
+        if self.agent_invocation_mode is None:
+            raise ValueError("Runtime context field 'agent_invocation_mode' is required for agent prompt assembly")
+        return self.agent_invocation_mode
+
     def to_payload(self) -> dict[str, Any]:
         """Serialize the runtime contract for async-job metadata."""
         context = self._validated()
@@ -139,6 +154,8 @@ class RuntimeContext:
             payload["user_is_manager"] = True
         for key in ("personalization", "system_prompt_override"):
             _set_optional(payload, key, getattr(context, key))
+        if context.agent_invocation_mode is not None:
+            payload["agent_invocation_mode"] = context.agent_invocation_mode.value
         if context.include_datetime is not None:
             payload["include_datetime"] = context.include_datetime
         for key in (
@@ -265,6 +282,7 @@ class RuntimeContext:
     def for_child_agent(self) -> RuntimeContext:
         """Copy context while removing state that belongs only to the parent agent."""
         child = self.copy()
+        child.agent_invocation_mode = AgentInvocationMode.DELEGATED
         child.strip_prepared_prompt_state()
         child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
         child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
@@ -387,6 +405,21 @@ def _optional_goal_autonomy(value: Any) -> GoalAutonomy | None:
     if value is None:
         return None
     return validate_goal_autonomy(value, field_name="Runtime context field 'goal_autonomy'")
+
+
+def _optional_agent_invocation_mode(value: Any) -> AgentInvocationMode | None:
+    if value is None:
+        return None
+    if isinstance(value, AgentInvocationMode):
+        return value
+    if isinstance(value, str):
+        try:
+            return AgentInvocationMode(value)
+        except ValueError as exc:
+            raise ValueError(
+                "Runtime context field 'agent_invocation_mode' must be exactly 'direct' or 'delegated'"
+            ) from exc
+    raise ValueError("Runtime context field 'agent_invocation_mode' must be a string")
 
 
 def _mapping_copy(value: Any, field_name: str) -> dict[str, Any]:
@@ -586,4 +619,4 @@ def _optional_exact_string_list(values: Any, field_name: str) -> list[str] | Non
     return names
 
 
-__all__ = ["RuntimeContext"]
+__all__ = ["AgentInvocationMode", "RuntimeContext"]

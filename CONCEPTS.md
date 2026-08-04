@@ -31,3 +31,15 @@ A complete ordered prompt-chip list stored for one agent. An absent override inh
 ## Effective prompt chips
 
 The list exposed to clients after resolving an agent's prompt-chip override against the defaults. Resolution checks whether the override is absent and never uses list truthiness.
+
+## Agent prompt composition
+
+The ordered prompt blocks saved for one agent. New agents start from one invocation-neutral composition; direct and delegated behavior is added at runtime rather than persisted as agent identity.
+
+## Execution protocol block
+
+The platform-owned `execution_protocol` block containing universal task-completion and validation rules. It is distinct from user-authored guidance.
+
+## Instructions block
+
+Optional user-authored guidance stored as the `instructions` block in an agent's namespace. It is not seeded for new agents and remains in the library, unselected, when the composition is reset.

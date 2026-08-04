@@ -27,7 +27,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
 from framework.email_threading import reply_threading_from_email
 from framework.exceptions import FrameworkError, ToolError
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts import build_prompt
 from framework.security.redaction import redact_text
@@ -914,6 +914,7 @@ async def _build_draft_request_context(
     once ``agent.run()`` binds its agent_id contextvar.
     """
     request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         system_prompt_override=system_prompt,
         user_company=getattr(user, "tenant_name", None),
     )

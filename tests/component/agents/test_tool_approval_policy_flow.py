@@ -10,7 +10,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType
 from framework.services.approval_manager import get_approval_manager
@@ -85,7 +85,10 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
         async for event in agent.run(
             input="Run the restricted lookup",
             conversation_history=[],
-            request_context=RuntimeContext(context_snapshots={agent.name: None}),
+            request_context=RuntimeContext(
+                agent_invocation_mode=AgentInvocationMode.DIRECT,
+                context_snapshots={agent.name: None},
+            ),
         ):
             events.append(event)
             if event.type is EventType.APPROVAL_REQUIRED:

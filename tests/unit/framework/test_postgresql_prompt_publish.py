@@ -177,8 +177,11 @@ async def test_prompt_snapshot_seed_creates_system_config_and_owned_blocks_in_se
 
 
 @pytest.mark.asyncio
-async def test_prompt_snapshot_backfill_never_overwrites_existing_config_or_shadow() -> None:
-    session = _Session(["agent-a", "config-1", ["role"]], [])
+async def test_prompt_snapshot_seed_converges_existing_system_default_composition() -> None:
+    config = _config(block_ids=["role"])
+    config.configuration_source = "system_default"
+    owned = _block("role", revision=2, body="Old central role")
+    session = _Session(["agent-a", config, [owned]], [config, owned])
 
     changed = await _db(session).seed_agent_prompt_snapshot_in_session(
         session,
@@ -188,8 +191,37 @@ async def test_prompt_snapshot_backfill_never_overwrites_existing_config_or_shad
         actor_user_id=None,
     )
 
-    assert changed == 0
+    assert changed == 2
+    assert config.block_ids == ["new-default"]
+    assert config.configuration_source == "system_default"
+    assert config.revision == 5
+    assert config.updated_at > datetime(2026, 7, 13, 12, 0)
+    assert owned.body == "Central edit"
+    assert owned.revision == 3
     assert session.added == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_snapshot_seed_leaves_authored_rows_unchanged_when_snapshot_matches() -> None:
+    config = _config(block_ids=["role"])
+    owned = _block("role", revision=2, body="Authored role")
+    unselected = _block("custom", revision=7, body="Authored library block")
+    session = _Session(["agent-a", config, [owned, unselected]], [config, owned, unselected])
+
+    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+        session,
+        agent_id="agent-a",
+        block_ids=["different-default"],
+        snapshot_blocks=[_snapshot("role", body="Authored role")],
+        actor_user_id=None,
+        configuration_source="tenant_custom",
+    )
+
+    assert changed == 0
+    assert config.block_ids == ["role"]
+    assert owned.revision == 2
+    assert unselected.body == "Authored library block"
+    assert unselected.revision == 7
 
 
 @pytest.mark.asyncio
@@ -410,9 +442,7 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
 
 
 @pytest.mark.asyncio
-async def test_service_reset_updates_default_shadows_and_deactivates_removed_blocks(
-    monkeypatch, tenant_context
-) -> None:
+async def test_service_reset_updates_defaults_and_keeps_authored_blocks_unselected(monkeypatch, tenant_context) -> None:
     config = _config(revision=4)
     owned = _block("role", revision=2, body="Shadow body")
     removed = _block("custom", revision=5, body="Custom body")
@@ -420,7 +450,6 @@ async def test_service_reset_updates_default_shadows_and_deactivates_removed_blo
         [
             [owned, removed],
             config,
-            removed,
             owned,
         ],
         [config, owned, removed],
@@ -447,9 +476,10 @@ async def test_service_reset_updates_default_shadows_and_deactivates_removed_blo
     assert owned.is_active is True
     assert owned.body == "Shared default"
     assert owned.revision == 3
-    assert removed.is_active is False
-    assert removed.enabled is False
-    assert removed.revision == 6
+    assert removed.is_active is True
+    assert removed.enabled is True
+    assert removed.revision == 5
+    assert removed.body == "Custom body"
     assert session.added == []
     assert config.configuration_source == "system_default"
     assert config.block_ids == ["role"]

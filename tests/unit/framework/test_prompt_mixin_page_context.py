@@ -28,7 +28,7 @@ import pytest
 from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
@@ -51,6 +51,9 @@ class _MixinHost(PromptMixin):
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
         self.config = SimpleNamespace()
+
+    def list_sub_agents(self) -> list[str]:
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +656,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
         host = _MixinHost()
         host.role = ExecutionType.SUB_AGENT
         prepared = await host._prepare_request_context(
-            RuntimeContext(),
+            RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
             ExecutionContext(call_id="call-1"),
         )
     finally:
@@ -707,7 +710,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
             voice=None,
         )
         prepared = await host._prepare_request_context(
-            RuntimeContext(),
+            RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
             ExecutionContext(call_id="call-1"),
         )
         messages = host._build_system_messages(request_context=prepared)
@@ -761,7 +764,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
             voice=None,
         )
         prepared = await host._prepare_request_context(
-            RuntimeContext(),
+            RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
             ExecutionContext(call_id="call-1"),
         )
         messages = host._build_system_messages(request_context=prepared)

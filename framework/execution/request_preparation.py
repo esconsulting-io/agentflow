@@ -3,7 +3,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.services.core_user_profile import fetch_core_user_profile
@@ -74,6 +74,7 @@ def _build_request_context(
 ) -> RuntimeContext:
     """Build per-request context used for system prompt injection."""
     request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_company=current_user.tenant_name,
         user_timezone=client_timezone,
         memory_enabled=user_settings["capabilities"]["memoryEnabled"],

@@ -14,6 +14,7 @@ from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
@@ -223,6 +224,11 @@ async def trigger_artifact_action_follow_up(
         summary=summary,
     )
     goal_context = await _goal_follow_up_context(conversation_id)
+    request_context = (
+        goal_context.request_context
+        if goal_context is not None
+        else RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )
     try:
         result = await trigger_agent_follow_up(
             conversation_id=conversation_id,
@@ -244,7 +250,7 @@ async def trigger_artifact_action_follow_up(
                 ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
             },
             run_on_duplicate_seed=True,
-            run_kwargs={"request_context": goal_context.request_context} if goal_context else None,
+            run_kwargs={"request_context": request_context},
         )
     except Exception as exc:  # noqa: BLE001 - artifact follow-up failures should be visible on active goals
         if goal_context is not None:

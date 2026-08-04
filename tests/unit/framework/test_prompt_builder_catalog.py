@@ -309,7 +309,7 @@ def test_default_snapshot_freezes_effective_authored_blocks_in_order() -> None:
         ]
     )
 
-    selected_ids = default_prompt_block_ids(catalog)
+    selected_ids = ["first"]
     snapshots = prompt_block_snapshots(catalog, selected_ids)
 
     assert selected_ids == ["first"]
@@ -320,7 +320,7 @@ def test_default_snapshot_freezes_effective_authored_blocks_in_order() -> None:
     assert all("action" not in snapshot and "expected_revision" not in snapshot for snapshot in snapshots)
 
 
-def test_named_dynamic_block_is_available_without_inheriting_another_agents_default_or_metadata() -> None:
+def test_named_dynamic_block_is_available_without_inheriting_another_agents_metadata() -> None:
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -357,25 +357,23 @@ def test_named_dynamic_block_is_available_without_inheriting_another_agents_defa
 
     assert [item.id for item in custom_catalog] == ["crm_context"]
     assert custom_catalog[0].description == "Code description"
-    assert default_prompt_block_ids(custom_catalog) == []
-    assert default_prompt_block_ids(retargeted_catalog) == ["crm_context"]
     assert retargeted_catalog[0].description == "Custom agent description"
 
 
-def test_prospective_custom_agent_defaults_exclude_named_agent_context() -> None:
+@pytest.mark.parametrize("role", [ExecutionType.AGENT, ExecutionType.SUB_AGENT])
+def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: ExecutionType) -> None:
     catalog = build_prompt_block_catalog(
         agent_name="__prospective_agent__",
-        role=ExecutionType.SUB_AGENT,
+        role=role,
     )
     available_ids = {item.id for item in catalog}
-    named_agent_context = {"about_user", "company_context", "crm_context", "tasks_overview"}
+    optional_context = {"about_user", "company_context", "crm_context", "tasks_overview"}
 
-    assert named_agent_context <= available_ids
+    assert optional_context <= available_ids
     assert default_prompt_block_ids(catalog) == [
         "context_model",
-        "sub_agent_context",
         "communication",
-        "instructions",
+        "execution_protocol",
         "answer_format",
         "tool_guidance",
         "artifact_reuse",
@@ -383,11 +381,8 @@ def test_prospective_custom_agent_defaults_exclude_named_agent_context() -> None
         "mentions",
         "citations",
         "error_handling",
-        "available_artifacts",
-        "available_knowledge_bases",
-        "available_skills",
-        "available_wiki",
     ]
+    assert {"role", "instructions", "sub_agent_context"}.isdisjoint(default_prompt_block_ids(catalog))
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:

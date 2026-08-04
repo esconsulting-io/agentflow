@@ -17,7 +17,7 @@ import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -465,6 +465,9 @@ class _PromptHost(PromptMixin):
             voice=None,
         )
 
+    def list_sub_agents(self) -> list[str]:
+        return []
+
 
 def test_build_system_messages_string_content_with_sidecar_offset():
     # Both layers present (agent-static base prompt + per-user session-static):
@@ -473,6 +476,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
 
     msg_ada = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
             user_name="Ada",
             user_email="ada@example.com",
             system_prompt_override="SHARED BASE PROMPT",
@@ -480,6 +484,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
     )[0]
     msg_bo = sub_agent._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DELEGATED,
             user_name="Bo",
             user_email="bo@example.com",
             system_prompt_override="SHARED BASE PROMPT",
@@ -512,10 +517,15 @@ def test_build_system_messages_adds_tenant_catalog_breakpoint_before_user_contex
         "user_memory": "<user_memory>Ada memory</user_memory>",
     }
     msg_ada = host._build_system_messages(
-        request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=shared_blocks)
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            user_name="Ada",
+            runtime_prompt_blocks=shared_blocks,
+        )
     )[0]
     msg_bo = host._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Bo",
             runtime_prompt_blocks={
                 **shared_blocks,
@@ -542,6 +552,7 @@ def test_build_system_messages_uses_single_tenant_breakpoint_when_agent_static_e
 
     msg = host._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             system_prompt_override="   ",
             runtime_prompt_blocks={
@@ -554,7 +565,9 @@ def test_build_system_messages_uses_single_tenant_breakpoint_when_agent_static_e
     offset = msg[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
     assert isinstance(offset, int)
     assert 0 < offset < len(msg["content"])
-    assert msg["content"][:offset] == "<available_artifacts>Artifacts</available_artifacts>"
+    cached_prefix = msg["content"][:offset]
+    assert '<agent_invocation mode="direct">' in cached_prefix
+    assert cached_prefix.endswith("<available_artifacts>Artifacts</available_artifacts>")
     assert msg["content"][offset:].startswith("\n\n<current_user>")
 
 
@@ -570,6 +583,7 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
 
     msg = host._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=blocks,
             system_prompt_override="SHARED BASE PROMPT",
@@ -577,6 +591,7 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
     )[0]
     msg_reversed = host._build_system_messages(
         request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             runtime_prompt_blocks=reversed_blocks,
             system_prompt_override="SHARED BASE PROMPT",
@@ -596,6 +611,11 @@ def test_build_system_messages_omits_sidecar_for_single_segment():
     # segment, so no sidecar and content is a plain string.
     sub_agent = SubAgent(name="EmptyBaseSubAgent")
 
-    msg = sub_agent._build_system_messages(request_context=RuntimeContext(system_prompt_override="   "))[0]
+    msg = sub_agent._build_system_messages(
+        request_context=RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            system_prompt_override="   ",
+        )
+    )[0]
     assert isinstance(msg["content"], str)
     assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in msg

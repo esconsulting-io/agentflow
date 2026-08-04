@@ -438,12 +438,14 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
                 id="agent-system",
                 is_system_agent=True,
                 block_ids=["saved_system"],
+                configuration_source="tenant_custom",
             ),
             SimpleNamespace(
                 name="User Agent",
                 id="agent-new",
                 is_system_agent=False,
                 block_ids=None,
+                configuration_source=None,
             ),
         ],
         insert_rowcounts=[],
@@ -481,6 +483,8 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", "agent-new"]
     assert fake_db.ensure_calls[0]["block_ids"] == ["saved_system"]
     assert fake_db.ensure_calls[1]["block_ids"] == ["default_user_agent"]
+    assert fake_db.ensure_calls[0]["configuration_source"] == "tenant_custom"
+    assert fake_db.ensure_calls[1]["configuration_source"] == "system_default"
     invalidate_prompt_block_caches.assert_awaited_once_with(
         {"saved_system", "default_user_agent"},
         tenant_name="tenant-a",
@@ -499,6 +503,7 @@ async def test_sync_prompt_defaults_preserves_existing_composition(monkeypatch, 
                 id="agent-system",
                 is_system_agent=True,
                 block_ids=["saved_role"],
+                configuration_source="tenant_custom",
             )
         ],
         insert_rowcounts=[],
@@ -523,6 +528,40 @@ async def test_sync_prompt_defaults_preserves_existing_composition(monkeypatch, 
     assert seeded == 0
     assert fake_db.ensure_calls[0]["block_ids"] == ["saved_role"]
     assert fake_db.ensure_calls[0]["snapshot_blocks"] == [{"block_id": "saved_role", "selected": ["saved_role"]}]
+
+
+@pytest.mark.asyncio
+async def test_sync_prompt_defaults_converges_system_default_composition(monkeypatch, tenant_scope):
+    fake_session = _FakePromptSyncSession(
+        rows=[
+            SimpleNamespace(
+                name="User Agent",
+                id="agent-system",
+                is_system_agent=False,
+                block_ids=["legacy_default"],
+                configuration_source="system_default",
+            )
+        ],
+        insert_rowcounts=[],
+    )
+    fake_db = _FakePromptSnapshotDb(fake_session)
+    monkeypatch.setattr(
+        "framework.prompts.catalog.build_agent_prompt_block_catalog",
+        lambda **_kwargs: ["catalog"],
+    )
+    monkeypatch.setattr(
+        "framework.prompts.catalog.default_prompt_block_ids",
+        lambda _catalog: ["neutral_default"],
+    )
+    monkeypatch.setattr(
+        "framework.prompts.catalog.prompt_block_snapshots",
+        lambda _catalog, selected: [{"block_id": selected[0]}],
+    )
+
+    await _sync_prompt_defaults(fake_db)
+
+    assert fake_db.ensure_calls[0]["block_ids"] == ["neutral_default"]
+    assert fake_db.ensure_calls[0]["snapshot_blocks"] == [{"block_id": "neutral_default"}]
 
 
 @pytest.mark.asyncio
@@ -561,6 +600,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
                 id="agent-new",
                 is_system_agent=True,
                 block_ids=None,
+                configuration_source=None,
             )
         ],
         insert_rowcounts=[],

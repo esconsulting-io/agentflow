@@ -40,6 +40,18 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "syncly")
 TEST_USER_ID = RealTestDataFactory.create_unique_id("prompt-composition-user")
+NEUTRAL_DEFAULT_BLOCK_IDS = [
+    "context_model",
+    "communication",
+    "execution_protocol",
+    "answer_format",
+    "tool_guidance",
+    "artifact_reuse",
+    "cached_results",
+    "mentions",
+    "citations",
+    "error_handling",
+]
 
 
 async def _create_parent_agent(db) -> str:
@@ -102,6 +114,7 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
         defaults = await _prospective_sub_agent_defaults()
+        assert defaults == NEUTRAL_DEFAULT_BLOCK_IDS
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=parent_id,
             user_id=TEST_USER_ID,
@@ -112,6 +125,19 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
         assert config is not None
         assert config.revision == 1
         assert list(config.block_ids) == defaults
+        async with db.async_session_factory() as session:
+            owned_names = set(
+                (
+                    await session.execute(
+                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND is_active = true"),
+                        {"agent_id": created.id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert set(defaults) <= owned_names
+        assert {"role", "instructions", "sub_agent_context"}.isdisjoint(owned_names)
     finally:
         await close_database()
 
@@ -219,8 +245,8 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             "tags": [],
             "enabled": True,
         }
-        # Compose block_ids from the projected catalog (with the new block) so
-        # the selection sits at its canonical slot — the frontend does the same.
+        # Preview the draft mutation through the same projected catalog used by
+        # the frontend, then explicitly select the newly created optional block.
         service = await get_prompt_config_service()
         draft_agent_id = str(uuid.uuid4())
         _, projected_rows = await service.preview_tenant_prompt_state(
@@ -237,7 +263,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             role=ExecutionType.SUB_AGENT.value,
             rows=projected_rows,
         )
-        block_ids = _removable_block_ids(projected_catalog)
+        block_ids = [new_block_id, *_removable_block_ids(projected_catalog)]
         assert new_block_id in block_ids
 
         created = await SubAgentService.create_sub_agent(

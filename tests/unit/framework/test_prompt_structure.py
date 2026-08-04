@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 _DEFAULT_PROMPT_NAME = "default"
 _GLOBAL_PROTOCOL_TAGS = (
     "communication",
-    "instructions",
+    "execution_protocol",
     "answer_format",
     "tool_guidance",
     "cached_results",
@@ -98,7 +98,6 @@ def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
 def test_main_agent_prompt_keeps_root_only_blocks() -> None:
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
 
-    assert "<sub_agents_overview>" in prompt
     assert "<ui>" in prompt
     assert "<sub_agent_context>" not in prompt
 
@@ -152,7 +151,7 @@ def test_main_agent_static_prompt_only_names_tools_in_catalog() -> None:
     assert mentioned_registered_tools <= main_agent_tools
 
 
-def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
+def test_sub_agent_prompts_keep_registered_role_without_root_ui() -> None:
     for agent_name in _sub_agent_names():
         prompt = _resolve_system_prompt(agent_name)
 
@@ -160,8 +159,6 @@ def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
         # (e.g. ``<slack_role>``), which replaced the decorator ``role=`` text.
         first_tag = prompt[: prompt.index(">") + 1]
         assert first_tag.endswith("_role>"), first_tag
-        assert "<sub_agent_context>" in prompt
-        assert "<sub_agents_overview>" not in prompt
         assert "<ui>" not in prompt
 
 
@@ -170,13 +167,12 @@ def test_default_prompt_uses_only_global_static_blocks() -> None:
 
     assert "<role>" not in prompt
     assert "<sub_agent_context>" not in prompt
-    assert "<sub_agents_overview>" not in prompt
     assert "<ui>" not in prompt
 
 
 def test_universal_static_protocol_blocks_are_global() -> None:
     """Shared protocol blocks should not copy the full current agent roster."""
-    for block_name in ("context_model", "instructions", "answer_format", "mentions", "citations"):
+    for block_name in ("context_model", "execution_protocol", "answer_format", "mentions", "citations"):
         reg = prompt_block_registry.get_block(block_name)
         assert reg is not None
         assert reg.agents == []
@@ -193,19 +189,9 @@ def test_kb_citation_guidance_requires_grounded_chunk_citations() -> None:
     assert "Do not replace them with a source name, section label, quote, or raw identifier" in citations.content
 
 
-def test_main_agent_kb_delegation_preserves_child_citations() -> None:
-    overview = prompt_block_registry.get_block("sub_agents_overview")
-
-    assert overview is not None
-    assert "When a sub-agent owns the named knowledge base, delegate directly" in overview.content
-    assert "do not first probe the root agent's local KB catalog" in overview.content
-    assert "preserve those tags unchanged in your synthesis" in overview.content
-    assert "Emit them as raw response markup, never inside backticks or a code fence" in overview.content
-
-
 def test_question_capable_agents_receive_ask_policy_block() -> None:
     """Agents that can ask the user must receive the prompt policy limiting when to ask."""
-    reg = prompt_block_registry.get_block("instructions")
+    reg = prompt_block_registry.get_block("execution_protocol")
 
     assert reg is not None
     assert reg.content is not None
@@ -234,28 +220,7 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
         block_names = {
             block.name for block in prompt_block_registry.list(agent_name, role=_role(agent_name), block_type="static")
         }
-        assert "instructions" in block_names
-
-
-def test_sub_agent_context_targets_registered_sub_agent_implementations() -> None:
-    """A new SubAgent should not miss the worker-context prompt by accident."""
-    reg = prompt_block_registry.get_block("sub_agent_context")
-
-    assert reg is not None
-    assert reg.agents == []
-    assert reg.roles == [ExecutionType.SUB_AGENT.value]
-
-
-def test_sub_agent_overview_targets_root_role() -> None:
-    """Parent-side delegation policy follows the root-role, not MainAgent by name."""
-    reg = prompt_block_registry.get_block("sub_agents_overview")
-
-    assert reg is not None
-    assert reg.agents == []
-    assert reg.roles == [ExecutionType.AGENT.value]
-    assert reg.content is not None
-    assert "domain fan-out" in reg.content
-    assert "cross-source verification" in reg.content
+        assert "execution_protocol" in block_names
 
 
 def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
@@ -308,5 +273,5 @@ def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() ->
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 
-    assert "<sub_agent_context>" in prompt
+    assert "<execution_protocol>" in prompt
     assert tools == set()

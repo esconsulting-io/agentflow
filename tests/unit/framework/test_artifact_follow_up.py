@@ -18,7 +18,7 @@ from framework.artifacts.follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
@@ -279,6 +279,33 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         root_call_id="root_1",
     )
     assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(
+                return_value=AgentFollowUpResult(seed_part_id="msg_seed", skipped=False, root_call_id="root_1")
+            ),
+        ) as runner_mock,
+        patch("framework.artifacts.follow_up._goal_follow_up_context", new=AsyncMock(return_value=None)),
+    ):
+        await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id="msg_seed",
+        )
+
+    request_context = runner_mock.await_args.kwargs["run_kwargs"]["request_context"]
+    assert request_context.agent_invocation_mode is AgentInvocationMode.DIRECT
 
 
 @pytest.mark.asyncio

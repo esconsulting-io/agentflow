@@ -3642,31 +3642,27 @@ class PostgreSQLDatabase(
         actor_user_id: str | None,
         configuration_source: str = "system_default",
     ) -> int:
-        """Create the missing config and agent-owned block snapshots in one transaction.
-
-        Existing config and owned rows are never updated. This makes the helper
-        safe for both new-agent creation and idempotent tenant backfill.
-        """
+        """Create or converge an agent's prompt snapshot in one transaction."""
         # Bootstrap can run concurrently on several service instances. Lock the
         # stable parent row so only one transaction can observe a missing seed.
         await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
         config_result = await session.execute(
-            select(PromptConfig.id).where(
+            select(PromptConfig).where(
                 PromptConfig.agent_id == agent_id,
                 PromptConfig.user_id.is_(None),
             )
         )
-        config_exists = config_result.scalar_one_or_none() is not None
+        config = config_result.scalar_one_or_none()
         owned_result = await session.execute(
-            select(PromptBlock.name).where(
+            select(PromptBlock).where(
                 PromptBlock.owner_agent_id == agent_id,
                 PromptBlock.is_active.is_(True),
             )
         )
-        owned_names = set(owned_result.scalars().all())
+        owned_by_name = {row.name: row for row in owned_result.scalars().all()}
         now = utc_now_naive()
         changed = 0
-        if not config_exists:
+        if config is None:
             session.add(
                 PromptConfig(
                     agent_id=agent_id,
@@ -3681,9 +3677,39 @@ class PostgreSQLDatabase(
                 )
             )
             changed += 1
+        elif (
+            typing_cast(str, config.configuration_source) == "system_default"
+            and typing_cast(list[str], config.block_ids) != block_ids
+        ):
+            config.block_ids = block_ids
+            config.updated_at = now
+            config.revision += 1
+            changed += 1
         for block in snapshot_blocks:
             block_id = block["block_id"]
-            if block_id in owned_names:
+            row = owned_by_name.get(block_id)
+            if row is not None:
+                next_values = {
+                    "description": block["description"],
+                    "message": block["message"],
+                    "block_type": block["type"],
+                    "mode": block["mode"],
+                    "scope": block["scope"],
+                    "tags": block["tags"],
+                    "order_index": block["order"],
+                    "ttl": block["ttl"],
+                    "body": block["body"],
+                    "enabled": block["enabled"],
+                }
+                if all(getattr(row, field) == value for field, value in next_values.items()):
+                    continue
+                row.previous = self._prompt_block_previous_payload(row)
+                for field, value in next_values.items():
+                    setattr(row, field, value)
+                row.created_by_user_id = actor_user_id
+                row.updated_at = now
+                row.revision += 1
+                changed += 1
                 continue
             session.add(
                 PromptBlock(
@@ -3709,7 +3735,6 @@ class PostgreSQLDatabase(
                     is_active=True,
                 )
             )
-            owned_names.add(block_id)
             changed += 1
         return changed
 

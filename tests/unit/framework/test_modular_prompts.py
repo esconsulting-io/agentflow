@@ -15,7 +15,6 @@ from framework.prompts.builder import (
     list_prompt_blocks,
     validate_prompt_configuration,
 )
-from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.models import PromptResult
 from tests.utils.tool_defaults import code_tools_for_agent
 
@@ -56,11 +55,6 @@ class TestBuildPrompt:
 
         assert "role" in result.blocks_used
         assert "communication" in result.blocks_used
-
-    def test_unknown_agent_without_role_is_rejected(self):
-        """Role-targeted prompt lookup requires the caller to provide runtime role."""
-        with pytest.raises(PromptBlockContractError, match="role is required"):
-            get_agent_blocks("UnknownAgent")
 
     def test_action_guidance_block_registered_and_used_for_main_agent(self):
         """Regression: action_guidance must be imported and render in MainAgent's prompt.
@@ -115,12 +109,12 @@ class TestBuildPrompt:
             role = ExecutionType.SUB_AGENT if issubclass(implementation, SubAgent) else ExecutionType.AGENT
             result = build_prompt(agent_name=agent_name, role=role)
 
-            assert "instructions" in result.blocks_used
+            assert "execution_protocol" in result.blocks_used
             assert ASK_POLICY_HEADING in result.prompt
             assert ASK_ASSUMPTION_EXAMPLE in result.prompt
 
     def test_ask_policy_has_single_prompt_owner(self):
-        """Nearby prompt blocks may reference the policy, but only instructions states the rule."""
+        """Nearby blocks may reference the policy, but only execution_protocol states it."""
         from framework.prompts.block_registry import prompt_block_registry
 
         owners = [
@@ -128,13 +122,13 @@ class TestBuildPrompt:
             for reg in prompt_block_registry.get_all_blocks()
             if reg.block_type == "static" and ASK_POLICY_HEADING in (reg.content or "")
         ]
-        assert owners == ["instructions"]
+        assert owners == ["execution_protocol"]
 
-        instructions = prompt_block_registry.get_block("instructions")
-        assert instructions is not None
-        assert instructions.content is not None
+        execution_protocol = prompt_block_registry.get_block("execution_protocol")
+        assert execution_protocol is not None
+        assert execution_protocol.content is not None
         for phrase in ASK_POLICY_REQUIRED_PHRASES:
-            assert phrase in instructions.content
+            assert phrase in execution_protocol.content
 
         tool_guidance = prompt_block_registry.get_block("tool_guidance")
         assert tool_guidance is not None

@@ -16,7 +16,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent, _finish_reason_value, _segment_part_id
 from framework.cancellation import OperationCancelled
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.artifact_service import ArtifactPresentationContractError
@@ -110,7 +110,7 @@ class _NoopResponseChain:
 
 def _run_state_for_finish_reason() -> _RunState:
     return _RunState(
-        request_context=RuntimeContext(),
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
         response_chain=_NoopResponseChain(),
         executor=SimpleNamespace(),
         params=LLMCallOverrides(model="openai/gpt-5.4"),

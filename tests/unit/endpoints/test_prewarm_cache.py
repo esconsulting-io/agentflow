@@ -19,7 +19,7 @@ from app.endpoints import execution
 from app.endpoints.execution import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import set_tenant_context
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm._prompt_cache import _openai_prompt_cache_key
 from framework.models.enums import ExecutionType
 from tests.fixtures.settings import user_settings_fixture
@@ -42,6 +42,9 @@ class _PrefixHost(PromptMixin):
             model_fields_set=set(),
         )
 
+    def list_sub_agents(self) -> list[str]:
+        return []
+
 
 def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     """The warm system message equals the agent-static prefix of a real turn's.
@@ -53,8 +56,12 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     """
     host = _PrefixHost()
 
-    warm_context = RuntimeContext(system_prompt_override="<AGENT_STATIC_BASE_PROMPT>")
+    warm_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
+    )
     real_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
         user_name="Ada Lovelace",
         user_email="ada@example.com",
@@ -68,7 +75,8 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     warm_system = host._build_system_messages(request_context=warm_context)[0]["content"]
     real_system = host._build_system_messages(request_context=real_context)[0]["content"]
 
-    assert warm_system == "<AGENT_STATIC_BASE_PROMPT>"
+    assert warm_system.startswith("<AGENT_STATIC_BASE_PROMPT>")
+    assert '<agent_invocation mode="direct">' in warm_system
     assert real_system.startswith(warm_system)
     assert len(real_system) > len(warm_system)
 
@@ -76,7 +84,9 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
 def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
     """The warmed region must not carry identity or per-turn request-scoped blocks."""
     host = _PrefixHost()
-    warm_system = host._build_system_messages(request_context=RuntimeContext())[0]["content"]
+    warm_system = host._build_system_messages(
+        request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )[0]["content"]
 
     assert "Ada" not in warm_system
     assert "crm" not in warm_system
@@ -85,6 +95,7 @@ def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
     # And in the real system message, identity/CRM land after the breakpoint
     # while the request-scoped page block is excluded from the system prefix entirely.
     real_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
         user_name="Ada Lovelace",
         runtime_prompt_blocks={
             "crm_context": "<crm>account data</crm>",

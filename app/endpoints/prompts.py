@@ -6,7 +6,8 @@ modular prompt system.
 """
 
 import asyncio
-from typing import Any, Awaitable, Literal, cast
+from typing import Any, Awaitable, cast
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
@@ -15,15 +16,17 @@ import litellm
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.request_context import set_resolved_request_tool_context
 from app.endpoints.shared import (
     PromptBlockCatalogItem,
     PromptBlocksResponse,
     PromptConfigurationDraft,
     PromptConfigurationRequest,
     PromptConfigurationResponse,
+    ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
+    UnavailablePromptSection,
     _add_memory_recall_to_turn,
     _resolve_agent_db_id,
     get_agent_by_id,
@@ -129,6 +132,13 @@ _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side
 # timeout is _PREVIEW_CONVERSATION_RECALL_TIMEOUT above.
 _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
+_PROSPECTIVE_UNAVAILABLE_SECTIONS = tuple(
+    UnavailablePromptSection(
+        section=section,
+        reason="Available after the agent is created and assignments are saved.",
+    )
+    for section in ("tools", "skills", "artifacts", "knowledge_bases", "sub_agents")
+)
 
 
 async def _require_prompt_admin(
@@ -539,20 +549,14 @@ async def get_prompt_blocks(
 
 @router.get("/prompts/block-defaults", response_model=PromptBlocksResponse)
 async def get_prompt_block_defaults(
-    agent_kind: Literal["sub", "main"] = Query(
-        default="sub",
-        description="Which prospective agent kind to compute defaults for",
-    ),
     _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Default prompt blocks + composition for an agent that does not exist yet.
 
     Lets the Prompt Builder render before a create call assigns an agent id.
-    Role-targeted static blocks differ between orchestrators and sub-agents, so
-    the composition is scoped by ``agent_kind``.
+    Defaults are invocation-neutral; runtime overlays own mode-specific guidance.
     """
-    role = ExecutionType.SUB_AGENT.value if agent_kind == "sub" else ExecutionType.AGENT.value
-    blocks = await _prompt_catalog(_PROSPECTIVE_AGENT_NAME, None, role=role)
+    blocks = await _prompt_catalog(_PROSPECTIVE_AGENT_NAME, None, role=ExecutionType.SUB_AGENT.value)
     return _prompt_blocks_response(blocks)
 
 
@@ -645,6 +649,39 @@ async def preview_system_prompt(
     )
 
 
+@router.post("/prompts/prospective-full-preview", response_model=SystemPromptPreviewResponse)
+async def preview_prospective_system_prompt(
+    request: ProspectiveSystemPromptPreviewRequest,
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> SystemPromptPreviewResponse:
+    """Preview a create draft without persisting or borrowing another agent."""
+    draft_id = f"prospective:{uuid.uuid4()}"
+    agent = Agent(
+        name=request.name,
+        description=request.description,
+        is_system_agent=False,
+        voice=request.voice,
+        style=request.style,
+        verbosity=request.verbosity,
+    )
+    agent._db_agent_id = draft_id
+    preview_request = SystemPromptPreviewRequest(
+        invocation_mode=request.invocation_mode,
+        prompt_config=request.prompt_config,
+        message=request.message,
+        client_timezone=request.client_timezone,
+    )
+    return await _preview_system_prompt_for_agent(
+        preview_request,
+        id=draft_id,
+        agent=agent,
+        current_user=current_user,
+        credentials=credentials,
+        prospective=True,
+    )
+
+
 async def _preview_system_prompt_for_agent(
     request: SystemPromptPreviewRequest,
     *,
@@ -652,12 +689,17 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
+    prospective: bool = False,
 ) -> SystemPromptPreviewResponse:
     """
     Preview the outbound LLM messages for an agent request.
     """
     try:
-        await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        set_resolved_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
+            is_tenant_admin=True,
+        )
         user_settings = await _load_user_settings(current_user.user_id)
         request.memory_policy = resolve_memory_policy(
             request.memory_policy,
@@ -681,19 +723,25 @@ async def _preview_system_prompt_for_agent(
         set_tools(agent.resolve_selected_tool_names(None))
         agent_db_id = _resolve_agent_db_id(agent, id)
 
-        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
-            agent_db_id=agent._db_agent_id,
-            agent_name=agent.name,
-            requested_kb_ids=request.knowledge_bases,
-            current_user=current_user,
-        )
+        if prospective:
+            allowed_kb_ids: list[str] | None = []
+            set_skills([])
+            set_artifacts([])
+            set_knowledge_bases([])
+        else:
+            allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+                agent_db_id=agent._db_agent_id,
+                agent_name=agent.name,
+                requested_kb_ids=request.knowledge_bases,
+                current_user=current_user,
+            )
 
-        if request.skills is not None:
-            set_skills(request.skills)
-        if request.artifacts is not None:
-            set_artifacts(request.artifacts)
-        if allowed_kb_ids is not None:
-            set_knowledge_bases(allowed_kb_ids)
+            if request.skills is not None:
+                set_skills(request.skills)
+            if request.artifacts is not None:
+                set_artifacts(request.artifacts)
+            if allowed_kb_ids is not None:
+                set_knowledge_bases(allowed_kb_ids)
 
         async def _resolve_context_refs() -> list[dict[str, Any]]:
             if not request.context_refs:
@@ -729,7 +777,7 @@ async def _preview_system_prompt_for_agent(
                 return search_result
             return None
 
-        prompt_configs = await _load_prompt_configs(current_user.user_id)
+        prompt_configs = {} if prospective else await _load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
         draft_db_prompt_blocks: list[dict[str, Any]] | None = None
         if request.prompt_config is not None:
@@ -902,6 +950,7 @@ async def _preview_system_prompt_for_agent(
             prompt_configs=prompt_configs,
             session_context=request.session_context,
         )
+        request_context.agent_invocation_mode = request.invocation_mode
         if request.memory_policy:
             request_context.set_memory_policy(request.memory_policy.model_dump())
         prompt_block_overrides = render_prompt_block_templates(
@@ -998,6 +1047,8 @@ async def _preview_system_prompt_for_agent(
                 for block_id in effective_block_ids
             ],
             rendered_blocks=rendered_blocks,
+            invocation_mode=request.invocation_mode,
+            unavailable_sections=list(_PROSPECTIVE_UNAVAILABLE_SECTIONS) if prospective else [],
         )
 
     except (HTTPException, PromptConfigReadTimeout):

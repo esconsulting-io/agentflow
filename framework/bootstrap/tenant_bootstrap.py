@@ -351,7 +351,8 @@ async def _sync_prompt_defaults(db: Any) -> int:
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids "
+                "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids, "
+                "prompt_configs.configuration_source "
                 "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
                 "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true ORDER BY agents.id"
             )
@@ -360,17 +361,33 @@ async def _sync_prompt_defaults(db: Any) -> int:
             if row.is_system_agent and row.name not in system_roles:
                 raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
             role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
+            catalog_rows = (
+                [block for block in prompt_rows if block["owner_agent_id"] != row.id]
+                if row.configuration_source == "system_default"
+                else prompt_rows
+            )
             catalog = build_agent_prompt_block_catalog(
                 agent_name=row.name,
                 owner_agent_id=row.id,
                 role=role,
-                db_prompt_blocks=prompt_rows,
+                db_prompt_blocks=catalog_rows,
             )
-            block_ids = (
-                default_prompt_block_ids(catalog)
-                if row.block_ids is None
-                else validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
-            )
+            if row.configuration_source == "system_default":
+                if row.block_ids is None:
+                    raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
+                validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+                block_ids = default_prompt_block_ids(catalog)
+                configuration_source = "system_default"
+            elif row.block_ids is None:
+                if row.configuration_source is not None:
+                    raise ValueError(f"Agent {row.name!r} has a prompt configuration without block_ids")
+                block_ids = default_prompt_block_ids(catalog)
+                configuration_source = "system_default"
+            else:
+                if row.configuration_source is None:
+                    raise ValueError(f"Agent {row.name!r} has block_ids without a configuration source")
+                block_ids = validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+                configuration_source = row.configuration_source
             snapshot_blocks = prompt_block_snapshots(catalog, block_ids)
             snapshot_block_ids.update(block["block_id"] for block in snapshot_blocks)
             synced += await db.seed_agent_prompt_snapshot_in_session(
@@ -379,6 +396,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
                 block_ids=block_ids,
                 snapshot_blocks=snapshot_blocks,
                 actor_user_id=None,
+                configuration_source=configuration_source,
             )
         await session.commit()
     await invalidate_prompt_block_caches(snapshot_block_ids, tenant_name=tenant_name)

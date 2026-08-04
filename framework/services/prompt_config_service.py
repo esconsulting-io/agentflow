@@ -356,21 +356,12 @@ class PromptConfigService:
             row for row in await db.list_prompt_blocks(owner_agent_id=agent_id) if row.owner_agent_id == agent_id
         ]
         snapshots_by_name = {block["block_id"]: dict(block) for block in snapshot_blocks}
-        reset_mutations = [
-            {
-                "action": "reset",
-                "block_id": row.name,
-                "expected_revision": row.revision,
-            }
-            for row in owned_rows
-            if row.name not in snapshots_by_name
-        ]
         owned_revisions = {row.name: row.revision for row in owned_rows}
         for block_id, snapshot in snapshots_by_name.items():
             snapshot["action"] = "upsert"
             if block_id in owned_revisions:
                 snapshot["expected_revision"] = owned_revisions[block_id]
-        mutations = [*reset_mutations, *snapshots_by_name.values()]
+        mutations = list(snapshots_by_name.values())
         validated_block_ids = validate_prompt_block_ids(default_block_ids, field_name="block_ids")
         try:
             persisted = await db.publish_tenant_prompt_config(
