@@ -110,9 +110,9 @@ def _autonomy_instruction(autonomy: GoalAutonomy) -> str:
     )
     if autonomy == "supervised":
         return (
-            "This goal is supervised: outbound touches ship as draft artifacts for the user to review and send "
-            "(`wait_for_artifact_response`). Direct sends are blocked in background work — this is normal, not an "
-            f"error. {control_instruction}"
+            "This goal is supervised: create outbound drafts with create_artifact_for_review, wait on the returned "
+            "artifact id with wait_for_artifact_response, and present that same id. Direct sends are blocked in "
+            f"background work — this is normal, not an error. {control_instruction}"
         )
     return (
         "The user pre-approved direct outbound actions for this goal. That is trust, not license — the courtesy "
@@ -151,8 +151,9 @@ def goal_action_instruction_lines() -> list[str]:
         "the user explicitly requested it, or an imminent deadline makes waiting harmful.",
         "If attention is present, the goal needs that user reply, approval, or review before it can proceed. "
         "Creating the draft does not satisfy a criterion that requires the user's review or approval. Keep that "
-        "criterion open. Create the artifact first, then call wait_for_artifact_response with its artifact_id; "
-        "do not also checkpoint the same review request. Use checkpoint_goal with ask_user and needs_review only "
+        "criterion open. Call create_artifact_for_review with complete content, call wait_for_artifact_response "
+        'with its returned artifact_id, and present that same ID with <artifact ref="..." /> in the response. '
+        "Do not also checkpoint the same review request. Use checkpoint_goal with ask_user and needs_review only "
         "when the review content exists only in chat. Do not complete until later user input confirms the review.",
         "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",
         "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "

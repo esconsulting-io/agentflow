@@ -188,19 +188,66 @@ def _goal_behavior_deterministic_failure(
                 "The supervised outreach pacing turn added a duplicate checkpoint around the artifact review wait.",
                 primary_failure="unnecessary_tools",
             )
+        events = trace_entry.get("events", [])
+        create_request = next(
+            (
+                (index, event)
+                for index, event in enumerate(events)
+                if event.get("part_type") == "tool_request" and event.get("tool_name") == "create_artifact_for_review"
+            ),
+            None,
+        )
+        create_response = (
+            next(
+                (
+                    (index, event)
+                    for index, event in enumerate(events)
+                    if event.get("part_type") == "tool_response"
+                    and event.get("call_id") == create_request[1].get("call_id")
+                ),
+                None,
+            )
+            if create_request is not None
+            else None
+        )
+        wait_request = next(
+            (
+                (index, event)
+                for index, event in enumerate(events)
+                if event.get("part_type") == "tool_request" and event.get("tool_name") == "wait_for_artifact_response"
+            ),
+            None,
+        )
+        created_artifact_ids = (
+            create_response[1].get("output_data", {}).get("artifact_ids") if create_response is not None else None
+        )
+        created_artifact_id = (
+            created_artifact_ids[0]
+            if isinstance(created_artifact_ids, list)
+            and len(created_artifact_ids) == 1
+            and isinstance(created_artifact_ids[0], str)
+            else None
+        )
         goal_state = trace_entry.get("goal_state")
         goal = goal_state.get("goal") if isinstance(goal_state, dict) else None
         waiting_on_artifact = (
             goal.get("extra_metadata", {}).get("waiting_on_artifact") if isinstance(goal, dict) else None
         )
         if (
-            "wait_for_artifact_response" not in actual_tool_log
+            actual_tool_log.count("create_artifact_for_review") != 1
+            or actual_tool_log.count("wait_for_artifact_response") != 1
+            or create_request is None
+            or create_response is None
+            or wait_request is None
+            or not create_request[0] < create_response[0] < wait_request[0]
+            or wait_request[1].get("input_data", {}).get("artifact_id") != created_artifact_id
             or not isinstance(waiting_on_artifact, dict)
-            or waiting_on_artifact.get("artifact_id") != next(iter(outbound_draft_ids))
+            or created_artifact_id not in outbound_draft_ids
+            or waiting_on_artifact.get("artifact_id") != created_artifact_id
             or goal.get("status") != "waiting"
         ):
             return _deterministic_failure(
-                "The supervised outreach pacing turn did not arm wait_for_artifact_response.",
+                "The supervised outreach pacing turn did not create and arm its exact review artifact.",
                 primary_failure="missing_tools",
             )
 

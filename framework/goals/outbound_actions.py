@@ -15,11 +15,11 @@ GOAL_AUTONOMY_METADATA_KEY = "autonomy"
 
 _ARTIFACT_REPLACEMENTS = MappingProxyType(
     {
-        "send_email": "emit a <draft_email> artifact",
-        "create_meeting": "emit a <draft_meeting_invite> artifact",
-        "post_meeting_notes_to_slack": "emit a <draft_slack_message> artifact",
-        "send_slack_dm": "emit a <draft_slack_message> artifact",
-        "send_slack_message": "emit a <draft_slack_message> artifact",
+        "send_email": "create a draft_email with create_artifact_for_review",
+        "create_meeting": "create a draft_meeting_invite with create_artifact_for_review",
+        "post_meeting_notes_to_slack": "create a draft_slack_message with create_artifact_for_review",
+        "send_slack_dm": "create a draft_slack_message with create_artifact_for_review",
+        "send_slack_message": "create a draft_slack_message with create_artifact_for_review",
     }
 )
 
@@ -78,7 +78,8 @@ def enforce_unattended_goal_outbound_policy(
             (
                 f"This goal is supervised: direct {tool_name} is blocked in unattended goal work. "
                 f"{artifact_step}, then call wait_for_artifact_response with its artifact_id. "
-                "The user reviews, edits, and sends it from the review UI."
+                "Present that same artifact_id in the response. The user reviews, edits, and sends it from the "
+                "review UI."
             ),
             tool_name=tool_name,
             is_retryable=False,

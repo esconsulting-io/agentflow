@@ -15,8 +15,8 @@ Situation:
 
 Correct next step:
 
-- Create the artifact first, then use `wait_for_artifact_response` with its artifact id.
-- Use `artifact_type` only to resolve an artifact that already exists when its id is unavailable.
+- Call `create_artifact_for_review` with the complete artifact content, then use `wait_for_artifact_response` with its returned artifact id.
+- Present that same id in `<artifact ref="..." />` so the review action and visible draft cannot diverge.
 - Do not also create a `checkpoint_goal` review request; the artifact wait owns that state.
 - Tell the user exactly what decision is needed.
 

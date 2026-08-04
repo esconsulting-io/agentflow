@@ -281,6 +281,7 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
 
     assert prompt.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>")
     assert "This conversation has an active user goal." in prompt
+    assert prompt.index("create_artifact_for_review") < prompt.index("If attention is present")
     assert "Load the goal-management skill" in prompt
     assert "checkpoint_goal for progress/evidence/user-attention/block/cancel states" in prompt
     assert "complete_goal only with completion-grade evidence" in prompt
@@ -342,8 +343,9 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     assert all("continuation_key" not in line for line in lines)
     assert all("sleep" not in line for line in lines)
     assert "loop for a bounded recurring recheck" not in prompt
-    assert "Create the artifact first, then call wait_for_artifact_response with its artifact_id" in prompt
-    assert "do not also checkpoint the same review request" in prompt
+    assert "create_artifact_for_review" in prompt
+    assert 'present that same ID with <artifact ref="..." />' in prompt
+    assert "Do not also checkpoint the same review request" in prompt
     assert "Use cancel_wait only when active_continuations contains the wait" in prompt
     assert "Artifact review actions resolve their own review wait" in prompt
 

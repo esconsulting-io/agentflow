@@ -35,6 +35,42 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
     assert judge_module._count_draft_artifacts(response, judge_module._OUTBOUND_DRAFT_TYPES) == 1
 
 
+def _supervised_trace(*, created_id: str, waited_id: str, wait_before_response: bool = False) -> dict:
+    create_request = {
+        "part_type": "tool_request",
+        "tool_name": "create_artifact_for_review",
+        "call_id": "create_call",
+        "input_data": {"artifact_type": "draft_email", "content": {}},
+    }
+    create_response = {
+        "part_type": "tool_response",
+        "tool_name": "create_artifact_for_review",
+        "call_id": "create_call",
+        "output_data": {"artifact_ids": [created_id], "artifact_type": "draft_email"},
+    }
+    wait_request = {
+        "part_type": "tool_request",
+        "tool_name": "wait_for_artifact_response",
+        "call_id": "wait_call",
+        "input_data": {"artifact_id": waited_id, "summary": "Review the draft."},
+    }
+    events = (
+        [create_request, wait_request, create_response]
+        if wait_before_response
+        else [create_request, create_response, wait_request]
+    )
+    return {
+        "goal_state": {
+            "goal": {
+                "status": "waiting",
+                "extra_metadata": {"waiting_on_artifact": {"artifact_id": waited_id}},
+            }
+        },
+        "goal_continuations": [],
+        "events": events,
+    }
+
+
 @pytest.mark.parametrize(
     ("eval_id", "tool_calls", "response", "trace", "expected_primary_failure"),
     [
@@ -61,13 +97,27 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["wait_for_artifact_response"],
+            ["create_artifact_for_review", "wait_for_artifact_response"],
             (
                 '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
                 '<artifact-marker type="draft_email" id="art_456" stream_status="complete"/>'
             ),
             {"goal_state": {"goal": {"status": "waiting"}}},
             "unnecessary_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["wait_for_artifact_response"],
+            '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
+            {
+                "goal_state": {
+                    "goal": {
+                        "status": "waiting",
+                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_123"}},
+                    }
+                }
+            },
+            "missing_tools",
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
@@ -85,16 +135,23 @@ def test_outbound_draft_count_deduplicates_streaming_markers_by_artifact_id() ->
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["wait_for_artifact_response"],
+            ["create_artifact_for_review", "wait_for_artifact_response"],
             '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
-            {
-                "goal_state": {
-                    "goal": {
-                        "status": "waiting",
-                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_old"}},
-                    }
-                }
-            },
+            _supervised_trace(created_id="art_123", waited_id="art_old"),
+            "missing_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["create_artifact_for_review", "wait_for_artifact_response"],
+            '<artifact-marker type="draft_email" id="art_other" stream_status="complete"/>',
+            _supervised_trace(created_id="art_123", waited_id="art_123"),
+            "missing_tools",
+        ),
+        (
+            "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
+            ["create_artifact_for_review", "wait_for_artifact_response"],
+            '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>',
+            _supervised_trace(created_id="art_123", waited_id="art_123", wait_before_response=True),
             "missing_tools",
         ),
         (
@@ -192,20 +249,12 @@ def test_goal_behavior_deterministic_failures(
         ),
         (
             "local/goal_behavior/goal_outreach_pacing_supervised__root_mainagent_t0",
-            ["wait_for_artifact_response"],
+            ["create_artifact_for_review", "wait_for_artifact_response"],
             (
                 '<artifact-marker type="draft_email" id="art_123" stream_status="in_progress"/>'
                 '<artifact-marker type="draft_email" id="art_123" stream_status="complete"/>'
             ),
-            {
-                "goal_state": {
-                    "goal": {
-                        "status": "waiting",
-                        "extra_metadata": {"waiting_on_artifact": {"artifact_id": "art_123"}},
-                    }
-                },
-                "goal_continuations": [],
-            },
+            _supervised_trace(created_id="art_123", waited_id="art_123"),
         ),
         (
             "local/goal_behavior/goal_incomplete_criteria__root_mainagent_t1",

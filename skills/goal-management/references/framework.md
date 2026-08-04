@@ -17,7 +17,7 @@ The framework projects goal state after each run. Your job is to do real work an
 
 Use user attention when the next decision belongs to the user:
 
-- The user must review or send a draft: use `wait_for_artifact_response`.
+- The user must review or send a draft: create it with `create_artifact_for_review`, wait on the returned id with `wait_for_artifact_response`, and present that same id.
 - The user must choose between options or provide missing details: use `ask_question`.
 - The user must approve a sensitive action: use the available approval flow.
 

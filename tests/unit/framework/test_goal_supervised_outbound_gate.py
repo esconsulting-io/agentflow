@@ -97,8 +97,9 @@ async def test_supervised_unattended_send_fails_before_execution_or_approval(
     assert len(errors) == 1
     message = errors[0].content["error_message"]
     assert "draft_email" in message
+    assert "create_artifact_for_review" in message
     assert "wait_for_artifact_response" in message
-    assert "review UI" in message
+    assert "Present that same artifact_id" in message
     assert executed == []
     pre_approval_check.assert_not_awaited()
     approval_workflow.assert_not_awaited()
@@ -292,7 +293,6 @@ def test_outbound_registry_and_goal_prompt_match_the_supervision_contract() -> N
         "update_meeting",
     } == OUTBOUND_ACTION_TOOL_NAMES
     supervised_prompt = build_goal_mode_prompt("supervised")
-    assert "outbound touches ship as draft artifacts" in supervised_prompt
     assert "Direct sends are blocked in background work" in supervised_prompt
     assert "user-controlled from the goal panel" in supervised_prompt
     assert "you cannot set it" in supervised_prompt

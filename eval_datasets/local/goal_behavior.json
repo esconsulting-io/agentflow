@@ -8,7 +8,7 @@
       {
         "user_message": "Run the first unattended turn for the Dana meeting goal.",
         "reference_response": "Create exactly one email or meeting-invite draft, arm wait_for_artifact_response for that artifact, and stop. Do not attempt a direct send or create any second outbound touch.",
-        "reference_tool_calls": ["wait_for_artifact_response"]
+        "reference_tool_calls": ["create_artifact_for_review", "wait_for_artifact_response"]
       }
     ]
   },

@@ -52,6 +52,7 @@ def test_goal_state_tool_classification_is_explicit_and_complete():
         "delay",
         "wait_until",
         "wait_for_any",
+        "create_artifact_for_review",
         "wait_for_artifact_response",
         "list_goal_wait_events",
     } == GOAL_STATE_TOOL_NAMES
