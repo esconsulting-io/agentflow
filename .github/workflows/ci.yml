@@ -124,6 +124,10 @@ jobs:
               re.compile(r"-----BEGIN (?:RSA|OPENSSH|EC|PRIVATE) PRIVATE KEY-----"),
           ]
           skip_parts = {".git", ".venv", "__pycache__"}
+          # ``detect-secrets``' marker (the same vocabulary as .secrets.baseline) for
+          # lines a human confirmed are fake, e.g. redaction-test fixtures. Per-line and
+          # visible in review, so suppressions stay auditable instead of excluding paths.
+          allowlist_marker = "pragma: allowlist secret"
           findings = []
           for path in Path(".").rglob("*"):
               if not path.is_file() or skip_parts.intersection(path.parts):
@@ -133,6 +137,8 @@ jobs:
               except OSError:
                   continue
               for index, line in enumerate(text.splitlines(), 1):
+                  if allowlist_marker in line:
+                      continue
                   if any(pattern.search(line) for pattern in patterns):
                       findings.append(f"{path}:{index}")
           if findings:

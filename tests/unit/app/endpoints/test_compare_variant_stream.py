@@ -262,7 +262,7 @@ async def test_a_failed_sibling_variant_does_not_fail_the_turns_run():
 
 @pytest.mark.asyncio
 async def test_variant_failure_diagnostics_are_redacted():
-    secret = "sk-livekey1234567890abcdef"
+    secret = "sk-livekey1234567890abcdef"  # pragma: allowlist secret
 
     merged = _merged_compare_variant_stream(
         variant_streams=[(0, TURN_ROOT_CALL_ID, _failing_events(RuntimeError(f"upstream rejected api_key={secret}")))],
