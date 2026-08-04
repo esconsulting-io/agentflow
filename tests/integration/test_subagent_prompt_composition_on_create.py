@@ -40,18 +40,6 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "syncly")
 TEST_USER_ID = RealTestDataFactory.create_unique_id("prompt-composition-user")
-NEUTRAL_DEFAULT_BLOCK_IDS = [
-    "context_model",
-    "communication",
-    "execution_protocol",
-    "answer_format",
-    "tool_guidance",
-    "artifact_reuse",
-    "cached_results",
-    "mentions",
-    "citations",
-    "error_handling",
-]
 
 
 async def _create_parent_agent(db) -> str:
@@ -114,7 +102,6 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
         defaults = await _prospective_sub_agent_defaults()
-        assert defaults == NEUTRAL_DEFAULT_BLOCK_IDS
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=parent_id,
             user_id=TEST_USER_ID,

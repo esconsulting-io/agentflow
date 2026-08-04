@@ -2,6 +2,10 @@
 category: capabilities
 description: Meta-rules for tool usage and schema compliance
 ---
+**Capability model:**
+- Callable tool definitions are the sole authority for executable actions and parameter contracts.
+- Capability catalogs are availability maps. Skills add on-demand procedures; artifacts define output contracts. Neither makes an absent tool callable.
+
 **Tool Usage Rules:**
 
 1. Use the most direct available tool when it materially improves the answer; do not call tools for facts already established unless freshness matters.

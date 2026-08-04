@@ -370,11 +370,12 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
     optional_context = {"about_user", "company_context", "crm_context", "tasks_overview"}
 
     assert optional_context <= available_ids
+    assert next(item.label for item in catalog if item.id == "context_model") == "Source Trust"
     assert default_prompt_block_ids(catalog) == [
-        "context_model",
-        "communication",
         "execution_protocol",
+        "communication",
         "answer_format",
+        "context_model",
         "tool_guidance",
         "artifact_reuse",
         "cached_results",

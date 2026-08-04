@@ -27,10 +27,10 @@ PROMPT_BLOCK_LANE_ORDER: tuple[PromptBlockLane, ...] = (
 )
 _PROMPT_BLOCK_LANE_RANK = {lane: index for index, lane in enumerate(PROMPT_BLOCK_LANE_ORDER)}
 DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
-    "context_model",
-    "communication",
     "execution_protocol",
+    "communication",
     "answer_format",
+    "context_model",
     "tool_guidance",
     "artifact_reuse",
     "cached_results",
@@ -165,7 +165,7 @@ def prompt_block_catalog_item(
         has_shared_baseline = registration is not None and registration.enabled
     return PromptBlockCatalogItem(
         id=name,
-        label=name.replace("_", " ").replace("-", " ").title(),
+        label="Source Trust" if name == "context_model" else name.replace("_", " ").replace("-", " ").title(),
         description=description,
         category=registration.category if registration is not None else "custom",
         block_type=block_type,

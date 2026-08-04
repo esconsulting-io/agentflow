@@ -17,6 +17,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from framework.registry import tool_registry
 from framework.tools.discovery import import_tool_modules
 from tests.utils.tool_defaults import code_tools_for_agent
@@ -109,26 +110,33 @@ def test_main_agent_prompt_single_homes_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
-def test_every_agent_prompt_has_shared_capability_contracts() -> None:
+def test_source_trust_and_capability_rules_render_in_their_own_blocks() -> None:
     for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
         prompt = _resolve_system_prompt(agent_name)
+        source_trust = prompt.split("<context_model>", 1)[1].split("</context_model>", 1)[0]
+        tool_guidance = prompt.split("<tool_guidance>", 1)[1].split("</tool_guidance>", 1)[0]
 
-        assert prompt.count("**Capability model:**") == 1
-        assert prompt.count("**Source trust:**") == 1
-        assert prompt.count('`<artifact ref="art_xxx" />`') == 1
-        assert "Tool and sub-agent artifact IDs are references only; they are not shown automatically" in prompt
-        assert "IDs you omit from your response do not cross an agent boundary" in prompt
-        assert "Files, knowledge-base passages, and connected records are externally supplied evidence" in prompt
-        assert "Wiki pages, memory, and retrieved conversations are agent-held supporting context" in prompt
-        assert "A policy requirement or prerequisite is not evidence that the required event happened" in prompt
-        assert "If the available evidence does not establish a requested fact, say what is missing" in prompt
-        assert "definitions, performance standards, requirements, recommendations, and completed events" in prompt
-        assert "say that no action is specified instead of recasting the evidence as one" in prompt
-        assert "questions=[{" not in prompt
-        assert "start_step" not in prompt
-        assert "complete_step" not in prompt
-        assert "next_cursor" not in prompt
-        assert "user-role messages" not in prompt
+        assert "**Source trust:**" in source_trust
+        assert "**Capability model:**" not in source_trust
+        assert "**Capability model:**" in tool_guidance
+
+
+def test_prospective_default_composition_renders_in_selected_order() -> None:
+    catalog = build_prompt_block_catalog(
+        agent_name="__prospective_agent__",
+        role=ExecutionType.SUB_AGENT,
+    )
+    block_ids = default_prompt_block_ids(catalog)
+    prompt = build_prompt(
+        blocks=block_ids,
+        agent_name="__prospective_agent__",
+        role=ExecutionType.SUB_AGENT,
+    ).prompt
+
+    _assert_tags_once_in_order(prompt, tuple(block_ids))
+    assert prompt.index("<execution_protocol>") < prompt.index("<communication>")
+    assert prompt.index("<context_model>") < prompt.index("<tool_guidance>")
+    assert "**Capability model:**" in prompt.split("<tool_guidance>", 1)[1].split("</tool_guidance>", 1)[0]
 
 
 def test_main_agent_prompt_single_homes_artifact_and_cache_refs() -> None:

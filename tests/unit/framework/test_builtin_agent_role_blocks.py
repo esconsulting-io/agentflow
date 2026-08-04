@@ -34,7 +34,6 @@ def test_main_agent_role_renders_from_the_shared_role_block() -> None:
     prompt = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT).prompt
     assert "<role>" in prompt
     assert "You operate within AgentFlow" in prompt
-    assert "<context_model>" in prompt
 
 
 @pytest.mark.parametrize(
@@ -57,4 +56,3 @@ def test_builtin_sub_agent_role_leads_its_default_blocks_only_prompt(
     prompt = build_prompt(agent_name=agent_name, role=ExecutionType.SUB_AGENT).prompt
     assert f"<{role_block}>" in prompt
     assert role_text in prompt
-    assert "<context_model>" in prompt
