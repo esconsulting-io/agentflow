@@ -88,12 +88,12 @@ def require_batch_items_count(items: Sequence[Any], *, field_name: str, tool_nam
         )
 
 
-def _batch_mapping_contracts(
+def _batch_mapping_contracts_by_id(
     field_mappings: list[dict[str, Any]],
     *,
     tool_name: str,
 ) -> dict[str, dict[str, Any]]:
-    mapped_fields: dict[str, dict[str, Any]] = {}
+    mapped_fields_by_id: dict[str, dict[str, Any]] = {}
     for index, mapping in enumerate(field_mappings):
         if not isinstance(mapping, dict):
             raise ToolError(
@@ -102,15 +102,15 @@ def _batch_mapping_contracts(
                 error_type="INVALID_RESULT",
             )
         field_reference = _build_mapping_field_reference(mapping)
-        field_name = field_reference["name"]
-        if field_name in mapped_fields:
+        field_id = field_reference["field_uuid"]
+        if field_id in mapped_fields_by_id:
             raise ToolError(
-                f"get_record_fields returned duplicate mapping name `{field_name}`",
+                f"get_record_fields returned duplicate mapping ID `{field_id}`",
                 tool_name=tool_name,
                 error_type="INVALID_RESULT",
             )
-        mapped_fields[field_name] = field_reference
-    return mapped_fields
+        mapped_fields_by_id[field_id] = field_reference
+    return mapped_fields_by_id
 
 
 def _encode_reviewed_field_value(
@@ -181,7 +181,7 @@ async def prepare_batch_record_updates(
 
     try:
         field_mappings, _ = await load_record_metadata(object_type, tool_name=tool_name)
-        mapped_fields = _batch_mapping_contracts(field_mappings, tool_name=tool_name)
+        mapped_fields_by_id = _batch_mapping_contracts_by_id(field_mappings, tool_name=tool_name)
     except ToolError as exc:
         if exc.error_type != "INVALID_RESULT":
             raise
@@ -195,22 +195,26 @@ async def prepare_batch_record_updates(
     field_errors: list[str] = []
     for index, update in enumerate(parsed_updates):
         try:
-            unmapped_fields = [field_name for field_name in update.fields if field_name not in mapped_fields]
-            if unmapped_fields:
-                formatted_fields = ", ".join(f"`{field_name}`" for field_name in unmapped_fields)
+            missing_field_mappings = [
+                field_name
+                for field_name, reviewed_field_id in update.field_ids.items()
+                if reviewed_field_id not in mapped_fields_by_id
+            ]
+            if missing_field_mappings:
+                formatted_fields = ", ".join(f"`{field_name}`" for field_name in missing_field_mappings)
                 raise ToolError(
                     f"{formatted_fields} cannot confirm connected CRM writeback because no field mapping is available",
                     tool_name=tool_name,
                     is_retryable=False,
                     error_type="VALIDATION_ERROR",
                 )
-            changed_field_ids = [
+            renamed_fields = [
                 field_name
                 for field_name, reviewed_field_id in update.field_ids.items()
-                if mapped_fields[field_name]["field_uuid"] != reviewed_field_id
+                if mapped_fields_by_id[reviewed_field_id]["name"] != field_name
             ]
-            if changed_field_ids:
-                formatted_fields = ", ".join(f"`{field_name}`" for field_name in changed_field_ids)
+            if renamed_fields:
+                formatted_fields = ", ".join(f"`{field_name}`" for field_name in renamed_fields)
                 raise ToolError(
                     f"The field mapping changed after review for {formatted_fields}",
                     tool_name=tool_name,
@@ -220,7 +224,7 @@ async def prepare_batch_record_updates(
             changed_field_types = [
                 field_name
                 for field_name, reviewed_field_type in update.field_types.items()
-                if mapped_fields[field_name]["type"] != reviewed_field_type
+                if mapped_fields_by_id[update.field_ids[field_name]]["type"] != reviewed_field_type
             ]
             if changed_field_types:
                 formatted_fields = ", ".join(f"`{field_name}`" for field_name in changed_field_types)
@@ -234,7 +238,7 @@ async def prepare_batch_record_updates(
                 field_name: _encode_reviewed_field_value(
                     field_name=field_name,
                     value=value,
-                    field_reference=mapped_fields[field_name],
+                    field_reference=mapped_fields_by_id[update.field_ids[field_name]],
                     reviewed_field_id=update.field_ids[field_name],
                     reviewed_field_type=update.field_types[field_name],
                     tool_name=tool_name,

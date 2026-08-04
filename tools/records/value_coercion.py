@@ -9,7 +9,7 @@ from framework.utils.validation import (
     validate_exact_string,
     validate_non_empty_string,
 )
-from tools._record_metadata import load_record_metadata
+from tools._record_metadata import RecordMetadata, load_record_metadata
 from tools.records.field_mapping import (
     _field_options_from_mapping,
     _field_requires_options,
@@ -200,16 +200,92 @@ def _validate_write_fields_payload(fields: Any, *, tool_name: str) -> dict[str, 
     return validated
 
 
-async def _coerce_write_fields(object_type: str, fields: Any, *, tool_name: str) -> dict[str, Any]:
+async def _load_write_field_metadata(
+    object_type: str,
+    field_keys: list[str],
+    *,
+    tool_name: str,
+) -> RecordMetadata:
+    field_ids = [field_key for field_key in field_keys if field_key.isdecimal()]
+    field_names = [
+        field_key
+        for field_key in field_keys
+        if field_key not in field_ids and not field_key.startswith(f"builtin:{object_type}:")
+    ]
+    mappings: list[dict[str, Any]] = []
+    object_definition: list[dict[str, Any]] = []
+    if field_names:
+        mappings, object_definition = await load_record_metadata(
+            object_type,
+            field_names=field_names,
+            tool_name=tool_name,
+        )
+    if field_ids:
+        id_mappings, id_object_definition = await load_record_metadata(
+            object_type,
+            field_ids=field_ids,
+            tool_name=tool_name,
+        )
+        mappings.extend(id_mappings)
+        if not object_definition:
+            object_definition = id_object_definition
+    if not field_names and not field_ids:
+        _, object_definition = await load_record_metadata(
+            object_type,
+            tool_name=tool_name,
+        )
+    return mappings, object_definition
+
+
+async def _coerce_write_fields(
+    object_type: str,
+    fields: Any,
+    *,
+    tool_name: str,
+    record_metadata: RecordMetadata | None = None,
+) -> dict[str, Any]:
     validated_fields = _validate_write_fields_payload(fields, tool_name=tool_name)
-    field_mappings, object_definition = await load_record_metadata(object_type, tool_name=tool_name)
-    mapping_references = {mapping["name"]: _build_mapping_field_reference(mapping) for mapping in field_mappings}
-    builtin_references = {field["name"]: _build_builtin_field_reference(field) for field in object_definition}
+    field_names = list(validated_fields)
+    field_mappings, object_definition = record_metadata or await _load_write_field_metadata(
+        object_type,
+        field_names,
+        tool_name=tool_name,
+    )
+    mappings_by_name: dict[str, list[dict[str, Any]]] = {}
+    for mapping in field_mappings:
+        mappings_by_name.setdefault(mapping["name"], []).append(mapping)
+    ambiguous_names = [name for name in field_names if len(mappings_by_name.get(name, ())) > 1]
+    if ambiguous_names:
+        _raise_write_field_validation_error(
+            [f"`{name}` matches multiple field IDs" for name in ambiguous_names],
+            tool_name=tool_name,
+        )
+    mapping_references = {
+        name: _build_mapping_field_reference(mappings[0]) for name, mappings in mappings_by_name.items()
+    }
+    mapping_references_by_id = {
+        str(mapping["id"]): _build_mapping_field_reference(mapping) for mapping in field_mappings
+    }
+    builtin_references = {
+        field["name"]: _build_builtin_field_reference(field)
+        for field in object_definition
+        if field.get("name") in validated_fields
+    }
+    builtin_references_by_id = {
+        f"builtin:{object_type}:{field['name']}": _build_builtin_field_reference(field)
+        for field in object_definition
+        if f"builtin:{object_type}:{field.get('name')}" in validated_fields
+    }
 
     coerced: dict[str, Any] = {}
     errors: list[str] = []
     for field_name, value in validated_fields.items():
-        field_reference = mapping_references.get(field_name) or builtin_references.get(field_name)
+        field_reference = (
+            mapping_references_by_id.get(field_name)
+            or mapping_references.get(field_name)
+            or builtin_references_by_id.get(field_name)
+            or builtin_references.get(field_name)
+        )
         if field_reference is None:
             errors.append(
                 f"`{field_name}` is not a canonical field on {object_type}; "

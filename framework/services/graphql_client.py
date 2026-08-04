@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values
 import httpx
 from tenacity import (
     AsyncRetrying,
@@ -179,7 +179,6 @@ class GraphQLClient:
     """
 
     def __init__(self) -> None:
-        load_dotenv(override=True)
         self._profiles: dict[str, GraphQLProfile] = {}
         self._http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(

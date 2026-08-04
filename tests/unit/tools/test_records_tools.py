@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import json
 import re
 from unittest.mock import AsyncMock, patch
+from uuid import UUID
 
 from graphql import parse
 from graphql.language import FieldNode, OperationDefinitionNode
@@ -20,7 +21,14 @@ from tools.records.field_mapping import (
     _require_limit,
     _require_offset,
 )
-from tools.records.queries import CREATE_CUSTOM_FIELD_MUTATION, METRIC_DRILLDOWN_QUERY
+from tools.records.queries import (
+    BATCH_CREATE_RECORDS_MUTATION,
+    BATCH_DELETE_RECORDS_MUTATION,
+    CREATE_CUSTOM_FIELD_MUTATION,
+    CREATE_RECORD_MUTATION,
+    DELETE_RECORD_MUTATION,
+    METRIC_DRILLDOWN_QUERY,
+)
 from tools.records.records_tools import (
     batch_create_records,
     batch_delete_records,
@@ -72,6 +80,56 @@ def patch_graphql(mock_execute: AsyncMock):
         yield mock_execute
 
 
+def record_runtime(call_id: str = "record-tool-call"):
+    return build_tool_runtime_context(call_id=call_id)
+
+
+def record_lifecycle_payload(
+    *,
+    object_type: str = "accounts",
+    record_id: str = "acct-1",
+    record: object = None,
+    success: bool = True,
+    crm_source_system: str | None = "salesforce",
+    crm_writeback_success: bool | None = True,
+    crm_writeback_error: str | None = None,
+    crm_writeback_partial: bool | None = None,
+    outcome_unknown: bool = False,
+    es_index_success: bool = True,
+):
+    return {
+        "success": success,
+        "record": record,
+        "objectType": object_type,
+        "recordId": record_id,
+        "crmSourceSystem": crm_source_system,
+        "crmWritebackSuccess": crm_writeback_success,
+        "crmWritebackError": crm_writeback_error,
+        "crmWritebackPartial": crm_writeback_partial,
+        "outcomeUnknown": outcome_unknown,
+        "esIndexSuccess": es_index_success,
+    }
+
+
+def field_writeback_payload(
+    *,
+    success: bool = True,
+    crm_writeback_success: bool | None = True,
+    crm_writeback_error: str | None = None,
+    crm_writeback_partial: bool | None = None,
+    outcome_unknown: bool = False,
+    es_index_success: bool | None = True,
+):
+    return {
+        "success": success,
+        "crmWritebackSuccess": crm_writeback_success,
+        "crmWritebackError": crm_writeback_error,
+        "crmWritebackPartial": crm_writeback_partial,
+        "outcomeUnknown": outcome_unknown,
+        "esIndexSuccess": es_index_success,
+    }
+
+
 def test_metric_drilldown_query_uses_current_email_identifier_contract():
     assert "emails {\n        emailId" in METRIC_DRILLDOWN_QUERY
     assert "emails {\n        id" not in METRIC_DRILLDOWN_QUERY
@@ -97,6 +155,36 @@ def test_record_metadata_field_mapping_queries_stay_in_sync():
     assert _top_level_field_selection(_record_metadata.GET_FIELD_MAPPINGS_QUERY, "getFieldMappings") == (
         _top_level_field_selection(_record_metadata.GET_RECORD_METADATA_QUERY, "getFieldMappings")
     )
+
+
+@pytest.mark.parametrize(
+    ("query", "field_name", "required_fields"),
+    [
+        (
+            CREATE_RECORD_MUTATION,
+            "createRecord",
+            {"success", "record", "recordId", "outcomeUnknown", "esIndexSuccess"},
+        ),
+        (
+            DELETE_RECORD_MUTATION,
+            "deleteRecord",
+            {"success", "recordId", "outcomeUnknown", "esIndexSuccess"},
+        ),
+        (
+            BATCH_CREATE_RECORDS_MUTATION,
+            "batchCreateRecords",
+            {"results", "succeeded", "failed", "outcomeUnknown"},
+        ),
+        (
+            BATCH_DELETE_RECORDS_MUTATION,
+            "batchDeleteRecords",
+            {"results", "succeeded", "failed", "outcomeUnknown"},
+        ),
+    ],
+)
+def test_record_lifecycle_queries_select_confirmed_outcomes(query, field_name, required_fields):
+    assert required_fields.issubset(_top_level_field_selection(query, field_name))
+    assert "outbox" not in query
 
 
 def _tool_required_fields(tool_func) -> set[str]:
@@ -294,12 +382,89 @@ async def test_get_record_fields_loads_plural_object_type():
     )
 
     with patch_graphql(mock_execute):
-        result = await get_record_fields(object_type="accounts")
+        result = await get_record_fields(object_type="accounts", field_names=None)
 
     variables = mock_execute.await_args.args[2]
-    assert variables == {"targetTableName": "accounts", "objectType": "accounts"}
+    assert variables == {
+        "targetTableName": "accounts",
+        "objectType": "accounts",
+        "fieldNames": None,
+        "fieldIds": None,
+    }
     assert result["object_type"] == "accounts"
     assert result["counts"]["built_in_fields"] == 1
+
+
+@pytest.mark.asyncio
+async def test_get_record_fields_preserves_every_exact_name_match():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "17",
+                    "name": "website",
+                    "label": "Website",
+                    "type": "text",
+                    "fieldStorage": "EAV",
+                    "isActive": True,
+                    "readonly": False,
+                    "systemLocked": False,
+                    "metadata": {},
+                },
+                {
+                    "id": "18",
+                    "name": "website",
+                    "label": "Partner website",
+                    "type": "text",
+                    "fieldStorage": "EAV",
+                    "isActive": True,
+                    "readonly": False,
+                    "systemLocked": False,
+                    "metadata": {},
+                },
+            ],
+            "getSynclyObjectDefinition": [
+                {
+                    "name": "website",
+                    "label": "Website",
+                    "type": "text",
+                    "mysqlColumnName": "website",
+                    "snowflakeColumnName": "website",
+                }
+            ],
+        }
+    )
+
+    with patch_graphql(mock_execute):
+        result = await get_record_fields(
+            object_type="accounts",
+            field_names=["website"],
+        )
+
+    assert mock_execute.await_args.args[2] == {
+        "targetTableName": "accounts",
+        "objectType": "accounts",
+        "fieldNames": ["website"],
+        "fieldIds": None,
+    }
+    assert [field["id"] for field in result["built_in_fields"]] == ["website"]
+    assert [field["id"] for field in result["fields"]] == ["17", "18"]
+
+
+@pytest.mark.asyncio
+async def test_get_record_fields_rejects_non_exact_or_duplicate_names_before_io():
+    mock_execute = AsyncMock()
+
+    with patch_graphql(mock_execute):
+        with pytest.raises(ToolError, match="cannot contain surrounding whitespace"):
+            await get_record_fields(object_type="accounts", field_names=[" website"])
+        with pytest.raises(ToolError, match="must not contain duplicates"):
+            await get_record_fields(
+                object_type="accounts",
+                field_names=["website", "website"],
+            )
+
+    mock_execute.assert_not_awaited()
 
 
 def test_search_records_schema_requires_objects():
@@ -391,14 +556,7 @@ async def test_automated_workflow_never_policy_executes_create_record():
                 "getFieldMappings": [],
                 "getSynclyObjectDefinition": [{"name": "accountName", "label": "Account Name", "type": "text"}],
             },
-            {
-                "createRecord": {
-                    "record": {"id": "acct-1", "accountName": "Acme"},
-                    "objectType": "accounts",
-                    "recordId": "acct-1",
-                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
-                }
-            },
+            {"createRecord": record_lifecycle_payload(record={"id": "acct-1", "accountName": "Acme"})},
         ]
     )
 
@@ -570,7 +728,7 @@ async def test_metadata_cache_reuses_metadata_within_request():
     )
 
     with patch_graphql(mock_execute):
-        await get_record_fields(object_type="accounts")
+        await get_record_fields(object_type="accounts", field_names=None)
         result = await list_records(
             object_type="accounts",
             field_filters=[{"field": "industry", "operator": "is", "value": "Healthcare"}],
@@ -957,7 +1115,7 @@ async def test_list_records_uses_type_aware_custom_sort_paths():
     )
 
     with patch_graphql(mock_execute):
-        await get_record_fields(object_type="accounts")
+        await get_record_fields(object_type="accounts", field_names=None)
         await list_records(
             object_type="accounts",
             field_filters=[{"field": "ordersSalesSum30d", "operator": "gte", "value": 1}],
@@ -1323,14 +1481,7 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -1393,14 +1544,7 @@ async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_pickl
                     }
                 ],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -1502,14 +1646,7 @@ async def test_update_record_field_supports_explicit_clear_with_none():
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": None,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload(crm_writeback_success=None)},
         ]
     )
 
@@ -1546,12 +1683,12 @@ async def test_update_record_field_rejects_failed_connected_crm_writeback():
                 "getSynclyObjectDefinition": [],
             },
             {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": False,
-                    "crmWritebackError": "Salesforce rejected the value",
-                    "esIndexSuccess": True,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=False,
+                    crm_writeback_error="Salesforce rejected the value",
+                    crm_writeback_partial=False,
+                )
             },
         ]
     )
@@ -1589,12 +1726,12 @@ async def test_update_record_field_rejects_malformed_writeback_contract():
                 "getSynclyObjectDefinition": [],
             },
             {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": False,
-                    "crmWritebackError": " Salesforce rejected the value ",
-                    "esIndexSuccess": True,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=False,
+                    crm_writeback_error=" Salesforce rejected the value ",
+                    crm_writeback_partial=False,
+                )
             },
         ]
     )
@@ -1625,14 +1762,7 @@ async def test_create_record_coerces_fields_and_calls_generic_mutation():
                     {"name": "renewalDate", "label": "Renewal Date", "type": "date"},
                 ],
             },
-            {
-                "createRecord": {
-                    "record": {"id": "acct-1", "accountName": "Acme"},
-                    "objectType": "accounts",
-                    "recordId": "acct-1",
-                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
-                }
-            },
+            {"createRecord": record_lifecycle_payload(record={"id": "acct-1", "accountName": "Acme"})},
         ]
     )
 
@@ -1640,17 +1770,24 @@ async def test_create_record_coerces_fields_and_calls_generic_mutation():
         result = await create_record(
             object_type="accounts",
             fields={"accountName": "Acme", "renewalDate": "2027-09-01"},
+            runtime=record_runtime(),
         )
 
     assert result["success"] is True
     assert result["record_id"] == "acct-1"
-    assert result["writeback"] == {"ids": ["outbox-1"], "status": "pending", "target_crms": ["salesforce"]}
+    assert result["writeback"] == {
+        "ids": [],
+        "status": "completed",
+        "target_crms": ["salesforce"],
+        "error": None,
+    }
     assert mock_execute.await_args_list[1].args[0] == "CreateRecord"
-    assert mock_execute.await_args_list[1].args[2] == {
-        "input": {
-            "objectType": "accounts",
-            "fields": {"accountName": "Acme", "renewalDate": "2027-09-01"},
-        }
+    create_input = mock_execute.await_args_list[1].args[2]["input"]
+    UUID(create_input["requestKey"])
+    assert create_input == {
+        "requestKey": create_input["requestKey"],
+        "objectType": "accounts",
+        "fields": {"accountName": "Acme", "renewalDate": "2027-09-01"},
     }
 
 
@@ -1683,6 +1820,7 @@ async def test_create_record_rejects_unknown_account_write_field_before_mutation
                 unknown_field_name: "AI-enabled bookkeeping firm.",
                 "buyer_account": False,
             },
+            runtime=record_runtime(),
         )
 
     assert mock_execute.await_count == 1
@@ -1690,26 +1828,97 @@ async def test_create_record_rejects_unknown_account_write_field_before_mutation
 
 
 @pytest.mark.asyncio
-async def test_delete_record_result_omits_record_payload():
+async def test_create_record_rejects_ambiguous_field_name_before_mutation():
     mock_execute = AsyncMock(
         return_value={
-            "deleteRecord": {
-                "record": {"id": "acct-1", "accountName": "Acme"},
-                "objectType": "accounts",
-                "recordId": "acct-1",
-                "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
-            }
+            "getFieldMappings": [
+                {"id": "17", "name": "website", "label": "Website", "type": "text"},
+                {"id": "18", "name": "website", "label": "Partner website", "type": "text"},
+            ],
+            "getSynclyObjectDefinition": [
+                {"name": "website", "label": "Website", "type": "text"},
+            ],
         }
     )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="`website` matches multiple field IDs",
+        ),
+    ):
+        await create_record(
+            object_type="accounts",
+            fields={"website": "https://example.com"},
+            runtime=record_runtime(),
+        )
+
+    assert mock_execute.await_count == 1
+    assert mock_execute.await_args.args[2] == {
+        "targetTableName": "accounts",
+        "objectType": "accounts",
+        "fieldNames": ["website"],
+        "fieldIds": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_record_uses_an_exact_field_id_when_names_overlap():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {"id": "17", "name": "website", "label": "Website", "type": "text"},
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "createRecord": record_lifecycle_payload(
+                    record={"uuid": "acct-1", "customFields": {"17": ["https://example.com"]}}
+                )
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await create_record(
+            object_type="accounts",
+            fields={"17": "https://example.com"},
+            runtime=record_runtime(),
+        )
+
+    assert result["success"] is True
+    assert mock_execute.await_args_list[0].args[2] == {
+        "targetTableName": "accounts",
+        "objectType": "accounts",
+        "fieldNames": None,
+        "fieldIds": ["17"],
+    }
+    assert mock_execute.await_args_list[1].args[2]["input"]["fields"] == {"17": "https://example.com"}
+
+
+@pytest.mark.asyncio
+async def test_delete_record_result_omits_record_payload():
+    mock_execute = AsyncMock(return_value={"deleteRecord": record_lifecycle_payload(record=None)})
 
     with patch_graphql(mock_execute):
         result = await delete_record(object_type="accounts", record_id="acct-1")
 
     assert result == {
         "success": True,
+        "syncly_persisted": True,
+        "outcome_unknown": False,
         "object_type": "accounts",
         "record_id": "acct-1",
-        "writeback": {"ids": ["outbox-1"], "status": "pending", "target_crms": ["salesforce"]},
+        "writeback": {
+            "ids": [],
+            "status": "completed",
+            "target_crms": ["salesforce"],
+            "error": None,
+        },
+        "search_index_success": True,
+        "crm_writeback_partial": None,
     }
 
 
@@ -1760,14 +1969,7 @@ async def test_update_record_coerces_multi_picklist_values_from_reviewed_artifac
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "updateRecord": {
-                    "record": {"id": "acct-1"},
-                    "objectType": "accounts",
-                    "recordId": "acct-1",
-                    "outbox": {"ids": [], "status": "skipped", "targetSourceSystems": []},
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload(crm_writeback_success=None)},
         ]
     )
 
@@ -1780,8 +1982,50 @@ async def test_update_record_coerces_multi_picklist_values_from_reviewed_artifac
 
     assert result["success"] is True
     mutation_variables = mock_execute.await_args_list[1].args[2]
-    assert mutation_variables["input"]["fields"] == {
-        "renewal_tags": '["expansion","renewal"]',
+    assert mutation_variables["input"] == {
+        "fieldUuid": "renewal_tags",
+        "objectType": "accounts",
+        "objectUuid": "acct-1",
+        "value": '["expansion","renewal"]',
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_record_preserves_a_confirmed_syncly_write_with_crm_issues():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [{"id": "17", "name": "website", "label": "Website", "type": "text"}],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=False,
+                    crm_writeback_error="Salesforce rejected the value",
+                    crm_writeback_partial=False,
+                )
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await update_record(
+            object_type="accounts",
+            record_id="acct-1",
+            fields={"website": "https://example.com"},
+        )
+
+    assert result["success"] is False
+    assert result["syncly_persisted"] is True
+    assert result["outcome_unknown"] is False
+    assert result["search_index_success"] is True
+    assert result["crm_writeback_partial"] is False
+    assert result["writeback"] == {
+        "status": "failed",
+        "target_crms": [],
+        "ids": [],
+        "error": "Salesforce rejected the value",
     }
 
 
@@ -1814,7 +2058,11 @@ async def test_create_record_field_payload_error_uses_plain_tool_error_message()
     mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for invalid field names"))
 
     with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
-        await create_record(object_type="contacts", fields={" firstName ": "Codex"})
+        await create_record(
+            object_type="contacts",
+            fields={" firstName ": "Codex"},
+            runtime=record_runtime(),
+        )
 
     assert "field name cannot contain surrounding whitespace" in exc_info.value.message
     assert "ToolError(" not in exc_info.value.message
@@ -1971,7 +2219,7 @@ async def test_batch_update_records_rejects_builtin_fields_without_writeback_map
         [{"id": "field-stage", "name": " stageName ", "label": "Stage", "type": "text"}],
         [
             {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
-            {"id": "field-stage-2", "name": "stageName", "label": "Stage", "type": "text"},
+            {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
         ],
         ["not-an-object"],
     ],
@@ -2027,7 +2275,11 @@ async def test_batch_create_records_rejects_provider_field_names_without_nested_
     )
 
     with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
-        await batch_create_records(object_type=object_type, records=[invalid_record, valid_record])
+        await batch_create_records(
+            object_type=object_type,
+            records=[invalid_record, valid_record],
+            runtime=record_runtime(),
+        )
 
     assert "items[0]: Invalid record fields" in exc_info.value.message
     assert "is not a canonical field" in exc_info.value.message
@@ -2042,10 +2294,86 @@ async def test_batch_create_records_rejects_single_item_before_graphql():
     mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for a single-item batch"))
 
     with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
-        await batch_create_records(object_type="accounts", records=[{"accountName": "Acme"}])
+        await batch_create_records(
+            object_type="accounts",
+            records=[{"accountName": "Acme"}],
+            runtime=record_runtime(),
+        )
 
     assert "must include at least two items" in exc_info.value.message
     mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_create_records_sends_idempotency_keys_and_preserves_partial_results():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [{"name": "accountName", "label": "Account Name", "type": "text"}],
+            },
+            {
+                "batchCreateRecords": {
+                    "results": [
+                        {
+                            "index": 0,
+                            "ok": True,
+                            "id": "account-1",
+                            "error": None,
+                            "synclyPersisted": True,
+                            "crmWritebackSuccess": True,
+                            "crmWritebackPartial": None,
+                            "outcomeUnknown": False,
+                            "esIndexSuccess": True,
+                        },
+                        {
+                            "index": 1,
+                            "ok": False,
+                            "id": "account-2",
+                            "error": "Salesforce rejected the record",
+                            "synclyPersisted": True,
+                            "crmWritebackSuccess": False,
+                            "crmWritebackPartial": False,
+                            "outcomeUnknown": False,
+                            "esIndexSuccess": True,
+                        },
+                    ],
+                    "succeeded": 1,
+                    "failed": 1,
+                    "outcomeUnknown": 0,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_create_records(
+            object_type="accounts",
+            records=[{"accountName": "One"}, {"accountName": "Two"}],
+            runtime=record_runtime("batch-create-call"),
+        )
+
+    request_records = mock_execute.await_args_list[1].args[2]["input"]["records"]
+    request_keys = [record["requestKey"] for record in request_records]
+    assert len(set(request_keys)) == 2
+    for request_key in request_keys:
+        UUID(request_key)
+    assert [record["fields"] for record in request_records] == [
+        {"accountName": "One"},
+        {"accountName": "Two"},
+    ]
+    assert result["success"] is False
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 1,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
+    partial_result = result["results"][1]
+    assert partial_result["syncly_persisted"] is True
+    assert partial_result["fields"] == {"accountName": "Two"}
+    assert partial_result["crm_writeback_partial"] is False
 
 
 @pytest.mark.asyncio
@@ -2058,6 +2386,60 @@ async def test_batch_delete_records_validation_error_uses_plain_message():
     assert "record_ids[1]: record_ids[] cannot contain surrounding whitespace" in exc_info.value.message
     assert "ToolError(" not in exc_info.value.message
     mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_records_preserves_server_lifecycle_outcomes():
+    mock_execute = AsyncMock(
+        return_value={
+            "batchDeleteRecords": {
+                "results": [
+                    {
+                        "index": 0,
+                        "ok": True,
+                        "id": "contact-1",
+                        "error": None,
+                        "synclyPersisted": True,
+                        "crmWritebackSuccess": True,
+                        "crmWritebackPartial": None,
+                        "outcomeUnknown": False,
+                        "esIndexSuccess": True,
+                    },
+                    {
+                        "index": 1,
+                        "ok": False,
+                        "id": "contact-2",
+                        "error": "HubSpot delete timed out",
+                        "synclyPersisted": None,
+                        "crmWritebackSuccess": None,
+                        "crmWritebackPartial": None,
+                        "outcomeUnknown": True,
+                        "esIndexSuccess": True,
+                    },
+                ],
+                "succeeded": 1,
+                "failed": 0,
+                "outcomeUnknown": 1,
+            }
+        }
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_delete_records(
+            object_type="contacts",
+            record_ids=["contact-1", "contact-2"],
+        )
+
+    assert result["success"] is False
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 1,
+    }
+    assert result["results"][1]["outcome_unknown"] is True
+    assert result["results"][1]["syncly_persisted"] is None
 
 
 @pytest.mark.asyncio
@@ -2075,22 +2457,8 @@ async def test_batch_update_records_uses_mapped_field_upserts_for_each_record():
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2104,13 +2472,55 @@ async def test_batch_update_records_uses_mapped_field_upserts_for_each_record():
         )
 
     assert result["success"] is True
-    assert result["summary"] == {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 2,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
     assert [row["id"] for row in result["results"]] == ["opp-1", "opp-2"]
     assert [row["name"] for row in result["results"]] == ["Northstar", "Acme"]
     mutation_calls = [call for call in mock_execute.await_args_list if call.args[0] == "UpsertFieldObjectValue"]
     assert len(mutation_calls) == 2
     assert {call.args[2]["input"]["objectUuid"] for call in mutation_calls} == {"opp-1", "opp-2"}
     assert all(call.args[2]["input"]["fieldUuid"] == "field-stage" for call in mutation_calls)
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_uses_reviewed_id_when_field_names_overlap():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {"id": "193", "name": "website", "label": "Website", "type": "text"},
+                    {"id": "294", "name": "website", "label": "Website", "type": "text"},
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
+            {"upsertFieldObjectValue": field_writeback_payload()},
+        ]
+    )
+
+    updates = [
+        _reviewed_batch_update(
+            "acct-1",
+            {"website": "https://a.example.com"},
+            field_ids={"website": "193"},
+        ),
+        _reviewed_batch_update(
+            "acct-2",
+            {"website": "https://b.example.com"},
+            field_ids={"website": "193"},
+        ),
+    ]
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(object_type="accounts", updates=updates)
+
+    assert result["summary"]["succeeded"] == 2
+    mutation_calls = [call for call in mock_execute.await_args_list if call.args[0] == "UpsertFieldObjectValue"]
+    assert [call.args[2]["input"]["fieldUuid"] for call in mutation_calls] == ["193", "193"]
 
 
 @pytest.mark.asyncio
@@ -2128,22 +2538,8 @@ async def test_batch_update_records_reports_reviewed_values_not_api_wire_encodin
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2223,8 +2619,8 @@ async def test_batch_update_records_rejects_field_mapping_changed_after_review_b
         return_value={
             "getFieldMappings": [
                 {
-                    "id": "field-stage-current",
-                    "name": "stageName",
+                    "id": "field-stage-reviewed",
+                    "name": "stageNameCurrent",
                     "label": "Stage",
                     "type": "text",
                 }
@@ -2317,14 +2713,7 @@ async def test_batch_update_records_waits_for_sibling_writes_and_reports_unknown
             raise ToolError("GraphQL transport failed", tool_name="batch_update_records")
         sibling_started.set()
         await release_sibling.wait()
-        return {
-            "upsertFieldObjectValue": {
-                "success": True,
-                "crmWritebackSuccess": True,
-                "crmWritebackError": None,
-                "esIndexSuccess": True,
-            }
-        }
+        return {"upsertFieldObjectValue": field_writeback_payload()}
 
     mock_execute = AsyncMock(side_effect=graphql_result)
     with patch_graphql(mock_execute):
@@ -2344,7 +2733,13 @@ async def test_batch_update_records_waits_for_sibling_writes_and_reports_unknown
         release_sibling.set()
         result = await batch_task
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 1,
+    }
     assert result["results"][0]["outcome_unknown"] is True
     assert result["results"][0]["error"] == "GraphQL transport failed"
 
@@ -2364,21 +2759,14 @@ async def test_batch_update_records_reports_explicit_crm_writeback_failure():
                 ],
                 "getSynclyObjectDefinition": [],
             },
+            {"upsertFieldObjectValue": field_writeback_payload()},
             {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
-            {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": False,
-                    "crmWritebackError": "Salesforce rejected the value",
-                    "esIndexSuccess": True,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=False,
+                    crm_writeback_error="Salesforce rejected the value",
+                    crm_writeback_partial=False,
+                )
             },
         ]
     )
@@ -2392,7 +2780,13 @@ async def test_batch_update_records_reports_explicit_crm_writeback_failure():
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 1,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
     assert result["success"] is False
     assert result["results"][1]["error"] == "Salesforce rejected the value"
     assert result["results"][1]["fields"] == {"stageName": "Closed Won"}
@@ -2412,21 +2806,14 @@ async def test_batch_update_records_reports_confirmed_fields_when_one_record_is_
         mutation_input = variables["input"]
         if mutation_input["objectUuid"] == "opp-1" and mutation_input["fieldUuid"] == "field-date":
             return {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": False,
-                    "crmWritebackError": "Salesforce rejected the close date",
-                    "esIndexSuccess": True,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=False,
+                    crm_writeback_error="Salesforce rejected the close date",
+                    crm_writeback_partial=False,
+                )
             }
-        return {
-            "upsertFieldObjectValue": {
-                "success": True,
-                "crmWritebackSuccess": True,
-                "crmWritebackError": None,
-                "esIndexSuccess": True,
-            }
-        }
+        return {"upsertFieldObjectValue": field_writeback_payload()}
 
     mock_execute = AsyncMock(side_effect=graphql_result)
     with patch_graphql(mock_execute):
@@ -2441,15 +2828,24 @@ async def test_batch_update_records_reports_confirmed_fields_when_one_record_is_
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 1,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
     assert result["results"][0] == {
         "index": 0,
         "ok": False,
+        "syncly_persisted": True,
         "outcome_unknown": False,
         "id": "opp-1",
         "error": "Salesforce rejected the close date",
         "name": "Reviewed opp-1",
         "fields": {"stageName": "Proposal", "closeDate": "2027-09-01"},
+        "search_index_success": True,
+        "crm_writeback_partial": False,
     }
     assert result["results"][1]["fields"] == {"stageName": "Closed Won"}
 
@@ -2469,22 +2865,8 @@ async def test_batch_update_records_accepts_confirmed_syncly_write_without_exter
                 ],
                 "getSynclyObjectDefinition": [],
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": None,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload(crm_writeback_success=None)},
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2497,7 +2879,13 @@ async def test_batch_update_records_accepts_confirmed_syncly_write_without_exter
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 2,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
     assert result["success"] is True
     assert result["results"][0]["outcome_unknown"] is False
     assert result["results"][0]["fields"] == {"stageName": "Proposal"}
@@ -2519,21 +2907,15 @@ async def test_batch_update_records_reports_uncertain_api_failure_as_unknown():
                 "getSynclyObjectDefinition": [],
             },
             {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": None,
-                    "crmWritebackError": "Field update failed after mutation began",
-                    "esIndexSuccess": None,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    crm_writeback_success=None,
+                    crm_writeback_error="Field update failed after mutation began",
+                    outcome_unknown=True,
+                    es_index_success=True,
+                )
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2546,13 +2928,19 @@ async def test_batch_update_records_reports_uncertain_api_failure_as_unknown():
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 1,
+    }
     assert result["results"][0]["outcome_unknown"] is True
     assert result["results"][0]["error"] == "Field update failed after mutation began"
 
 
 @pytest.mark.asyncio
-async def test_batch_update_records_reports_unconfirmed_index_as_unknown():
+async def test_batch_update_records_reports_unconfirmed_index_as_persisted_issue():
     mock_execute = AsyncMock(
         side_effect=[
             {
@@ -2567,21 +2955,12 @@ async def test_batch_update_records_reports_unconfirmed_index_as_unknown():
                 "getSynclyObjectDefinition": [],
             },
             {
-                "upsertFieldObjectValue": {
-                    "success": False,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": False,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    success=False,
+                    es_index_success=False,
+                )
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2594,8 +2973,16 @@ async def test_batch_update_records_reports_unconfirmed_index_as_unknown():
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
-    assert result["results"][0]["outcome_unknown"] is True
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 1,
+        "failed": 0,
+        "outcome_unknown": 0,
+    }
+    assert result["results"][0]["syncly_persisted"] is True
+    assert result["results"][0]["outcome_unknown"] is False
+    assert result["results"][0]["search_index_success"] is False
     assert result["results"][0]["error"] == "Syncly search index update was not confirmed"
 
 
@@ -2615,21 +3002,13 @@ async def test_batch_update_records_does_not_repair_malformed_crm_rejection():
                 "getSynclyObjectDefinition": [],
             },
             {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": False,
-                    "crmWritebackError": "  Salesforce rejected the stage transition\n",
-                    "esIndexSuccess": True,
-                }
+                "upsertFieldObjectValue": field_writeback_payload(
+                    crm_writeback_success=False,
+                    crm_writeback_error="  Salesforce rejected the stage transition\n",
+                    crm_writeback_partial=False,
+                )
             },
-            {
-                "upsertFieldObjectValue": {
-                    "success": True,
-                    "crmWritebackSuccess": True,
-                    "crmWritebackError": None,
-                    "esIndexSuccess": True,
-                }
-            },
+            {"upsertFieldObjectValue": field_writeback_payload()},
         ]
     )
 
@@ -2642,7 +3021,13 @@ async def test_batch_update_records_does_not_repair_malformed_crm_rejection():
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["summary"] == {
+        "requested": 2,
+        "succeeded": 1,
+        "with_issues": 0,
+        "failed": 0,
+        "outcome_unknown": 1,
+    }
     assert result["results"][0]["outcome_unknown"] is True
     assert result["results"][0]["error"] == "upsertFieldObjectValue returned an invalid response"
 
@@ -2832,7 +3217,7 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
     )
 
     with patch_graphql(mock_execute):
-        result = await get_record_fields(object_type="accounts")
+        result = await get_record_fields(object_type="accounts", field_names=None)
 
     assert result["built_in_fields"] == [
         {
@@ -2885,7 +3270,7 @@ async def test_get_record_fields_rejects_option_field_mapping_without_options(fi
             match="Picklist field `healthFlag` is missing options in record metadata",
         ),
     ):
-        await get_record_fields(object_type="accounts")
+        await get_record_fields(object_type="accounts", field_names=None)
 
 
 @pytest.mark.asyncio
@@ -2911,7 +3296,7 @@ async def test_get_record_fields_rejects_mapping_without_owner_id():
             match="Record metadata returned an invalid field mapping id",
         ),
     ):
-        await get_record_fields(object_type="accounts")
+        await get_record_fields(object_type="accounts", field_names=None)
 
 
 @pytest.mark.parametrize("field_type", ["picklist", "multi_picklist"])
@@ -2944,6 +3329,15 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
                 "sourceRecord": {"accountName": "Acme", "renewal_status": "At Risk"},
                 "customFields": {
                     "renewal_status": {
+                        "fieldId": "204",
+                        "value": "At Risk",
+                        "valueMethod": "sync",
+                    }
+                },
+                "customFieldsById": {
+                    "204": {
+                        "fieldId": "204",
+                        "name": "renewal_status",
                         "value": "At Risk",
                         "valueMethod": "sync",
                     }
@@ -2971,6 +3365,7 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
     assert result["record"]["source_record"] == {"accountName": "Acme", "renewal_status": "At Risk"}
     assert result["record"]["custom_fields"] == {
         "renewal_status": {
+            "fieldId": "204",
             "value": "At Risk",
             "valueMethod": "sync",
         }
@@ -2987,6 +3382,8 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
         "parentAccountId": None,
         "renewal_status": "At Risk",
     }
+    assert result["record"]["field_values_by_id"] == {"204": "At Risk"}
+    assert result["record"]["field_ids_by_name"] == {"renewal_status": ["204"]}
     assert "account_id" not in result["record"]
     assert "custom_syncly_fields" not in result["record"]
 
@@ -2995,20 +3392,55 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
 
 @pytest.mark.asyncio
-async def test_get_record_rejects_malformed_custom_field_value_contract():
+async def test_get_record_keeps_overlapping_field_names_addressable_by_exact_id():
     mock_execute = AsyncMock(
         return_value={
             "synclyAccount": {
                 "accountId": "acct-1",
                 "accountName": "Acme",
-                "customFields": {"renewalRisk": "high"},
+                "website": "builtin.example",
+                "customFields": {
+                    "website": [
+                        {"fieldId": "193", "value": "mapped.example"},
+                        {"fieldId": "294", "value": "alternate.example"},
+                    ]
+                },
+                "customFieldsById": {
+                    "193": {"fieldId": "193", "name": "website", "value": "mapped.example"},
+                    "294": {"fieldId": "294", "name": "website", "value": "alternate.example"},
+                },
+            }
+        }
+    )
+
+    with patch_graphql(mock_execute):
+        result = await get_record(object_type="accounts", record_id="acct-1")
+
+    record = result["record"]
+    assert record["field_values"]["website"] == "builtin.example"
+    assert record["field_values_by_id"] == {
+        "193": "mapped.example",
+        "294": "alternate.example",
+    }
+    assert record["field_ids_by_name"] == {"website": ["193", "294"]}
+
+
+@pytest.mark.asyncio
+async def test_get_record_rejects_malformed_custom_field_id_contract():
+    mock_execute = AsyncMock(
+        return_value={
+            "synclyAccount": {
+                "accountId": "acct-1",
+                "accountName": "Acme",
+                "customFields": {"renewalRisk": {"value": "high"}},
+                "customFieldsById": {"204": {"fieldId": "205", "name": "renewalRisk", "value": "high"}},
             }
         }
     )
 
     with (
         patch_graphql(mock_execute),
-        pytest.raises(ToolError, match="get_record received invalid custom field `renewalRisk`"),
+        pytest.raises(ToolError, match="get_record received invalid custom field ID `204`"),
     ):
         await get_record(object_type="accounts", record_id="acct-1")
 
@@ -3022,6 +3454,7 @@ async def test_get_record_uses_canonical_opportunity_field_names():
                 "name": "Renewal",
                 "stageName": "Proposal",
                 "customFields": {},
+                "customFieldsById": {},
             }
         }
     )
@@ -3053,6 +3486,7 @@ async def test_account_revenue_fields_survive_search_to_get_record_chain():
         "healthFlag": expected_detail_fields["health_flag"],
         "customerStartDate": expected_detail_fields["customer_start_date"],
         "renewalDate": expected_detail_fields["renewal_date"],
+        "customFieldsById": {},
     }
     mock_execute = AsyncMock(
         side_effect=[
@@ -3088,13 +3522,18 @@ async def test_account_revenue_fields_survive_search_to_get_record_chain():
             "contacts",
             "contact-1",
             "synclyContact",
-            {"contactId": "contact-1", "firstName": "Ada", "lastName": "Lovelace"},
+            {
+                "contactId": "contact-1",
+                "firstName": "Ada",
+                "lastName": "Lovelace",
+                "customFieldsById": {},
+            },
         ),
         (
             "opportunities",
             "opp-1",
             "synclyOpportunity",
-            {"opportunityId": "opp-1", "name": "Acme Renewal"},
+            {"opportunityId": "opp-1", "name": "Acme Renewal", "customFieldsById": {}},
         ),
     ],
 )
@@ -3127,20 +3566,54 @@ async def test_get_record_rejects_padded_record_id_before_graphql():
 async def test_describe_picklist_returns_active_picklist_values():
     mock_execute = AsyncMock(
         return_value={
-            "fieldByName": {
-                "name": "healthFlag",
-                "label": "Health Flag",
-                "fieldOptions": [{"value": "green", "label": "Green", "isActive": True}],
-            }
+            "getFieldMappings": [
+                {
+                    "id": "42",
+                    "name": "healthFlag",
+                    "label": "Health Flag",
+                    "type": "picklist",
+                    "metadata": {
+                        "options": [{"value": "green", "label": "Green"}],
+                    },
+                }
+            ],
+            "getSynclyObjectDefinition": [],
         }
     )
 
-    with patch("tools.records.records_tools.execute_graphql", mock_execute):
+    with patch_graphql(mock_execute):
         result = await describe_picklist(field_name="healthFlag", object_type="accounts")
 
     assert result["object_type"] == "accounts"
     assert result["values"] == [{"value": "green", "label": "Green"}]
-    assert mock_execute.await_args.args[2] == {"name": "healthFlag", "objectType": "accounts"}
+    assert mock_execute.await_args.args[2] == {
+        "targetTableName": "accounts",
+        "objectType": "accounts",
+        "fieldNames": ["healthFlag"],
+        "fieldIds": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_describe_picklist_surfaces_same_name_field_ids():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {"id": "42", "name": "healthFlag"},
+                {"id": "43", "name": "healthFlag"},
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="matches multiple field IDs: 42, 43",
+        ),
+    ):
+        await describe_picklist(field_name="healthFlag", object_type="accounts")
 
 
 @pytest.mark.asyncio
@@ -4103,13 +4576,23 @@ async def test_create_record_requires_server_record_id():
             },
             {
                 "createRecord": {
-                    "record": {"id": "acct-1", "accountName": "Acme"},
-                    "objectType": "accounts",
-                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+                    key: value
+                    for key, value in record_lifecycle_payload(record={"id": "acct-1", "accountName": "Acme"}).items()
+                    if key != "recordId"
                 }
             },
         ]
     )
 
-    with patch_graphql(mock_execute), pytest.raises(ToolError, match="response did not include recordId"):
-        await create_record(object_type="accounts", fields={"accountName": "Acme"})
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="invalid record lifecycle response",
+        ),
+    ):
+        await create_record(
+            object_type="accounts",
+            fields={"accountName": "Acme"},
+            runtime=record_runtime(),
+        )

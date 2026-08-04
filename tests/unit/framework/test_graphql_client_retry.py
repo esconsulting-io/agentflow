@@ -117,13 +117,12 @@ def _patch_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 @pytest.mark.asyncio
 async def test_timeout_is_configured_on_http_client(monkeypatch: pytest.MonkeyPatch):
     """Construction should set the documented connect/read/write/pool timeouts on the shared client."""
-    # Stop dotenv from clobbering the env we set below.
-    monkeypatch.setattr("framework.services.graphql_client.load_dotenv", lambda **_: None)
     monkeypatch.setenv("GRAPHQL_DEFAULT_URL", "https://gql.test/graphql")
     monkeypatch.setenv("GRAPHQL_DEFAULT_BEARER_TOKEN", "test-token")
 
     client = GraphQLClient()
     try:
+        assert client._profiles["default"].base_url == "https://gql.test/graphql"
         timeout = client._http_client.timeout
         assert timeout.connect == _CONNECT_TIMEOUT
         assert timeout.read == _READ_TIMEOUT
@@ -696,8 +695,7 @@ async def test_context_lookup_errors_fall_back_to_profile_token(monkeypatch: pyt
 
 @pytest.fixture
 def _isolated_graphql_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate profile loading from ``.env`` and ambient GRAPHQL_* env vars."""
-    monkeypatch.setattr("framework.services.graphql_client.load_dotenv", lambda **_: None)
+    """Isolate profile loading from ambient GraphQL configuration."""
     for key in list(os.environ):
         if key.startswith("GRAPHQL_") or key in {"TASKS_GRAPHQL_URL", "BEARER_TOKEN"}:
             monkeypatch.delenv(key, raising=False)

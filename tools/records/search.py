@@ -311,6 +311,7 @@ _DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str, str]]] = {
 _COMMON_DETAIL_TAIL = [
     ("source_record", "sourceRecord"),
     ("custom_fields", "customFields"),
+    ("custom_fields_by_id", "customFieldsById"),
     ("metrics", "metrics"),
     ("metrics_aggregated", "metricsAggregated"),
     ("initiatives", "initiatives"),
@@ -956,28 +957,64 @@ def _compact_detail_record(
         val = detail.get(src_key)
         if val is not None:
             out[out_key] = val
-    custom_fields = detail.get("customFields")
-    if custom_fields is not None:
-        if not isinstance(custom_fields, dict):
+    custom_fields_by_id = detail.get("customFieldsById")
+    if not isinstance(custom_fields_by_id, dict):
+        raise ToolError(
+            "get_record received invalid customFieldsById", tool_name="get_record", error_type="INVALID_RESULT"
+        )
+
+    field_values_by_id: dict[str, Any] = {}
+    fields_by_name: dict[str, list[tuple[str, Any]]] = {}
+    for raw_field_id, raw_field in custom_fields_by_id.items():
+        field_id = validate_exact_string(raw_field_id, field_name="customFieldsById key", tool_name="get_record")
+        entries = raw_field if isinstance(raw_field, list) else [raw_field]
+        if not entries or any(not isinstance(entry, dict) for entry in entries):
             raise ToolError(
-                "get_record received invalid customFields", tool_name="get_record", error_type="INVALID_RESULT"
+                f"get_record received invalid custom field ID `{field_id}`",
+                tool_name="get_record",
+                error_type="INVALID_RESULT",
             )
-        for field_name, field in custom_fields.items():
-            field_name = validate_exact_string(field_name, field_name="customFields key", tool_name="get_record")
-            if field_name in field_values:
+
+        names: set[str] = set()
+        values: list[Any] = []
+        for entry in entries:
+            entry_field_id = validate_exact_string(
+                entry.get("fieldId"), field_name=f"customFieldsById.{field_id}.fieldId", tool_name="get_record"
+            )
+            if entry_field_id != field_id or "value" not in entry:
                 raise ToolError(
-                    f"get_record received duplicate field `{field_name}`",
+                    f"get_record received invalid custom field ID `{field_id}`",
                     tool_name="get_record",
                     error_type="INVALID_RESULT",
                 )
-            if not isinstance(field, dict) or "value" not in field:
-                raise ToolError(
-                    f"get_record received invalid custom field `{field_name}`",
-                    tool_name="get_record",
-                    error_type="INVALID_RESULT",
+            names.add(
+                validate_exact_string(
+                    entry.get("name"), field_name=f"customFieldsById.{field_id}.name", tool_name="get_record"
                 )
-            field_values[field_name] = field["value"]
+            )
+            values.append(entry["value"])
+        if len(names) != 1:
+            raise ToolError(
+                f"get_record received inconsistent names for custom field ID `{field_id}`",
+                tool_name="get_record",
+                error_type="INVALID_RESULT",
+            )
+
+        field_name = names.pop()
+        field_value = values if isinstance(raw_field, list) else values[0]
+        field_values_by_id[field_id] = field_value
+        fields_by_name.setdefault(field_name, []).append((field_id, field_value))
+
+    field_ids_by_name = {
+        field_name: [field_id for field_id, _ in fields] for field_name, fields in fields_by_name.items()
+    }
+    for field_name, fields in fields_by_name.items():
+        if len(fields) == 1 and field_name not in field_values:
+            field_values[field_name] = fields[0][1]
+
     out["field_values"] = field_values
+    out["field_values_by_id"] = field_values_by_id
+    out["field_ids_by_name"] = field_ids_by_name
     return out
 
 

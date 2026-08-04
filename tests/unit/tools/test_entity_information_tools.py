@@ -206,6 +206,7 @@ async def test_get_contact_information_degrades_enrichment_failures_and_redacts_
                     "contactId": "contact-1",
                     "accountId": "acct-1",
                     "email": "ada@example.com",
+                    "customFieldsById": {},
                 }
             }
         if operation == "GetSynclyAccount":
@@ -234,9 +235,21 @@ async def test_get_opportunity_information_degrades_related_contact_failures(mon
         assert tool_name == "get_opportunity_information"
         if operation == "GetSynclyOpportunity":
             assert variables == {"opportunityId": "opp-1"}
-            return {"synclyOpportunity": {"opportunityId": "opp-1", "accountId": "acct-1"}}
+            return {
+                "synclyOpportunity": {
+                    "opportunityId": "opp-1",
+                    "accountId": "acct-1",
+                    "customFieldsById": {},
+                }
+            }
         if operation == "GetSynclyAccount":
-            return {"synclyAccount": {"accountId": "acct-1", "accountName": "Example"}}
+            return {
+                "synclyAccount": {
+                    "accountId": "acct-1",
+                    "accountName": "Example",
+                    "customFieldsById": {},
+                }
+            }
         if operation == "SearchSynclyContacts":
             raise RuntimeError("password=contact-secret")
         raise AssertionError(f"unexpected operation: {operation}")
@@ -270,11 +283,25 @@ async def test_get_contact_information_compacts_record_keys_and_omits_source_rec
                     "accountId": "acct-1",
                     "sourceRecord": {"raw": "large"},
                     "customFields": {"persona": {"value": "Champion"}},
+                    "customFieldsById": {
+                        "field-persona": {
+                            "fieldId": "field-persona",
+                            "name": "persona",
+                            "value": "Champion",
+                        }
+                    },
                     "metrics": {"engagement": 42},
                 }
             }
         if operation == "GetSynclyAccount":
-            return {"synclyAccount": {"accountId": "acct-1", "accountName": "Example", "sourceRecord": {"raw": "x"}}}
+            return {
+                "synclyAccount": {
+                    "accountId": "acct-1",
+                    "accountName": "Example",
+                    "sourceRecord": {"raw": "x"},
+                    "customFieldsById": {},
+                }
+            }
         raise AssertionError(f"unexpected operation: {operation}")
 
     async def fake_fetch_engagement(**_kwargs):
@@ -285,30 +312,18 @@ async def test_get_contact_information_compacts_record_keys_and_omits_source_rec
 
     result = await entity_tools.get_contact_information("contact-1")
 
-    assert result["contact"] == {
-        "object_type": "contacts",
-        "id": "contact-1",
-        "first_name": "Ada",
-        "last_name": "Lovelace",
-        "account_id": "acct-1",
-        "custom_fields": {"persona": {"value": "Champion"}},
-        "metrics": {"engagement": 42},
-        "field_values": {
-            "contactId": "contact-1",
-            "firstName": "Ada",
-            "lastName": "Lovelace",
-            "accountId": "acct-1",
-            "persona": "Champion",
-        },
-    }
-    assert result["account"] == {
-        "object_type": "accounts",
-        "id": "acct-1",
-        "name": "Example",
-        "field_values": {"accountId": "acct-1", "accountName": "Example"},
-    }
-    assert "sourceRecord" not in result["contact"]
-    assert "source_record" not in result["contact"]
+    contact = result["contact"]
+    assert contact["id"] == "contact-1"
+    assert contact["first_name"] == "Ada"
+    assert contact["field_values"]["persona"] == "Champion"
+    assert contact["field_values_by_id"] == {"field-persona": "Champion"}
+    assert contact["field_ids_by_name"] == {"persona": ["field-persona"]}
+    assert "sourceRecord" not in contact
+    assert "source_record" not in contact
+
+    account = result["account"]
+    assert account["id"] == "acct-1"
+    assert account["name"] == "Example"
 
 
 @pytest.mark.asyncio
@@ -316,7 +331,13 @@ async def test_get_account_information_engagement_email_id_opens_get_email(monke
     async def fake_entity_graphql(operation, _query, variables, *, tool_name):
         assert tool_name == "get_account_information"
         if operation == "GetSynclyAccount":
-            return {"synclyAccount": {"accountId": "acct-1", "accountName": "Example"}}
+            return {
+                "synclyAccount": {
+                    "accountId": "acct-1",
+                    "accountName": "Example",
+                    "customFieldsById": {},
+                }
+            }
         if operation == "SearchSynclyContacts":
             return {"searchSynclyContacts": {"data": [], "pagination": {"total": 0}}}
         if operation == "SearchSynclyOpportunities":

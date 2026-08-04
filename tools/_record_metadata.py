@@ -54,8 +54,17 @@ query GetFieldMappings($targetTableName: String!) {
 """
 
 GET_RECORD_METADATA_QUERY = """
-query GetRecordFields($targetTableName: String!, $objectType: String!) {
-  getFieldMappings(targetTableName: $targetTableName) {
+query GetRecordFields(
+  $targetTableName: String!
+  $objectType: String!
+  $fieldNames: [String!]
+  $fieldIds: [ID!]
+) {
+  getFieldMappings(
+    targetTableName: $targetTableName
+    fieldNames: $fieldNames
+    fieldIds: $fieldIds
+  ) {
     id
     viewType
     name
@@ -159,12 +168,19 @@ async def load_field_mappings(
 async def _fetch_record_metadata(
     object_type: RecordObjectType | str,
     *,
+    field_names: list[str] | None = None,
+    field_ids: list[str] | None = None,
     tool_name: str,
 ) -> RecordMetadata:
     response = await execute_graphql(
         "GetRecordFields",
         GET_RECORD_METADATA_QUERY,
-        {"targetTableName": object_type, "objectType": object_type},
+        {
+            "targetTableName": object_type,
+            "objectType": object_type,
+            "fieldNames": field_names,
+            "fieldIds": field_ids,
+        },
         tool_name=tool_name,
     )
     field_mappings = extract_graphql_payload(
@@ -193,6 +209,8 @@ async def _fetch_record_metadata(
 async def load_record_metadata(
     object_type: RecordObjectType | str,
     *,
+    field_names: list[str] | None = None,
+    field_ids: list[str] | None = None,
     tool_name: str,
 ) -> RecordMetadata:
     """Load field mappings + object definition for a record object type, cached per request.
@@ -201,6 +219,14 @@ async def load_record_metadata(
     valid Syncly object). The wider `str` path exists for the meetings-table
     flow, where the caller has already validated the input upstream.
     """
+    if field_names is not None or field_ids is not None:
+        return await _fetch_record_metadata(
+            object_type,
+            field_names=field_names,
+            field_ids=field_ids,
+            tool_name=tool_name,
+        )
+
     cache = _ensure_record_metadata_cache()
     cached = cache.get(object_type)
     if isinstance(cached, asyncio.Task):

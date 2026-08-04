@@ -97,6 +97,7 @@ query GetSynclyAccount($accountId: String!) {
     ownerUserIds
     sourceRecord
     customFields
+    customFieldsById
     metrics
     metricsAggregated
     initiatives
@@ -122,6 +123,7 @@ query GetSynclyContact($contactId: String!) {
     accountId
     sourceRecord
     customFields
+    customFieldsById
     metrics
     externalIds
     createdAt
@@ -143,6 +145,7 @@ query GetSynclyOpportunity($opportunityId: String!) {
     isWon
     sourceRecord
     customFields
+    customFieldsById
     metrics
     externalIds
     createdAt
@@ -240,6 +243,8 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
     success
     crmWritebackSuccess
     crmWritebackError
+    crmWritebackPartial
+    outcomeUnknown
     esIndexSuccess
   }
 }
@@ -248,29 +253,16 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
 CREATE_RECORD_MUTATION = """
 mutation CreateRecord($input: CreateRecordInput!) {
   createRecord(input: $input) {
+    success
     record
     objectType
     recordId
-    outbox {
-      ids
-      status
-      targetSourceSystems
-    }
-  }
-}
-"""
-
-UPDATE_RECORD_MUTATION = """
-mutation UpdateRecord($input: UpdateRecordInput!) {
-  updateRecord(input: $input) {
-    record
-    objectType
-    recordId
-    outbox {
-      ids
-      status
-      targetSourceSystems
-    }
+    crmSourceSystem
+    crmWritebackSuccess
+    crmWritebackError
+    crmWritebackPartial
+    outcomeUnknown
+    esIndexSuccess
   }
 }
 """
@@ -278,13 +270,15 @@ mutation UpdateRecord($input: UpdateRecordInput!) {
 DELETE_RECORD_MUTATION = """
 mutation DeleteRecord($input: DeleteRecordInput!) {
   deleteRecord(input: $input) {
+    success
     recordId
     objectType
-    outbox {
-      ids
-      status
-      targetSourceSystems
-    }
+    crmSourceSystem
+    crmWritebackSuccess
+    crmWritebackError
+    crmWritebackPartial
+    outcomeUnknown
+    esIndexSuccess
   }
 }
 """
@@ -297,9 +291,15 @@ mutation BatchCreateRecords($input: BatchCreateRecordsInput!) {
       ok
       id
       error
+      synclyPersisted
+      crmWritebackSuccess
+      crmWritebackPartial
+      outcomeUnknown
+      esIndexSuccess
     }
     succeeded
     failed
+    outcomeUnknown
   }
 }
 """
@@ -312,9 +312,15 @@ mutation BatchDeleteRecords($input: BatchDeleteRecordsInput!) {
       ok
       id
       error
+      synclyPersisted
+      crmWritebackSuccess
+      crmWritebackPartial
+      outcomeUnknown
+      esIndexSuccess
     }
     succeeded
     failed
+    outcomeUnknown
   }
 }
 """

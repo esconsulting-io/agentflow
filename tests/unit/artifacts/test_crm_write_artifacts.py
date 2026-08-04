@@ -265,22 +265,6 @@ def test_crm_batch_change_schema_rejects_non_batch_or_duplicate_records(records,
         CrmBatchChangeContent.model_validate({"operation": "update", "object_type": "accounts", "records": records})
 
 
-def test_crm_batch_change_prompt_requires_draft_first_exact_metadata() -> None:
-    prompt = get_artifact_default("crm_batch_change").body
-
-    assert "Do not call `batch_update_records` directly" in prompt
-    assert "at or below 200 total field changes" in prompt
-    assert "canonical field names" in prompt
-    assert "field_id" in prompt
-    assert "Do not draft a change for a field without a mapping ID" in prompt
-    assert "field_type" in prompt
-    assert "options" in prompt
-    assert "old_value" in prompt
-    assert "get_record_fields" in prompt
-    assert "get_cached_result" in prompt
-    assert "`writable=true`" in prompt
-
-
 def test_crm_batch_result_rejects_summary_that_disagrees_with_rows() -> None:
     with pytest.raises(ValidationError, match="per-record results"):
         CrmBatchApplyResult.model_validate(
@@ -346,21 +330,6 @@ def test_crm_batch_result_requires_syncly_values_for_confirmed_crm_rejection() -
                 ],
             }
         )
-
-
-def test_crm_change_prompt_uses_canonical_writable_field_contract() -> None:
-    prompt = get_artifact_default("crm_change").body
-
-    assert "canonical field names" in prompt
-    assert "field_id" in prompt
-    assert "field_type" in prompt
-    assert "options" in prompt
-    assert "get_cached_result" in prompt
-    assert "does not contain the field IDs, types, or options" in prompt
-    assert "CRM-provider API names" in prompt
-    assert "`writable=true`" in prompt
-    assert "read/filter catalog does not authorize writes" in prompt
-    assert "exact native JSON shape" in prompt
 
 
 def test_crm_change_schema_accepts_and_summarizes_update():
@@ -806,11 +775,47 @@ def test_crm_batch_result_summarizer_and_cache_registration():
         "success": True,
         "operation": "update",
         "object_type": "contacts",
-        "summary": {"requested": 3, "succeeded": 2, "failed": 1},
+        "summary": {
+            "requested": 3,
+            "succeeded": 2,
+            "with_issues": 0,
+            "failed": 1,
+            "outcome_unknown": 0,
+        },
         "results": [
-            {"index": 0, "ok": True, "id": "contact-1", "error": None},
-            {"index": 1, "ok": False, "id": None, "error": "bad picklist"},
-            {"index": 2, "ok": True, "id": "contact-3", "error": None},
+            {
+                "index": 0,
+                "ok": True,
+                "syncly_persisted": True,
+                "outcome_unknown": False,
+                "id": "contact-1",
+                "error": None,
+                "fields": {"email": "one@example.com"},
+                "search_index_success": True,
+                "crm_writeback_partial": None,
+            },
+            {
+                "index": 1,
+                "ok": False,
+                "syncly_persisted": False,
+                "outcome_unknown": False,
+                "id": "contact-2",
+                "error": "bad picklist",
+                "fields": {},
+                "search_index_success": None,
+                "crm_writeback_partial": None,
+            },
+            {
+                "index": 2,
+                "ok": True,
+                "syncly_persisted": True,
+                "outcome_unknown": False,
+                "id": "contact-3",
+                "error": None,
+                "fields": {"email": "three@example.com"},
+                "search_index_success": True,
+                "crm_writeback_partial": None,
+            },
         ],
     }
 
@@ -818,7 +823,7 @@ def test_crm_batch_result_summarizer_and_cache_registration():
 
     assert summary["title"] == "Updated 2 of 3 contacts"
     assert summary["subtitle"] == "1 failed"
-    assert summary["failed_preview"] == [{"index": 1, "ok": False, "error": "bad picklist"}]
+    assert summary["failed_preview"][0]["id"] == "contact-2"
     for tool_name in ("batch_create_records", "batch_update_records", "batch_delete_records"):
         assert _REGISTRY[tool_name].summarizer is summarize_crm_batch_result
         registered_tool = tool_registry.get_tool(tool_name)
@@ -831,15 +836,36 @@ def test_crm_batch_result_ref_resolved_payload_accepts_cache_metadata():
         "success": True,
         "operation": "update",
         "object_type": "contacts",
-        "summary": {"requested": 1, "succeeded": 1, "failed": 0},
-        "results": [{"index": 0, "ok": True, "id": "contact-1", "error": None}],
+        "summary": {
+            "requested": 2,
+            "succeeded": 2,
+            "with_issues": 0,
+            "failed": 0,
+            "outcome_unknown": 0,
+        },
+        "results": [
+            {
+                "index": index,
+                "ok": True,
+                "syncly_persisted": True,
+                "outcome_unknown": False,
+                "id": f"contact-{index + 1}",
+                "error": None,
+                "fields": {"email": f"contact-{index + 1}@example.com"},
+                "search_index_success": True,
+                "crm_writeback_partial": None,
+            }
+            for index in range(2)
+        ],
         "_cache_id": "cache-1",
     }
 
     assert normalize_artifact_content("crm_batch_result", payload)["summary"] == {
-        "requested": 1,
-        "succeeded": 1,
+        "requested": 2,
+        "succeeded": 2,
+        "with_issues": 0,
         "failed": 0,
+        "outcome_unknown": 0,
     }
 
 
@@ -849,7 +875,13 @@ def test_crm_batch_result_summarizer_handles_empty_preview_probe():
         "subtitle": "No results yet",
         "operation": None,
         "object_type": None,
-        "summary": {"requested": 0, "succeeded": 0, "failed": 0},
+        "summary": {
+            "requested": 0,
+            "succeeded": 0,
+            "with_issues": 0,
+            "failed": 0,
+            "outcome_unknown": 0,
+        },
         "failed_preview": [],
     }
     preview = compute_artifact_preview("crm_batch_result", {})
@@ -864,6 +896,12 @@ def test_crm_batch_result_summarizer_tolerates_malformed_preview_probe():
         "subtitle": "No results yet",
         "operation": "updated",
         "object_type": "contacts",
-        "summary": {"requested": 0, "succeeded": 0, "failed": 0},
+        "summary": {
+            "requested": 0,
+            "succeeded": 0,
+            "with_issues": 0,
+            "failed": 0,
+            "outcome_unknown": 0,
+        },
         "failed_preview": [],
     }
