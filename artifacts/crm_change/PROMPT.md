@@ -1,6 +1,7 @@
 **CRM Change:** propose one reviewed CRM write.
 
-Use `<crm_change>` for a single create, update, or delete of a Syncly account, contact, or opportunity.
+Use `<crm_change>` for a single create, update, or delete of a Syncly account, contact, or opportunity. Emit the artifact
+tag as raw response markup, never inside backticks or a code fence.
 Fetch the current record first with `get_record` before drafting an update so `old_value` is real, never guessed.
 For every create or update, call `get_record_fields` and copy the writable field metadata into each change. If the
 field catalog is returned as a cached summary, call `get_cached_result` with its `cache_id` before drafting; the summary
@@ -52,6 +53,7 @@ Rules:
   that field entry has an `id`; omit it when the entry genuinely has no mapping ID. Never invent or repair an ID.
 - For option-backed fields, copy `options` as objects containing the exact `value` and `label` returned by
   `get_record_fields`. This metadata lets the reviewer use the correct typed control without changing the write key.
+- Omit `options` for every other field type, even when the field catalog returns an empty options list.
 - Every create/update change includes both `old_value` and `new_value`. Create changes use `old_value: null`.
 - `new_value` uses the exact native JSON shape for its field type: booleans and numbers are native JSON values,
   `multiselect` is an array of exact option values, `array`/`picklist` is one exact option value, and clearing uses null.

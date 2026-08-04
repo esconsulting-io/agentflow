@@ -836,6 +836,7 @@ class ArtifactService:
             previous_state,
             matched,
             _action_events,
+            _marker,
         ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
             artifact_id,
             state,
@@ -853,9 +854,15 @@ class ArtifactService:
         system_events: Sequence[dict[str, Any]] = (),
         *,
         expected_content: dict[str, Any] | None = None,
-    ) -> tuple[ArtifactData | None, dict[str, Any], bool, list[dict[str, Any]]]:
-        """Conditionally merge backend action state and return the exact action events recorded."""
-        result, action_events, _marker = await ArtifactService._update_state_with_events_core_and_action_events(
+    ) -> tuple[
+        ArtifactData | None,
+        dict[str, Any],
+        bool,
+        list[dict[str, Any]],
+        ConversationMarkerData | None,
+    ]:
+        """Conditionally merge backend action state and return its events and review marker."""
+        result, action_events, marker = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
             lambda db, event_builder, marker_projection: db.update_artifact_state_and_system_events_if_matches(
                 artifact_id,
@@ -869,7 +876,7 @@ class ArtifactService:
             (None, {}, False),
         )
         artifact, previous_state, matched = result
-        return artifact, previous_state, matched, action_events
+        return artifact, previous_state, matched, action_events, marker
 
     @staticmethod
     async def update_artifact_state_if_matches(

@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints import _artifact_tool_actions as tool_actions
@@ -108,6 +108,7 @@ class CrmChangeApplyResponse(BaseModel):
     record_id: str
     already_applied: bool = False
     artifact: ArtifactResponse
+    resolved_review_marker_id: str | None = None
 
 
 class CrmBatchChangeApplyResponse(BaseModel):
@@ -118,6 +119,7 @@ class CrmBatchChangeApplyResponse(BaseModel):
     batch_result: CrmBatchApplyResult
     already_applied: bool = False
     artifact: ArtifactResponse
+    resolved_review_marker_id: str | None = None
 
 
 class CustomFieldResult(BaseModel):
@@ -143,18 +145,30 @@ class CustomFieldResult(BaseModel):
 class CrmWritebackResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["pending", "skipped"]
+    status: Literal["completed", "skipped", "failed", "unknown"]
     target_crms: list[str]
     ids: list[str]
+    error: str | None
+
+    @field_validator("error")
+    @classmethod
+    def validate_exact_error(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            raise ValueError("writeback.error must be a non-empty exact string")
+        return value
 
 
 class CrmWriteResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    success: Literal[True]
+    success: bool
+    syncly_persisted: Literal[True]
+    outcome_unknown: bool
     object_type: Literal["accounts", "contacts", "opportunities"]
     record_id: str
     writeback: CrmWritebackResult
+    search_index_success: bool
+    crm_writeback_partial: bool | None
     record: JsonValue | None = None
 
     @field_validator("record_id")
@@ -163,6 +177,20 @@ class CrmWriteResult(BaseModel):
         if not value or value != value.strip():
             raise ValueError("record_id must be a non-empty exact string")
         return value
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> CrmWriteResult:
+        if self.outcome_unknown != (self.writeback.status == "unknown"):
+            raise ValueError("unknown record outcomes require writeback.status=unknown")
+        if self.success != (self.writeback.status in {"completed", "skipped"} and self.search_index_success):
+            raise ValueError("record success must match the confirmed lifecycle outcome")
+        if self.writeback.status in {"failed", "unknown"} and self.writeback.error is None:
+            raise ValueError("unconfirmed downstream outcomes require an exact error")
+        if self.writeback.status in {"completed", "skipped"} and self.writeback.error is not None:
+            raise ValueError("confirmed record outcomes cannot include an error")
+        if self.crm_writeback_partial is not None and self.writeback.status != "failed":
+            raise ValueError("partial CRM state is only valid for a failed writeback")
+        return self
 
 
 class CustomFieldCreateResponse(BaseModel):
@@ -173,6 +201,7 @@ class CustomFieldCreateResponse(BaseModel):
     field: CustomFieldResult
     already_created: bool = False
     artifact: ArtifactResponse
+    resolved_review_marker_id: str | None = None
 
 
 class _CrmRecordSnapshotConflict(ValueError):
@@ -224,15 +253,15 @@ async def _verify_reviewed_record_snapshot(
     if current_name != record_name:
         raise _CrmRecordSnapshotConflict("The record name changed. Review a fresh CRM change before continuing.")
 
-    field_values = record.get("field_values")
-    if not isinstance(field_values, dict):
+    field_values_by_id = record.get("field_values_by_id")
+    if not isinstance(field_values_by_id, dict):
         raise ArtifactToolExecutionError(
-            "get_record returned an invalid field_values result.", error_type="INVALID_RESULT"
+            "get_record returned an invalid field_values_by_id result.", error_type="INVALID_RESULT"
         )
     for change in changes:
-        if change.field not in field_values:
+        if change.field_id not in field_values_by_id:
             raise _CrmRecordSnapshotConflict(f"The current value for {change.label} could not be verified.")
-        if not json_values_equal(field_values[change.field], change.old_value):
+        if not json_values_equal(field_values_by_id[change.field_id], change.old_value):
             raise _CrmRecordSnapshotConflict(
                 f"{change.label} changed after this artifact was drafted. Review the latest value."
             )
@@ -453,6 +482,7 @@ async def apply_crm_batch_change(
             artifact_id=artifact_id,
             batch_result=result,
             artifact=artifact_to_response(completion.artifact),
+            resolved_review_marker_id=completion.resolved_review_marker_id,
         )
     except HTTPException:
         raise
@@ -569,16 +599,35 @@ async def apply_crm_change(
                     "CRM write returned a different record_id.",
                     error_type="INVALID_RESULT",
                 )
+            result_state = {
+                "applied_record_id": record_id,
+                "writeback_status": write_result.writeback.status,
+                "writeback_target_crms": write_result.writeback.target_crms,
+                "writeback_error": write_result.writeback.error,
+                "search_index_success": write_result.search_index_success,
+                "crm_writeback_partial": write_result.crm_writeback_partial,
+            }
+            if write_result.outcome_unknown:
+                outcome_unknown_artifact = await mark_artifact_tool_action_outcome_unknown(
+                    artifact_id,
+                    config=config,
+                    tool_name=tool_name,
+                    expected_content=expected_content,
+                    result_state=result_state,
+                )
+                return CrmChangeApplyResponse(
+                    success=True,
+                    artifact_id=artifact_id,
+                    operation=content.operation,
+                    record_id=record_id,
+                    artifact=artifact_to_response(outcome_unknown_artifact),
+                )
             completion = await complete_artifact_tool_action(
                 artifact_id,
                 config=config,
                 expected_content=expected_content,
                 tool_name=tool_name,
-                result_state={
-                    "applied_record_id": record_id,
-                    "writeback_status": write_result.writeback.status,
-                    "writeback_target_crms": write_result.writeback.target_crms,
-                },
+                result_state=result_state,
             )
         except Exception as exc:
             await tool_actions.try_mark_artifact_tool_action_outcome_unknown(
@@ -602,6 +651,7 @@ async def apply_crm_change(
             operation=content.operation,
             record_id=record_id,
             artifact=artifact_to_response(completion.artifact),
+            resolved_review_marker_id=completion.resolved_review_marker_id,
         )
     except HTTPException:
         raise
@@ -724,6 +774,7 @@ async def create_custom_field_from_draft(
             artifact_id=artifact_id,
             field=field,
             artifact=artifact_to_response(completion.artifact),
+            resolved_review_marker_id=completion.resolved_review_marker_id,
         )
     except HTTPException:
         raise

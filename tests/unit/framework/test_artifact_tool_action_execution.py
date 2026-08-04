@@ -446,7 +446,8 @@ async def test_completion_rejects_domain_overwrite_of_managed_state() -> None:
 async def test_completion_returns_exact_recorded_action_events(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact = _artifact(state={"completed": True, "executing": False})
     event = {"part_id": "ctx_action_art_review_1_completed"}
-    update = AsyncMock(return_value=(artifact, {"executing": True}, True, [event]))
+    review_marker = SimpleNamespace(id="cm_review_1", state="resolved")
+    update = AsyncMock(return_value=(artifact, {"executing": True}, True, [event], review_marker))
     monkeypatch.setattr(
         action_execution.ArtifactService,
         "update_artifact_state_and_record_action_events_if_matches_with_events",
@@ -463,6 +464,7 @@ async def test_completion_returns_exact_recorded_action_events(monkeypatch: pyte
 
     assert completion.artifact is artifact
     assert completion.action_events == (event,)
+    assert completion.resolved_review_marker_id == "cm_review_1"
 
 
 @pytest.mark.asyncio

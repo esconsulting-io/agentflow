@@ -78,6 +78,7 @@ class ArtifactToolActionClaim:
 class ArtifactToolActionCompletion:
     artifact: ArtifactData
     action_events: tuple[dict[str, Any], ...]
+    resolved_review_marker_id: str | None = None
 
 
 def canonical_artifact_content_hash(content: dict[str, Any]) -> str:
@@ -345,6 +346,7 @@ async def complete_artifact_tool_action(
         _previous,
         matched,
         action_events,
+        review_marker,
     ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
         artifact_id,
         state,
@@ -355,7 +357,13 @@ async def complete_artifact_tool_action(
         raise ArtifactToolActionError(f"Artifact {artifact_id} not found")
     if not matched:
         raise ArtifactToolActionConflictError("The artifact lifecycle changed before completion could be recorded.")
-    return ArtifactToolActionCompletion(artifact=updated, action_events=tuple(action_events))
+    return ArtifactToolActionCompletion(
+        artifact=updated,
+        action_events=tuple(action_events),
+        resolved_review_marker_id=(
+            review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
+        ),
+    )
 
 
 async def discard_artifact_tool_action(
@@ -390,6 +398,7 @@ async def discard_artifact_tool_action(
         _previous,
         matched,
         action_events,
+        review_marker,
     ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
         artifact.id,
         {
@@ -402,7 +411,13 @@ async def discard_artifact_tool_action(
     if updated is None:
         raise ArtifactToolActionError(f"Artifact {artifact.id} not found")
     if matched:
-        return ArtifactToolActionCompletion(artifact=updated, action_events=tuple(action_events))
+        return ArtifactToolActionCompletion(
+            artifact=updated,
+            action_events=tuple(action_events),
+            resolved_review_marker_id=(
+                review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
+            ),
+        )
     if not json_values_equal(updated.content, expected_content):
         raise ArtifactToolActionContentChangedError(
             "The artifact changed. Review the latest version before discarding."

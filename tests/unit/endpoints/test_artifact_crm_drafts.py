@@ -142,15 +142,78 @@ def _patch_request_services(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool_actions, "mark_artifact_tool_action_outcome_unknown", AsyncMock())
 
 
-def _record_snapshot(record_id: str, record_name: str, field_values: dict) -> dict:
+def _record_snapshot(record_id: str, record_name: str, field_values_by_id: dict) -> dict:
     return {
         "object_type": "accounts",
-        "record": {"id": record_id, "name": record_name, "field_values": field_values},
+        "record": {"id": record_id, "name": record_name, "field_values_by_id": field_values_by_id},
+    }
+
+
+def _write_result(
+    *,
+    status: str = "completed",
+    outcome_unknown: bool = False,
+    error: str | None = None,
+    search_index_success: bool = True,
+    crm_writeback_partial: bool | None = None,
+) -> dict:
+    return {
+        "success": status in {"completed", "skipped"} and search_index_success,
+        "syncly_persisted": True,
+        "outcome_unknown": outcome_unknown,
+        "object_type": "accounts",
+        "record_id": "acct-1",
+        "writeback": {
+            "status": status,
+            "target_crms": ["salesforce"],
+            "ids": [],
+            "error": error,
+        },
+        "search_index_success": search_index_success,
+        "crm_writeback_partial": crm_writeback_partial,
+        "record": None,
+    }
+
+
+def _batch_summary(*, succeeded: int, with_issues: int = 0, failed: int = 0, outcome_unknown: int = 0) -> dict:
+    return {
+        "requested": succeeded + with_issues + failed + outcome_unknown,
+        "succeeded": succeeded,
+        "with_issues": with_issues,
+        "failed": failed,
+        "outcome_unknown": outcome_unknown,
+    }
+
+
+def _batch_row(
+    index: int,
+    record_id: str,
+    record_name: str,
+    *,
+    ok: bool = True,
+    syncly_persisted: bool | None = True,
+    outcome_unknown: bool = False,
+    error: str | None = None,
+    fields: dict | None = None,
+    search_index_success: bool | None = True,
+    crm_writeback_partial: bool | None = None,
+) -> dict:
+    return {
+        "index": index,
+        "ok": ok,
+        "syncly_persisted": syncly_persisted,
+        "outcome_unknown": outcome_unknown,
+        "id": record_id,
+        "name": record_name,
+        "error": error,
+        "fields": {"renewalRisk": "low"} if fields is None else fields,
+        "search_index_success": search_index_success,
+        "crm_writeback_partial": crm_writeback_partial,
     }
 
 
 @pytest.mark.asyncio
-async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
+async def test_apply_crm_change_uses_exact_field_id_snapshot_and_persists_terminal_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact = _artifact()
@@ -161,19 +224,10 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
         "claim_artifact_tool_action",
         claim,
     )
-    preflight_tool = AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"renewalDate": None}))
-    mutation_tool = AsyncMock(
-        return_value={
-            "success": True,
-            "object_type": "accounts",
-            "record_id": "acct-1",
-            "writeback": {
-                "status": "pending",
-                "target_crms": ["salesforce"],
-                "ids": ["outbox-1"],
-            },
-        }
-    )
+    snapshot = _record_snapshot("acct-1", "Acme", {"field-renewal-date": None})
+    snapshot["record"]["field_values"] = {"renewalDate": "ambiguous-name-value"}
+    preflight_tool = AsyncMock(return_value=snapshot)
+    mutation_tool = AsyncMock(return_value=_write_result())
     monkeypatch.setattr(crm_drafts, "execute_artifact_tool", preflight_tool)
     monkeypatch.setattr(tool_actions, "execute_artifact_tool_mutation", mutation_tool)
     action_event = {"part_id": "ctx_action_art_crm_1_applied"}
@@ -181,6 +235,7 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
         return_value=ArtifactToolActionCompletion(
             artifact=artifact,
             action_events=(action_event,),
+            resolved_review_marker_id="cm_review_1",
         )
     )
     monkeypatch.setattr(crm_drafts, "complete_artifact_tool_action", complete)
@@ -200,6 +255,7 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
     )
 
     assert response.record_id == "acct-1"
+    assert response.resolved_review_marker_id == "cm_review_1"
     assert claim.await_args.kwargs["expected_content"]["changes"][0] == {
         "field": "renewalDate",
         "field_id": "field-renewal-date",
@@ -219,8 +275,11 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
     assert complete.await_args.kwargs["tool_name"] == "update_record"
     assert complete.await_args.kwargs["result_state"] == {
         "applied_record_id": "acct-1",
-        "writeback_status": "pending",
+        "writeback_status": "completed",
         "writeback_target_crms": ["salesforce"],
+        "writeback_error": None,
+        "search_index_success": True,
+        "crm_writeback_partial": None,
     }
     queue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",
@@ -229,6 +288,81 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
         credentials=None,
         source="apply_crm_change",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("writeback_status", "outcome_unknown"),
+    [("failed", False), ("unknown", True)],
+)
+async def test_apply_crm_change_preserves_downstream_issue_truth(
+    monkeypatch: pytest.MonkeyPatch,
+    writeback_status: str,
+    outcome_unknown: bool,
+) -> None:
+    artifact = _artifact()
+    _patch_request_services(monkeypatch)
+    monkeypatch.setattr(
+        crm_drafts,
+        "claim_artifact_tool_action",
+        AsyncMock(return_value=ArtifactToolActionClaim(artifact=artifact, already_completed=False)),
+    )
+    monkeypatch.setattr(
+        crm_drafts,
+        "execute_artifact_tool",
+        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"field-renewal-date": None})),
+    )
+    monkeypatch.setattr(
+        tool_actions,
+        "execute_artifact_tool_mutation",
+        AsyncMock(
+            return_value=_write_result(
+                status=writeback_status,
+                outcome_unknown=outcome_unknown,
+                error="Salesforce write was not confirmed",
+                crm_writeback_partial=False if writeback_status == "failed" else None,
+            )
+        ),
+    )
+    complete = AsyncMock(return_value=ArtifactToolActionCompletion(artifact=artifact, action_events=()))
+    mark_unknown = AsyncMock(return_value=artifact)
+    monkeypatch.setattr(crm_drafts, "complete_artifact_tool_action", complete)
+    monkeypatch.setattr(crm_drafts, "mark_artifact_tool_action_outcome_unknown", mark_unknown)
+    monkeypatch.setattr(
+        crm_drafts,
+        "queue_goal_progress_for_artifact_state_actions",
+        AsyncMock(),
+    )
+
+    response = await crm_drafts.apply_crm_change(
+        artifact_id=artifact.id,
+        body=_review_body(artifact),
+        current_user=_test_user(),
+        credentials=None,
+        require_artifact=_require_artifact(artifact),
+    )
+
+    assert response.record_id == "acct-1"
+    expected_state = {
+        "applied_record_id": "acct-1",
+        "writeback_status": writeback_status,
+        "writeback_target_crms": ["salesforce"],
+        "writeback_error": "Salesforce write was not confirmed",
+        "search_index_success": True,
+        "crm_writeback_partial": False if writeback_status == "failed" else None,
+    }
+    if outcome_unknown:
+        mark_unknown.assert_awaited_once_with(
+            artifact.id,
+            config=crm_drafts.tool_actions.require_artifact_tool_action_config("crm_change", "apply"),
+            tool_name="update_record",
+            expected_content=artifact.content,
+            result_state=expected_state,
+        )
+        complete.assert_not_awaited()
+    else:
+        assert complete.await_args.kwargs["result_state"] == expected_state
+        mark_unknown.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -266,7 +400,7 @@ async def test_apply_crm_change_rejects_missing_non_null_snapshot_value(
 
 
 @pytest.mark.asyncio
-async def test_apply_crm_change_rejects_malformed_field_values_contract(
+async def test_apply_crm_change_rejects_missing_exact_field_id_values_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact = _artifact()
@@ -294,7 +428,7 @@ async def test_apply_crm_change_rejects_malformed_field_values_contract(
         )
 
     assert exc_info.value.status_code == 502
-    assert exc_info.value.detail == "get_record returned an invalid field_values result."
+    assert exc_info.value.detail == "get_record returned an invalid field_values_by_id result."
     mutation_tool.assert_not_awaited()
 
 
@@ -310,7 +444,7 @@ async def test_apply_crm_change_rejects_record_name_case_drift(monkeypatch: pyte
     monkeypatch.setattr(
         crm_drafts,
         "execute_artifact_tool",
-        AsyncMock(return_value=_record_snapshot("acct-1", "ACME", {"renewalDate": None})),
+        AsyncMock(return_value=_record_snapshot("acct-1", "ACME", {"field-renewal-date": None})),
     )
     mutation_tool = AsyncMock()
     monkeypatch.setattr(tool_actions, "execute_artifact_tool_mutation", mutation_tool)
@@ -366,8 +500,8 @@ async def test_apply_crm_batch_change_verifies_records_and_persists_exact_result
     )
     preflight_tool = AsyncMock(
         side_effect=[
-            _record_snapshot("acct-1", "Acme", {"renewalRisk": "high"}),
-            _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
+            _record_snapshot("acct-1", "Acme", {"field-risk": "high"}),
+            _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
         ]
     )
     monkeypatch.setattr(crm_drafts, "execute_artifact_tool", preflight_tool)
@@ -375,32 +509,29 @@ async def test_apply_crm_batch_change_verifies_records_and_persists_exact_result
         "success": False,
         "operation": "update",
         "object_type": "accounts",
-        "summary": {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0},
+        "summary": _batch_summary(succeeded=1, with_issues=1),
         "results": [
-            {
-                "index": 0,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-1",
-                "name": "Acme",
-                "error": None,
-                "fields": {"renewalRisk": "low"},
-            },
-            {
-                "index": 1,
-                "ok": False,
-                "outcome_unknown": False,
-                "id": "acct-2",
-                "name": "Beta",
-                "error": "Denied",
-                "fields": {"renewalRisk": "low"},
-            },
+            _batch_row(0, "acct-1", "Acme"),
+            _batch_row(
+                1,
+                "acct-2",
+                "Beta",
+                ok=False,
+                error="Denied",
+                crm_writeback_partial=False,
+            ),
         ],
     }
     mutation_tool = AsyncMock(return_value=batch_result)
     monkeypatch.setattr(tool_actions, "execute_artifact_tool_mutation", mutation_tool)
     action_event = {"part_id": "ctx_action_art_crm_1_applied"}
-    complete = AsyncMock(return_value=ArtifactToolActionCompletion(artifact=artifact, action_events=(action_event,)))
+    complete = AsyncMock(
+        return_value=ArtifactToolActionCompletion(
+            artifact=artifact,
+            action_events=(action_event,),
+            resolved_review_marker_id="cm_review_1",
+        )
+    )
     monkeypatch.setattr(crm_drafts, "complete_artifact_tool_action", complete)
     queue_goal_progress = AsyncMock()
     monkeypatch.setattr(
@@ -420,9 +551,11 @@ async def test_apply_crm_batch_change_verifies_records_and_persists_exact_result
     assert response.batch_result.summary.model_dump() == {
         "requested": 2,
         "succeeded": 1,
-        "failed": 1,
+        "with_issues": 1,
+        "failed": 0,
         "outcome_unknown": 0,
     }
+    assert response.resolved_review_marker_id == "cm_review_1"
     assert response.model_dump(mode="json", by_alias=True)["batchResult"]["results"][1]["error"] == "Denied"
     assert preflight_tool.await_count == 2
     assert all(call.kwargs["tool_name"] == "get_record" for call in preflight_tool.await_args_list)
@@ -457,26 +590,17 @@ async def test_apply_crm_batch_change_verifies_records_and_persists_exact_result
         "batch_result": {
             "operation": "update",
             "object_type": "accounts",
-            "summary": {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0},
+            "summary": _batch_summary(succeeded=1, with_issues=1),
             "results": [
-                {
-                    "index": 0,
-                    "ok": True,
-                    "outcome_unknown": False,
-                    "id": "acct-1",
-                    "error": None,
-                    "name": "Acme",
-                    "fields": {"renewalRisk": "low"},
-                },
-                {
-                    "index": 1,
-                    "ok": False,
-                    "outcome_unknown": False,
-                    "id": "acct-2",
-                    "error": "Denied",
-                    "name": "Beta",
-                    "fields": {"renewalRisk": "low"},
-                },
+                _batch_row(0, "acct-1", "Acme"),
+                _batch_row(
+                    1,
+                    "acct-2",
+                    "Beta",
+                    ok=False,
+                    error="Denied",
+                    crm_writeback_partial=False,
+                ),
             ],
         }
     }
@@ -505,8 +629,8 @@ async def test_apply_crm_batch_change_persists_record_level_unknown_outcome(
         "execute_artifact_tool",
         AsyncMock(
             side_effect=[
-                _record_snapshot("acct-1", "Acme", {"renewalRisk": "high"}),
-                _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
+                _record_snapshot("acct-1", "Acme", {"field-risk": "high"}),
+                _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
             ]
         ),
     )
@@ -514,26 +638,20 @@ async def test_apply_crm_batch_change_persists_record_level_unknown_outcome(
         "success": False,
         "operation": "update",
         "object_type": "accounts",
-        "summary": {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1},
+        "summary": _batch_summary(succeeded=1, outcome_unknown=1),
         "results": [
-            {
-                "index": 0,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-1",
-                "name": "Acme",
-                "error": None,
-                "fields": {"renewalRisk": "low"},
-            },
-            {
-                "index": 1,
-                "ok": False,
-                "outcome_unknown": True,
-                "id": "acct-2",
-                "name": "Beta",
-                "error": "GraphQL transport failed",
-                "fields": {},
-            },
+            _batch_row(0, "acct-1", "Acme"),
+            _batch_row(
+                1,
+                "acct-2",
+                "Beta",
+                ok=False,
+                syncly_persisted=None,
+                outcome_unknown=True,
+                error="GraphQL transport failed",
+                fields={},
+                search_index_success=None,
+            ),
         ],
     }
     monkeypatch.setattr(tool_actions, "execute_artifact_tool_mutation", AsyncMock(return_value=result))
@@ -574,34 +692,18 @@ async def test_apply_crm_batch_change_preserves_validated_result_when_completion
         "execute_artifact_tool",
         AsyncMock(
             side_effect=[
-                _record_snapshot("acct-1", "Acme", {"renewalRisk": "high"}),
-                _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
+                _record_snapshot("acct-1", "Acme", {"field-risk": "high"}),
+                _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
             ]
         ),
     )
     validated_batch_result = {
         "operation": "update",
         "object_type": "accounts",
-        "summary": {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0},
+        "summary": _batch_summary(succeeded=2),
         "results": [
-            {
-                "index": 0,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-1",
-                "name": "Acme",
-                "error": None,
-                "fields": {"renewalRisk": "low"},
-            },
-            {
-                "index": 1,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-2",
-                "name": "Beta",
-                "error": None,
-                "fields": {"renewalRisk": "low"},
-            },
+            _batch_row(0, "acct-1", "Acme"),
+            _batch_row(1, "acct-2", "Beta"),
         ],
     }
     monkeypatch.setattr(
@@ -648,8 +750,8 @@ async def test_apply_crm_batch_change_rejects_stale_record_before_mutation(
         "execute_artifact_tool",
         AsyncMock(
             side_effect=[
-                _record_snapshot("acct-1", "Acme", {"renewalRisk": "medium"}),
-                _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
+                _record_snapshot("acct-1", "Acme", {"field-risk": "medium"}),
+                _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
             ]
         ),
     )
@@ -756,26 +858,10 @@ async def test_apply_crm_batch_change_replays_persisted_result_without_tools(
     persisted_result = {
         "operation": "update",
         "object_type": "accounts",
-        "summary": {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0},
+        "summary": _batch_summary(succeeded=2),
         "results": [
-            {
-                "index": 0,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-1",
-                "error": None,
-                "name": "Acme",
-                "fields": {"renewalRisk": "low"},
-            },
-            {
-                "index": 1,
-                "ok": True,
-                "outcome_unknown": False,
-                "id": "acct-2",
-                "error": None,
-                "name": "Beta",
-                "fields": {"renewalRisk": "low"},
-            },
+            _batch_row(0, "acct-1", "Acme"),
+            _batch_row(1, "acct-2", "Beta"),
         ],
     }
     artifact = _batch_artifact(state={"applied": True, "batch_result": persisted_result})
@@ -817,8 +903,8 @@ async def test_apply_crm_batch_change_marks_unknown_when_write_result_identity_i
         "execute_artifact_tool",
         AsyncMock(
             side_effect=[
-                _record_snapshot("acct-1", "Acme", {"renewalRisk": "high"}),
-                _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
+                _record_snapshot("acct-1", "Acme", {"field-risk": "high"}),
+                _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
             ]
         ),
     )
@@ -830,26 +916,10 @@ async def test_apply_crm_batch_change_marks_unknown_when_write_result_identity_i
                 "success": True,
                 "operation": "update",
                 "object_type": "accounts",
-                "summary": {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0},
+                "summary": _batch_summary(succeeded=2),
                 "results": [
-                    {
-                        "index": 0,
-                        "ok": True,
-                        "outcome_unknown": False,
-                        "id": "acct-2",
-                        "error": None,
-                        "name": "Beta",
-                        "fields": {"renewalRisk": "low"},
-                    },
-                    {
-                        "index": 1,
-                        "ok": True,
-                        "outcome_unknown": False,
-                        "id": "acct-1",
-                        "error": None,
-                        "name": "Acme",
-                        "fields": {"renewalRisk": "low"},
-                    },
+                    _batch_row(0, "acct-2", "Beta"),
+                    _batch_row(1, "acct-1", "Acme"),
                 ],
             }
         ),
@@ -892,9 +962,9 @@ async def test_apply_crm_batch_change_marks_unknown_when_write_result_is_truncat
         "execute_artifact_tool",
         AsyncMock(
             side_effect=[
-                _record_snapshot("acct-1", "Acme", {"renewalRisk": "high"}),
-                _record_snapshot("acct-2", "Beta", {"renewalRisk": "high"}),
-                _record_snapshot("acct-3", "Gamma", {"renewalRisk": "high"}),
+                _record_snapshot("acct-1", "Acme", {"field-risk": "high"}),
+                _record_snapshot("acct-2", "Beta", {"field-risk": "high"}),
+                _record_snapshot("acct-3", "Gamma", {"field-risk": "high"}),
             ]
         ),
     )
@@ -906,26 +976,10 @@ async def test_apply_crm_batch_change_marks_unknown_when_write_result_is_truncat
                 "success": True,
                 "operation": "update",
                 "object_type": "accounts",
-                "summary": {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0},
+                "summary": _batch_summary(succeeded=2),
                 "results": [
-                    {
-                        "index": 0,
-                        "ok": True,
-                        "outcome_unknown": False,
-                        "id": "acct-1",
-                        "error": None,
-                        "name": "Acme",
-                        "fields": {"renewalRisk": "low"},
-                    },
-                    {
-                        "index": 1,
-                        "ok": True,
-                        "outcome_unknown": False,
-                        "id": "acct-2",
-                        "error": None,
-                        "name": "Beta",
-                        "fields": {"renewalRisk": "low"},
-                    },
+                    _batch_row(0, "acct-1", "Acme"),
+                    _batch_row(1, "acct-2", "Beta"),
                 ],
             }
         ),
@@ -978,7 +1032,13 @@ async def test_create_custom_field_runs_declared_tool(monkeypatch: pytest.Monkey
     }
     execute_tool = AsyncMock(return_value={"success": True, "field": field})
     monkeypatch.setattr(tool_actions, "execute_artifact_tool_mutation", execute_tool)
-    complete = AsyncMock(return_value=ArtifactToolActionCompletion(artifact=artifact, action_events=()))
+    complete = AsyncMock(
+        return_value=ArtifactToolActionCompletion(
+            artifact=artifact,
+            action_events=(),
+            resolved_review_marker_id="cm_review_1",
+        )
+    )
     monkeypatch.setattr(crm_drafts, "complete_artifact_tool_action", complete)
 
     response = await crm_drafts.create_custom_field_from_draft(
@@ -999,6 +1059,7 @@ async def test_create_custom_field_runs_declared_tool(monkeypatch: pytest.Monkey
         "snowflake_column_name": "renewal_tier",
         "snowflake_synced": False,
     }
+    assert response.resolved_review_marker_id == "cm_review_1"
     assert execute_tool.await_args.kwargs["tool_name"] == "create_custom_field"
     assert complete.await_args.kwargs["result_state"]["created_field_id"] == "field-1"
     assert complete.await_args.kwargs["result_state"]["created_field"] == field
@@ -1068,7 +1129,7 @@ async def test_known_tool_validation_error_releases_claim(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         crm_drafts,
         "execute_artifact_tool",
-        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"renewalDate": None})),
+        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"field-renewal-date": None})),
     )
     monkeypatch.setattr(
         tool_actions,
@@ -1102,7 +1163,7 @@ async def test_ambiguous_write_error_marks_outcome_unknown(monkeypatch: pytest.M
     monkeypatch.setattr(
         crm_drafts,
         "execute_artifact_tool",
-        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"renewalDate": None})),
+        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"field-renewal-date": None})),
     )
     monkeypatch.setattr(
         tool_actions,
@@ -1236,7 +1297,7 @@ async def test_unavailable_write_tool_releases_claim(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(
         crm_drafts,
         "execute_artifact_tool",
-        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"renewalDate": None})),
+        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"field-renewal-date": None})),
     )
     monkeypatch.setattr(
         tool_actions,
@@ -1270,7 +1331,7 @@ async def test_invalid_post_write_result_marks_outcome_unknown(monkeypatch: pyte
     monkeypatch.setattr(
         crm_drafts,
         "execute_artifact_tool",
-        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"renewalDate": None})),
+        AsyncMock(return_value=_record_snapshot("acct-1", "Acme", {"field-renewal-date": None})),
     )
     monkeypatch.setattr(
         tool_actions,
@@ -1350,6 +1411,7 @@ async def test_discard_returns_canonical_artifact_and_queues_action_event(monkey
             return_value=ArtifactToolActionCompletion(
                 artifact=discarded,
                 action_events=(action_event,),
+                resolved_review_marker_id="cm_review_1",
             )
         ),
     )
@@ -1371,6 +1433,7 @@ async def test_discard_returns_canonical_artifact_and_queues_action_event(monkey
     )
 
     assert response.artifact.state["discarded"] is True
+    assert response.resolved_review_marker_id == "cm_review_1"
     assert tool_actions.discard_artifact_tool_action.await_args.kwargs["config"].action_name == "apply"
     queue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",

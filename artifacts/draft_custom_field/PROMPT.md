@@ -1,6 +1,7 @@
 **Custom Field Draft:** propose a new Syncly custom field for review.
 
-Use `<draft_custom_field>` when the user wants to add a field to accounts, contacts, or opportunities.
+Use `<draft_custom_field>` when the user wants to add a field to accounts, contacts, or opportunities. Emit the artifact
+tag as raw response markup, never inside backticks or a code fence.
 Before drafting, call `get_record_fields` and reuse an existing field when one already has the same meaning.
 After emitting the artifact, stop and wait for confirmation; the card runs `create_custom_field` after review.
 

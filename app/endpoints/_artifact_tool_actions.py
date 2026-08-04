@@ -63,6 +63,7 @@ class ArtifactReviewDiscardResponse(BaseModel):
     discarded: bool
     already_discarded: bool = False
     artifact: ArtifactResponse
+    resolved_review_marker_id: str | None = None
 
 
 def require_artifact_tool_action_config(artifact_type: str, action_name: str) -> ArtifactToolActionConfig:
@@ -298,6 +299,7 @@ async def discard_reviewed_artifact(
         discarded=True,
         already_discarded=already_discarded,
         artifact=artifact_to_response(completion.artifact),
+        resolved_review_marker_id=completion.resolved_review_marker_id,
     )
 
 

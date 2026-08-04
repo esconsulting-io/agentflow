@@ -617,6 +617,7 @@ async def test_artifact_service_conditional_action_state_returns_recorded_events
         _previous,
         updated,
         action_events,
+        _review_marker,
     ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
         "art_1",
         {"sent": True, "sent_at": "2026-03-29T12:00:00Z", "sending": False},
