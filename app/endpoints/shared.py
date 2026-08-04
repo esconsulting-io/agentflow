@@ -273,6 +273,24 @@ def _validate_optional_id_list(
     return validated
 
 
+def validate_resource_uuid_ids(
+    value: list[str] | None,
+    field_name: str,
+    *,
+    max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
+) -> list[str] | None:
+    """Validate an exact list of canonical, unique resource UUIDs."""
+    validated = _validate_optional_id_list(value, field_name, max_items=max_items)
+    for resource_id in validated or []:
+        try:
+            parsed = uuid.UUID(resource_id)
+        except ValueError as exc:
+            raise ValueError(f"'{field_name}' entries must be canonical UUIDs") from exc
+        if resource_id != str(parsed):
+            raise ValueError(f"'{field_name}' entries must be canonical UUIDs")
+    return validated
+
+
 def validate_mention_type_keys(
     value: list[str] | None,
     field_name: str = AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
@@ -1768,15 +1786,7 @@ class AgentConfigUpdate(BaseModel):
         max_items = (
             AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS if info.field_name == "tool_ids" else REQUEST_ID_LIST_MAX_ITEMS
         )
-        validated = _validate_optional_id_list(value, info.field_name, max_items=max_items)
-        for resource_id in validated or []:
-            try:
-                parsed = uuid.UUID(resource_id)
-            except ValueError as exc:
-                raise ValueError(f"'{info.field_name}' entries must be canonical UUIDs") from exc
-            if resource_id != str(parsed):
-                raise ValueError(f"'{info.field_name}' entries must be canonical UUIDs")
-        return validated
+        return validate_resource_uuid_ids(value, info.field_name, max_items=max_items)
 
     @field_validator("voice")
     @classmethod
@@ -2034,6 +2044,10 @@ class ProspectiveSystemPromptPreviewRequest(BaseModel):
     voice: str
     style: str
     verbosity: str
+    tool_ids: list[str] = Field(default_factory=list)
+    kb_ids: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    artifact_ids: list[str] = Field(default_factory=list)
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
     message: str | None = Field(default="", max_length=MESSAGE_MAX_CHARS)
@@ -2053,6 +2067,23 @@ class ProspectiveSystemPromptPreviewRequest(BaseModel):
     @classmethod
     def validate_verbosity_setting(cls, value: str) -> str:
         return validate_verbosity(value)
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str]) -> list[str]:
+        return (
+            validate_resource_uuid_ids(
+                value,
+                "tool_ids",
+                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+            )
+            or []
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        return validate_resource_uuid_ids(value, info.field_name) or []
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":

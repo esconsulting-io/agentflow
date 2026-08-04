@@ -885,6 +885,19 @@ class ToolService:
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
+    async def list_tools_by_ids(tool_ids: list[str]) -> list[ToolData]:
+        """Return active tools for an exact, ordered ID selection."""
+        if not tool_ids:
+            return []
+        async with (await get_database()).async_session_factory() as session:
+            result = await session.execute(
+                sa.text("SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[])) AND is_active = true"),
+                {"tool_ids": tool_ids},
+            )
+            tools_by_id = {tool.id: tool for tool in map(ToolService._row_to_tool_data, result.fetchall())}
+        return [tools_by_id[tool_id] for tool_id in tool_ids if tool_id in tools_by_id]
+
+    @staticmethod
     async def set_tool_active(tool_id: str, enabled: bool) -> ToolData | None:
         """Update the tenant-global enabled flag for a tool row."""
         async with (await get_database()).async_session_factory() as session:

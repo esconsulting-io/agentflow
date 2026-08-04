@@ -7,10 +7,10 @@ from framework.evals.context import fixture_prompt_catalog_scope
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.catalog_block import tools_enabled
+from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from prompts.dynamic.available_knowledge_bases.PROMPT import (
     _DOC_ACCESS_TOOLS,
     _knowledge_base_scope_key,
-    _render_xml,
     render,
 )
 
@@ -27,7 +27,7 @@ def _clean_context():
 def test_available_knowledge_bases_renders_one_wrapper() -> None:
     rendered = wrap_prompt_block(
         "available_knowledge_bases",
-        _render_xml(
+        render_knowledge_base_catalog(
             [KnowledgeBase(id="kb_1", name="Playbook", description="Escalation notes.")],
             include_doc_access=True,
         ),
@@ -39,7 +39,7 @@ def test_available_knowledge_bases_renders_one_wrapper() -> None:
 
 
 def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
-    rendered = _render_xml(
+    rendered = render_knowledge_base_catalog(
         [
             KnowledgeBase(id="kb_ops", name="Operations", description="Current operating procedures."),
             KnowledgeBase(id="kb_legal", name="Legal", description="Approved legal policies."),
@@ -59,7 +59,7 @@ def test_catalog_renders_each_canonical_id_name_and_description_once() -> None:
 
 
 def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
-    rendered = _render_xml(
+    rendered = render_knowledge_base_catalog(
         [KnowledgeBase(id="kb_1", name="Playbook", description="Escalation notes.")],
         include_doc_access=False,
     )

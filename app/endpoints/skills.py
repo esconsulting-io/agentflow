@@ -34,7 +34,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.skills import Skill, get_skill, list_skill_file_entries, list_skills
+from framework.skills import Skill, default_skill_ids_for_ui_agents, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
@@ -59,6 +59,7 @@ async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
 # silently overwritten on the next render — block them and route admins
 # to the brand-profile endpoints instead.
 _MANAGED_SKILL_NAMES = frozenset({"brand"})
+_DEFAULT_NEW_AGENT_SKILL_IDS = frozenset(default_skill_ids_for_ui_agents())
 
 
 def _is_managed_skill(skill: Skill) -> bool:
@@ -257,6 +258,7 @@ def _skill_to_dict(
         "updated_at": skill.updated_at,
         "revision": skill.revision,
         "agents": agents,
+        "default_for_new_agent": skill.id in _DEFAULT_NEW_AGENT_SKILL_IDS,
     }
     if include_body:
         result["body"] = skill.body

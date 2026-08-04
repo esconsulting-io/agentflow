@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
+from framework.skills.defaults import default_skill_ids_for_ui_agents, skill_id_for
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -51,6 +52,7 @@ def _expected_skill_fields(
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,
+        "default_for_new_agent": skill.id in set(default_skill_ids_for_ui_agents()),
     }
 
 
@@ -127,7 +129,7 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.MonkeyPatch) -> None:
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+    bound = _skill(id=skill_id_for("account-magazine"), name="account-magazine")
     unbound = _skill(id="22222222-3333-4444-5555-666666666666", name="email-drafting")
     multi = _skill(id="33333333-4444-5555-6666-777777777777", name="meeting-recap")
 
@@ -151,6 +153,7 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     assert response[0]["agents"] == ["AccountAgent"]
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
+    assert [item["default_for_new_agent"] for item in response] == [True, False, False]
 
 
 @pytest.mark.asyncio

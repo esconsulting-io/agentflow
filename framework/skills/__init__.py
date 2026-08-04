@@ -1,5 +1,6 @@
 """Skill registry — DB-backed catalog of agent skills."""
 
+from framework.skills.defaults import default_skill_ids_for_ui_agents as default_skill_ids_for_ui_agents
 from framework.skills.skill import (
     Skill as Skill,
     count_skills_by_agent_ids as count_skills_by_agent_ids,

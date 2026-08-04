@@ -177,7 +177,7 @@ def test_sub_agent_mutation_requests_reject_duplicate_resource_assignments(reque
     if request_model is subagents.SubAgentCreateRequest:
         kwargs.update(name="Research helper", description="Researches an account")
 
-    with pytest.raises(ValidationError, match="cannot contain duplicate values"):
+    with pytest.raises(ValidationError, match="contains duplicate value"):
         request_model(**kwargs)
 
 

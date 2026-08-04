@@ -22,6 +22,7 @@ from app.endpoints import (
     shared as shared_endpoint,
 )
 from framework.artifacts import Artifact
+from framework.artifacts.defaults import artifact_id_for
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -106,7 +107,7 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    bound = _spec(id="11111111-2222-3333-4444-555555555555", name="tasks_table")
+    bound = _spec(id=artifact_id_for("tasks_table"), name="tasks_table")
     unbound = _spec(id="22222222-3333-4444-5555-666666666666", name="email_draft")
     multi = _spec(id="33333333-4444-5555-6666-777777777777", name="meeting_recap")
 
@@ -130,6 +131,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
     assert [item["origin"] for item in response] == ["system", "system", "system"]
+    assert [item["default_for_new_agent"] for item in response] == [True, False, False]
 
 
 def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:

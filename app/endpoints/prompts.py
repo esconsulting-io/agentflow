@@ -6,6 +6,7 @@ modular prompt system.
 """
 
 import asyncio
+import contextlib
 from typing import Any, Awaitable, cast
 import uuid
 
@@ -26,7 +27,6 @@ from app.endpoints.shared import (
     ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
-    UnavailablePromptSection,
     _add_memory_recall_to_turn,
     _resolve_agent_db_id,
     get_agent_by_id,
@@ -42,6 +42,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.agents.agent import Agent
+from framework.artifacts import list_artifacts
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
@@ -65,6 +66,7 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -73,7 +75,7 @@ from framework.memory.recall import ArchivalRecallMatch
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import resolve_memory_policy
 from framework.prompts.agent_targets import validate_agent_execution_role
-from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
 from framework.prompts.builder import (
     build_prompt_preview as build_static_prompt_preview,
     validate_prompt_configuration,
@@ -96,6 +98,11 @@ from framework.prompts.db_blocks import (
     runtime_db_prompt_blocks,
 )
 from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.resource_catalogs import (
+    render_artifact_catalog,
+    render_knowledge_base_catalog,
+    render_skill_catalog,
+)
 from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     merge_prompt_block_groups,
@@ -107,12 +114,16 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.registry import tool_registry
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_resource_tool_requirements import expand_required_tool_ids
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
+from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.skills import filter_skills_for_available_tools, list_skills
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -132,13 +143,6 @@ _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side
 # timeout is _PREVIEW_CONVERSATION_RECALL_TIMEOUT above.
 _PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT = 5.0
-_PROSPECTIVE_UNAVAILABLE_SECTIONS = tuple(
-    UnavailablePromptSection(
-        section=section,
-        reason="Available after the agent is created and assignments are saved.",
-    )
-    for section in ("tools", "skills", "artifacts", "knowledge_bases", "sub_agents")
-)
 
 
 async def _require_prompt_admin(
@@ -657,6 +661,35 @@ async def preview_prospective_system_prompt(
 ) -> SystemPromptPreviewResponse:
     """Preview a create draft without persisting or borrowing another agent."""
     draft_id = f"prospective:{uuid.uuid4()}"
+    db = await get_database()
+    preview_tool_ids = await expand_required_tool_ids(
+        db,
+        tool_ids=request.tool_ids,
+        kb_ids=request.kb_ids,
+        skill_ids=request.skill_ids,
+        artifact_ids=request.artifact_ids,
+    )
+    tool_rows = await ToolService.list_tools_by_ids(preview_tool_ids)
+    skills = await list_skills(db=db, scope=request.skill_ids) if request.skill_ids else []
+    artifacts = await list_artifacts(db=db, scope=request.artifact_ids) if request.artifact_ids else []
+    knowledge_bases = (
+        await list_knowledge_bases(db=db, scope=request.kb_ids, enforce_read_policy=True) if request.kb_ids else []
+    )
+    selected_resources = (
+        ("tool", preview_tool_ids, [tool.id for tool in tool_rows]),
+        ("skill", request.skill_ids, [skill.id for skill in skills]),
+        ("artifact", request.artifact_ids, [artifact.id for artifact in artifacts]),
+        ("knowledge base", request.kb_ids, [knowledge_base.id for knowledge_base in knowledge_bases]),
+    )
+    for label, requested_ids, available_ids in selected_resources:
+        available_id_set = set(available_ids)
+        missing_ids = [resource_id for resource_id in requested_ids if resource_id not in available_id_set]
+        if missing_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Selected {label} ids are unavailable: {', '.join(missing_ids)}",
+            )
+
     agent = Agent(
         name=request.name,
         description=request.description,
@@ -666,6 +699,28 @@ async def preview_prospective_system_prompt(
         verbosity=request.verbosity,
     )
     agent._db_agent_id = draft_id
+    agent.register_tools([tool_registry.get_tool(tool.name) or tool_runtime_from_data(tool) for tool in tool_rows])
+    available_tool_names = frozenset(tool.name for tool in tool_rows)
+    prospective_context_blocks: dict[str, str] = {}
+    if skills and "load_skill" in available_tool_names:
+        available_skills = filter_skills_for_available_tools(skills, available_tool_names)
+        if available_skills:
+            prospective_context_blocks["available_skills"] = wrap_prompt_block(
+                "available_skills", render_skill_catalog(available_skills)
+            )
+    if artifacts:
+        with contextlib.suppress(PromptBlockEmpty):
+            prospective_context_blocks["available_artifacts"] = wrap_prompt_block(
+                "available_artifacts", render_artifact_catalog(artifacts)
+            )
+    if knowledge_bases:
+        prospective_context_blocks["available_knowledge_bases"] = wrap_prompt_block(
+            "available_knowledge_bases",
+            render_knowledge_base_catalog(
+                knowledge_bases,
+                include_doc_access={"retrieval", "read_kb_document"}.issubset(available_tool_names),
+            ),
+        )
     preview_request = SystemPromptPreviewRequest(
         invocation_mode=request.invocation_mode,
         prompt_config=request.prompt_config,
@@ -678,7 +733,8 @@ async def preview_prospective_system_prompt(
         agent=agent,
         current_user=current_user,
         credentials=credentials,
-        prospective=True,
+        prospective_agent=request,
+        prospective_context_blocks=prospective_context_blocks,
     )
 
 
@@ -689,7 +745,8 @@ async def _preview_system_prompt_for_agent(
     agent: Agent,
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
-    prospective: bool = False,
+    prospective_agent: ProspectiveSystemPromptPreviewRequest | None = None,
+    prospective_context_blocks: dict[str, str] | None = None,
 ) -> SystemPromptPreviewResponse:
     """
     Preview the outbound LLM messages for an agent request.
@@ -718,16 +775,15 @@ async def _preview_system_prompt_for_agent(
             set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
         # Bind the agent's enabled tool catalog so tool-gated blocks render
-        # exactly as the live prompt does; the preview carries no per-request
-        # tool selection, so this mirrors the live ``selected_tools=None`` path.
+        # exactly as the live prompt does.
         set_tools(agent.resolve_selected_tool_names(None))
         agent_db_id = _resolve_agent_db_id(agent, id)
 
-        if prospective:
-            allowed_kb_ids: list[str] | None = []
-            set_skills([])
-            set_artifacts([])
-            set_knowledge_bases([])
+        if prospective_agent is not None:
+            allowed_kb_ids: list[str] | None = prospective_agent.kb_ids
+            set_skills(prospective_agent.skill_ids)
+            set_artifacts(prospective_agent.artifact_ids)
+            set_knowledge_bases(prospective_agent.kb_ids)
         else:
             allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
                 agent_db_id=agent._db_agent_id,
@@ -777,7 +833,7 @@ async def _preview_system_prompt_for_agent(
                 return search_result
             return None
 
-        prompt_configs = {} if prospective else await _load_prompt_configs(current_user.user_id)
+        prompt_configs = {} if prospective_agent is not None else await _load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
         draft_db_prompt_blocks: list[dict[str, Any]] | None = None
         if request.prompt_config is not None:
@@ -865,6 +921,8 @@ async def _preview_system_prompt_for_agent(
             tuple[dict[str, str], list[dict[str, Any]]],
             preview_results[3],
         )
+        if prospective_context_blocks:
+            context_blocks_snapshot.update(prospective_context_blocks)
         preview_catalog = await _prompt_catalog(
             agent.name,
             agent_db_id,
@@ -1048,7 +1106,7 @@ async def _preview_system_prompt_for_agent(
             ],
             rendered_blocks=rendered_blocks,
             invocation_mode=request.invocation_mode,
-            unavailable_sections=list(_PROSPECTIVE_UNAVAILABLE_SECTIONS) if prospective else [],
+            unavailable_sections=[],
         )
 
     except (HTTPException, PromptConfigReadTimeout):

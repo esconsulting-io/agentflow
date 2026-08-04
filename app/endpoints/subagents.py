@@ -25,6 +25,7 @@ from app.endpoints.shared import (
     get_agent_registry,
     invalidate_runtime_caches_after_commit,
     require_sub_agent,
+    validate_resource_uuid_ids,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agent_request_options import (
@@ -129,25 +130,6 @@ def _validate_assignment_list(
     return validated
 
 
-def _validate_resource_uuid_assignments(
-    value: list[str] | None,
-    field_name: str,
-    *,
-    max_items: int = AGENT_REQUEST_ID_LIST_MAX_ITEMS,
-) -> list[str] | None:
-    validated = _validate_assignment_list(value, field_name, max_items=max_items)
-    if validated is None:
-        return None
-    for resource_id in validated:
-        try:
-            parsed = uuid.UUID(resource_id)
-        except ValueError as exc:
-            raise ValueError(f"'{field_name}' entries must be canonical UUIDs") from exc
-        if resource_id != str(parsed):
-            raise ValueError(f"'{field_name}' entries must be canonical UUIDs")
-    return validated
-
-
 class _SubAgentAssignments(BaseModel):
     """Exact assignment contract shared by create and update."""
 
@@ -181,7 +163,7 @@ class _SubAgentAssignments(BaseModel):
     @field_validator("tool_ids")
     @classmethod
     def validate_tool_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
-        return _validate_resource_uuid_assignments(
+        return validate_resource_uuid_ids(
             value,
             info.field_name,
             max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
@@ -190,7 +172,7 @@ class _SubAgentAssignments(BaseModel):
     @field_validator("kb_ids", "skill_ids", "artifact_ids")
     @classmethod
     def validate_resource_assignments(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
-        return _validate_resource_uuid_assignments(value, info.field_name)
+        return validate_resource_uuid_ids(value, info.field_name)
 
     @field_validator("parent_ids")
     @classmethod

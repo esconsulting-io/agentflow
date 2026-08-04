@@ -20,10 +20,11 @@ _EXPECTED_METADATA_OBJECT_SQL = (
 
 
 class _FakeResult:
-    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None) -> None:  # noqa: ANN001
+    def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None, rows=None) -> None:  # noqa: ANN001
         self.rowcount = rowcount
         self._scalar_value = scalar_value
         self._row = row
+        self._rows = rows or []
 
     def scalar(self) -> int | None:
         return self._scalar_value
@@ -31,11 +32,15 @@ class _FakeResult:
     def fetchone(self):  # noqa: ANN201
         return self._row
 
+    def fetchall(self):  # noqa: ANN201
+        return self._rows
+
 
 class _FakeSession:
-    def __init__(self, *, active_assignment_count: int = 0, select_row=None, update_row=None) -> None:  # noqa: ANN001
+    def __init__(self, *, active_assignment_count: int = 0, select_row=None, select_rows=None, update_row=None) -> None:  # noqa: ANN001
         self.active_assignment_count = active_assignment_count
         self.select_row = select_row
+        self.select_rows = select_rows or []
         self.update_row = update_row
         self.executions: list[tuple[str, dict[str, object]]] = []
         self.commits = 0
@@ -54,6 +59,8 @@ class _FakeSession:
             return _FakeResult(row=SimpleNamespace(name="custom_lookup"))
         if "SELECT * FROM tools WHERE id = :tool_id" in sql:
             return _FakeResult(row=self.select_row)
+        if "WHERE id = ANY" in sql:
+            return _FakeResult(rows=self.select_rows)
         if "COUNT(*) FROM agent_tools" in sql:
             return _FakeResult(scalar_value=self.active_assignment_count)
         if "SET configuration = CAST(:configuration AS jsonb)" in sql:
@@ -102,6 +109,20 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         is_active=True,
         extra_metadata=metadata or {},
     )
+
+
+@pytest.mark.asyncio
+async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(monkeypatch):
+    first = _tool_row()
+    second = SimpleNamespace(**(vars(first) | {"id": "tool-2", "name": "second_lookup"}))
+    session = _FakeSession(select_rows=[first, second])
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(session)))
+
+    tools = await ToolService.list_tools_by_ids(["tool-2", "tool-1"])
+
+    assert [tool.id for tool in tools] == ["tool-2", "tool-1"]
+    assert len(session.executions) == 1
+    assert session.executions[0][1] == {"tool_ids": ["tool-2", "tool-1"]}
 
 
 @pytest.mark.asyncio

@@ -7,15 +7,13 @@ by the per-call ``get_knowledge_bases()`` scope contextvar.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from html import escape
-
 from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
 from framework.evals.context import active_prompt_fixture_set
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
+from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 
 _knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
 
@@ -64,26 +62,6 @@ def _fixture_knowledge_bases(fixture_set: str, *, scope: list[str] | None) -> li
     return catalog
 
 
-def _render_xml(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -> str:
-    lines: list[str] = []
-    for kb in catalog:
-        lines.append("  <knowledge_base>")
-        lines.append(f"    <id>{escape(kb.id)}</id>")
-        lines.append(f"    <name>{escape(kb.name)}</name>")
-        if kb.description:
-            lines.append(f"    <description>{escape(kb.description)}</description>")
-        lines.append("  </knowledge_base>")
-    if include_doc_access:
-        lines.append(
-            "<knowledge_base_full_doc_access>"
-            "Each chunk returned by `retrieval` includes a percent-encoded `source` field like "
-            "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
-            'that lacks context, call `read_kb_document("kb://<kb_id>/<document_id>")`.'
-            "</knowledge_base_full_doc_access>"
-        )
-    return "\n".join(lines)
-
-
 @prompt_block(
     name="available_knowledge_bases",
     category="capabilities",
@@ -97,10 +75,10 @@ async def render() -> str:
         catalog = _fixture_knowledge_bases(fixture_set, scope=get_knowledge_bases())
         if not catalog:
             raise PromptBlockEmpty()
-        return _render_xml(catalog, include_doc_access=include_doc_access)
+        return render_knowledge_base_catalog(catalog, include_doc_access=include_doc_access)
     return await render_catalog_block(
         resource_label="knowledge_base",
         list_func=_list_readable_knowledge_bases,
         scope_getter=get_knowledge_bases,
-        render_xml=lambda catalog: _render_xml(catalog, include_doc_access=include_doc_access),
+        render_xml=lambda catalog: render_knowledge_base_catalog(catalog, include_doc_access=include_doc_access),
     )

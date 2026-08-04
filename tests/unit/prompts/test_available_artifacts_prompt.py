@@ -4,7 +4,7 @@ import pytest
 
 from framework.artifacts import Artifact
 from framework.prompts.block_registry import PromptBlockEmpty
-from prompts.dynamic.available_artifacts.PROMPT import _render_xml
+from framework.prompts.resource_catalogs import render_artifact_catalog
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -23,7 +23,7 @@ def _artifact(name: str, description: str) -> Artifact:
 
 
 def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
-    rendered = _render_xml(
+    rendered = render_artifact_catalog(
         [
             Artifact(
                 id="artifact-report-id",
@@ -51,13 +51,13 @@ def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
 
 
 def test_available_artifacts_escapes_summary_markup() -> None:
-    rendered = _render_xml([_artifact("records_table", "Rows & <records> table.")])
+    rendered = render_artifact_catalog([_artifact("records_table", "Rows & <records> table.")])
 
     assert "Rows &amp; &lt;records&gt; table." in rendered
 
 
 def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> None:
-    rendered = _render_xml(
+    rendered = render_artifact_catalog(
         [
             _artifact("report", "Use when the user needs a polished report."),
             _artifact("automation", "Produced by automation tools."),
@@ -83,4 +83,4 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
 
 def test_available_artifacts_raises_empty_when_only_hidden_artifacts() -> None:
     with pytest.raises(PromptBlockEmpty):
-        _render_xml([_artifact("model_election", "Produced by the Model Election tool.")])
+        render_artifact_catalog([_artifact("model_election", "Produced by the Model Election tool.")])

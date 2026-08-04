@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
+import uuid
 
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
@@ -20,7 +21,9 @@ from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
+from framework.artifacts import Artifact
 from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge_bases import KnowledgeBase
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy
@@ -34,6 +37,8 @@ from framework.prompts.configuration import (
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from framework.services.tool_service import ToolData
+from framework.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -477,6 +482,30 @@ def prompt_api_harness(monkeypatch):
             ("catalog_context", "Catalog Context", "context", "dynamic", "system", "conversation", 2),
             ("optional_context", "Optional Context", "context", "dynamic", "user", "turn", 3),
         ]
+        if agent_name == "Research Partner":
+            specs.extend(
+                [
+                    ("available_skills", "Available Skills", "context", "dynamic", "system", "conversation", 4),
+                    (
+                        "available_artifacts",
+                        "Available Artifacts",
+                        "context",
+                        "dynamic",
+                        "system",
+                        "conversation",
+                        5,
+                    ),
+                    (
+                        "available_knowledge_bases",
+                        "Available Knowledge Bases",
+                        "context",
+                        "dynamic",
+                        "system",
+                        "conversation",
+                        6,
+                    ),
+                ]
+            )
         rows_by_name = {str(row["name"]): row for row in db_prompt_blocks or []}
         rows_by_name.update(prompt_block_overrides or {})
         known_ids = {spec[0] for spec in specs}
@@ -838,6 +867,7 @@ def prompt_api_harness(monkeypatch):
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(prompts_endpoints, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _build_prompt_block_catalog)
@@ -877,6 +907,15 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "record_audit_event", AsyncMock())
+    monkeypatch.setattr(
+        prompts_endpoints,
+        "expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _db, **resources: resources["tool_ids"]),
+    )
+    monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoints, "list_skills", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoints, "list_artifacts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         prompts_endpoints,
         "route_configured_registered_prompt_blocks",
@@ -1470,16 +1509,7 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["invocation_mode"] == "delegated"
-    assert [item["section"] for item in body["unavailable_sections"]] == [
-        "tools",
-        "skills",
-        "artifacts",
-        "knowledge_bases",
-        "sub_agents",
-    ]
-    assert {item["reason"] for item in body["unavailable_sections"]} == {
-        "Available after the agent is created and assignments are saved."
-    }
+    assert body["unavailable_sections"] == []
     assert '<agent_invocation mode="delegated">' in body["system_prompt"]
     assert "professional" in body["system_prompt"].lower()
     assert "bullet-pointed" in body["system_prompt"].lower()
@@ -1495,6 +1525,85 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
     assert prompt_api_harness["primary_agent"].system_message_requests == []
 
 
+async def test_prospective_full_preview_renders_staged_resource_assignments(prompt_api_harness, monkeypatch):
+    tool_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    skill_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    artifact_id = str(uuid.uuid4())
+    kb_id = str(uuid.uuid4())
+    tools = [
+        ToolData(
+            id=tool_ids[0],
+            name="load_skill",
+            description="Load a selected skill.",
+            function_code="def load_skill(skill_name: str) -> str:\n    return skill_name\n",
+            configuration={"secure_execution": False},
+        ),
+        ToolData(
+            id=tool_ids[1],
+            name="retrieval",
+            description="Search selected knowledge bases.",
+            function_code="def retrieval(query: str) -> str:\n    return query\n",
+            configuration={"secure_execution": False},
+        ),
+    ]
+    skills = [
+        Skill(id=skill_ids[0], name="research", description="Research guidance.", body="Research."),
+        Skill(id=skill_ids[1], name="writing", description="Writing guidance.", body="Write."),
+    ]
+    artifacts = [
+        Artifact(
+            id=artifact_id,
+            name="report",
+            description="A polished report.",
+            label="Report",
+            icon="file-text",
+            body="",
+            default_status="Complete",
+            in_progress_status="Generating",
+        )
+    ]
+    knowledge_bases = [KnowledgeBase(id=kb_id, name="Product Docs", description="Product documentation.")]
+    tool_loader = AsyncMock(return_value=tools)
+    skill_loader = AsyncMock(return_value=skills)
+    artifact_loader = AsyncMock(return_value=artifacts)
+    kb_loader = AsyncMock(return_value=knowledge_bases)
+    required_tool_loader = AsyncMock(return_value=tool_ids)
+    monkeypatch.setattr(prompts_endpoints, "expand_required_tool_ids", required_tool_loader)
+    monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_ids", tool_loader)
+    monkeypatch.setattr(prompts_endpoints, "list_skills", skill_loader)
+    monkeypatch.setattr(prompts_endpoints, "list_artifacts", artifact_loader)
+    monkeypatch.setattr(prompts_endpoints, "list_knowledge_bases", kb_loader)
+    payload = _prospective_payload(
+        ["available_skills", "available_artifacts", "available_knowledge_bases"],
+    ) | {
+        "tool_ids": tool_ids,
+        "skill_ids": skill_ids,
+        "artifact_ids": [artifact_id],
+        "kb_ids": [kb_id],
+    }
+
+    response = await _request("POST", "/api/v1/agent/prompts/prospective-full-preview", json=payload)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["unavailable_sections"] == []
+    assert "<name>research</name>" in body["system_prompt"]
+    assert "<name>writing</name>" in body["system_prompt"]
+    assert "<name>report</name>" in body["system_prompt"]
+    assert "<name>Product Docs</name>" in body["system_prompt"]
+    tool_loader.assert_awaited_once_with(tool_ids)
+    required_tool_loader.assert_awaited_once_with(
+        ANY,
+        tool_ids=tool_ids,
+        kb_ids=[kb_id],
+        skill_ids=skill_ids,
+        artifact_ids=[artifact_id],
+    )
+    skill_loader.assert_awaited_once()
+    artifact_loader.assert_awaited_once()
+    kb_loader.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     ("payload", "expected_status"),
     [
@@ -1507,6 +1616,7 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
             422,
         ),
         (_prospective_payload(["cross_tenant_or_unknown"]), 400),
+        (_prospective_payload([]) | {"tool_ids": ["not-a-uuid"]}, 422),
     ],
 )
 async def test_prospective_full_preview_rejects_invalid_contract(prompt_api_harness, payload, expected_status):

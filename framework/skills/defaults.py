@@ -28,6 +28,7 @@ from pathlib import Path
 import re
 import uuid
 
+from config.settings import MAIN_AGENT_NAME
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
@@ -157,6 +158,11 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
             out.append(skill)
             seen.add(skill.name)
     return out
+
+
+def default_skill_ids_for_ui_agents() -> list[str]:
+    """Return the shipped skill IDs granted to flexible UI-created agents."""
+    return [default.id for default in load_skill_defaults() if MAIN_AGENT_NAME in default.default_agents]
 
 
 def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
@@ -341,4 +347,4 @@ def _skill_enabled(skill: SkillDefault) -> bool:
     return os.getenv(skill.enabled_env) == "1"
 
 
-__all__ = ["SkillDefault", "load_skill_defaults", "skill_id_for"]
+__all__ = ["SkillDefault", "default_skill_ids_for_ui_agents", "load_skill_defaults", "skill_id_for"]
