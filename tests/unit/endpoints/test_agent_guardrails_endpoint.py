@@ -53,6 +53,13 @@ _CATALOG = [
         execution_mode="blocking",
         evaluator_type="deterministic",
     ),
+    _catalog_setting(
+        "email_html_compatibility",
+        cadence="every_turn",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+    ),
 ]
 
 
@@ -99,6 +106,11 @@ def _default_rows() -> dict[str, dict]:
             "slug": "maximum_response_length",
             "available_in_catalog": True,
         },
+        "email_html_compatibility": {
+            "id": "uuid-email-html",
+            "slug": "email_html_compatibility",
+            "available_in_catalog": True,
+        },
     }
 
 
@@ -138,6 +150,7 @@ async def test_get_agent_guardrails_marks_assigned(monkeypatch: pytest.MonkeyPat
     assert by_id["maximum_response_length"].stage == "response"
     assert by_id["maximum_response_length"].execution_mode == "blocking"
     assert by_id["maximum_response_length"].evaluator_type == "deterministic"
+    assert by_id["email_html_compatibility"].assigned is False
 
 
 @pytest.mark.asyncio

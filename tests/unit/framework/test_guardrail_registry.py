@@ -8,6 +8,7 @@ import pytest
 
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -16,6 +17,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GuardrailDefinition, guardrail_id_for
 from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.email_html import evaluate_email_html
 from framework.registry import GuardrailRegistry
 
 pytestmark = pytest.mark.unit
@@ -51,6 +53,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         ROOST_OPEN_SAFETY_GUARDRAIL_ID,
         MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
         PROMPT_INJECTION_GUARDRAIL_ID,
+        EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     }
 
     # Cadence must reproduce the position-based enforcement selection:
@@ -109,6 +112,16 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert prompt_injection.default_config == {}
     assert prompt_injection.assigned_by_default is False
     assert prompt_injection.user_prompt_only is True
+
+    email_html = by_slug[EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID]
+    assert email_html.label == "Email HTML compatibility"
+    assert email_html.stage == "response"
+    assert email_html.execution_mode == "blocking"
+    assert email_html.evaluator_type == "deterministic"
+    assert email_html.cadence == "every_turn"
+    assert email_html.default_config == {}
+    assert email_html.assigned_by_default is False
+    assert email_html.deterministic_evaluator is evaluate_email_html
 
 
 def test_definition_rejects_default_model_outside_allowed() -> None:

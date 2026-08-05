@@ -17,6 +17,7 @@ from __future__ import annotations
 from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     GUARDRAIL_ALLOWED_MODELS,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
@@ -24,6 +25,7 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.definition import GuardrailDefinition
+from framework.guardrails.email_html import evaluate_email_html
 from framework.guardrails.policy_loader import load_guardrail_policy_file
 from framework.guardrails.prompt_injection import evaluate_prompt_injection
 from framework.registry import guardrail_registry
@@ -165,6 +167,18 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "additionalProperties": False,
         },
         deterministic_evaluator=_maximum_response_length_feedback,
+    ),
+    GuardrailDefinition(
+        slug=EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+        label="Email HTML compatibility",
+        description="Requires the completed response to conform to email HTML compatibility profile v1.",
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        default_replacement_message="The response could not satisfy the email HTML compatibility profile.",
+        cadence="every_turn",
+        assigned_by_default=False,
+        deterministic_evaluator=evaluate_email_html,
     ),
 )
 

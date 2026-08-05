@@ -40,7 +40,10 @@ from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.trace_phases import TracePhase, is_trace_phase_event
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
+from framework.guardrails.constants import (
+    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+    MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+)
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -156,6 +159,33 @@ def _maximum_response_length_guardrail(
     )
 
 
+def _email_html_guardrail() -> GuardrailRuntime:
+    definition = next(
+        item for item in load_guardrail_definitions() if item.slug == EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID
+    )
+    return GuardrailRuntime(
+        slug=EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+        stage="response",
+        execution_mode="blocking",
+        evaluator_type="deterministic",
+        cadence="every_turn",
+        policy=None,
+        model=None,
+        config={},
+        replacement_message="The response could not satisfy the email HTML compatibility profile.",
+        deterministic_evaluator=definition.deterministic_evaluator,
+    )
+
+
+VALID_EMAIL_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Update</title></head>
+<body><table role="presentation"><tr><td style="color: #123456;">Hello</td></tr></table></body></html>"""
+
+INVALID_EMAIL_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Update</title></head>
+<body><div style="display: flex;">Hello</div></body></html>"""
+
+
 @pytest.mark.parametrize(
     ("content", "visible_content", "persisted_content", "error_type"),
     [
@@ -268,6 +298,38 @@ async def test_response_guardrail_retries_structured_candidate_before_publish(mo
     assert [item["attempt"] for item in recorded_evaluations] == [1, 2]
     assert [item["evaluation"].passed for item in recorded_evaluations] == [False, True]
     assert any("at most 20 characters" in str(message.get("content")) for message in context.conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_email_html_guardrail_retries_before_publishing(monkeypatch, captured_persist):
+    agent = Agent(name="EmailAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(response_blocking=(_email_html_guardrail(),))
+    candidates = iter([INVALID_EMAIL_HTML, VALID_EMAIL_HTML])
+
+    async def _candidate_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        content = next(candidates)
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=content,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert [event.content for event in events if event.type == EventType.DELTA] == [VALID_EMAIL_HTML]
+    assert captured_persist == [("final", VALID_EMAIL_HTML)]
+    assert run_state.turn_state.response_guardrail_attempts == 1
+    assert run_state.turn_budget.response_guardrail_extensions_granted == 1
+    assert any("display" in str(message.get("content")) for message in context.conversation_history)
 
 
 @pytest.mark.asyncio

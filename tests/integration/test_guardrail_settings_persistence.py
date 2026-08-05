@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
+    EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     PROMPT_INJECTION_GUARDRAIL_ID,
@@ -48,6 +49,7 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
             ROOST_OPEN_SAFETY_GUARDRAIL_ID,
             PROMPT_INJECTION_GUARDRAIL_ID,
             MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
+            EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
         }
         default = settings[PII_GUARDRAIL_ID]
         async with db.async_session_factory() as session:
