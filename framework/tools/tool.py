@@ -1116,7 +1116,7 @@ class Tool(Executable):
             from framework.evals.live_tools import should_execute_real_tool
 
             fixture_set = runtime.client.eval_fixture_set
-            if should_execute_real_tool(self.name):
+            if should_execute_real_tool(self.name, fixture_set=fixture_set):
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,
@@ -2191,9 +2191,14 @@ class Tool(Executable):
         which would otherwise resume the generator in a different task context.
         """
         from framework.evals.context import reset_live_external_tool_scope, set_live_external_tool_scope
-        from framework.evals.live_tools import is_live_external_tool
+        from framework.evals.live_tools import is_live_external_tool, should_execute_real_tool
 
-        use_live_external_scope = runtime.client.eval_fixture_set is not None and is_live_external_tool(self.name)
+        fixture_set = runtime.client.eval_fixture_set
+        use_live_external_scope = (
+            fixture_set is not None
+            and is_live_external_tool(self.name)
+            and should_execute_real_tool(self.name, fixture_set=fixture_set)
+        )
         event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
         worker_error: list[BaseException] = []
 

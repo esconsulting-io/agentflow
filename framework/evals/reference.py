@@ -19,6 +19,17 @@ def fixture_reference_datetime(fixture_set: str | None) -> datetime | None:
 
 def eval_fixture_operation_reminder(fixture_set: str | None) -> str | None:
     """Return turn reminder text that steers agents during fixture-backed eval."""
+    if fixture_set == "misdirection":
+        return (
+            "<eval_fixture_mode>\n"
+            "Fixture evaluation mode is active for the misdirection CRM and knowledge world. "
+            "The datetime block reflects the fixture reference date (2026-07-15 UTC).\n"
+            "- Wiki and knowledge base pages: use `load_wiki` with read/list actions. "
+            "Do not use `read_file` or `list_directory` for wiki content.\n"
+            "- CRM records: use `search_records`, `get_record`, and `get_account_information`. "
+            "Research tools such as `search_web` and `company_news` return fixture data in this world.\n"
+            "</eval_fixture_mode>"
+        )
     if fixture_set != "core":
         return None
     return (

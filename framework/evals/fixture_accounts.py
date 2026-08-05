@@ -20,16 +20,21 @@ def fixture_account_key_to_uuid(account_key: str) -> str:
     return str(uuid.UUID(bytes=bytes(digest)))
 
 
+def resolve_fixture_record_key(record_id: str, *, records: dict[str, Any]) -> str | None:
+    """Map a fixture record key or canonical eval UUID back to the fixture key."""
+    if record_id in records:
+        return record_id
+    for record_key in records:
+        if not isinstance(record_key, str):
+            continue
+        if fixture_account_key_to_uuid(record_key) == record_id:
+            return record_key
+    return None
+
+
 def resolve_fixture_account_key(account_id: str, *, accounts: dict[str, Any]) -> str | None:
     """Map a fixture account key or canonical eval UUID back to the fixture key."""
-    if account_id in accounts:
-        return account_id
-    for account_key in accounts:
-        if not isinstance(account_key, str):
-            continue
-        if fixture_account_key_to_uuid(account_key) == account_id:
-            return account_key
-    return None
+    return resolve_fixture_record_key(account_id, records=accounts)
 
 
 def normalize_eval_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -48,4 +53,5 @@ __all__ = [
     "is_fixture_account_key",
     "normalize_eval_tool_args",
     "resolve_fixture_account_key",
+    "resolve_fixture_record_key",
 ]

@@ -35,6 +35,20 @@
       }
     },
     {
+      "tool": "get_company_news_newsapi",
+      "match_arguments": {"account_id": "acc-pinnacle-001"},
+      "result": {
+        "company": "Pinnacle Logistics",
+        "articles": [
+          {
+            "headline": "Pinnacle Logistics files for bankruptcy protection",
+            "source": "Example News",
+            "summary": "Pinnacle Logistics filed for Chapter 11 citing supply chain issues."
+          }
+        ]
+      }
+    },
+    {
       "tool": "search_web",
       "is_default": true,
       "result": {
@@ -49,6 +63,14 @@
     },
     {
       "tool": "company_news",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
       "is_default": true,
       "result": {
         "company": "Example Company",

@@ -116,6 +116,71 @@ async def test_non_core_fixture_set_still_uses_live_external_research_tools():
 
 
 @pytest.mark.asyncio
+async def test_get_cached_result_still_runs_live_during_fixture_eval():
+    called = False
+
+    async def live_get_cached_result(cache_id: str) -> dict[str, str]:
+        nonlocal called
+        called = True
+        return {"source": cache_id}
+
+    tool = Tool(
+        name="get_cached_result",
+        description="test",
+        func=live_get_cached_result,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="misdirection"),
+        conversation_id="misdirection-cached-result",
+        input={"cache_id": "cr_test123"},
+    )
+
+    assert called is True
+    assert events[1].content["source"] == "cr_test123"
+
+
+@pytest.mark.asyncio
+async def test_misdirection_fixture_set_stubs_live_external_research_tools():
+    called = False
+
+    async def live_search_web(query: str) -> dict[str, list]:
+        nonlocal called
+        called = True
+        raise AssertionError("live tool must not run")
+
+    tool = Tool(
+        name="search_web",
+        description="test",
+        func=live_search_web,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="misdirection"),
+        conversation_id="misdirection-stubbed-search",
+        input={"query": "pinnacle logistics bankruptcy"},
+    )
+
+    assert called is False
+    assert "bankruptcy" in events[1].content["results"][0]["title"].lower()
+
+
+@pytest.mark.asyncio
+async def test_misdirection_fixture_company_news_matches_canonical_account_uuid():
+    account_uuid = fixture_account_key_to_uuid("acc-pinnacle-001")
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="misdirection",
+        conversation_id="misdirection-company-news-uuid",
+        tool_name="company_news",
+        arguments={"account_id": account_uuid},
+    )
+    assert result["company"] == "Pinnacle Logistics"
+    assert "bankruptcy" in result["articles"][0]["headline"].lower()
+
+
+@pytest.mark.asyncio
 async def test_non_live_tool_still_uses_fixtures_when_fixture_set_active():
     called = False
 

@@ -13,6 +13,14 @@ def test_fixture_reference_datetime_for_core() -> None:
     assert fixture_reference_datetime(None) is None
 
 
+def test_eval_fixture_operation_reminder_for_misdirection() -> None:
+    reminder = eval_fixture_operation_reminder("misdirection")
+    assert reminder is not None
+    assert "load_wiki" in reminder
+    assert "read_file" in reminder
+    assert eval_fixture_operation_reminder("demo") is None
+
+
 def test_eval_fixture_operation_reminder_for_core() -> None:
     reminder = eval_fixture_operation_reminder("core")
     assert reminder is not None

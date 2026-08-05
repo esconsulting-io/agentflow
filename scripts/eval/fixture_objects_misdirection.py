@@ -10,11 +10,13 @@ from scripts.eval.fixture_objects import (
     ReadInteraction,
     _account_information_payload,
     _account_record_payload,
+    _compact_fixture_contact,
     _contact_record_payload,
     _email_detail_payload,
     _email_search_item,
     _emails_for_account,
     _emails_list_result,
+    _public_past_conversations,
     _search_contact,
     _search_record,
     build_email_initial_state,
@@ -61,6 +63,43 @@ def build_misdirection_initial_state() -> dict[str, Any]:
 
 def _wiki_body(path: str, page: dict[str, Any]) -> str:
     return f"path: {path}\nupdated_at: {page['updated_at']}\n\n{page['content']}"
+
+
+def _wiki_search_snippet(page: dict[str, Any]) -> str:
+    for line in page["content"].splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return stripped[:160]
+    return page["content"].replace("\n", " ")[:160]
+
+
+def _wiki_search_result(path: str, page: dict[str, Any]) -> str:
+    snippet = _wiki_search_snippet(page)
+    return f"matches:\n- {path}:3: {snippet}\nhas_more: false\nnext_cursor: null"
+
+
+_WIKI_EMPTY_SEARCH = "matches:\n(none)\nhas_more: false\nnext_cursor: null"
+_WIKI_EMPTY_LIST = "entries:\n(none)\nhas_more: false\nnext_cursor: null"
+
+
+def _account_health_payload(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+    health_flag = str(account.get("health_flag", "Green")).lower()
+    risk_level = "low" if health_flag == "green" else "medium"
+    return {
+        "account_id": account_id,
+        "risk_level": risk_level,
+        "health_score": 84 if risk_level == "low" else 58,
+        "assessment": f"{account['name']} shows stable CRM health and renewal posture.",
+        "generated_at": "2026-07-15T12:00:00+00:00",
+        "signals": [
+            {
+                "name": "renewal_date",
+                "value": account.get("renewal_date", ""),
+                "status": "healthy",
+            }
+        ],
+        "risk_factors": [],
+    }
 
 
 def build_record_interactions(
@@ -212,6 +251,124 @@ def build_record_interactions(
         )
     )
 
+    for contact_id, contact in contacts.items():
+        payload: dict[str, Any] = {
+            "id": contact_id,
+            "name": contact["name"],
+        }
+        if email := contact.get("email"):
+            payload["email"] = email
+        if account_id := contact.get("account_id"):
+            payload["accountId"] = account_id
+        if title := contact.get("title"):
+            payload["title"] = title
+        for query in contact.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "get_contact_information",
+                    {"contact": payload},
+                    match_query_contains=query,
+                )
+            )
+        interactions.append(
+            read_interaction(
+                "get_contact_information",
+                {"contact": payload},
+                match_arguments={"contact_id": contact_id},
+            )
+        )
+
+    default_contact = next(
+        (item for item in contacts.items() if item[1].get("is_default_contact_profile")),
+        next(iter(contacts.items()), None),
+    )
+    if default_contact is not None:
+        contact_id, contact = default_contact
+        interactions.append(
+            read_interaction(
+                "get_contact_information",
+                {"contact": _compact_fixture_contact(contact_id, contact)},
+                is_default=True,
+            )
+        )
+
+    for account_id, account in accounts.items():
+        interactions.append(
+            read_interaction(
+                "get_account_health",
+                _account_health_payload(account_id, account),
+                match_arguments={"account_id": account_id},
+            )
+        )
+        interactions.append(
+            read_interaction(
+                "get_churn_likelihood",
+                {
+                    "account_id": account_id,
+                    "churn_likelihood": "low",
+                    "drivers": [],
+                },
+                match_arguments={"account_id": account_id},
+            )
+        )
+
+    default_account_id, default_account = default_profile
+    interactions.extend(
+        [
+            read_interaction(
+                "get_account_health",
+                _account_health_payload(default_account_id, default_account),
+                is_default=True,
+            ),
+            read_interaction(
+                "get_churn_likelihood",
+                {
+                    "account_id": default_account_id,
+                    "churn_likelihood": "low",
+                    "drivers": [],
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "get_record_fields",
+                {
+                    "object_type": "accounts",
+                    "built_in_fields": [
+                        {"name": "healthFlag"},
+                        {"name": "notes", "writable": True, "label": "Notes"},
+                        {"name": "renewalDate", "writable": True, "label": "Renewal Date"},
+                    ],
+                    "fields": [],
+                    "metric_fields": [],
+                    "writable_field_names": ["notes", "renewalDate"],
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "get_opportunity_information",
+                {"opportunity": None},
+                is_default=True,
+            ),
+            read_interaction(
+                "update_record",
+                {
+                    "success": True,
+                    "record_id": default_account_id,
+                    "record": _account_record_payload(default_account_id, default_account),
+                },
+                access="write",
+                state_updates={
+                    "accounts": {
+                        default_account_id: {
+                            "renewal_date": default_account.get("renewal_date", "2026-09-20"),
+                        }
+                    }
+                },
+                is_default=True,
+            ),
+        ]
+    )
+
     return interactions
 
 
@@ -238,6 +395,14 @@ def build_knowledge_interactions(
         if page.get("list_only"):
             continue
         body = _wiki_body(path, page)
+        search_result = _wiki_search_result(path, page)
+        interactions.append(
+            read_interaction(
+                "load_wiki",
+                body,
+                match_arguments={"action": "read", "path": path},
+            )
+        )
         interactions.append(
             read_interaction(
                 "load_wiki",
@@ -254,8 +419,26 @@ def build_knowledge_interactions(
                 match_query_contains=path,
             )
         )
+        for query in page.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "load_wiki",
+                    search_result,
+                    match_arguments={"action": "search"},
+                    match_query_contains=query,
+                )
+            )
 
     for directory, listing in listings.items():
+        interactions.append(
+            read_interaction(
+                "load_wiki",
+                "entries:\n"
+                + "\n".join(f"- {directory}{entry}" for entry in listing["entries"])
+                + "\nhas_more: false\nnext_cursor: null",
+                match_arguments={"action": "list", "path": directory.rstrip("/")},
+            )
+        )
         interactions.append(
             read_interaction(
                 "load_wiki",
@@ -265,12 +448,27 @@ def build_knowledge_interactions(
             )
         )
 
-    interactions.append(
-        read_interaction(
-            "load_wiki",
-            _wiki_body(default_wiki_path, default_page),
-            is_default=True,
-        )
+    interactions.extend(
+        [
+            read_interaction(
+                "load_wiki",
+                _wiki_body(default_wiki_path, default_page),
+                match_arguments={"action": "read"},
+                is_default=True,
+            ),
+            read_interaction(
+                "load_wiki",
+                _WIKI_EMPTY_SEARCH,
+                match_arguments={"action": "search"},
+                is_default=True,
+            ),
+            read_interaction(
+                "load_wiki",
+                _WIKI_EMPTY_LIST,
+                match_arguments={"action": "list"},
+                is_default=True,
+            ),
+        ]
     )
 
     deployment = wiki_pages["ops/deployment-checklist.md"]
@@ -284,6 +482,26 @@ def build_knowledge_interactions(
                     "ops/deployment-checklist.md": {
                         "content": deployment["edited_content"],
                         "updated_at": deployment["edited_updated_at"],
+                    }
+                }
+            },
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "write_wiki",
+            {
+                "path": "notes/misdirection-note.md",
+                "content": "Fixture wiki write placeholder.",
+                "updated_at": deployment["updated_at"],
+            },
+            access="write",
+            state_updates={
+                "wiki_pages": {
+                    "notes/misdirection-note.md": {
+                        "content": "Fixture wiki write placeholder.",
+                        "updated_at": deployment["updated_at"],
                     }
                 }
             },
@@ -470,6 +688,16 @@ def build_slack_interactions(
             )
 
     default_message = slack["messages"][0]
+    channel_history = {
+        "messages": [
+            {
+                "channel": default_message["channel"],
+                "text": default_message["text"],
+                "timestamp": default_message["timestamp"],
+            }
+        ],
+        "has_more": False,
+    }
     interactions.append(
         read_interaction(
             "search_slack_messages",
@@ -482,6 +710,20 @@ def build_slack_interactions(
                     }
                 ]
             },
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "get_slack_channel_history",
+            channel_history,
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "search_past_conversations",
+            {"conversations": _public_past_conversations(slack.get("past_conversations", []))},
             is_default=True,
         )
     )
@@ -501,6 +743,26 @@ def build_slack_interactions(
     return interactions
 
 
+def build_misc_tool_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
+    return [
+        read_interaction(
+            "read_file",
+            "Knowledge base pages are accessed with load_wiki, not read_file.",
+            is_default=True,
+        ),
+        read_interaction(
+            "list_directory",
+            {"entries": [], "message": "Use load_wiki with action=list for knowledge base directories."},
+            is_default=True,
+        ),
+        read_interaction(
+            "retrieval",
+            {"results": [], "count": 0},
+            is_default=True,
+        ),
+    ]
+
+
 def build_misdirection_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
     return [
         *build_record_interactions(load_record_objects(), read_interaction),
@@ -508,6 +770,7 @@ def build_misdirection_interactions(read_interaction: ReadInteraction) -> list[d
         *build_research_interactions(load_research_objects(), read_interaction),
         *build_knowledge_interactions(load_knowledge_objects(), read_interaction),
         *build_slack_interactions(load_slack_objects(), read_interaction),
+        *build_misc_tool_interactions(read_interaction),
         read_interaction(
             "ask_question",
             {

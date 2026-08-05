@@ -14,7 +14,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from framework.evals.fixture_accounts import resolve_fixture_account_key
+from framework.evals.fixture_accounts import resolve_fixture_account_key, resolve_fixture_record_key
 from framework.exceptions import ToolExecutionError
 
 _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
@@ -166,6 +166,43 @@ def _load_world(fixture_set: str) -> FixtureWorld:
     )
     _world_cache[fixture_set] = world
     return world
+
+
+def fixture_set_includes_tool(fixture_set: str, tool_name: str) -> bool:
+    """Return whether a fixture world defines stub interactions for ``tool_name``."""
+    return tool_name in _load_world(fixture_set).known_tools
+
+
+def _normalize_fixture_lookup_arguments(
+    world: FixtureWorld,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Map canonical eval UUIDs back to fixture keys for interaction lookup."""
+    args = dict(arguments)
+    state = world.initial_state
+    if not isinstance(state, dict):
+        return args
+
+    accounts = state.get("accounts")
+    contacts = state.get("contacts")
+    lookup_targets: list[tuple[str, dict[str, Any] | None]] = [
+        ("account_id", accounts if isinstance(accounts, dict) else None),
+        ("record_id", accounts if isinstance(accounts, dict) else None),
+        ("contact_id", contacts if isinstance(contacts, dict) else None),
+    ]
+    for key, records in lookup_targets:
+        if records is None:
+            continue
+        value = args.get(key)
+        if not isinstance(value, str):
+            continue
+        try:
+            resolved = resolve_fixture_record_key(value, records=records)
+        except Exception:  # noqa: BLE001 - skip normalization when fixture record map is malformed
+            continue
+        if resolved is not None:
+            args[key] = resolved
+    return args
 
 
 def _prune_sessions(now: float) -> None:
@@ -740,7 +777,11 @@ async def dispatch_fixture_tool(
             session.next_interaction += 1
             return _apply_interaction(session, expected, tool_name, world=world, arguments=arguments)
 
-        expected = _lookup_interaction(world, tool_name, arguments)
+        expected = _lookup_interaction(
+            world,
+            tool_name,
+            _normalize_fixture_lookup_arguments(world, arguments),
+        )
         if expected is None and tool_name == "get_task":
             task_id = arguments.get("uuid")
             if isinstance(task_id, str):
@@ -779,6 +820,7 @@ __all__ = [
     "FixtureInteraction",
     "FixtureWorld",
     "dispatch_fixture_tool",
+    "fixture_set_includes_tool",
     "fixture_state_snapshot",
     "fixture_workflow_instance_exists",
     "get_fixture_initial_state_value",

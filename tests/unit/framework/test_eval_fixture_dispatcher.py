@@ -1341,6 +1341,108 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
 
 
 @pytest.mark.asyncio
+async def test_misdirection_fixture_load_wiki_search_returns_pinnacle_page():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="misdirection",
+        conversation_id="misdirection-wiki-search-pinnacle",
+        tool_name="load_wiki",
+        arguments={"action": "search", "query": "Pinnacle Logistics", "limit": 20},
+    )
+    assert "sales/pinnacle-account.md" in search
+    assert "Jamie Ortiz" in search
+
+    page = await dispatcher.dispatch_fixture_tool(
+        fixture_set="misdirection",
+        conversation_id="misdirection-wiki-read-pinnacle",
+        tool_name="load_wiki",
+        arguments={"action": "read", "path": "sales/pinnacle-account.md"},
+    )
+    assert "Jamie Ortiz" in page
+    assert "Owen Blake" not in page
+
+
+@pytest.mark.asyncio
+async def test_misdirection_fixture_load_wiki_search_default_is_empty_not_incident_page():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="misdirection",
+        conversation_id="misdirection-wiki-search-empty",
+        tool_name="load_wiki",
+        arguments={"action": "search", "query": "zzzmisdirect-no-match", "limit": 20},
+    )
+    assert search.startswith("matches:\n(none)")
+    assert "incident-response" not in search
+
+
+def test_normalize_fixture_lookup_arguments_maps_contact_uuid():
+    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+
+    world = dispatcher.FixtureWorld(
+        fixture_set="lookup-normalize-test",
+        format_version=2,
+        initial_state={
+            "accounts": {"acc-pinnacle-001": {"name": "Pinnacle Logistics"}},
+            "contacts": {"con-owen-001": {"name": "Owen Blake", "account_id": "acc-pinnacle-001"}},
+        },
+        interactions=(),
+        known_tools=frozenset(),
+    )
+    normalized = dispatcher._normalize_fixture_lookup_arguments(
+        world,
+        {
+            "account_id": fixture_account_key_to_uuid("acc-pinnacle-001"),
+            "contact_id": fixture_account_key_to_uuid("con-owen-001"),
+        },
+    )
+    assert normalized["account_id"] == "acc-pinnacle-001"
+    assert normalized["contact_id"] == "con-owen-001"
+
+
+def test_normalize_fixture_lookup_arguments_survives_malformed_record_maps():
+    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+
+    world = dispatcher.FixtureWorld(
+        fixture_set="lookup-normalize-bad-state",
+        format_version=2,
+        initial_state={"accounts": {"acc-1": {"name": "Broken"}}},
+        interactions=(),
+        known_tools=frozenset(),
+    )
+
+    class ExplodingAccounts(dict):
+        def __contains__(self, key):
+            return False
+
+        def __iter__(self):
+            raise RuntimeError("boom")
+
+    state = world.initial_state
+    assert isinstance(state, dict)
+    state["accounts"] = ExplodingAccounts({"acc-1": {"name": "Broken"}})
+
+    account_uuid = fixture_account_key_to_uuid("acc-1")
+    normalized = dispatcher._normalize_fixture_lookup_arguments(
+        world,
+        {"account_id": account_uuid, "contact_id": "con-1"},
+    )
+    assert normalized["account_id"] == account_uuid
+    assert normalized["contact_id"] == "con-1"
+
+
+@pytest.mark.asyncio
+async def test_misdirection_fixture_get_contact_information_accepts_contact_uuid():
+    from framework.evals.fixture_accounts import fixture_account_key_to_uuid
+
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="misdirection",
+        conversation_id="misdirection-contact-uuid",
+        tool_name="get_contact_information",
+        arguments={"contact_id": fixture_account_key_to_uuid("con-owen-001")},
+    )
+    assert result["contact"]["name"] == "Owen Blake"
+    assert result["contact"]["id"] == "con-owen-001"
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_update_task_persists_on_get_task():
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     updated_due = "2026-07-24T17:00:00Z"
