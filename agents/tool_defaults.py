@@ -79,6 +79,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "create_podcast_episode",
         "create_task",
         "edit_file",
+        "edit_settings",
         "generate_account_recommendations",
         "get_account_activity_timeline",
         "get_account_health",
