@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -25,6 +25,7 @@ from framework.execution.scoped_runtime import merge_runtime_effective_model_pol
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
+    get_agentflow_model_catalog_ids,
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
@@ -155,59 +156,88 @@ async def list_agents() -> list[dict]:
     return response_agents
 
 
+def _model_info_dict(
+    model_str: str,
+    *,
+    assigned_helpers: list[str] | None = None,
+) -> dict | None:
+    spec = get_model_spec(model_str)
+    provider = get_model_provider(model_str, default="unknown")
+    if not spec or "/" not in model_str:
+        return None
+
+    model_name = spec.name
+    model_info: dict = {
+        "id": model_str,
+        "name": model_name,
+        "provider": provider,
+        "description": spec.description or f"{model_name} model",
+        "capabilities": {
+            "contextWindow": spec.context_window,
+            "supportsVision": supports_vision(model_str),
+            "supportsStreaming": True,
+            "supportsTools": spec.supports_tools,
+            "supportsReasoning": spec.supported_reasoning_efforts is not None,
+            "supportsTextVerbosity": spec.supported_text_verbosity is not None,
+            "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
+            "supportsSamplingParameters": spec.supports_sampling_params,
+            "supportsTopP": spec.supports_top_p,
+        },
+        "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+        "defaultReasoningEffort": get_default_reasoning_effort(model_str),
+        "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
+        "available": True,
+        "byoAllowed": True,
+        "assignedHelpers": assigned_helpers or [],
+    }
+    if spec.cost_per_1k_tokens is not None:
+        model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
+    if spec.max_tokens is not None:
+        model_info["maxTokens"] = spec.max_tokens
+    model_info["releasedAt"] = spec.released_at
+    return model_info
+
+
 @router.get(
     "/models",
     summary="List Available Models",
 )
-async def list_available_models(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[dict]:
+async def list_available_models(
+    scope: str = Query(
+        "tenant",
+        description=(
+            "tenant: models enabled for the current tenant (default). "
+            "catalog: full AgentFlow chat catalog, including open-source models."
+        ),
+    ),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> list[dict]:
     available_models: list[dict] = []
-    tenant_service = get_tenant_llm_service()
-    tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(current_user.tenant_name)
-    policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
-    model_ids = get_available_chat_model_ids(policy)
-    helpers_by_model: dict[str, list[str]] = {}
-    for helper in AgentFlowLLMHelper:
-        resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
-        if resolved is not None:
-            helpers_by_model.setdefault(resolved.model, []).append(helper.value)
+    normalized_scope = scope.strip().lower()
+    if normalized_scope not in {"tenant", "catalog"}:
+        normalized_scope = "tenant"
+
+    if normalized_scope == "catalog":
+        model_ids = get_agentflow_model_catalog_ids()
+        helpers_by_model: dict[str, list[str]] = {}
+    else:
+        tenant_service = get_tenant_llm_service()
+        tenant_policy, helper_models = await tenant_service.get_model_policy_with_helpers(current_user.tenant_name)
+        policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
+        model_ids = get_available_chat_model_ids(policy)
+        helpers_by_model = {}
+        for helper in AgentFlowLLMHelper:
+            resolved = TenantLLMService.helper_model_for_policy(policy, helper_models, helper)
+            if resolved is not None:
+                helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
     for model_str in sort_model_ids_for_display(model_ids):
-        spec = get_model_spec(model_str)
-        provider = get_model_provider(model_str, default="unknown")
-        if not spec or "/" not in model_str:
-            continue
+        model_info = _model_info_dict(
+            model_str,
+            assigned_helpers=helpers_by_model.get(model_str, []),
+        )
+        if model_info is not None:
+            available_models.append(model_info)
 
-        model_name = spec.name
-        model_info: dict = {
-            "id": model_str,
-            "name": model_name,
-            "provider": provider,
-            "description": spec.description or f"{model_name} model",
-            "capabilities": {
-                "contextWindow": spec.context_window,
-                "supportsVision": supports_vision(model_str),
-                "supportsStreaming": True,
-                "supportsTools": spec.supports_tools,
-                "supportsReasoning": spec.supported_reasoning_efforts is not None,
-                "supportsTextVerbosity": spec.supported_text_verbosity is not None,
-                "supportsJsonSchemaResponseFormat": spec.supports_json_schema_response_format,
-                "supportsSamplingParameters": spec.supports_sampling_params,
-                "supportsTopP": spec.supports_top_p,
-            },
-            "supportedReasoningEfforts": spec.supported_reasoning_efforts,
-            "defaultReasoningEffort": get_default_reasoning_effort(model_str),
-            "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
-            "available": True,
-            "byoAllowed": True,
-            "assignedHelpers": helpers_by_model.get(model_str, []),
-        }
-        if spec.cost_per_1k_tokens is not None:
-            model_info["costPer1kTokens"] = spec.cost_per_1k_tokens
-        if spec.max_tokens is not None:
-            model_info["maxTokens"] = spec.max_tokens
-        model_info["releasedAt"] = spec.released_at
-
-        available_models.append(model_info)
-
-    logger.info(f"Returning {len(available_models)} available models")
+    logger.info(f"Returning {len(available_models)} available models (scope={normalized_scope})")
     return available_models

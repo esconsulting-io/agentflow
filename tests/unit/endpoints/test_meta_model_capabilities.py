@@ -51,7 +51,10 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
 
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: _TenantService())
 
-    models = await meta.list_available_models(current_user=SimpleNamespace(tenant_name="tenant-a"))
+    models = await meta.list_available_models(
+        scope="tenant",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
 
     assert [model["id"] for model in models] == [supported_model]
     assert models[0]["capabilities"]["supportsTools"] is True

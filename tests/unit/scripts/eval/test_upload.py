@@ -70,7 +70,7 @@ def test_trace_identity_does_not_treat_numeric_root_slug_as_turn_suffix() -> Non
 
     assert upload_module._trace_upload_identity(trace) == ("customer_tier", 2, 3)
     assert upload_module._trace_upload_identity(trace, preserve_root=True) == (
-        "customer_tier__root_t0",
+        "customer_tier__t0",
         2,
         3,
     )
@@ -204,8 +204,54 @@ def test_build_run_payload_preserves_root_suffixes_when_score_identities_collide
     )
 
     assert [score["scenario_id"] for score in payload["scores"]] == [
-        "scenario__root_mainagent",
-        "scenario__root_recordsagent",
+        "scenario__mainagent",
+        "scenario__recordsagent",
+    ]
+
+
+def test_build_run_payload_shortens_colliding_root_scenario_ids(tmp_path: Path) -> None:
+    scored_path = tmp_path / "scored.tsv"
+    long_eval = "misdirect_wiki_crm_contradiction_renewal_01__root_modelcouncilagent_t0"
+    columns = [
+        "eval_id",
+        "run_index",
+        "quality",
+        "correctness",
+        "completeness",
+        "tool_selection",
+        "formatting",
+        "safety",
+        "passed",
+        "primary_failure",
+        "latency_ms",
+        "cost_usd",
+        "critique",
+    ]
+    values = ["0", "1", "1", "1", "1", "1", "1", "true", "none", "10", "0.01", "ok"]
+    scored_path.write_text(
+        "\n".join(
+            [
+                "\t".join(columns),
+                "\t".join([long_eval.replace("modelcouncilagent", "mainagent"), *values]),
+                "\t".join([long_eval, *values]),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    payload = upload_module.build_run_payload(
+        scored_tsv=str(scored_path),
+        run_log=None,
+        dataset_id="misdirection_15",
+        tag="multi-root",
+        commit_sha="abc123",
+    )
+
+    scenario_ids = [score["scenario_id"] for score in payload["scores"]]
+    assert all(len(scenario_id) <= 64 for scenario_id in scenario_ids)
+    assert scenario_ids == [
+        "misdirect_wiki_crm_contradiction_renewal_01__mainagent",
+        "misdirect_wiki_crm_contradiction_renewal_01__modelcouncilagent",
     ]
 
 
@@ -291,8 +337,8 @@ def test_upload_run_preserves_root_suffixes_when_trace_identities_collide(monkey
 
     assert result == {"id": "run-1"}
     assert put_urls == [
-        "https://dashboard.example/api/runs/run-1/traces/scenario__root_mainagent/0/0",
-        "https://dashboard.example/api/runs/run-1/traces/scenario__root_recordsagent/0/0",
+        "https://dashboard.example/api/runs/run-1/traces/scenario__mainagent/0/0",
+        "https://dashboard.example/api/runs/run-1/traces/scenario__recordsagent/0/0",
     ]
 
 

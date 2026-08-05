@@ -1,0 +1,805 @@
+"""Local eval runner daemon for the AgentFlow Evals dashboard.
+
+Polls the eval dashboard for pending jobs, executes run -> judge -> upload,
+and reports progress back. Also ticks due schedules so recurring evals enqueue
+automatically.
+
+Usage:
+    # Terminal 1: dashboard + D1
+    cd agentflow-evals && npm run dev:worker
+
+    # Terminal 2: AgentFlow API
+    cd agentflow && make dev-db
+
+    # Terminal 3: runner
+    cd agentflow
+    EVALS_DASHBOARD_URL=http://localhost:8787/api \\
+    EVALS_API_TOKEN=local-dev-token \\
+    uv run python -m scripts.eval.local_runner
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+# Capture shell env before scripts.eval.utils load_dotenv(override=True) runs on import.
+_SHELL_DASHBOARD_URL = os.environ.get("EVALS_DASHBOARD_URL")
+
+import httpx  # noqa: E402
+
+from scripts.eval.utils import (  # noqa: E402
+    PROJECT_ROOT,
+    base_eval_scenario_id,
+    build_dashboard_headers,
+    dashboard_api_base,
+    default_eval_artifact_dir,
+    load_eval_scenarios,
+    load_local_eval_scenarios,
+)
+
+DEFAULT_POLL_SECONDS = 5.0
+UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
+_RESULTS_EVAL_ID_RE = re.compile(r"^[\w-]+__root_[a-z0-9-]+_t\d+$")
+
+# Fixture sets for hosted datasets when running locally (deterministic, no GraphQL).
+DATASET_FIXTURE_SETS: dict[str, str] = {
+    "core_100": "core",
+    "core_workflows": "core",
+    "misdirection_15": "misdirection",
+    "demo_smoke": "demo",
+    "local_demo_smoke": "demo",
+    "automated_evals": "core",
+}
+
+
+def resolve_dashboard_url(api_base: str | None = None) -> str:
+    """Prefer explicit CLI/shell dashboard URL over values loaded from .env."""
+    if api_base and api_base.strip():
+        return api_base.strip().rstrip("/")
+    if _SHELL_DASHBOARD_URL and _SHELL_DASHBOARD_URL.strip():
+        return _SHELL_DASHBOARD_URL.strip().rstrip("/")
+    return dashboard_api_base()
+
+
+@dataclass(frozen=True)
+class EvalJob:
+    id: str
+    batch_id: str
+    dataset_id: str
+    model: str
+    tag: str
+    config: dict[str, Any]
+
+
+class DashboardClient:
+    def __init__(self, api_base: str | None = None, runner_id: str = "local-runner") -> None:
+        self.base = resolve_dashboard_url(api_base)
+        self.runner_id = runner_id
+        self.headers = build_dashboard_headers(content_type=True)
+
+    def _url(self, path: str) -> str:
+        return f"{self.base}{path}"
+
+    def tick_schedules(self) -> int:
+        resp = httpx.post(
+            self._url("/eval-runner/schedules/tick"),
+            headers=self.headers,
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return int(data.get("enqueued_batches", 0))
+
+    def claim_job(self) -> EvalJob | None:
+        resp = httpx.post(
+            self._url("/eval-runner/jobs/claim"),
+            headers=self.headers,
+            json={"runner_id": self.runner_id},
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        raw = payload.get("job")
+        if not raw:
+            return None
+        return EvalJob(
+            id=str(raw["id"]),
+            batch_id=str(raw["batch_id"]),
+            dataset_id=str(raw["dataset_id"]),
+            model=str(raw.get("model") or ""),
+            tag=str(raw["tag"]),
+            config=dict(raw.get("config") or {}),
+        )
+
+    def patch_job(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        phase: str | None = None,
+        progress: dict[str, Any] | None = None,
+        run_id: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        body: dict[str, Any] = {}
+        if status is not None:
+            body["status"] = status
+        if phase is not None:
+            body["phase"] = phase
+        if progress is not None:
+            body["progress"] = progress
+        if run_id is not None:
+            body["run_id"] = run_id
+        if error_message is not None:
+            body["error_message"] = error_message
+
+        resp = httpx.patch(
+            self._url(f"/eval-runner/jobs?id={job_id}"),
+            headers=self.headers,
+            json=body,
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+
+
+def _resolve_git_commit() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return result.stdout.strip() if result.returncode == 0 else "unknown"
+    except OSError:
+        return "unknown"
+
+
+def _hostname() -> str:
+    return socket.gethostname()
+
+
+DEFAULT_EVAL_AGENT_NAME = "MainAgent"
+
+
+def _agent_selection_multiplier(config: dict[str, Any]) -> int:
+    """Dashboard eval jobs always replay MainAgent once per scenario."""
+    _ = config
+    return 1
+
+
+def _local_dataset_path(dataset_id: str) -> Path | None:
+    root = PROJECT_ROOT / "eval_datasets"
+    for candidate in (
+        root / "local" / f"{dataset_id}.json",
+        root / "scheduled" / f"dataset_{dataset_id}.json",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _local_turn_counts(dataset_id: str) -> dict[str, int]:
+    local_path = _local_dataset_path(dataset_id)
+    if local_path is None:
+        return {}
+    try:
+        payload = json.loads(local_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, list):
+        return {}
+    counts: dict[str, int] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        scenario_id = item.get("id")
+        turns = item.get("turns")
+        if isinstance(scenario_id, str) and scenario_id.strip() and isinstance(turns, list):
+            counts[scenario_id.strip()] = len(turns)
+    return counts
+
+
+def _load_replay_datasets(dataset_id: str, config: dict[str, Any]):
+    dataset_file = config.get("dataset_file")
+    if isinstance(dataset_file, str) and dataset_file.strip():
+        return load_local_eval_scenarios(dataset_file.strip())
+
+    try:
+        return load_eval_scenarios(dataset_id)
+    except (ValueError, httpx.HTTPError, OSError):
+        return []
+
+
+def _parse_results_eval_id(line: str) -> str | None:
+    if not line.strip():
+        return None
+    eval_id = line.split("\t", 1)[0].strip()
+    if not _RESULTS_EVAL_ID_RE.fullmatch(eval_id):
+        return None
+    return eval_id
+
+
+def _iter_results_eval_ids(results_path: Path):
+    with results_path.open("r", encoding="utf-8") as handle:
+        if not handle.readline():
+            return
+        for line in handle:
+            eval_id = _parse_results_eval_id(line)
+            if eval_id is not None:
+                yield eval_id
+
+
+def _expected_turn_counts(dataset_id: str, config: dict[str, Any]) -> dict[str, int]:
+    datasets = _load_replay_datasets(dataset_id, config)
+    agent_multiplier = _agent_selection_multiplier(config)
+    if datasets:
+        return {dataset.id: len(dataset.turns) * agent_multiplier for dataset in datasets}
+
+    local_counts = _local_turn_counts(dataset_id)
+    if local_counts:
+        return {scenario_id: turns * agent_multiplier for scenario_id, turns in local_counts.items()}
+    return {}
+
+
+def _estimate_total_turns(dataset_id: str, config: dict[str, Any]) -> int:
+    expected = _expected_turn_counts(dataset_id, config)
+    return sum(expected.values())
+
+
+def _estimate_total_scenarios(dataset_id: str, config: dict[str, Any] | None = None) -> int:
+    if config is None:
+        config = {}
+    return len(_expected_turn_counts(dataset_id, config))
+
+
+def _count_completed_turns(results_path: Path, _dataset_id: str, _config: dict[str, Any]) -> int:
+    if not results_path.exists():
+        return 0
+    return sum(1 for _eval_id in _iter_results_eval_ids(results_path))
+
+
+def _count_completed_scenarios(
+    results_path: Path,
+    dataset_id: str,
+    config: dict[str, Any],
+) -> int:
+    expected_rows = _expected_turn_counts(dataset_id, config)
+    if not expected_rows or not results_path.exists():
+        return 0
+
+    rows_by_scenario: dict[str, int] = {}
+    for eval_id in _iter_results_eval_ids(results_path):
+        scenario_id = base_eval_scenario_id(eval_id)
+        rows_by_scenario[scenario_id] = rows_by_scenario.get(scenario_id, 0) + 1
+
+    completed = 0
+    for scenario_id, needed in expected_rows.items():
+        if rows_by_scenario.get(scenario_id, 0) >= needed:
+            completed += 1
+    return completed
+
+
+def _progress_poller(
+    client: DashboardClient,
+    job_id: str,
+    results_path: Path,
+    dataset_id: str,
+    config: dict[str, Any],
+    total: int,
+    stop_event: threading.Event,
+) -> None:
+    while not stop_event.wait(3.0):
+        completed = _count_completed_scenarios(results_path, dataset_id, config)
+        client.patch_job(
+            job_id,
+            status="running",
+            phase="replay",
+            progress={
+                "phase": "replay",
+                "completed": completed,
+                "total": total or None,
+                "message": f"Replay {completed}/{total or '?'} scenarios",
+            },
+        )
+
+
+def _extract_error_message(output: str, fallback: str) -> str:
+    for line in reversed(output.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("Upload failed:"):
+            return stripped.removeprefix("Upload failed:").strip()
+        if stripped.startswith("ERROR:"):
+            return stripped.removeprefix("ERROR:").strip()
+        if "connection refused at" in stripped.lower():
+            return stripped
+        if "Preflight failed" in stripped:
+            return "Preflight failed — is AgentFlow running? Try: make dev-db"
+        if stripped.startswith("[FAIL] Agentflow server:"):
+            return stripped.removeprefix("[FAIL]").strip()
+        if stripped.startswith("✗ Agentflow server:"):
+            return stripped.lstrip("✗ ").strip()
+    if "ConnectError" in output or "connection refused" in output.lower():
+        return "Cannot reach AgentFlow API. Start it with: make dev-db (expected at http://localhost:8001)"
+    if "ReadError" in output:
+        return (
+            "AgentFlow API connection dropped. Ensure `make dev-db` is running and healthy at the configured base URL."
+        )
+    return fallback
+
+
+def _resolve_base_url(config: dict[str, Any]) -> str:
+    raw = config.get("base_url")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().rstrip("/")
+    env_url = os.environ.get("AGENTFLOW_URL") or os.environ.get("EVAL_BASE_URL")
+    if env_url and env_url.strip():
+        return env_url.strip().rstrip("/")
+    return "http://localhost:8001"
+
+
+def _resolve_fixture_set(job: EvalJob, config: dict[str, Any]) -> str | None:
+    raw = config.get("fixture_set")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return DATASET_FIXTURE_SETS.get(job.dataset_id)
+
+
+def _check_agentflow_health(base_url: str) -> str | None:
+    """Return an error message when AgentFlow is unreachable."""
+    try:
+        resp = httpx.get(f"{base_url}/health", timeout=5.0)
+    except httpx.ConnectError:
+        return f"AgentFlow not reachable at {base_url}. Start it with: cd agentflow && make dev-db"
+    except httpx.ReadError as exc:
+        return (
+            f"AgentFlow at {base_url} reset the connection ({exc}). "
+            "The container is likely crash-looping — run: docker logs agentflow-dev. "
+            "Common local fix: set CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=false in .env "
+            "or ENVIRONMENT=development, then restart with make dev-db."
+        )
+    except httpx.HTTPError as exc:
+        return f"AgentFlow health check failed at {base_url}: {exc}"
+
+    if resp.status_code != 200:
+        return f"AgentFlow at {base_url} returned HTTP {resp.status_code}"
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        return f"AgentFlow at {base_url} returned a non-JSON health response"
+
+    status = payload.get("status") if isinstance(payload, dict) else None
+    if status not in ("healthy", "degraded"):
+        return f"AgentFlow at {base_url} is not healthy (status={status!r})"
+    return None
+
+
+def _append_m2m_args(cmd: list[str]) -> None:
+    """Forward M2M credentials from the environment to run.py when configured."""
+    env_map = {
+        "--m2m-tenant": "EVAL_M2M_TENANT",
+        "--m2m-user-id": "EVAL_M2M_USER_ID",
+        "--m2m-auth0-domain": "AGENTFLOW_M2M_AUTH0_DOMAIN",
+        "--m2m-client-id": "EVAL_M2M_CLIENT_ID",
+        "--m2m-client-secret": "EVAL_M2M_CLIENT_SECRET",
+        "--m2m-audience": "EVAL_M2M_AUDIENCE",
+        "--m2m-scope": "EVAL_M2M_SCOPE",
+        "--m2m-token-url": "EVAL_M2M_TOKEN_URL",
+        "--auth-token": "EVAL_M2M_TOKEN",
+    }
+    for flag, env_key in env_map.items():
+        value = os.environ.get(env_key)
+        if value and value.strip():
+            cmd.extend([flag, value.strip()])
+
+
+def _m2m_configured() -> bool:
+    tenant = os.environ.get("EVAL_M2M_TENANT", "").strip()
+    user_id = os.environ.get("EVAL_M2M_USER_ID", "").strip()
+    token = os.environ.get("EVAL_M2M_TOKEN", "").strip()
+    has_client = all(
+        os.environ.get(key, "").strip() for key in ("EVAL_M2M_CLIENT_ID", "EVAL_M2M_CLIENT_SECRET", "EVAL_M2M_AUDIENCE")
+    )
+    return bool(tenant and user_id and (token or has_client))
+
+
+def _resolve_auth_mode(config: dict[str, Any]) -> str:
+    raw = config.get("auth_mode")
+    mode = raw.strip().lower() if isinstance(raw, str) and raw.strip() else "auto"
+    if mode == "m2m" and not _m2m_configured():
+        print(
+            "WARNING: job requested auth_mode=m2m but M2M credentials are not configured; using auto",
+            file=sys.stderr,
+        )
+        return "auto"
+    return mode
+
+
+def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> list[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "scripts.eval.run",
+        "--dataset",
+        job.dataset_id,
+        "--tag",
+        job.tag,
+        "--output",
+        str(results_path),
+    ]
+
+    dataset_file = config.get("dataset_file")
+    if isinstance(dataset_file, str) and dataset_file.strip():
+        cmd = [
+            sys.executable,
+            "-m",
+            "scripts.eval.run",
+            "--dataset-file",
+            dataset_file.strip(),
+            "--tag",
+            job.tag,
+            "--output",
+            str(results_path),
+        ]
+
+    if job.model:
+        cmd.extend(["--model", job.model])
+
+    base_url = _resolve_base_url(config)
+    cmd.extend(["--base-url", base_url])
+
+    auth_mode = _resolve_auth_mode(config)
+    fixture_set = _resolve_fixture_set(job, config)
+    # auto may resolve to user auth from .env tokens, but fixture-set needs M2M or none+dev bypass
+    if fixture_set and auth_mode == "auto" and not _m2m_configured():
+        auth_mode = "none"
+    cmd.extend(["--auth-mode", auth_mode])
+
+    _append_m2m_args(cmd)
+
+    # Eval runner jobs always use MainAgent; ignore legacy queued config values.
+    cmd.extend(["--agent-selection", "single", "--agent-name", DEFAULT_EVAL_AGENT_NAME])
+
+    if fixture_set:
+        cmd.extend(["--fixture-set", fixture_set])
+        if auth_mode in {"none", "auto"}:
+            cmd.append("--allow-unauthenticated-fixtures")
+
+    skip_preflight = config.get("skip_preflight", True)
+    if skip_preflight is not False:
+        cmd.append("--skip-preflight")
+
+    concurrency = config.get("concurrency")
+    if isinstance(concurrency, int) and concurrency > 1:
+        cmd.extend(["--concurrency", str(concurrency)])
+
+    return cmd
+
+
+def _build_judge_cmd(
+    job: EvalJob,
+    results_path: Path,
+    scored_path: Path,
+    config: dict[str, Any],
+) -> list[str]:
+    dataset_file = config.get("dataset_file")
+    if isinstance(dataset_file, str) and dataset_file.strip():
+        cmd = [
+            sys.executable,
+            "-m",
+            "scripts.eval.judge",
+            "--dataset-file",
+            dataset_file.strip(),
+            "--results",
+            str(results_path),
+            "--output",
+            str(scored_path),
+        ]
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "scripts.eval.judge",
+            "--dataset",
+            job.dataset_id,
+            "--results",
+            str(results_path),
+            "--output",
+            str(scored_path),
+        ]
+
+    judge_model = config.get("judge_model")
+    if isinstance(judge_model, str) and judge_model.strip():
+        cmd.extend(["--judge-model", judge_model.strip()])
+
+    judge_concurrency = config.get("judge_concurrency")
+    if isinstance(judge_concurrency, int) and judge_concurrency > 1:
+        cmd.extend(["--concurrency", str(judge_concurrency)])
+
+    return cmd
+
+
+def _build_upload_cmd(
+    job: EvalJob,
+    scored_path: Path,
+    _config: dict[str, Any],
+    commit: str,
+    api_base: str,
+) -> list[str]:
+    output_dir = scored_path.parent
+    run_log = output_dir / "results.log"
+    trace_jsonl = output_dir / "results.traces.jsonl"
+    cmd = [
+        sys.executable,
+        "-m",
+        "scripts.eval.upload",
+        "--scored",
+        str(scored_path),
+        "--dataset-id",
+        job.dataset_id,
+        "--tag",
+        job.tag,
+        "--commit",
+        commit,
+        "--api-base",
+        api_base,
+    ]
+    if run_log.is_file():
+        cmd.extend(["--run-log", str(run_log)])
+    if trace_jsonl.is_file():
+        cmd.extend(["--trace-jsonl", str(trace_jsonl)])
+    return cmd
+
+
+def _run_subprocess(cmd: list[str]) -> tuple[int, str]:
+    proc = subprocess.run(
+        cmd,
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    return proc.returncode, output
+
+
+def execute_job(client: DashboardClient, job: EvalJob) -> None:
+    config = job.config
+    base_url = _resolve_base_url(config)
+    health_error = _check_agentflow_health(base_url)
+    if health_error:
+        client.patch_job(
+            job.id,
+            status="failed",
+            phase="done",
+            error_message=health_error,
+            progress={"phase": "replay", "message": health_error},
+        )
+        print(f"Job {job.id} skipped: {health_error}", file=sys.stderr)
+        return
+
+    output_dir = Path(default_eval_artifact_dir()) / "runner" / job.id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    results_path = output_dir / "results.tsv"
+    scored_path = output_dir / "scored.tsv"
+    total = _estimate_total_scenarios(job.dataset_id, config)
+
+    client.patch_job(
+        job.id,
+        status="running",
+        phase="replay",
+        progress={
+            "phase": "replay",
+            "completed": 0,
+            "total": total or None,
+            "message": f"Starting replay ({total or '?'} scenarios)",
+        },
+    )
+
+    stop_event = threading.Event()
+    poller = threading.Thread(
+        target=_progress_poller,
+        args=(client, job.id, results_path, job.dataset_id, config, total, stop_event),
+        daemon=True,
+    )
+    poller.start()
+
+    run_cmd = _build_run_cmd(job, results_path, config)
+    run_code, run_output = _run_subprocess(run_cmd)
+    stop_event.set()
+    poller.join(timeout=1.0)
+
+    if run_code != 0:
+        client.patch_job(
+            job.id,
+            status="failed",
+            phase="done",
+            error_message=_extract_error_message(
+                run_output,
+                f"Replay failed with exit code {run_code}",
+            ),
+            progress={"phase": "replay", "message": "Replay failed"},
+        )
+        return
+
+    client.patch_job(
+        job.id,
+        status="running",
+        phase="judge",
+        progress={"phase": "judge", "message": "Scoring with LLM judge"},
+    )
+
+    judge_cmd = _build_judge_cmd(job, results_path, scored_path, config)
+    judge_code, _judge_output = _run_subprocess(judge_cmd)
+    if judge_code != 0:
+        client.patch_job(
+            job.id,
+            status="failed",
+            phase="done",
+            error_message=f"Judge failed with exit code {judge_code}",
+            progress={"phase": "judge", "message": "Judge failed"},
+        )
+        return
+
+    upload_enabled = config.get("upload", True)
+    if upload_enabled is False:
+        client.patch_job(
+            job.id,
+            status="completed",
+            phase="done",
+            progress={"phase": "done", "message": "Completed (upload skipped)"},
+        )
+        return
+
+    client.patch_job(
+        job.id,
+        status="running",
+        phase="upload",
+        progress={"phase": "upload", "message": "Uploading results to dashboard"},
+    )
+
+    commit = _resolve_git_commit()
+    api_base = resolve_dashboard_url(config.get("dashboard_url"))
+    upload_cmd = _build_upload_cmd(job, scored_path, config, commit, api_base)
+    upload_code, upload_output = _run_subprocess(upload_cmd)
+    if upload_code != 0:
+        client.patch_job(
+            job.id,
+            status="failed",
+            phase="done",
+            error_message=_extract_error_message(
+                upload_output,
+                f"Upload failed with exit code {upload_code}",
+            ),
+            progress={"phase": "upload", "message": "Upload failed"},
+        )
+        return
+
+    run_id: str | None = None
+    match = UPLOAD_RUN_ID_RE.search(upload_output)
+    if match:
+        run_id = match.group(1)
+
+    client.patch_job(
+        job.id,
+        status="completed",
+        phase="done",
+        run_id=run_id,
+        progress={"phase": "done", "message": "Completed"},
+    )
+
+
+def run_daemon(
+    *,
+    poll_seconds: float,
+    api_base: str | None,
+    runner_id: str,
+    once: bool,
+) -> int:
+    client = DashboardClient(api_base=api_base, runner_id=runner_id)
+    print(f"Eval runner started (poll={poll_seconds}s, dashboard={client.base}, id={runner_id})")
+    if "syncly-prod.workers.dev" in client.base:
+        print(
+            "WARNING: Using production dashboard. Eval-runner APIs may 404 until deployed. "
+            "For local dev: EVALS_DASHBOARD_URL=http://localhost:8787/api",
+            file=sys.stderr,
+        )
+
+    while True:
+        try:
+            enqueued = client.tick_schedules()
+            if enqueued:
+                print(f"Enqueued {enqueued} scheduled batch(es)")
+        except httpx.HTTPError as exc:
+            print(f"Schedule tick failed: {exc}", file=sys.stderr)
+
+        try:
+            job = client.claim_job()
+        except httpx.HTTPError as exc:
+            print(f"Claim failed: {exc}", file=sys.stderr)
+            job = None
+
+        if job:
+            print(f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'} tag={job.tag}")
+            try:
+                execute_job(client, job)
+                print(f"Job {job.id} finished")
+            except httpx.HTTPError as exc:
+                print(f"Failed to update job status: {exc}", file=sys.stderr)
+            except OSError as exc:
+                with contextlib.suppress(httpx.HTTPError):
+                    client.patch_job(
+                        job.id,
+                        status="failed",
+                        phase="done",
+                        error_message=str(exc),
+                    )
+                print(f"Job {job.id} failed: {exc}", file=sys.stderr)
+            if once:
+                return 0
+
+        if once and not job:
+            print("No pending jobs")
+            return 0
+
+        time.sleep(poll_seconds)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Local eval runner daemon for the eval dashboard")
+    parser.add_argument(
+        "--poll-seconds",
+        type=float,
+        default=float(os.environ.get("EVAL_RUNNER_POLL_SECONDS", DEFAULT_POLL_SECONDS)),
+        help="Seconds between queue polls",
+    )
+    parser.add_argument(
+        "--api-base",
+        default=_SHELL_DASHBOARD_URL,
+        help="Eval dashboard API base URL (shell EVALS_DASHBOARD_URL wins over .env)",
+    )
+    parser.add_argument(
+        "--runner-id",
+        default=os.environ.get("EVAL_RUNNER_ID") or f"{_hostname()}-runner",
+        help="Runner identity recorded on claimed jobs",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Process at most one job (or tick schedules) then exit",
+    )
+    args = parser.parse_args()
+
+    if args.poll_seconds <= 0:
+        print("ERROR: --poll-seconds must be > 0", file=sys.stderr)
+        return 2
+
+    return run_daemon(
+        poll_seconds=args.poll_seconds,
+        api_base=args.api_base,
+        runner_id=args.runner_id,
+        once=args.once,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

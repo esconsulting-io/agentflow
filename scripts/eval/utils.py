@@ -103,6 +103,22 @@ def dashboard_scenario_id(eval_id: str) -> str:
     return remainder.split("/", 1)[1]
 
 
+def disambiguated_dashboard_scenario_id(eval_id: str, *, max_len: int = 64) -> str:
+    """Return a dashboard-safe scenario id when multiple agent roots share one scenario."""
+    scenario_part, _turn = split_eval_turn_suffix(eval_id)
+    root_match = _EVAL_ROOT_SUFFIX_RE.search(scenario_part)
+    if not root_match:
+        return dashboard_scenario_id(eval_id)[:max_len]
+
+    base = dashboard_scenario_id(strip_eval_root_suffix(scenario_part))
+    root_slug = scenario_part[root_match.start() + len("__root_") :]
+    candidate = f"{base}__{root_slug}"
+    if len(candidate) <= max_len:
+        return candidate
+    budget = max(max_len - len(base) - 2, 1)
+    return f"{base}__{root_slug[:budget]}"
+
+
 def run_log_key(eval_id: str, run_index: int) -> str:
     """Compose the run-log block id for a replay of `eval_id` at `run_index`.
 

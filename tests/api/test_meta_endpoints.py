@@ -469,6 +469,33 @@ async def test_models_exposes_default_openrouter_model(client_with_stub_registry
 
 
 @pytest.mark.asyncio
+async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+        ),
+    )
+
+    async with client_with_stub_registry as client:
+        tenant_response = await client.get("/api/v1/models")
+        catalog_response = await client.get("/api/v1/models", params={"scope": "catalog"})
+
+    assert tenant_response.status_code == 200
+    assert [item["id"] for item in tenant_response.json()] == ["openai/gpt-5.4-mini"]
+
+    assert catalog_response.status_code == 200
+    catalog_ids = [item["id"] for item in catalog_response.json()]
+    assert "openai/gpt-5.4-mini" in catalog_ids
+    assert "openrouter/meta-llama/llama-3.3-70b-instruct" in catalog_ids
+    assert len(catalog_ids) > len(tenant_response.json())
+
+
+@pytest.mark.asyncio
 async def test_models_not_mounted_at_root(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/models")

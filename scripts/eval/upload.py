@@ -33,6 +33,7 @@ from scripts.eval.utils import (
     build_dashboard_headers,
     dashboard_api_base,
     dashboard_scenario_id,
+    disambiguated_dashboard_scenario_id,
     normalize_dataset_id,
     parse_logged_calls,
     parse_passed,
@@ -158,7 +159,7 @@ def build_run_payload(
         scenario_id, turn_index = _eval_id_scenario_and_turn(eval_id)
         identity = (scenario_id, turn_index, int(row["run_index"]))
         if score_identity_counts[identity] > 1:
-            scenario_id, _embedded_turn = split_eval_turn_suffix(eval_id)
+            scenario_id = disambiguated_dashboard_scenario_id(eval_id)
 
         log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
 
@@ -233,8 +234,15 @@ def _discover_run_log_and_trace(
     """Resolve sibling artifacts independently from the scored TSV path."""
     scored_dir, scored_name = os.path.split(scored_tsv)
     results_name = scored_name.replace("scored_", "results_", 1)
+    if results_name == scored_name and scored_name.startswith("scored."):
+        results_name = scored_name.replace("scored.", "results.", 1)
     results_root, _extension = os.path.splitext(os.path.join(scored_dir, results_name))
     run_log_candidate = f"{results_root}.log"
+    if not os.path.exists(run_log_candidate):
+        sibling_results = os.path.join(scored_dir, "results.tsv")
+        if os.path.exists(sibling_results):
+            sibling_root, _extension = os.path.splitext(sibling_results)
+            run_log_candidate = f"{sibling_root}.log"
 
     resolved_run_log = run_log
     if not resolved_run_log and os.path.exists(run_log_candidate):
@@ -266,7 +274,10 @@ def _trace_upload_identity(trace: dict, *, preserve_root: bool = False) -> tuple
     raw_scenario_id = trace.get("scenario_id") or trace.get("eval_id")
     if not isinstance(raw_scenario_id, str) or not raw_scenario_id:
         raise ValueError("Trace is missing scenario_id")
-    scenario_id = raw_scenario_id if preserve_root else dashboard_scenario_id(raw_scenario_id)
+    if preserve_root:
+        scenario_id = disambiguated_dashboard_scenario_id(raw_scenario_id)
+    else:
+        scenario_id = dashboard_scenario_id(raw_scenario_id)
     try:
         turn_index = int(trace.get("turn_index", 0))
         run_index = int(trace.get("run_index", 0))
