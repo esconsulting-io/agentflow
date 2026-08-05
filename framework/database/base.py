@@ -525,6 +525,7 @@ CONVERSATION_PART_STATUSES = frozenset(
         "queued",
         "running",
         "streaming",
+        "pending_reflection",
         "completed",
         "failed",
         "cancelled",
@@ -536,6 +537,7 @@ ConversationPartStatus: TypeAlias = Literal[
     "queued",
     "running",
     "streaming",
+    "pending_reflection",
     "completed",
     "failed",
     "cancelled",
@@ -569,7 +571,7 @@ class ConversationPartData(BaseModel):
     output_data: dict[str, Any] | None = None
     error_info: dict[str, Any] | None = None
     # Execution rows use queued/running/completed/failed/cancelled. Agent text
-    # rows may also use streaming/failed_partial/cancelled_partial while a
+    # rows may also use streaming/pending_reflection/failed_partial/cancelled_partial while a
     # streamed assistant response is being durably checkpointed.
     status: ConversationPartStatus | None = None
 
@@ -588,7 +590,7 @@ class ConversationPartData(BaseModel):
 
     # Reflection (self-critique) outcomes on the final assistant text row.
     # ``None`` on rows reflection never ran for; set on the accepted/forced
-    # final turn so the flagged-inadequate set is queryable without a JSON scan.
+    # final turn so the failed-reflection set is queryable without a JSON scan.
     reflection_forced_final: bool | None = None
     reflection_rejected_count: StrictIntValue | None = None
 

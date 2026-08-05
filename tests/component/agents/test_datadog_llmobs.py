@@ -1,10 +1,12 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import BaseModel
 import pytest
 
+from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import clear_context
@@ -692,8 +694,10 @@ class _FakeCapabilityTool:
 
     def __init__(self, name: str):
         self.name = name
+        self.calls: list[dict[str, object]] = []
 
     async def run(self, **kwargs):  # noqa: ANN003
+        self.calls.append(kwargs)
         yield Event.end(call_id=kwargs.get("call_id", "test"), result={"status": "ok"})
 
 
@@ -714,10 +718,12 @@ class _CapabilityMixinHost:
         from framework.agents.agent import Agent
 
         self.name = "TestAgent"
+        self.config = SimpleNamespace(reflection_model=DEFAULT_REFLECTION_LLM_MODEL)
         self._registered_knowledge_bases: list[str] = []
+        self.reflection_tool = _FakeCapabilityTool("reflection")
         self.tool_manager = _FakeCapabilityToolManager(
             {
-                "reflection": _FakeCapabilityTool("reflection"),
+                "reflection": self.reflection_tool,
             }
         )
         # Dynamically bind Agent capability methods to this instance
@@ -736,7 +742,6 @@ class _CapabilityMixinHost:
 
 @pytest.mark.asyncio
 async def test_reflect_creates_task_llmobs_span():
-    """reflect() should open an LLMObs span with kind='task' and name='agent.reflect'."""
     host = _CapabilityMixinHost()
 
     llmobs_calls: list[tuple[str, dict[str, object]]] = []
@@ -752,6 +757,7 @@ async def test_reflect_creates_task_llmobs_span():
     with (
         patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
         patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("tools.internal.reflection.get_reflection_tool", return_value=host.reflection_tool),
     ):
         events = [
             event
@@ -767,6 +773,8 @@ async def test_reflect_creates_task_llmobs_span():
     assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for reflect, got '{llmobs_calls[0][0]}'"
     assert llmobs_calls[0][1]["name"] == "agent.reflect"
     assert llmobs_calls[0][1]["session_id"] == "conv-refl"
+    tool_input = json.loads(host.reflection_tool.calls[0]["input"])
+    assert tool_input["reflection_model"] == DEFAULT_REFLECTION_LLM_MODEL
     completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
     assert completed_annotations, "Expected a completion annotation with status=completed"
     assert completed_annotations[0]["tags"]["capability"] == "reflection"

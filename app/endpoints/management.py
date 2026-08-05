@@ -507,6 +507,7 @@ def _build_agent_config_response(
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
+        reflection_model=config.reflection_model,
         tool_ids=list(tool_assignments.tool_ids),
         kb_ids=kb_ids,
         skill_ids=skill_ids,
@@ -1121,7 +1122,9 @@ async def _apply_agent_config_updates(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     if existing_agent.is_system_agent and not is_main_agent(existing_agent):
-        raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
+        allowed_system_fields = {"enable_reflection", "max_reflection_attempts", "reflection_model"}
+        if config_update.model_fields_set - allowed_system_fields:
+            raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
 
     mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
     prompt_chips_was_set = "prompt_chips" in config_update.model_fields_set

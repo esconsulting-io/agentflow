@@ -189,6 +189,37 @@ class TestRemovedFieldsRejected:
         assert request.enable_reflection is False
         assert request.max_reflection_attempts == 2
 
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_reflection_model_requires_strict_json_schema_support(self, request_type):
+        request = request_type(reflection_model="openai/gpt-5.4-mini")
+        assert request.reflection_model == "openai/gpt-5.4-mini"
+
+        with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
+            request_type(reflection_model="openrouter/poolside/laguna-s-2.1")
+
+    def test_sub_agent_create_persists_complete_reflection_configuration(self):
+        defaults = SubAgentCreateRequest(name="Research helper", description="Handles research")
+        assert defaults.reflection_model == "openai/gpt-5.4-mini"
+
+        request = SubAgentCreateRequest(
+            name="Research helper",
+            description="Handles research",
+            enable_reflection=True,
+            max_reflection_attempts=2,
+            reflection_model="openai/gpt-5.4-mini",
+        )
+
+        assert request.enable_reflection is True
+        assert request.max_reflection_attempts == 2
+        assert request.reflection_model == "openai/gpt-5.4-mini"
+
+        with pytest.raises(ValidationError):
+            SubAgentCreateRequest(
+                name="Research helper",
+                description="Handles research",
+                reflection_model=None,
+            )
+
     def test_agent_config_update_accepts_full_tool_catalog(self):
         tool_ids = [str(uuid.uuid4()) for _ in range(90)]
 
@@ -200,17 +231,12 @@ class TestRemovedFieldsRejected:
         ):
             AgentConfigUpdate(tool_ids=[str(uuid.uuid4()) for _ in range(AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS + 1)])
 
-    def test_max_reflection_attempts_clamps_above_ceiling(self):
-        """A config write above the ceiling saturates down (does not fail)."""
+    def test_max_reflection_attempts_rejects_out_of_range_values(self):
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 
-        request = AgentConfigUpdate(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING + 100)
-        assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
-
-    def test_max_reflection_attempts_clamps_negative_to_zero(self):
-        """Negative attempts saturate to 0 (reflection disabled), not a 422."""
-        request = AgentConfigUpdate(max_reflection_attempts=-5)
-        assert request.max_reflection_attempts == 0
+        for value in (-1, REFLECTION_ATTEMPTS_CEILING + 1):
+            with pytest.raises(ValidationError):
+                AgentConfigUpdate(max_reflection_attempts=value)
 
     def test_max_reflection_attempts_zero_passes_through(self):
         """``0`` is a valid in-range value and is preserved unchanged."""
@@ -218,14 +244,14 @@ class TestRemovedFieldsRejected:
         assert request.max_reflection_attempts == 0
 
     def test_max_reflection_attempts_in_range_passes_through(self):
-        """An in-range value is preserved unchanged by the clamp."""
+        """An in-range value is preserved unchanged."""
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 
         request = AgentConfigUpdate(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING)
         assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
 
     def test_max_reflection_attempts_none_passes_through(self):
-        """An omitted attempts field stays ``None`` (no clamp applied)."""
+        """An omitted attempts field stays ``None``."""
         request = AgentConfigUpdate(enable_reflection=True)
         assert request.max_reflection_attempts is None
 

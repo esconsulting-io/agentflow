@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.artifacts.defaults import default_artifact_ids_for_ui_agents
@@ -332,6 +332,8 @@ class SubAgentService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         enable_reflection: bool = False,
+        max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
+        reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL,
         require_approval: bool = False,
         voice: str = "default",
         style: str = "default",
@@ -425,7 +427,8 @@ class SubAgentService:
             verbosity=verbosity,
             prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
-            max_reflection_attempts=DEFAULT_MAX_REFLECTION_ATTEMPTS,
+            reflection_model=reflection_model,
+            max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
             keep_messages=5,
@@ -537,6 +540,9 @@ class SubAgentService:
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
         if agent.is_system_agent and updates.keys() - {
+            "enable_reflection",
+            "max_reflection_attempts",
+            "reflection_model",
             "tool_ids",
             "kb_ids",
             "skill_ids",

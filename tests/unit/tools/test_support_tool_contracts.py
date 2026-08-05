@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.exceptions import ToolError, ToolValidationError
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result, load_skill, plan_update, planning, reflection
@@ -70,6 +71,7 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     query_list_branch = _schema_branch(reflection_schema, "original_query", "array")
     assert query_text_branch["maxLength"] == reflection.MAX_REFLECTION_QUERY_CHARS
     assert query_list_branch["maxItems"] == reflection.MAX_REFLECTION_QUERY_PARTS
+    assert "reflection_model" in reflection_schema["required"]
 
 
 def test_account_recommendations_generator_tool_name_contract() -> None:
@@ -142,6 +144,7 @@ async def test_reflection_rejects_empty_response_before_llm(monkeypatch: pytest.
         async for _item in reflection.reflection(
             response="   ",
             original_query="What changed?",
+            reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
             runtime=build_tool_runtime_context(call_id="call_reflection"),
         ):
             pass

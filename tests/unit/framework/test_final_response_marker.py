@@ -213,7 +213,7 @@ async def test_final_phase_merges_marker_with_existing_reflection_metadata():
 
     run_state = _run_state()
     # Simulate a reflection that ran and was approved.
-    run_state.reflection_history = [{"adequate": True, "attempt": 1, "max_attempts": 1, "critique": ""}]
+    run_state.reflection_history = [{"outcome": "passed", "attempt": 1, "max_attempts": 1, "critique": ""}]
 
     await agent._persist_final_assistant_turn(
         context=_context(),

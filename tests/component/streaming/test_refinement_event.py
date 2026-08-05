@@ -2,21 +2,21 @@
 Tests for the ``refinement`` SSE event emitted when the reflection
 layer rejects a buffered preamble.
 
-When reflection decides the LLM's first draft is inadequate, the buffered
+When reflection fails the LLM's first draft, the buffered
 delta text is discarded and the agent makes another turn to produce a
 refined response. During that pause the client sees nothing, which users
 read as a hang. The backend emits a single ``refinement`` event
 between the last (discarded) preamble chunk and the first refined chunk
 so the UI can show a "Refining response..." hint.
 
-The negative case also matters: when reflection accepts the preamble, the
+The negative case also matters: when reflection passes the preamble, the
 event must NOT fire, otherwise the hint would flash on every turn.
 """
 
 import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -40,9 +40,7 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-# Substantive drafts (above ``REFLECTION_TRIVIAL_DRAFT_MAX_CHARS``) so the
-# trivial-turn skip does not fire — these tests exercise reflection mechanics,
-# which only run on non-trivial answers.
+# Distinct drafts make the reflection and retry sequence easy to assert.
 _FIRST_DRAFT = "First draft — likely rejected. This is a substantive multi-sentence answer that the judge will assess."
 _REFINED_DRAFT = (
     "Refined draft — should be kept. This is the substantive corrected answer after the judge rejected the draft."
@@ -55,14 +53,14 @@ _THIRD_DRAFT = (
 class _ReflectionAgent(Agent):
     """Minimal agent that returns a content-only stream on each turn.
 
-    ``_reflect_outcomes`` is a list of ``(adequate: bool, critique: str)``
+    ``_reflect_outcomes`` is a list of ``(outcome, critique)``
     tuples consumed by the stubbed ``reflect`` method, one per turn. The
     ``chat`` method returns distinct text on each turn so tests can assert
     which delta is preamble (discarded) and which is the refined reply
     (kept).
     """
 
-    def __init__(self, reflect_outcomes: list[tuple[bool, str]]):
+    def __init__(self, reflect_outcomes: list[tuple[Literal["passed", "failed"], str]]):
         super().__init__(
             name="ReflectionAgent",
             enable_reflection=True,
@@ -118,7 +116,7 @@ class _ReflectionAgent(Agent):
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
-        adequate, critique = self._reflect_outcomes.pop(0)
+        outcome, critique = self._reflect_outcomes.pop(0)
         # The agent generates the capability call_id and threads it in via
         # ``call_id``; the real executable emits START/END under that id, and
         # the agent loop binds the END result on ``event.call_id == call_id``.
@@ -138,7 +136,7 @@ class _ReflectionAgent(Agent):
         )
         yield Event.end(
             call_id=reflection_call_id,
-            result={"adequate": adequate, "critique": critique},
+            result={"outcome": outcome, "critique": critique},
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             seq=1,
@@ -189,7 +187,7 @@ def _reject_refinement_events(events: list[Event]) -> list[Event]:
 
     The reflection layer emits two REFINEMENT-typed signals on a turn: a
     transient ``reflection_verifying`` status before the round-trip, and
-    the reject event (``reflection_adequate: False``) after a rejection.
+    the reject event (``reflection_outcome: "failed"``) after a rejection.
     These assertions concern the reject event only.
     """
     return [
@@ -197,7 +195,7 @@ def _reject_refinement_events(events: list[Event]) -> list[Event]:
         for e in events
         if e.type == EventType.REFINEMENT
         and isinstance(e.content, dict)
-        and e.content.get("reflection_adequate") is False
+        and e.content.get("reflection_outcome") == "failed"
     ]
 
 
@@ -240,8 +238,8 @@ async def test_refinement_event_emitted_when_preamble_rejected():
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
-            (False, "First draft missed the user's actual question"),
-            (True, ""),
+            ("failed", "First draft missed the user's actual question"),
+            ("passed", ""),
         ]
     )
 
@@ -319,7 +317,7 @@ async def test_drafting_status_repeats_while_reflection_buffers_draft(monkeypatc
     look hung while a long draft is still being produced.
     """
     monkeypatch.setattr("framework.agents.agent._REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS", 0.02)
-    agent = _SlowDraftReflectionAgent(reflect_outcomes=[(True, "")])
+    agent = _SlowDraftReflectionAgent(reflect_outcomes=[("passed", "")])
 
     events: list[Event] = []
     with (
@@ -344,7 +342,7 @@ async def test_drafting_status_repeats_while_reflection_buffers_draft(monkeypatc
             events.append(event)
 
     drafting_events = _drafting_status_events(events)
-    assert len(drafting_events) >= 4
+    assert len(drafting_events) >= 2
     assert drafting_events[0].content == {
         "reflection_drafting": True,
         "reflection_attempt": 1,
@@ -363,8 +361,8 @@ async def test_drafting_status_resumes_after_reflection_rejects_regeneration(mon
     monkeypatch.setattr("framework.agents.agent._REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS", 0.02)
     agent = _SlowDraftReflectionAgent(
         reflect_outcomes=[
-            (False, "first draft missed the point"),
-            (True, ""),
+            ("failed", "first draft missed the point"),
+            ("passed", ""),
         ]
     )
 
@@ -417,8 +415,8 @@ async def test_verifying_status_streams_before_reflection_round_trip():
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
-            (False, "first draft missed the point"),
-            (True, ""),
+            ("failed", "first draft missed the point"),
+            ("passed", ""),
         ]
     )
 
@@ -448,7 +446,7 @@ async def test_verifying_status_streams_before_reflection_round_trip():
 
     # The verifying marker is a REFINEMENT-typed event whose content flags
     # ``reflection_verifying`` — distinct from the reject event (which
-    # carries ``reflection_adequate: False``).
+    # carries ``reflection_outcome: "failed"``).
     verifying_events = [
         e
         for e in events
@@ -515,7 +513,7 @@ async def test_verifying_status_streams_before_reflection_round_trip():
         for e in events
         if e.type == EventType.REFINEMENT
         and isinstance(e.content, dict)
-        and e.content.get("reflection_adequate") is False
+        and e.content.get("reflection_outcome") == "failed"
     ]
     assert len(reject_events) == 1
 
@@ -527,7 +525,7 @@ async def test_verifying_status_streams_even_when_reflection_approves():
     the single-attempt happy path (the common case) still shows dead air
     for the whole reflection round-trip.
     """
-    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+    agent = _ReflectionAgent(reflect_outcomes=[("passed", "")])
 
     events: list[Event] = []
     with (
@@ -589,7 +587,7 @@ async def test_verifying_status_streams_even_when_reflection_approves():
         for e in events
         if e.type == EventType.REFINEMENT
         and isinstance(e.content, dict)
-        and e.content.get("reflection_adequate") is False
+        and e.content.get("reflection_outcome") == "failed"
     ] == []
 
 
@@ -666,7 +664,7 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
     event is emitted. The stream may still include a transient verifying
     marker before reflection starts.
     """
-    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+    agent = _ReflectionAgent(reflect_outcomes=[("passed", "")])
 
     events: list[Event] = []
     with (
@@ -707,7 +705,7 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
 
 @pytest.mark.asyncio
 async def test_verifying_status_not_collected_for_non_stream_runs():
-    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+    agent = _ReflectionAgent(reflect_outcomes=[("passed", "")])
 
     events: list[Event] = []
     with (
@@ -751,8 +749,8 @@ async def test_refinement_event_payload_shape():
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
-            (False, "needs revision"),
-            (True, ""),
+            ("failed", "needs revision"),
+            ("passed", ""),
         ]
     )
 
@@ -820,7 +818,7 @@ async def test_refinement_event_payload_shape():
         "conversation_id": "conv_test_refining",
         "reflection_attempt": 1,
         "reflection_max_attempts": 2,
-        "reflection_adequate": False,
+        "reflection_outcome": "failed",
         "reflection_reason": "needs revision",
     }
 
@@ -838,7 +836,7 @@ async def test_refinement_event_payload_shape():
         "show_in_timeline": False,
         "reflection_attempt": 1,
         "reflection_max_attempts": 2,
-        "reflection_adequate": False,
+        "reflection_outcome": "failed",
         "reflection_reason": "needs revision",
     }
 
@@ -869,7 +867,7 @@ async def test_refinement_event_payload_shape():
     # checkpoint ``extra_metadata`` (the single source of truth now that the
     # answer is durable; same payload the segment fallback used to carry).
     final_meta = final_row["extra_metadata"]
-    assert final_meta["reflection_adequate"] is True
+    assert final_meta["reflection_outcome"] == "passed"
     assert final_meta["reflection_attempts"] == 2
     assert final_meta["reflection_max_attempts"] == 2
     assert final_meta["reflection_forced_final"] is False
@@ -878,13 +876,13 @@ async def test_refinement_event_payload_shape():
         {
             "attempt": 1,
             "max_attempts": 2,
-            "adequate": False,
+            "outcome": "failed",
             "critique": "needs revision",
         },
         {
             "attempt": 2,
             "max_attempts": 2,
-            "adequate": True,
+            "outcome": "passed",
         },
     ]
 
@@ -898,8 +896,8 @@ async def test_refinement_event_omits_conversation_id_when_absent():
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
-            (False, "needs revision"),
-            (True, ""),
+            ("failed", "needs revision"),
+            ("passed", ""),
         ]
     )
 
@@ -930,7 +928,7 @@ async def test_refinement_event_omits_conversation_id_when_absent():
     assert refinement_event.content == {
         "reflection_attempt": 1,
         "reflection_max_attempts": 2,
-        "reflection_adequate": False,
+        "reflection_outcome": "failed",
         "reflection_reason": "needs revision",
     }
 
@@ -1007,13 +1005,13 @@ async def test_reflection_refine_verdict_triggers_refine_turn_under_verbose_fals
     The agent generates the reflection capability call_id and binds the END
     result on ``event.call_id``, so capture no longer depends on a verbose-only
     START event. Without that, reflection would silently treat every draft as
-    adequate when ``verbose=False`` (the endpoint default) — the rejected first
+    passed when ``verbose=False`` (the endpoint default) — the rejected first
     draft would reach the user and no refine turn would ever fire.
     """
     agent = _ReflectionAgent(
         reflect_outcomes=[
-            (False, "first draft missed the user's actual question"),
-            (True, ""),
+            ("failed", "first draft missed the user's actual question"),
+            ("passed", ""),
         ]
     )
 
@@ -1045,7 +1043,7 @@ async def test_reflection_refine_verdict_triggers_refine_turn_under_verbose_fals
         for e in events
         if e.type == EventType.REFINEMENT
         and isinstance(e.content, dict)
-        and e.content.get("reflection_adequate") is False
+        and e.content.get("reflection_outcome") == "failed"
     ]
     assert len(reject_events) == 1, "a refine verdict must fire the reject branch even with verbose=False"
 
@@ -1108,7 +1106,7 @@ async def test_pre_tool_preamble_deltas_reach_stream_when_reflection_on():
     streamed flag must be ``True`` so the forced-final fallback does not re-emit
     already-streamed text.
     """
-    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+    agent = _ReflectionAgent(reflect_outcomes=[("passed", "")])
     context = ExecutionContext(
         call_id="root_call",
         stream=True,

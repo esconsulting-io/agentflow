@@ -11,6 +11,7 @@ def build_agent_config_kwargs(
     icon_type: str | None,
     label: str | None,
     enable_reflection: bool,
+    reflection_model: str | None,
     additional_context_for_prompt: dict[str, Any] | None,
     llm_config: dict[str, Any] | None,
     max_reflection_attempts: int | None,
@@ -37,6 +38,7 @@ def build_agent_config_kwargs(
     optional_values: dict[str, Any] = {
         "llm_config": llm_config,
         "max_reflection_attempts": max_reflection_attempts,
+        "reflection_model": reflection_model,
         "voice": voice,
         "style": style,
         "verbosity": verbosity,

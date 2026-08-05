@@ -27,6 +27,7 @@ def agent(
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
+    reflection_model: str | None = None,
 ) -> Callable:
     """
     Decorator to configure regular Agent classes with common settings.
@@ -64,6 +65,7 @@ def agent(
             icon_type=icon_type,
             label=label,
             enable_reflection=enable_reflection,
+            reflection_model=reflection_model,
             additional_context_for_prompt=additional_context_for_prompt,
             llm_config=llm_config,
             max_reflection_attempts=max_reflection_attempts,

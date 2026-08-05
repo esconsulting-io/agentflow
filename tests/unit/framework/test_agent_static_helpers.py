@@ -20,10 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent import (
-    Agent,
-    _reflection_attempt_metadata,
-)
+from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import history_contains_interrupted_tool_turn
 from framework.models.enums import MessageRole
 from framework.vision.content_parts import extract_text_from_content
@@ -312,54 +309,3 @@ def test_history_interrupted_ignores_intermediate_tool_messages():
         # Still awaiting an assistant response after the tool — interrupted.
     ]
     assert history_contains_interrupted_tool_turn(history) is True
-
-
-# ---------------------------------------------------------------------------
-# _reflection_attempt_metadata
-# ---------------------------------------------------------------------------
-
-
-def test_reflection_attempt_metadata_strips_whitespace_critique():
-    """A whitespace-only critique must collapse to empty string, not a
-    truthy whitespace blob — otherwise the downstream
-    ``REFINEMENT_PROMPT.format(critique=...)`` injection would feed the
-    LLM a blank refinement instruction on the retry turn.
-    """
-    entry = _reflection_attempt_metadata(
-        {"adequate": False, "critique": "   "},
-        attempt=1,
-        max_attempts=3,
-    )
-    assert entry["critique"] == ""
-    # Truthiness check at refinement-event call sites must see a falsy
-    # value so the refinement-prompt injection is skipped.
-    assert not entry["critique"]
-
-
-def test_reflection_attempt_metadata_strips_leading_trailing_whitespace():
-    """A real critique with stray whitespace must be returned trimmed."""
-    entry = _reflection_attempt_metadata(
-        {"adequate": False, "critique": "  needs more detail.  "},
-        attempt=1,
-        max_attempts=3,
-    )
-    assert entry["critique"] == "needs more detail."
-
-
-def test_reflection_attempt_metadata_handles_non_string_critique():
-    """A non-string critique (LLM tool-output bug) must coerce to empty,
-    not crash on ``.strip()``.
-    """
-    entry = _reflection_attempt_metadata(
-        {"adequate": False, "critique": None},
-        attempt=2,
-        max_attempts=3,
-    )
-    assert entry["critique"] == ""
-
-    entry_bool = _reflection_attempt_metadata(
-        {"adequate": False, "critique": False},
-        attempt=2,
-        max_attempts=3,
-    )
-    assert entry_bool["critique"] == ""

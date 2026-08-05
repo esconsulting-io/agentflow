@@ -188,7 +188,10 @@ class _FakeAgentLookupSession:
 
     async def execute(self, stmt, params):
         sql = str(stmt)
-        if "SELECT is_system_agent, extra_metadata AS metadata" not in sql:
+        if (
+            "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+            "max_reflection_attempts, reflection_model FROM agents" not in sql
+        ):
             raise AssertionError(f"Unexpected SQL: {sql}")
         self.select_params.append(params)
         return _FakeRowsResult(self.rows)
@@ -335,15 +338,18 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
                 is_system_agent=True,
                 metadata={"tenant_label": "preserved"},
                 llm_config={"model": "openai/gpt-5.5-mini", "temperature": 0.0, "max_tokens": 20480},
+                enable_reflection=True,
+                max_reflection_attempts=4,
+                reflection_model="openai/gpt-5.4",
             )
         ]
     )
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-        lambda: {"ToolAgent": _ConfiguredAgent},
-    )
-
-    upserted = await _upsert_system_agents(fake_db)
+    with monkeypatch.context() as patcher:
+        patcher.setattr(
+            "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+            lambda: {"ToolAgent": _ConfiguredAgent},
+        )
+        upserted = await _upsert_system_agents(fake_db)
 
     assert upserted == 1
     assert fake_db.lookup_session.select_params == [{"name": "ToolAgent"}]
@@ -354,6 +360,9 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
         "temperature": 0.0,
         "max_tokens": 20480,
     }
+    assert fake_db.upserts[0]["enable_reflection"] is True
+    assert fake_db.upserts[0]["max_reflection_attempts"] == 4
+    assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
     assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]

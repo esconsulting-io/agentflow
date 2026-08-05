@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 
+from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.models.memory_policy import MemoryPolicy
@@ -476,6 +477,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             prompt_chips=None,
             enable_reflection=False,
             max_reflection_attempts=3,
+            reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
         ),
         list_tools=lambda: [],
         list_sub_agents=lambda: [],

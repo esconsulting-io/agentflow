@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -116,6 +116,7 @@ class Agent(Base):
     prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
+    reflection_model = Column(String(255), default=DEFAULT_REFLECTION_LLM_MODEL, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
@@ -923,8 +924,8 @@ class ConversationPart(Base):
     feedback_updated_at = Column(DateTime)
 
     # Reflection (self-critique) outcomes promoted out of ``extra_metadata`` so
-    # the flagged-inadequate set is queryable. Both are NULL on rows reflection
-    # never ran for; the partial index covers the force-shipped-inadequate set.
+    # the failed-reflection set is queryable. Both are NULL on rows reflection
+    # never ran for; the partial index covers force-shipped failed drafts.
     reflection_forced_final = Column(Boolean, nullable=True)
     reflection_rejected_count = Column(Integer, nullable=True)
 
@@ -1009,13 +1010,17 @@ class ConversationPart(Base):
 
 
 def active_parts_filter():
-    """SQLAlchemy filter clause selecting non-replaced (active-view) conversation parts.
+    """Select published, non-replaced conversation parts.
 
     Use in every read path that reflects the user-visible conversation
-    state. Cost / metric / outbox paths intentionally do NOT apply this
-    filter so superseded turns remain auditable.
+    state. Reflection candidates remain durable but private until promoted to
+    ``completed``. Cost / metric / outbox paths intentionally do NOT apply
+    this filter so superseded and pending attempts remain auditable.
     """
-    return ConversationPart.replaced_at.is_(None)
+    return sa.and_(
+        ConversationPart.replaced_at.is_(None),
+        sa.or_(ConversationPart.status.is_(None), ConversationPart.status != "pending_reflection"),
+    )
 
 
 _VISIBLE_MESSAGE_PART_TYPES = ("user", AGENT_TEXT_PART_TYPE)

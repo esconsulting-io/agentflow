@@ -4569,6 +4569,7 @@ class LiteLLMService:
         resolved_model = _resolved_model
         if resolved_model is None:
             requested_model = target_model
+            require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
                 _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -4578,6 +4579,7 @@ class LiteLLMService:
                     "requested_model": requested_model,
                     "policy_remap_allowed": allow_model_policy_fallback,
                     "require_vision": require_vision_model,
+                    "require_json_schema": require_json_schema,
                 },
             ) as model_policy_span:
                 resolved_model = await resolve_tenant_model(
@@ -4586,6 +4588,7 @@ class LiteLLMService:
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
+                    require_json_schema=require_json_schema,
                 )
                 if model_policy_span is not None:
                     model_policy_span["result"] = {
@@ -6317,6 +6320,7 @@ class LiteLLMService:
         requested_model = target_model
         resolved_model = _resolved_model
         if resolved_model is None:
+            require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
                 _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -6326,6 +6330,7 @@ class LiteLLMService:
                     "requested_model": requested_model,
                     "policy_remap_allowed": allow_model_policy_fallback,
                     "require_vision": require_vision_model,
+                    "require_json_schema": require_json_schema,
                 },
             ) as model_policy_span:
                 resolved_model = await resolve_tenant_model(
@@ -6334,6 +6339,7 @@ class LiteLLMService:
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
                     require_tools=bool(tools),
+                    require_json_schema=require_json_schema,
                 )
                 if model_policy_span is not None:
                     model_policy_span["result"] = {

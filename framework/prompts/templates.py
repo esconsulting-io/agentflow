@@ -14,26 +14,25 @@ request includes images, judge whether the answer is faithful to what the \
 images actually show. Also judge task completion: if the request asked for work \
 (a lookup, draft, analysis, or action) and the response instead offers to do it, \
 asks a question answerable from the conversation context, or stops before a \
-concrete deliverable, mark it inadequate. A clarifying question is adequate \
+concrete deliverable, mark it failed. A clarifying question passes \
 only when the missing detail genuinely cannot be inferred and materially \
 changes the work product. Do not penalize legitimate progress updates or \
-confirmation gates: an interim response can be adequate only when it reports \
+confirmation gates: an interim response can pass only when it reports \
 concrete work already completed or when explicit user confirmation is required \
 before a potentially destructive or externally visible action.
 </context>
 
 Provide your assessment as a JSON object with EXACTLY this structure:
 {
-    "adequate": true,  // Boolean: true if the response is good enough to be \
-passed along. False if it contains obvious hallucinations, is irrelevant, or \
-fails to answer the question entirely.
-    "critique": "When 'adequate' is false you MUST provide a brief one-sentence \
+    "outcome": "passed",  // Exactly "passed" if the response is good enough \
+to publish, otherwise "failed".
+    "critique": "When 'outcome' is 'failed' you MUST provide a brief one-sentence \
 explanation of the primary issue and what to fix — never leave it empty. When \
-'adequate' is true, use an empty string."
+'outcome' is 'passed', use an empty string."
 }
 
 IMPORTANT: Return ONLY the JSON object, no additional text or explanation. \
-A non-empty 'critique' is REQUIRED whenever 'adequate' is false.
+A non-empty 'critique' is REQUIRED whenever 'outcome' is 'failed'.
 """
 )
 
@@ -62,7 +61,7 @@ and return ONLY the JSON object described in the instructions.
 
 REFINEMENT_PROMPT = dedent(
     """\
-Your previous answer was flagged as inadequate. Review the critique and output \
+Your previous answer failed its self-check. Review the critique and output \
 an improved answer that resolves it.
 
 Critique: {critique}
@@ -75,7 +74,7 @@ Critique: {critique}
 # the response rather than waste the refinement turn.
 REFINEMENT_PROMPT_NO_CRITIQUE = dedent(
     """\
-Your previous answer was flagged as inadequate, but no specific reason was \
+Your previous answer failed its self-check, but no specific reason was \
 given. Re-examine it for accuracy, completeness, and whether it directly \
 answers the request, then output a materially improved answer.
 """

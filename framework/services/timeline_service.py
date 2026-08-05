@@ -57,14 +57,13 @@ def _is_timeline_execution_response_part_type(part_type: str | None) -> bool:
 
 
 _REFLECTION_METADATA_KEYS = (
-    "reflection_adequate",
+    "reflection_outcome",
     "reflection_reason",
     "reflection_attempt",
     "reflection_attempts",
     "reflection_max_attempts",
     "reflection_history",
     "reflection_forced_final",
-    "reflection_verdict_missing",
     "reflection_rejected_count",
     "reflection_event_persist_failed",
 )

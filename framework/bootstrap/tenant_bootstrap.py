@@ -20,7 +20,7 @@ from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
@@ -101,6 +101,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
+        "reflection_model": config.get("reflection_model", DEFAULT_REFLECTION_LLM_MODEL),
     }
     if metadata:
         agent_data["metadata"] = metadata
@@ -123,7 +124,11 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
     """Return raw agent fields needed by bootstrap without validating llm_config."""
     async with db.async_session_factory() as session:
         result = await session.execute(
-            text("SELECT is_system_agent, extra_metadata AS metadata FROM agents WHERE lower(name) = lower(:name)"),
+            text(
+                "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
+                "max_reflection_attempts, reflection_model "
+                "FROM agents WHERE lower(name) = lower(:name)"
+            ),
             {"name": name},
         )
         return result.one_or_none()
@@ -185,6 +190,12 @@ async def _upsert_system_agents(db: Any) -> int:
 
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
+            # Reflection is tenant-owned after the system agent is first
+            # materialized. Bootstrap continues converging code-owned fields,
+            # but must not undo user choices made in Agent Configuration.
+            agent_data["enable_reflection"] = existing.enable_reflection
+            agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
+            agent_data["reflection_model"] = existing.reflection_model
         await db.upsert_agent(agent_data)
         upserted += 1
 

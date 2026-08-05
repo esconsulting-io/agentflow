@@ -455,6 +455,7 @@ class ExecutionService:
         content: str = "",
         extra_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
+        stream_state: str = "streaming",
     ) -> ConversationPartData:
         """Create the durable row for a streaming assistant message.
 
@@ -463,7 +464,7 @@ class ExecutionService:
         """
         metadata = {
             "content_type": "text",
-            "stream_state": "streaming",
+            "stream_state": stream_state,
             "partial": True,
             **json_object_arg(extra_metadata, "extra_metadata"),
         }
@@ -476,7 +477,7 @@ class ExecutionService:
             seq=seq,
             extra_metadata=metadata,
             part_id=part_id,
-            status="streaming",
+            status=stream_state,
             started_at=started_at,
         )
 
@@ -499,7 +500,7 @@ class ExecutionService:
             {
                 "content_type": "text",
                 "stream_state": stream_state,
-                "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
+                "partial": stream_state in {"streaming", "pending_reflection", "failed_partial", "cancelled_partial"},
                 **json_object_arg(extra_metadata, "extra_metadata"),
             },
         )

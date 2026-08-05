@@ -120,7 +120,7 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
         )
 
 
-def test_agent_mapping_preserves_an_explicit_empty_override() -> None:
+def test_agent_mapping_preserves_exact_user_owned_configuration() -> None:
     row = SimpleNamespace(
         id="agent-1",
         name="Agent",
@@ -139,6 +139,7 @@ def test_agent_mapping_preserves_an_explicit_empty_override() -> None:
         verbosity="medium",
         enable_reflection=False,
         max_reflection_attempts=1,
+        reflection_model="openai/gpt-5.4",
         prompt_chips=[],
         max_conversation_messages=50,
         keep_messages=5,
@@ -148,4 +149,6 @@ def test_agent_mapping_preserves_an_explicit_empty_override() -> None:
         is_active=True,
     )
 
-    assert agent_model_to_config(row).prompt_chips == []
+    config = agent_model_to_config(row)
+    assert config.prompt_chips == []
+    assert config.reflection_model == "openai/gpt-5.4"

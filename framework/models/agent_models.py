@@ -7,17 +7,19 @@ reflection and knowledge base integration.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any, Literal, Self, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
+    DEFAULT_REFLECTION_LLM_MODEL,
+    REFLECTION_ATTEMPTS_CEILING,
 )
-from framework.llm.model_registry import build_llm_config
+from framework.llm.model_registry import JsonSchemaModelId, build_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
@@ -29,6 +31,11 @@ from framework.personalization import (
     normalize_verbosity,
     normalize_voice,
 )
+
+ReflectionAttemptCount: TypeAlias = Annotated[
+    int,
+    Field(ge=0, le=REFLECTION_ATTEMPTS_CEILING),
+]
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments; excludes flag-only capabilities and related sub-agents."
@@ -106,7 +113,8 @@ class AgentConfig(BaseAgentInfo):
 
     # Capability toggles
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
-    max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
+    max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
+    reflection_model: JsonSchemaModelId = DEFAULT_REFLECTION_LLM_MODEL
 
     # Knowledge base configuration
     knowledge_bases: list[str] | None = None
@@ -205,13 +213,17 @@ class RetrievalResult(BaseModel):
 class ReflectionResult(BaseModel):
     """Model for reflection tool outcomes."""
 
-    adequate: bool
+    outcome: Literal["passed", "failed", "errored"]
     critique: str
-    # True when the judge could not produce a trustworthy verdict (unparseable
-    # output). The draft is approved so an infra/parse failure never punishes
-    # the user, but downstream marks the turn as unverified rather than treating
-    # the approval as a real adequacy judgement.
-    verdict_missing: bool = False
+
+    @model_validator(mode="after")
+    def validate_critique(self) -> Self:
+        has_critique = bool(self.critique.strip())
+        if self.outcome == "failed" and not has_critique:
+            raise ValueError("A failed reflection outcome requires a critique")
+        if self.outcome != "failed" and has_critique:
+            raise ValueError(f"A {self.outcome} reflection outcome cannot include a critique")
+        return self
 
 
 class PlanStep(BaseModel):

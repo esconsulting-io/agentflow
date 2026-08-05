@@ -212,6 +212,8 @@ def test_sub_agent_assignment_openapi_does_not_advertise_null() -> None:
         "icon_color",
         "animation_type",
         "enable_reflection",
+        "max_reflection_attempts",
+        "reflection_model",
         "require_approval",
         "voice",
         "style",

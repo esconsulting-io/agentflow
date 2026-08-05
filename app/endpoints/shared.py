@@ -29,7 +29,6 @@ from app.endpoints.principal_guards import (
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import RetrievalOptions
-from config.settings import REFLECTION_ATTEMPTS_CEILING
 
 # Import framework components
 from framework.agent_request_options import (
@@ -57,6 +56,7 @@ from framework.database.base import (
 )
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.llm.model_registry import (
+    JsonSchemaModelId,
     ReasoningEffortValue,
     SupportedModelId,
     supports_json_schema_response_format,
@@ -72,7 +72,7 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.mentions.models import MENTION_KEY_PATTERN
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
+from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, ReflectionAttemptCount
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -1715,6 +1715,7 @@ class AgentConfigResponse(BaseModel):
     default_prompt_chips: list[PromptChip]
     enable_reflection: bool
     max_reflection_attempts: int
+    reflection_model: JsonSchemaModelId
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
@@ -1742,7 +1743,8 @@ class AgentConfigUpdate(BaseModel):
     verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     enable_reflection: bool | SkipJsonSchema[None] = None
-    max_reflection_attempts: int | SkipJsonSchema[None] = None
+    max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
+    reflection_model: JsonSchemaModelId | SkipJsonSchema[None] = None
     tool_ids: list[str] | SkipJsonSchema[None] = None
     kb_ids: list[str] | SkipJsonSchema[None] = None
     skill_ids: list[str] | SkipJsonSchema[None] = None
@@ -1807,17 +1809,6 @@ class AgentConfigUpdate(BaseModel):
     @classmethod
     def validate_mention_type_key_selection(cls, value: list[str] | None) -> list[str] | None:
         return validate_mention_type_keys(value)
-
-    @field_validator("max_reflection_attempts")
-    @classmethod
-    def clamp_max_reflection_attempts(cls, value: int | None) -> int | None:
-        # Saturating clamp to ``[0, REFLECTION_ATTEMPTS_CEILING]`` so a config
-        # write can neither uncap the draft+judge loop nor go negative. ``0``
-        # is a valid value (reflection disabled while ``enable_reflection``
-        # still gates the feature) and passes through unchanged.
-        if value is None:
-            return None
-        return max(0, min(value, REFLECTION_ATTEMPTS_CEILING))
 
     @field_validator("llm_config")
     @classmethod

@@ -342,19 +342,13 @@ DEFAULT_ENABLE_REFLECTION = False
 # upsert all reference this constant.
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
 # Saturating ceiling for the per-agent ``max_reflection_attempts`` config knob.
-# A config write above this clamps down (it does not fail) so a draft+judge loop
-# cannot be uncapped from the admin surface. Matches the bounded-optional-knob
-# clamp contract used by other config knobs (limit/offset/max_iterations).
+# Configuration writes outside this bound are rejected so the stored value is
+# always the exact caller-selected attempt count.
 REFLECTION_ATTEMPTS_CEILING = 5
-# A final no-tool-call draft this short (characters, stripped) on a turn that
-# used no tools is treated as trivial and skips the reflection judge round-trip.
-# Conservative by design: only clearly-trivial answers (greetings, one-liners)
-# qualify, so the judge still runs on any substantive answer.
-REFLECTION_TRIVIAL_DRAFT_MAX_CHARS = 80
 # The reflection judge is a single blocking call on the critical path of a
 # user-visible turn. It must fail fast rather than inherit the 300s request
 # timeout — a slow judge would otherwise blank the UI for minutes before the
-# approve-with-``reflection_verdict_missing`` fallback can run.
+# fail-open fallback can run.
 REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============

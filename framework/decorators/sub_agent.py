@@ -40,6 +40,7 @@ def sub_agent(
     additional_context_for_prompt: dict[str, Any] | None = None,
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
+    reflection_model: str | None = None,
     require_approval: ApprovalConfigInput = False,
     evictable: bool | None = None,
     progress_updates: tuple[Any, ...] | list[Any] = (),
@@ -87,6 +88,7 @@ def sub_agent(
             icon_type=icon_type,
             label=label,
             enable_reflection=enable_reflection,
+            reflection_model=reflection_model,
             additional_context_for_prompt=additional_context_for_prompt,
             llm_config=build_llm_config(
                 llm_config if llm_config is not None else {},

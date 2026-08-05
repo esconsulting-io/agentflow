@@ -194,6 +194,7 @@ class _ReflectionDraftAgent(Agent):
         response: str,  # noqa: ARG002
         original_query: str,  # noqa: ARG002
         conversation_history: list[dict[str, Any]] | None = None,  # noqa: ARG002
+        reflection_model: str | None = None,  # noqa: ARG002
         call_id: str | None = None,
         verbose: bool | None = None,  # noqa: ARG002
         parent_call_id: str | None = None,
@@ -207,7 +208,7 @@ class _ReflectionDraftAgent(Agent):
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
-        adequate, critique = self._reflect_outcomes.pop(0)
+        passed, critique = self._reflect_outcomes.pop(0)
         reflection_call_id = call_id
         yield Event.start(
             call_id=reflection_call_id,
@@ -220,7 +221,7 @@ class _ReflectionDraftAgent(Agent):
         )
         yield Event.end(
             call_id=reflection_call_id,
-            result={"adequate": adequate, "critique": critique},
+            result={"outcome": "passed" if passed else "failed", "critique": critique},
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             seq=1,

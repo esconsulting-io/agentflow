@@ -2,7 +2,7 @@
 assistant message's flat metadata. Refinement events use singular keys
 (reflection_attempt, reflection_reason); the final text part uses a plural-key
 summary (reflection_attempts). Overlaying the singular keys on top of the
-summary produces contradictory state like reflection_adequate=True alongside
+summary produces contradictory state like reflection_outcome=passed alongside
 reflection_reason from an earlier rejected attempt.
 """
 
@@ -39,19 +39,19 @@ def _part(
 
 def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
     """Rejected attempt's singular keys must not appear in the assistant metadata
-    when the final attempt is adequate.
+    when the final attempt passes.
     """
     reflection_history = [
         {
             "attempt": 1,
             "max_attempts": 2,
-            "adequate": False,
+            "outcome": "failed",
             "critique": "missed the ask",
         },
         {
             "attempt": 2,
             "max_attempts": 2,
-            "adequate": True,
+            "outcome": "passed",
             "critique": "",
         },
     ]
@@ -68,7 +68,7 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
                 "show_in_timeline": False,
                 "reflection_attempt": 1,
                 "reflection_max_attempts": 2,
-                "reflection_adequate": False,
+                "reflection_outcome": "failed",
                 "reflection_reason": "missed the ask",
             },
         ),
@@ -78,7 +78,7 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
             seq=3,
             content="Final answer",
             extra_metadata={
-                "reflection_adequate": True,
+                "reflection_outcome": "passed",
                 "reflection_attempts": 2,
                 "reflection_max_attempts": 2,
                 "reflection_history": reflection_history,
@@ -92,19 +92,19 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
     md = assistant["metadata"]
 
     # Plural-key summary survives.
-    assert md["reflection_adequate"] is True
+    assert md["reflection_outcome"] == "passed"
     assert md["reflection_attempts"] == 2
     assert md["reflection_history"] == reflection_history
     assert md["reflection_forced_final"] is False
 
     # Singular per-attempt keys from the rejected refinement event must NOT
     # leak through. Critique from the rejected attempt must NOT contradict the
-    # adequate=True summary.
+    # passed summary.
     assert "reflection_attempt" not in md, (
         f"singular reflection_attempt leaked from refinement event: {md.get('reflection_attempt')!r}"
     )
     assert "reflection_reason" not in md, (
-        f"reflection_reason leaked from rejected attempt despite adequate=True: {md.get('reflection_reason')!r}"
+        f"reflection_reason leaked from rejected attempt despite passed outcome: {md.get('reflection_reason')!r}"
     )
 
     # The refinement event still appears in unifiedEvents with its singular keys
@@ -115,7 +115,7 @@ def test_rejected_refinement_metadata_does_not_leak_into_assistant_message():
 
 
 def test_forced_final_keeps_reason_from_summary_not_event():
-    """When the final attempt is itself inadequate (forced final), the summary
+    """When the final attempt itself fails (forced final), the summary
     metadata legitimately carries reflection_reason. The summary's reason must
     win over any earlier rejected attempt's reason.
     """
@@ -123,13 +123,13 @@ def test_forced_final_keeps_reason_from_summary_not_event():
         {
             "attempt": 1,
             "max_attempts": 2,
-            "adequate": False,
+            "outcome": "failed",
             "critique": "old critique",
         },
         {
             "attempt": 2,
             "max_attempts": 2,
-            "adequate": False,
+            "outcome": "failed",
             "critique": "latest critique",
         },
     ]
@@ -146,7 +146,7 @@ def test_forced_final_keeps_reason_from_summary_not_event():
                 "show_in_timeline": False,
                 "reflection_attempt": 1,
                 "reflection_max_attempts": 2,
-                "reflection_adequate": False,
+                "reflection_outcome": "failed",
                 "reflection_reason": "old critique",
             },
         ),
@@ -156,7 +156,7 @@ def test_forced_final_keeps_reason_from_summary_not_event():
             seq=3,
             content="Final answer",
             extra_metadata={
-                "reflection_adequate": False,
+                "reflection_outcome": "failed",
                 "reflection_attempts": 2,
                 "reflection_max_attempts": 2,
                 "reflection_history": reflection_history,

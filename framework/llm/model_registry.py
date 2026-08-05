@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import validate_response_format
@@ -1644,6 +1644,16 @@ def supports_json_schema_response_format(model: str) -> bool:
     """Check if a model supports strict JSON-schema response_format."""
     spec = get_model_spec(model)
     return spec.supports_json_schema_response_format if spec else False
+
+
+def validate_json_schema_model_id(model: str) -> str:
+    """Reject a registered model that cannot produce strict JSON Schema."""
+    if not supports_json_schema_response_format(model):
+        raise ValueError(f"Model {model!r} must support strict JSON Schema responses")
+    return model
+
+
+JsonSchemaModelId: TypeAlias = Annotated[SupportedModelId, AfterValidator(validate_json_schema_model_id)]
 
 
 def supports_top_p(model: str) -> bool:

@@ -24,7 +24,6 @@ from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
     DEFAULT_TOOL_TIMEOUT,
-    REFLECTION_TRIVIAL_DRAFT_MAX_CHARS,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
 from framework.agent_request_options import validate_selected_tools
@@ -101,7 +100,7 @@ from framework.llm.response_formats import (
     validate_response_format,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import AgentConfig, ReflectionResult
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
@@ -592,25 +591,16 @@ def _reflection_attempt_metadata(
     *,
     attempt: int,
     max_attempts: int,
-    verdict_missing: bool = False,
 ) -> dict[str, Any]:
-    """Normalize a reflection tool result into durable attempt metadata."""
-    adequate = bool(reflection_result.get("adequate", True))
-    critique = reflection_result.get("critique")
-    # Strip whitespace and require non-empty content — without this a
-    # whitespace-only critique like "  " would pass the downstream
-    # ``if critique:`` truthiness check and inject a blank
-    # ``REFINEMENT_PROMPT.format(critique=...)`` instruction into the
-    # next turn, confusing the LLM with no actual feedback.
-    critique_str = critique.strip() if isinstance(critique, str) else ""
+    """Validate a reflection tool result into durable attempt metadata."""
+    result = ReflectionResult.model_validate(reflection_result)
+    critique_str = result.critique.strip()
     entry: dict[str, Any] = {
         "attempt": attempt,
         "max_attempts": max_attempts,
-        "adequate": adequate,
+        "outcome": result.outcome,
         "critique": critique_str,
     }
-    if verdict_missing:
-        entry["verdict_missing"] = True
     return entry
 
 
@@ -635,18 +625,13 @@ def _reflection_summary_metadata(
     latest = sanitized_history[-1]
     critique = latest.get("critique")
     metadata: dict[str, Any] = {
-        "reflection_adequate": bool(latest.get("adequate", True)) and not forced_final,
+        "reflection_outcome": latest["outcome"],
         "reflection_attempts": len(sanitized_history),
         "reflection_max_attempts": latest.get("max_attempts"),
         "reflection_forced_final": forced_final,
         "reflection_rejected_count": _reflection_rejected_count(sanitized_history),
         "reflection_history": sanitized_history,
     }
-    if latest.get("verdict_missing"):
-        # The draft was approved without a trustworthy judge verdict (parse
-        # failure or judge timeout/error). Surface this so ``reflection_adequate``
-        # is not read as a real adequacy judgement.
-        metadata["reflection_verdict_missing"] = True
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
     if event_persist_failed:
@@ -655,12 +640,12 @@ def _reflection_summary_metadata(
 
 
 def _reflection_rejected_count(reflection_history: list[dict[str, Any]]) -> int:
-    """Count reflection attempts that flagged the draft inadequate."""
-    return sum(1 for entry in reflection_history if not entry.get("adequate", True))
+    """Count reflection attempts that failed the draft."""
+    return sum(1 for entry in reflection_history if entry.get("outcome") == "failed")
 
 
 def _reflection_rejection_metadata(reflection_history: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the rejection stamp for a superseded (flagged-inadequate) draft row.
+    """Build the rejection stamp for a superseded failed draft row.
 
     The latest history entry is the rejection that triggered this refine turn.
     Stamping it onto the rejected row makes that row self-describing: a reader
@@ -2190,6 +2175,7 @@ class Agent(PromptMixin, Executable):
         allowed_artifact_types: frozenset[str] | None = None,
         resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
+        pending_reflection: bool = False,
         context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
@@ -2265,10 +2251,10 @@ class Agent(PromptMixin, Executable):
                         "content": content,
                         "seq": content_segment_start_seq,
                         "part_id": part_id,
-                        "status": "streaming",
+                        "status": "pending_reflection" if pending_reflection else "streaming",
                         "extra_metadata": {
                             "content_type": "text",
-                            "stream_state": "streaming",
+                            "stream_state": "pending_reflection" if pending_reflection else "streaming",
                             "partial": True,
                         },
                         "started_at": iso_or_none(started_at),
@@ -2294,6 +2280,11 @@ class Agent(PromptMixin, Executable):
                 return
             if not content_buffer:
                 return
+            persisted_stream_state = (
+                "pending_reflection"
+                if pending_reflection and stream_state in {"streaming", "completed"}
+                else stream_state
+            )
             try:
                 created = False
                 checkpoint_at = time.monotonic()
@@ -2302,7 +2293,7 @@ class Agent(PromptMixin, Executable):
                     new_part_id = _segment_part_id(context, "stream_text", content_segment_start_seq)
                     durable_text_part_id = new_part_id
                     context.assistant_message_state_part_id = durable_text_part_id
-                    context.assistant_message_state = "streaming"
+                    context.assistant_message_state = "pending_reflection" if pending_reflection else "streaming"
                     if terminal_checkpoint:
                         begin_coro = ExecutionService.begin_assistant_message_state(
                             conversation_id=context.conversation_id,
@@ -2313,6 +2304,7 @@ class Agent(PromptMixin, Executable):
                             part_id=new_part_id,
                             content=content_buffer,
                             started_at=content_started_at,
+                            stream_state=persisted_stream_state,
                         )
                         await _run_durable_write(begin_coro, "streaming")
                     else:
@@ -2359,15 +2351,15 @@ class Agent(PromptMixin, Executable):
                     checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,
-                        stream_state=stream_state,
+                        stream_state=persisted_stream_state,
                         error_info=error_info,
                         completed_at=content_completed_at,
                     )
                     if terminal_checkpoint:
-                        await _run_durable_write(checkpoint_coro, stream_state)
+                        await _run_durable_write(checkpoint_coro, persisted_stream_state)
                     else:
                         durable_write_task = fire_and_forget(
-                            _run_durable_write(checkpoint_coro, stream_state),
+                            _run_durable_write(checkpoint_coro, persisted_stream_state),
                             description="assistant message streaming checkpoint",
                             on_error=lambda _exc: None,
                         )
@@ -3618,6 +3610,7 @@ class Agent(PromptMixin, Executable):
                     turn_stream = self._process_chat_turn(
                         context,
                         durable_stream=not has_private_final_candidate,
+                        pending_reflection=will_reflect and not has_private_final_candidate,
                         params=turn_params,
                         request_context=run_state.request_context,
                         response_chain=run_state.response_chain,
@@ -3778,19 +3771,6 @@ class Agent(PromptMixin, Executable):
             return
 
         if turn_result.content:
-            # Trivial-turn skip: a very short final draft on a turn that used no
-            # tools (``ts.turn == 1`` — any tool dispatch loops and re-increments
-            # ``turn``, so the first turn is the only one that can finish with
-            # zero tools) is treated as trivial (greeting, one-liner) and skips
-            # the judge round-trip. Conservative on purpose — only clearly-trivial
-            # answers qualify, so the judge still runs on substantive replies.
-            if (
-                will_reflect
-                and not has_response_format
-                and ts.turn == 1
-                and len(turn_result.content.strip()) <= REFLECTION_TRIVIAL_DRAFT_MAX_CHARS
-            ):
-                will_reflect = False
             assessment = None
             async for assessment_event, assessment_result in self._assess_final_candidate(
                 context=context,
@@ -4198,7 +4178,7 @@ class Agent(PromptMixin, Executable):
 
         reflection_call_id = build_call_id("reflection")
         reflection_result = None
-        judge_failed = False
+        judge_errored = False
         try:
             async for event in self.reflect(
                 turn_result.content,
@@ -4216,9 +4196,9 @@ class Agent(PromptMixin, Executable):
                 if event.type == EventType.ERROR and event.call_id == reflection_call_id:
                     # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
                     # on the reflection call instead of an END result. The draft is
-                    # approved-as-unverified below, so suppress this event rather than
-                    # leaking an infra error to the client for an answer we keep.
-                    judge_failed = True
+                    # published under the fail-open ``errored`` outcome below, so
+                    # suppress this internal event for the answer we keep.
+                    judge_errored = True
                     continue
                 yield event, None
                 if (
@@ -4231,30 +4211,22 @@ class Agent(PromptMixin, Executable):
         except ValueError as exc:
             if str(exc) != "Reflection tool not found":
                 raise
-            judge_failed = True
+            judge_errored = True
 
-        verdict_missing = judge_failed or not isinstance(reflection_result, dict)
-        if isinstance(reflection_result, dict) and reflection_result.get("verdict_missing"):
-            # The judge ran but could not produce a trustworthy verdict (it
-            # approved the draft and flagged it unverified). Treat it the same as
-            # an infra failure: keep the draft, mark it unverified, don't loop.
-            verdict_missing = True
-
-        if verdict_missing:
-            # No trustworthy adequacy verdict. Approve the draft so an infra/parse
-            # failure never punishes the user, but stamp a durable marker and a
-            # synthetic history entry so the turn is not recorded as a clean pass.
+        if judge_errored or not isinstance(reflection_result, dict):
+            # Reflection availability and response publication are separate
+            # policies. Record the judge error exactly and keep the draft under
+            # the current fail-open publication policy.
             logger.warning(
-                "Reflection produced no trustworthy verdict; approving draft as unverified",
-                event="reflection.verdict_missing",
-                data={"agent": self.name, "attempt": ts.reflection_attempts, "judge_failed": judge_failed},
+                "Reflection judge errored; approving draft under the fail-open policy",
+                event="reflection.errored",
+                data={"agent": self.name, "attempt": ts.reflection_attempts},
             )
             run_state.reflection_history.append(
                 _reflection_attempt_metadata(
-                    {"adequate": True, "critique": ""},
+                    {"outcome": "errored", "critique": ""},
                     attempt=ts.reflection_attempts,
                     max_attempts=run_state.max_reflection_attempts,
-                    verdict_missing=True,
                 )
             )
             return
@@ -4267,7 +4239,7 @@ class Agent(PromptMixin, Executable):
         )
         run_state.reflection_history.append(reflection_entry)
 
-        if reflection_entry.get("adequate", True):
+        if reflection_entry["outcome"] != "failed":
             return
 
         # Notify client before discarding the preamble so the UI can render a "Refining…" hint.
@@ -4278,7 +4250,7 @@ class Agent(PromptMixin, Executable):
         refinement_content: dict[str, Any] = {
             "reflection_attempt": reflection_entry["attempt"],
             "reflection_max_attempts": reflection_entry["max_attempts"],
-            "reflection_adequate": False,
+            "reflection_outcome": "failed",
         }
         if critique:
             refinement_content["reflection_reason"] = critique
@@ -4750,7 +4722,7 @@ class Agent(PromptMixin, Executable):
                 run_state.reflection_history,
                 forced_final=bool(
                     run_state.reflection_history
-                    and not run_state.reflection_history[-1].get("adequate", True)
+                    and run_state.reflection_history[-1].get("outcome") == "failed"
                     and not will_reflect
                 ),
                 event_persist_failed=run_state.reflection_event_persist_failed,
@@ -4827,10 +4799,9 @@ class Agent(PromptMixin, Executable):
             0,
             run_state.max_reflection_attempts - run_state.turn_state.reflection_attempts,
         )
+        has_non_reflection_private_gate = bool(response_format is not None or response_guardrails)
         has_private_final_candidate = bool(
-            response_format is not None
-            or response_guardrails
-            or (run_state.effective_reflection and remaining_reflection_attempts)
+            has_non_reflection_private_gate or (run_state.effective_reflection and remaining_reflection_attempts)
         )
         # Steer the wrap-up as a temporary trailing message so Responses API
         # continuations deliver it after any pending tool outputs.
@@ -4878,11 +4849,16 @@ class Agent(PromptMixin, Executable):
                 + remaining_reflection_attempts
             )
             for _forced_attempt in range(total_attempts):
+                will_reflect = (
+                    run_state.effective_reflection
+                    and run_state.turn_state.reflection_attempts < run_state.max_reflection_attempts
+                )
                 forced_result = None
                 forced_buffered_events = []
                 async for event, result in self._process_chat_turn(
                     context,
-                    durable_stream=not has_private_final_candidate,
+                    durable_stream=not has_non_reflection_private_gate,
+                    pending_reflection=will_reflect and not has_non_reflection_private_gate,
                     params=forced_params,
                     request_context=run_state.request_context,
                     response_chain=run_state.response_chain,
@@ -5345,7 +5321,7 @@ class Agent(PromptMixin, Executable):
             "show_in_timeline": False,
             "reflection_attempt": reflection_entry.get("attempt"),
             "reflection_max_attempts": reflection_entry.get("max_attempts"),
-            "reflection_adequate": False,
+            "reflection_outcome": "failed",
         }
         critique = reflection_entry.get("critique")
         if isinstance(critique, str) and critique:
@@ -5638,9 +5614,8 @@ class Agent(PromptMixin, Executable):
         The reflection tool decides whether to forward images based on the
         reflection model's vision capability.
 
-        The judge runs on its own dedicated ``DEFAULT_REFLECTION_LLM_CONFIG`` —
-        the agent's chat model/temperature are deliberately not forwarded, so a
-        cheap fixed judge evaluates every agent regardless of its chat model.
+        The judge uses the agent's persisted reflection model while retaining
+        platform-owned sampling and output settings.
         """
         _reflect_handle = start_llmobs_span(
             "task",
@@ -5656,6 +5631,7 @@ class Agent(PromptMixin, Executable):
                     "response": response,
                     "original_query": original_query,
                     "conversation_history": conversation_history or [],
+                    "reflection_model": self.config.reflection_model,
                 },
                 call_id=call_id,
                 verbose=verbose,

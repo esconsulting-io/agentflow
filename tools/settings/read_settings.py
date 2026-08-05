@@ -104,6 +104,7 @@ _AGENT_SETTING_PATHS_BY_SECTION: dict[AgentSettingsSectionName, tuple[str, ...]]
         "model.keepMessages",
         "model.enableReflection",
         "model.maxReflectionAttempts",
+        "model.reflectionModel",
     ),
     "context": ("context.additionalContext",),
     "prompts": (
@@ -376,6 +377,7 @@ def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
         "model.keepMessages": agent.keep_messages,
         "model.enableReflection": agent.enable_reflection,
         "model.maxReflectionAttempts": agent.max_reflection_attempts,
+        "model.reflectionModel": agent.reflection_model,
         "context.additionalContext": agent.additional_context,
         "prompts.promptChips": [chip.model_dump(mode="json") for chip in effective_prompt_chips(agent.prompt_chips)],
         "prompts.promptChipsSource": prompt_chip_source(agent.prompt_chips),

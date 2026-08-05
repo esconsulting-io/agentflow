@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REFLECTION_LLM_MODEL
 from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_ui_agents,
@@ -80,6 +80,7 @@ class _DbAgent:
     verbosity: str = "medium"
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
+    reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
     max_conversation_messages: int = 50
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
@@ -113,6 +114,7 @@ class _DbAgent:
             verbosity=agent.verbosity,
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
+            reflection_model=agent.reflection_model,
             max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
@@ -811,6 +813,32 @@ async def test_update_system_sub_agent_rejects_configuration_updates(fake_databa
         await SubAgentService.update_sub_agent("child", updates)
 
     assert fake_database.updates == []
+
+
+async def test_update_system_sub_agent_allows_tenant_owned_reflection_configuration(fake_database):
+    updated = await SubAgentService.update_sub_agent(
+        "child",
+        {
+            "enable_reflection": True,
+            "max_reflection_attempts": 2,
+            "reflection_model": "openai/gpt-5.4-mini",
+        },
+    )
+
+    assert updated is not None
+    assert updated.enable_reflection is True
+    assert updated.max_reflection_attempts == 2
+    assert updated.reflection_model == "openai/gpt-5.4-mini"
+    assert fake_database.updates == [
+        (
+            "child",
+            {
+                "enable_reflection": True,
+                "max_reflection_attempts": 2,
+                "reflection_model": "openai/gpt-5.4-mini",
+            },
+        )
+    ]
 
 
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):

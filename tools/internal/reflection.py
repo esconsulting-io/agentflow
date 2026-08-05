@@ -16,12 +16,16 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
+from config.settings import (
+    DEFAULT_REFLECTION_LLM_CONFIG,
+    REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,
+)
 from framework import ToolRuntimeContext
+from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import supports_vision
+from framework.llm.model_registry import JsonSchemaModelId, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
@@ -44,8 +48,8 @@ from framework.vision.content_parts import (
 
 logger = get_logger()
 
-MAX_REFLECTION_RESPONSE_CHARS = 24000
-MAX_REFLECTION_QUERY_CHARS = 8000
+MAX_REFLECTION_RESPONSE_CHARS = AGENT_REQUEST_MESSAGE_MAX_CHARS
+MAX_REFLECTION_QUERY_CHARS = AGENT_REQUEST_MESSAGE_MAX_CHARS
 
 # A multimodal content-part list has no single char cap (image payloads are
 # bounded separately by ``MAX_IMAGE_SIZE``). Bound the structural size so a
@@ -111,7 +115,7 @@ def _validate_original_query(original_query: ReflectionQuery) -> ReflectionQuery
 def _build_original_request_content(
     original_query: ReflectionQuery,
     *,
-    reflection_model: str | None,
+    reflection_model: str,
 ) -> tuple[Any, bool]:
     """Build the user-message content carrying the original request.
 
@@ -123,7 +127,7 @@ def _build_original_request_content(
     break on a non-vision model.
     """
     has_media = content_has_media(original_query)
-    model_can_see = bool(reflection_model) and supports_vision(reflection_model)
+    model_can_see = supports_vision(reflection_model)
 
     if has_media and model_can_see:
         parts: list[dict[str, Any]] = [{"type": "text", "text": REFLECTION_USER_PREAMBLE}]
@@ -144,6 +148,7 @@ def _build_original_request_content(
 async def reflection(
     response: ReflectionResponse,
     original_query: ReflectionQuery,
+    reflection_model: JsonSchemaModelId,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[ReflectionResult, None]:
@@ -155,8 +160,8 @@ async def reflection(
     `ReflectionResult` payload.
 
     Returns:
-        - adequate: whether the response is acceptable as-is
-        - critique: concise feedback for revision (empty when adequate)
+        - outcome: whether the response passed or failed the quality check
+        - critique: concise feedback for revision (empty when passed)
     """
     if not isinstance(response, str) or not response.strip() or len(response.strip()) > MAX_REFLECTION_RESPONSE_CHARS:
         raise ToolError(
@@ -169,9 +174,10 @@ async def reflection(
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
-    # The judge always runs on its own dedicated, cheap config — never the
-    # main agent's expensive chat model. Callers do not override it.
+    # Sampling and output bounds remain platform-owned while the model is the
+    # agent's persisted reflection setting.
     llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()
+    llm_config["model"] = reflection_model
 
     # Prepare conversation context. ``format_conversation_history`` applies the
     # single recency bound, so this is the only place the window is capped.
@@ -180,8 +186,8 @@ async def reflection(
 
     llm_config["response_format"] = strict_json_schema(
         "reflection_result",
-        {"adequate": {"type": "boolean"}, "critique": {"type": "string"}},
-        ["adequate", "critique"],
+        {"outcome": {"type": "string", "enum": ["passed", "failed"]}, "critique": {"type": "string"}},
+        ["outcome", "critique"],
     )
 
     # Compose the reflection request as discrete messages: the rubric as a
@@ -221,35 +227,32 @@ async def reflection(
     if completion and completion.choices:
         reflection_content = completion.choices[0].message.content or ""
 
-    # The strict JSON schema guarantees an ``{adequate: bool, critique: str}``
+    # The strict JSON schema guarantees an ``{outcome, critique}``
     # object on a successful parse. When the judge instead emits unparseable or
-    # mistyped output we have no trustworthy verdict: approve the draft (so a
-    # judge malfunction never punishes the user) but flag it unverified so the
-    # turn is not recorded as a real adequacy judgement.
+    # mistyped output we have no trustworthy verdict. Return ``errored`` so the
+    # caller can publish under the fail-open policy without conflating an
+    # infrastructure failure with a passed quality check.
     reflection_data = safe_json_loads(reflection_content, fallback=None, context="reflection_response")
-    if (
-        not isinstance(reflection_data, dict)
-        or not isinstance(reflection_data.get("adequate"), bool)
-        or not isinstance(reflection_data.get("critique"), str)
-    ):
+    try:
+        result = ReflectionResult.model_validate(reflection_data)
+        if result.outcome == "errored":
+            raise ValueError("The judge cannot report the internal errored outcome")
+    except ValueError:
         logger.warning(
-            "Reflection produced no trustworthy verdict; approving draft as unverified",
-            event="reflection.verdict_missing",
-            data={"raw": reflection_content[:200]},
+            "Reflection judge errored; approving draft under the fail-open policy",
+            event="reflection.errored",
+            data={"model": reflection_model},
         )
-        yield ReflectionResult(adequate=True, critique="", verdict_missing=True)
+        yield ReflectionResult(outcome="errored", critique="")
         return
-
-    is_adequate = reflection_data["adequate"]
-    critique = reflection_data["critique"]
 
     logger.info(
         "Reflection assessment complete",
         event="reflection.assessment",
-        data={"adequate": is_adequate, "critique": critique[:100] if critique else None},
+        data={"outcome": result.outcome, "model": reflection_model},
     )
 
-    yield ReflectionResult(adequate=is_adequate, critique=critique)
+    yield result
 
 
 _REFLECTION_TOOL: Tool | None = None
@@ -263,7 +266,7 @@ def get_reflection_tool() -> Tool:
             name="reflection",
             label="Evaluate Response",
             description=(
-                "Evaluate whether a draft response is adequate for the user query and return critique when revision "
+                "Evaluate whether a draft response passes for the user query and return critique when revision "
                 "is needed."
             ),
             func=reflection,

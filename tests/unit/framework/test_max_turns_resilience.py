@@ -342,7 +342,9 @@ async def test_response_guardrail_and_reflection_failures_share_one_retry(monkey
     async def _reflection(self, **_kwargs):  # noqa: ANN001, ARG001
         run_state.turn_state.reflection_attempts += 1
         if run_state.turn_state.reflection_attempts == 1:
-            run_state.reflection_history.append({"adequate": False, "critique": "Address the user's actual question."})
+            run_state.reflection_history.append(
+                {"outcome": "failed", "critique": "Address the user's actual question."}
+            )
             yield None, "refine"
             return
         raise AssertionError("The combined rejection should consume one retry")
@@ -760,7 +762,7 @@ async def test_forced_final_reflection_and_guardrail_share_private_retry(monkeyp
         run_state.turn_state.reflection_attempts += 1
         reflection_started.set()
         await guardrail_started.wait()
-        run_state.reflection_history.append({"adequate": False, "critique": "Answer the user's question directly."})
+        run_state.reflection_history.append({"outcome": "failed", "critique": "Answer the user's question directly."})
         yield None, "refine"
 
     monkeypatch.setattr(Agent, "_process_chat_turn", _candidate_turn)
