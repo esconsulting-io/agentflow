@@ -830,6 +830,11 @@ def _require_can_mutate_persisted_tool(tool_data) -> None:
     """
     if tool_data.source == SYSTEM_TOOL_SOURCE:
         raise HTTPException(status_code=403, detail="System tools cannot be modified through this endpoint")
+    if (getattr(tool_data, "metadata", None) or {}).get("created_via") == "custom_api_integration":
+        raise HTTPException(
+            status_code=403,
+            detail="Custom API operation tools are managed through the integrations endpoint",
+        )
 
 
 async def _delete_persisted_user_tool_if_unassigned(persisted: ToolData) -> None:

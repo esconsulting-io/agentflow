@@ -377,6 +377,19 @@ def test_persisted_tool_mutation_rejects_system_tools() -> None:
     assert "System tools" in exc_info.value.detail
 
 
+def test_persisted_tool_mutation_rejects_custom_api_owned_tools() -> None:
+    tool = SimpleNamespace(
+        source="custom",
+        metadata={"created_via": "custom_api_integration"},
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        management_endpoints._require_can_mutate_persisted_tool(tool)
+
+    assert exc_info.value.status_code == 403
+    assert "integrations endpoint" in exc_info.value.detail
+
+
 def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
     from pydantic import ValidationError
 

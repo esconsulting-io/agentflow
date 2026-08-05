@@ -16,6 +16,7 @@ from framework.integrations.credentials import (
     CredentialSource,
     ResolvedCredential,
 )
+from framework.integrations.custom_api_service import CustomApiIntegrationRecord, get_custom_api_integration_service
 from framework.integrations.native_provisioning import (
     NativeAgentBindingState,
     NativeIntegrationAvailability,
@@ -34,6 +35,13 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationStatus,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+@pytest.fixture(autouse=True)
+def _empty_custom_api_catalog(monkeypatch):
+    """Existing first-party endpoint tests do not require a tenant database."""
+    service = get_custom_api_integration_service()
+    monkeypatch.setattr(service, "list_integrations", AsyncMock(return_value=[]))
 
 
 def _build_test_app() -> FastAPI:
@@ -131,6 +139,26 @@ def _resolved_api_key(
         source=source,
         fallback_policy=CredentialFallbackPolicy.TENANT_THEN_PLATFORM,
         secret_value=secret_value,
+    )
+
+
+def _custom_api_record() -> CustomApiIntegrationRecord:
+    return CustomApiIntegrationRecord(
+        id="18d0447a-8bca-47e7-a687-bdf757b86175",
+        slug="orders",
+        display_name="Orders API",
+        description="Read tenant orders",
+        base_url="https://api.example.com",
+        auth_type="api_key",
+        auth_header_name="X-Workspace-Key",
+        revision=1,
+        is_active=True,
+        configured=True,
+        last_four="cret",
+        status=INTEGRATION_STATUS_CONFIGURED,
+        last_tested_at=None,
+        last_test_error=None,
+        tool_bindings=(("api_orders_get_order", "MainAgent"),),
     )
 
 
@@ -389,6 +417,100 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert required_by_field["client_id"] is True
     assert required_by_field["client_secret"] is True
     service.list_integration_status.assert_awaited_once_with("tenant-a")
+
+
+def test_list_integrations_appends_custom_api_catalog_entries(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    first_party_service = AsyncMock()
+    first_party_service.list_integration_status = AsyncMock(return_value=[])
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: first_party_service)
+    custom_service = get_custom_api_integration_service()
+    custom_service.list_integrations = AsyncMock(return_value=[_custom_api_record()])
+
+    response = TestClient(app).get("/api/v1/integrations")
+
+    assert response.status_code == 200
+    custom = response.json()["integrations"][0]
+    assert custom["kind"] == "custom_api"
+    assert custom["credential_mode"] == "tenant_api"
+    assert custom["base_url"] == "https://api.example.com"
+    assert custom["field_status"] == [{"id": "api_key", "configured": True, "last_four": "cret", "source": "tenant"}]
+    assert custom["tool_bindings"] == [
+        {"tool_name": "api_orders_get_order", "agent_name": "MainAgent", "capability": None}
+    ]
+    assert custom["operation_count"] == 1
+
+
+def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignments(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    custom_service = get_custom_api_integration_service()
+    monkeypatch.setattr(custom_service, "create_integration", AsyncMock(return_value=_custom_api_record()))
+    monkeypatch.setattr(integrations, "_invalidate_integration_caches", AsyncMock())
+
+    response = TestClient(app).post(
+        "/api/v1/integrations",
+        json={
+            "slug": "orders",
+            "display_name": "Orders API",
+            "description": "Read tenant orders",
+            "base_url": "https://api.example.com",
+            "auth_type": "api_key",
+            "auth_header_name": "X-Workspace-Key",
+            "api_key": "top-secret",
+            "operations": [
+                {
+                    "key": "get_order",
+                    "description": "Get an order",
+                    "method": "GET",
+                    "path": "/orders/{order_id}",
+                    "parameters": [
+                        {
+                            "name": "order_id",
+                            "location": "path",
+                            "required": True,
+                            "schema": {"type": "string"},
+                        }
+                    ],
+                }
+            ],
+            "agent_ids": ["MainAgent"],
+        },
+    )
+
+    assert response.status_code == 201
+    assert "top-secret" not in response.text
+    call = custom_service.create_integration.await_args.kwargs
+    assert call["api_key"] == "top-secret"
+    assert call["agent_ids"] == ["MainAgent"]
+    assert call["operations"][0]["parameters"][0]["schema"] == {"type": "string"}
+
+
+def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+
+    response = TestClient(app).post(
+        "/api/v1/integrations",
+        json={
+            "slug": "orders",
+            "display_name": "Orders API",
+            "description": "Read tenant orders",
+            "base_url": "https://api.example.com",
+            "auth_type": "api_key",
+            "api_key": "top-secret",
+            "operations": [],
+            "agent_ids": [],
+        },
+    )
+
+    assert response.status_code == 400
+    assert "top-secret" not in response.text
+    assert response.json() == {"detail": "auth.header_name must be a string"}
 
 
 def test_list_integrations_treats_optional_default_as_configured(monkeypatch):

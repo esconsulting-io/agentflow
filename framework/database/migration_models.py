@@ -2229,6 +2229,58 @@ class TenantIntegrationModel(Base):
     )
 
 
+class CustomApiIntegrationModel(Base):
+    """Tenant-defined HTTP API integration metadata.
+
+    Secrets and probe state remain in ``tenant_integrations`` under the
+    ``custom_api:<uuid>`` integration id. Reviewed operations are projected
+    into ordinary ``tools`` rows so ``agent_tools`` remains runtime authority.
+    """
+
+    __tablename__ = "custom_api_integrations"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    slug = Column(String(63), nullable=False)
+    display_name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=False)
+    base_url = Column(Text, nullable=False)
+    auth_type = Column(String(32), nullable=False)
+    auth_header_name = Column(String(128), nullable=True)
+    revision = Column(Integer, nullable=False, server_default="1")
+    is_active = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_by_user_id = Column(String(255), nullable=False)
+    updated_by_user_id = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("slug = btrim(slug) AND slug ~ '^[a-z][a-z0-9_]*$'", name="check_custom_api_slug"),
+        CheckConstraint("btrim(display_name) <> ''", name="check_custom_api_display_name"),
+        CheckConstraint("btrim(description) <> ''", name="check_custom_api_description"),
+        CheckConstraint("btrim(base_url) <> ''", name="check_custom_api_base_url"),
+        CheckConstraint("auth_type IN ('api_key', 'none')", name="check_custom_api_auth_type"),
+        CheckConstraint(
+            "(auth_type = 'none' AND auth_header_name IS NULL) OR "
+            "(auth_type = 'api_key' AND auth_header_name IS NOT NULL AND btrim(auth_header_name) <> '')",
+            name="check_custom_api_auth_header",
+        ),
+        CheckConstraint("revision >= 1", name="check_custom_api_revision"),
+        Index(
+            "uq_custom_api_integrations_active_slug",
+            "slug",
+            unique=True,
+            postgresql_where=sa.text("deleted_at IS NULL"),
+        ),
+        Index("ix_custom_api_integrations_active", "is_active"),
+    )
+
+
 class TenantMappingModel(Base):
     """Mapping from an external provider scope to an AgentFlow tenant."""
 

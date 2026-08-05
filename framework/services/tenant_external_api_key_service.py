@@ -26,6 +26,7 @@ from typing import cast
 
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.context.tool_context import get_tenant_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
@@ -305,6 +306,34 @@ class TenantExternalApiKeyService:
             raise ValueError(f"No credentials provided for integration {integration_id!r}.")
 
         valid_field_ids = {field.field_id for field in spec.fields}
+        return await self.save_credentials(
+            tenant_id=tenant_id,
+            integration_id=integration_id,
+            credentials=credentials,
+            valid_field_ids=valid_field_ids,
+            user_id=user_id,
+            cache_key_ids=integration_key_ids_for_provider(integration_id),
+        )
+
+    async def save_credentials(
+        self,
+        *,
+        tenant_id: str,
+        integration_id: str,
+        credentials: dict[str, str],
+        valid_field_ids: set[str],
+        user_id: str,
+        cache_key_ids: tuple[str, ...] = (),
+        session: AsyncSession | None = None,
+    ) -> TenantIntegrationModel:
+        """Persist encrypted credentials for a validated integration descriptor.
+
+        First-party manifests and tenant-defined API integrations share this
+        storage primitive. Callers remain responsible for validating the
+        integration id and its allowed field ids before invoking it.
+        """
+        if not credentials:
+            raise ValueError(f"No credentials provided for integration {integration_id!r}.")
         encryption = self._get_encryption()
         encrypted_credentials: dict[str, str] = {}
         credentials_metadata: dict[str, dict[str, str]] = {}
@@ -319,8 +348,8 @@ class TenantExternalApiKeyService:
             last_four, fingerprint = self._key_metadata(value)
             credentials_metadata[field_id] = {"last_four": last_four, "fingerprint": fingerprint}
 
-        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            result = await session.execute(
+        async def persist(write_session: AsyncSession) -> TenantIntegrationModel:
+            result = await write_session.execute(
                 sa.select(TenantIntegrationModel).where(
                     sa.and_(
                         TenantIntegrationModel.integration_id == integration_id,
@@ -347,13 +376,57 @@ class TenantExternalApiKeyService:
                     created_by_user_id=user_id,
                     updated_by_user_id=user_id,
                 )
-                session.add(existing)
+                write_session.add(existing)
                 logger.info(f"Created integration credentials for {tenant_id}/{integration_id}")
-
-            await session.commit()
-            await session.refresh(existing)
-            self._invalidate_integration_cache(tenant_id, integration_id)
             return existing
+
+        if session is not None:
+            existing = await persist(session)
+        else:
+            async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as write_session:
+                existing = await persist(write_session)
+                await write_session.commit()
+                await write_session.refresh(existing)
+        for key_id in cache_key_ids:
+            self.invalidate_tenant_cache(tenant_id, key_id)
+        return existing
+
+    async def resolve_stored_credential(
+        self,
+        *,
+        tenant_id: str,
+        integration_id: str,
+        field_id: str,
+    ) -> str | None:
+        """Resolve one tenant-only credential without platform fallback."""
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(TenantIntegrationModel.encrypted_credentials).where(
+                    TenantIntegrationModel.integration_id == integration_id,
+                    TenantIntegrationModel.deleted_at.is_(None),
+                    TenantIntegrationModel.is_active.is_(True),
+                )
+            )
+            encrypted = result.scalar_one_or_none()
+        if encrypted is None or field_id not in encrypted:
+            return None
+        ciphertext = encrypted[field_id]
+        if not isinstance(ciphertext, str) or not ciphertext:
+            raise RuntimeError(f"Stored credential {integration_id!r}.{field_id!r} is malformed")
+        try:
+            value = self._get_encryption().decrypt(ciphertext)
+        except Exception as exc:
+            self._log_decryption_failure(
+                tenant_id=tenant_id,
+                key_id=field_id,
+                integration_id=integration_id,
+                field_id=field_id,
+                exc=exc,
+            )
+            raise RuntimeError(f"Stored credential {integration_id!r}.{field_id!r} could not be decrypted") from exc
+        if not isinstance(value, str) or not value:
+            raise RuntimeError(f"Stored credential {integration_id!r}.{field_id!r} is malformed")
+        return value
 
     async def delete_integration(
         self,

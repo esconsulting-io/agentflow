@@ -66,6 +66,16 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "tags",
     }
 )
+_CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
+    {
+        "approval_timeout",
+        "auth",
+        "custom_api",
+        "execution_timeout",
+        "require_approval",
+        "supports_async",
+    }
+)
 _TOOL_METADATA_OBJECT_SQL = "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 
 
@@ -189,6 +199,29 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     from framework.tools.tool import Tool
 
     config = tool_data.configuration or {}
+    if tool_data.source == CUSTOM_TOOL_SOURCE and "custom_api" in config:
+        from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
+        from framework.integrations.custom_api_runtime import CustomApiTool
+
+        custom_config = parse_custom_api_tool_configuration(config)
+        require_approval = config.get("require_approval", True)
+        if not isinstance(require_approval, bool):
+            raise ValueError("configuration.require_approval must be a boolean")
+        execution_timeout = config.get("execution_timeout", 30.0)
+        tool = CustomApiTool(
+            name=tool_data.name,
+            description=tool_data.description,
+            api_config=custom_config,
+            require_approval=require_approval,
+            approval_timeout=_approval_timeout_from_config(config),
+            execution_timeout=execution_timeout,
+        )
+        tool._id = tool_data.id
+        tool.version = int((tool_data.metadata or {}).get("version") or 1)
+        tool.updated_at = tool_data.updated_at
+        tool.persistent_metadata = dict(tool_data.metadata or {})
+        tool.runtime_configuration = dict(config)
+        return tool
     if tool_data.source == MCP_SERVER_TOOL_SOURCE:
         from framework.mcp.models import parse_mcp_tool_configuration
         from framework.mcp.runtime_tool import McpTool
@@ -316,6 +349,28 @@ def _validate_tool_runtime_contract(
     from framework.tools.tool import Tool
 
     source = validate_tool_source(source)
+    if source == CUSTOM_TOOL_SOURCE and "custom_api" in configuration:
+        from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
+
+        if function_code is not None:
+            raise ValueError("Custom API tools must persist function_code=NULL")
+        extras = sorted(set(configuration) - _CUSTOM_API_TOOL_CONFIGURATION_KEYS)
+        if extras:
+            raise ValueError(f"Unsupported custom API tool configuration keys: {extras}")
+        if configuration.get("auth") != "service":
+            raise ValueError("Custom API tools require auth='service'")
+        if configuration.get("supports_async") is not False:
+            raise ValueError("Custom API tools do not support asynchronous dispatch")
+        execution_timeout = configuration.get("execution_timeout")
+        if (
+            isinstance(execution_timeout, bool)
+            or not isinstance(execution_timeout, int | float)
+            or execution_timeout <= 0
+        ):
+            raise ValueError("Custom API tool execution_timeout must be a positive number")
+        _approval_timeout_from_config(configuration)
+        parse_custom_api_tool_configuration(configuration)
+        return
     if source == MCP_SERVER_TOOL_SOURCE:
         from framework.mcp.models import parse_mcp_tool_configuration
 
@@ -359,7 +414,7 @@ def _validate_tool_runtime_contract(
         )
         return
     if function_code is None:
-        raise ValueError("Only MCP tools may persist function_code=NULL")
+        raise ValueError("Only remote-backed tools may persist function_code=NULL")
 
     require_approval = configuration.get("require_approval", False)
     if not isinstance(require_approval, bool):
@@ -754,6 +809,56 @@ class ToolService:
         )
         await ToolService._save_tool(tool_data, session=session)
         logger.info(f"Imported MCP tool '{name}' (ID: {tool_id})")
+        return tool_data
+
+    @staticmethod
+    async def create_custom_api_tool(
+        *,
+        user_id: str,
+        name: str,
+        description: str,
+        custom_api_config: dict[str, Any],
+        require_approval: bool = True,
+        approval_timeout: int | None = None,
+        execution_timeout: float = 30.0,
+        metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
+    ) -> ToolData:
+        """Create a reviewed custom API operation without agent assignment."""
+        configuration = {
+            "custom_api": custom_api_config,
+            "execution_timeout": execution_timeout,
+            "require_approval": require_approval,
+            "approval_timeout": approval_timeout,
+            "auth": "service",
+            "supports_async": False,
+        }
+        _validate_tool_runtime_contract(
+            name=name,
+            description=description,
+            function_code=None,
+            configuration=configuration,
+            source=CUSTOM_TOOL_SOURCE,
+        )
+        metadata_payload = {
+            "ui_created": False,
+            "created_via": "custom_api_integration",
+            "version": 1,
+            **(metadata or {}),
+        }
+        tool_data = ToolData(
+            id=str(uuid.uuid4()),
+            created_by_user_id=user_id,
+            name=name,
+            description=description,
+            function_code=None,
+            configuration=configuration,
+            source=CUSTOM_TOOL_SOURCE,
+            is_active=True,
+            metadata=metadata_payload,
+        )
+        await ToolService._save_tool(tool_data, session=session)
+        logger.info(f"Created custom API tool '{name}' (ID: {tool_data.id})")
         return tool_data
 
     @staticmethod
