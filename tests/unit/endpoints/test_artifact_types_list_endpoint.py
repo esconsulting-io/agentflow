@@ -22,7 +22,11 @@ from app.endpoints import (
     shared as shared_endpoint,
 )
 from framework.artifacts import Artifact
-from framework.artifacts.defaults import artifact_id_for
+from framework.artifacts.defaults import (
+    DEFAULT_NEW_AGENT_ARTIFACT_NAMES,
+    artifact_id_for,
+    default_artifact_ids_for_new_agents,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -107,7 +111,7 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    bound = _spec(id=artifact_id_for("tasks_table"), name="tasks_table")
+    bound = _spec(id=artifact_id_for("report"), name="report")
     unbound = _spec(id="22222222-3333-4444-5555-666666666666", name="email_draft")
     multi = _spec(id="33333333-4444-5555-6666-777777777777", name="meeting_recap")
 
@@ -126,12 +130,30 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
     response = await artifact_types_endpoint.get_artifact_types()
 
-    assert [r["name"] for r in response] == ["tasks_table", "email_draft", "meeting_recap"]
+    assert [r["name"] for r in response] == ["report", "email_draft", "meeting_recap"]
     assert response[0]["agents"] == ["AccountAgent"]
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
     assert [item["origin"] for item in response] == ["system", "system", "system"]
     assert [item["default_for_new_agent"] for item in response] == [True, False, False]
+
+
+def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
+    assert DEFAULT_NEW_AGENT_ARTIFACT_NAMES == (
+        "automation",
+        "draft_artifact_renderer",
+        "draft_plan",
+        "draft_skill",
+        "draft_slack_message",
+        "draft_task",
+        "html_canvas",
+        "magazine",
+        "model_council",
+        "model_election",
+        "motion_html_canvas",
+        "report",
+    )
+    assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES]
 
 
 def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:

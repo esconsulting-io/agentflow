@@ -40,6 +40,13 @@ pytestmark = [
 
 TENANT = os.getenv("TENANT", "syncly")
 TEST_USER_ID = RealTestDataFactory.create_unique_id("prompt-composition-user")
+_EMPTY_CREATE_RESOURCES = {
+    "tool_ids": [],
+    "kb_ids": [],
+    "skill_ids": [],
+    "artifact_ids": [],
+    "guardrail_ids": [],
+}
 
 
 async def _create_parent_agent(db) -> str:
@@ -107,6 +114,7 @@ async def test_create_without_composition_snapshots_current_defaults() -> None:
             user_id=TEST_USER_ID,
             name=f"NoComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
+            **_EMPTY_CREATE_RESOURCES,
         )
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
@@ -146,6 +154,7 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
             name=f"CustomComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
             block_ids=customized,
+            **_EMPTY_CREATE_RESOURCES,
         )
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
@@ -204,6 +213,7 @@ async def test_create_with_code_agent_name_and_customized_composition_is_rejecte
                 name=collision_name,
                 description="temporary integration-test sub-agent",
                 block_ids=customized,
+                **_EMPTY_CREATE_RESOURCES,
             )
         # The guard fires before any write, so nothing persists and no code agent is shadowed.
         assert await _row_count(db, "agents") == agents_before
@@ -260,6 +270,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             description="temporary integration-test sub-agent",
             block_ids=block_ids,
             block_mutations=[mutation],
+            **_EMPTY_CREATE_RESOURCES,
         )
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
@@ -291,6 +302,7 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
             user_id=TEST_USER_ID,
             name=f"TargetIsolation {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
+            **_EMPTY_CREATE_RESOURCES,
         )
         foreign_block = f"main_only_{uuid.uuid4().hex}"
         await db.create_prompt_block(
@@ -346,6 +358,7 @@ async def test_create_with_unknown_block_id_rolls_back_atomically() -> None:
                 name=name,
                 description="temporary integration-test sub-agent",
                 block_ids=["__does_not_exist__"],
+                **_EMPTY_CREATE_RESOURCES,
             )
         # The whole create rolled back: no agent row, and none of the in-session
         # writes (guardrail seeding, prompt-config publish) survived.
@@ -375,6 +388,7 @@ async def test_create_with_update_mutation_rolls_back_atomically() -> None:
                 description="temporary integration-test sub-agent",
                 block_ids=["communication"],
                 block_mutations=[{"action": "update", "block_id": "ghost_block", "expected_revision": 1, "body": "x"}],
+                **_EMPTY_CREATE_RESOURCES,
             )
         # Guardrail seeding runs in-session before the composition publish, so a
         # composition failure must roll those rows back too — nothing persists.

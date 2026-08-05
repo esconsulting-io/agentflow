@@ -11,7 +11,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import skills as skills_endpoint
 from framework.skills import Skill
-from framework.skills.defaults import default_skill_ids_for_ui_agents, skill_id_for
+from framework.skills.defaults import (
+    DEFAULT_NEW_AGENT_SKILL_NAMES,
+    default_skill_ids_for_new_agents,
+    skill_id_for,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -52,7 +56,7 @@ def _expected_skill_fields(
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,
-        "default_for_new_agent": skill.id in set(default_skill_ids_for_ui_agents()),
+        "default_for_new_agent": skill.id in set(default_skill_ids_for_new_agents()),
     }
 
 
@@ -154,6 +158,40 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
     assert [item["default_for_new_agent"] for item in response] == [True, False, False]
+
+
+@pytest.mark.asyncio
+async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    expected = (
+        "account-magazine",
+        "artifact-authoring",
+        "brand",
+        "customer-communications-playbook",
+        "email-drafting",
+        "goal-management",
+        "html-canvas",
+        "html-template-registry",
+        "motion-html-canvas",
+        "podcast-production",
+        "report-preparation",
+        "skill-authoring",
+        "workflow-authoring",
+    )
+    assert expected == DEFAULT_NEW_AGENT_SKILL_NAMES
+    assert default_skill_ids_for_new_agents() == [skill_id_for(name) for name in expected]
+
+    skills = [_skill(id=skill_id_for(name), name=name) for name in (*expected, "meeting-recap")]
+
+    async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
+        return skills
+
+    monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
+    _patch_db(monkeypatch, {})
+    _patch_admin_lookup(monkeypatch, is_admin=False)
+
+    response = await skills_endpoint.get_skills(current_user=_current_user())
+
+    assert {item["name"] for item in response if item["default_for_new_agent"]} == set(expected)
 
 
 @pytest.mark.asyncio

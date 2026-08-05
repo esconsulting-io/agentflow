@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from framework.artifacts.defaults import (
     artifact_id_for,
-    default_artifact_ids_for_ui_agents,
+    default_artifact_ids_for_new_agents,
 )
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.subagent_service import SubAgentService
@@ -24,7 +24,7 @@ pytestmark = [
 ]
 
 TENANT = os.getenv("TENANT", "syncly")
-_DEFAULT_ARTIFACT_IDS = set(default_artifact_ids_for_ui_agents())
+_DEFAULT_ARTIFACT_IDS = set(default_artifact_ids_for_new_agents())
 
 
 async def _first_active_parent_agent_id(db) -> str:
@@ -47,18 +47,22 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
         parent_id = await _first_active_parent_agent_id(db)
         selected = artifact_id_for("draft_email")
         cases = (
-            ("defaults", {}, _DEFAULT_ARTIFACT_IDS, "system_default"),
-            ("subset", {"artifact_ids": [selected]}, {selected}, "user"),
-            ("empty", {"artifact_ids": []}, set(), None),
+            ("defaults", list(_DEFAULT_ARTIFACT_IDS), _DEFAULT_ARTIFACT_IDS),
+            ("subset", [selected], {selected}),
+            ("empty", [], set()),
         )
 
-        for label, resource_args, expected, expected_source in cases:
+        for label, artifact_ids, expected in cases:
             created = await SubAgentService.create_sub_agent(
                 parent_agent_id=parent_id,
                 user_id="artifact-assignment-integration-test",
                 name=f"Artifact {label} {uuid.uuid4().hex}",
                 description="temporary integration-test sub-agent",
-                **resource_args,
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=artifact_ids,
+                guardrail_ids=[],
             )
             created_ids.append(created.id)
             assert set(await db.get_artifacts(created.id)) == expected
@@ -74,7 +78,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
                         )
                     ).scalars()
                 )
-            assert sources == ({expected_source} if expected_source is not None else set())
+            assert sources == ({"user"} if expected else set())
 
         assert _DEFAULT_ARTIFACT_IDS
         assert artifact_id_for("python_execution_result") not in _DEFAULT_ARTIFACT_IDS

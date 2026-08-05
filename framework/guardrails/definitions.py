@@ -83,7 +83,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "to access, then try again."
         ),
         cadence="every_turn",
-        assigned_by_default=True,
+        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=ADHERENCE_GUARDRAIL_ID,
@@ -105,7 +105,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        assigned_by_default=True,
+        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID,
@@ -122,7 +122,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        assigned_by_default=True,
+        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=PROMPT_INJECTION_GUARDRAIL_ID,

@@ -198,7 +198,15 @@ class TestRemovedFieldsRejected:
             request_type(reflection_model="openrouter/poolside/laguna-s-2.1")
 
     def test_sub_agent_create_persists_complete_reflection_configuration(self):
-        defaults = SubAgentCreateRequest(name="Research helper", description="Handles research")
+        defaults = SubAgentCreateRequest(
+            name="Research helper",
+            description="Handles research",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
+        )
         assert defaults.reflection_model == "openai/gpt-5.4-mini"
 
         request = SubAgentCreateRequest(
@@ -207,6 +215,11 @@ class TestRemovedFieldsRejected:
             enable_reflection=True,
             max_reflection_attempts=2,
             reflection_model="openai/gpt-5.4-mini",
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
         )
 
         assert request.enable_reflection is True
@@ -218,6 +231,11 @@ class TestRemovedFieldsRejected:
                 name="Research helper",
                 description="Handles research",
                 reflection_model=None,
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[],
             )
 
     def test_agent_config_update_accepts_full_tool_catalog(self):
@@ -942,6 +960,11 @@ class TestModelOverrideValidation:
             name="Research helper",
             description="Handles research",
             llm_config={"model": "openai/gpt-5.4-mini"},
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+            guardrail_ids=[],
         )
         update_request = SubAgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini"})
 
@@ -953,6 +976,11 @@ class TestModelOverrideValidation:
                 name="Research helper",
                 description="Handles research",
                 llm_config={"model": " openai/gpt-5.4-mini "},
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[],
             )
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):

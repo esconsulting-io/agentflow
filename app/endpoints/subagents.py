@@ -143,12 +143,10 @@ class _SubAgentAssignments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
-    kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
-    skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
-    artifact_ids: list[str] | SkipJsonSchema[None] = Field(
-        default=None, description="List of artifact type IDs to assign"
-    )
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact tool catalog IDs to assign")
+    kb_ids: list[str] | SkipJsonSchema[None] = Field(..., description="Exact knowledge base IDs to assign")
+    skill_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of skill IDs to assign")
+    artifact_ids: list[str] | SkipJsonSchema[None] = Field(..., description="List of artifact type IDs to assign")
     parent_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact active parent agent IDs")
     tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = Field(
         default=None,
@@ -210,13 +208,9 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
-    guardrail_ids: list[str] | None = Field(
-        default=None,
-        description=(
-            "Optional guardrail slugs to assign at create (e.g. 'pii_detection'). Omit to bind the tenant's "
-            "default guardrail set; send an explicit list (possibly empty) to assign exactly those available "
-            "catalog guardrails."
-        ),
+    guardrail_ids: list[str] = Field(
+        ...,
+        description="Exact guardrail slugs to assign at create; send an empty list to assign none.",
     )
     block_ids: list[str] | None = Field(
         default=None,
@@ -241,14 +235,8 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 
     @field_validator("guardrail_ids")
     @classmethod
-    def validate_guardrail_ids_setting(cls, value: list[str] | None) -> list[str] | None:
-        # None (omitted) means "bind the default set"; an explicit list (possibly
-        # empty) is assigned exactly. Structural check only — slug existence and
-        # catalog availability are validated loudly in the service against the
-        # tenant catalog.
-        validated = validate_optional_id_list(value, "guardrail_ids")
-        if validated is None:
-            return None
+    def validate_guardrail_ids_setting(cls, value: list[str]) -> list[str]:
+        validated = cast(list[str], validate_optional_id_list(value, "guardrail_ids"))
         if len(validated) != len(set(validated)):
             raise ValueError("'guardrail_ids' cannot contain duplicate values")
         return validated
@@ -304,6 +292,12 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
 
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
+    kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
+    skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
+    artifact_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None, description="List of artifact type IDs to assign"
+    )
     name: str | SkipJsonSchema[None] = None
     label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = Field(
         default=None,

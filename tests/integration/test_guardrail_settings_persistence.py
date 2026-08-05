@@ -51,16 +51,13 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
         }
         default = settings[PII_GUARDRAIL_ID]
         async with db.async_session_factory() as session:
-            agent_id = (
+            agent_id, guardrail_id = (
                 await session.execute(
                     text(
                         """
-                        SELECT agent.id
-                        FROM agents AS agent
-                        JOIN agent_guardrails AS assignment ON assignment.agent_id = agent.id
-                        JOIN guardrails AS guardrail ON guardrail.id = assignment.guardrail_id
+                        SELECT agent.id, guardrail.id
+                        FROM agents AS agent CROSS JOIN guardrails AS guardrail
                         WHERE agent.is_active = true
-                          AND assignment.is_active = true
                           AND guardrail.slug = :slug
                         ORDER BY agent.created_at
                         LIMIT 1
@@ -68,7 +65,8 @@ async def test_settings_write_reaches_runtime_and_defaults_can_be_restored(
                     ),
                     {"slug": PII_GUARDRAIL_ID},
                 )
-            ).scalar_one()
+            ).one()
+        assert await db.assign_guardrail(agent_id, str(guardrail_id)) is True
 
         custom = await set_guardrail_setting(
             PII_GUARDRAIL_ID,

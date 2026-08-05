@@ -15,6 +15,7 @@ from collections.abc import Iterable
 
 from config.settings import MAIN_AGENT_NAME
 from framework.tools.catalog import PLANNING_TOOL_NAMES
+from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
@@ -31,6 +32,7 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "load_artifact_spec",
         "load_skill",
         "load_wiki",
+        "move_wiki",
         "message_sub_agent",
         "read_conversation",
         "recall_memory",
@@ -51,6 +53,7 @@ _WEB_WIKI_TOOL_NAMES = frozenset(
         "delete_wiki",
         "edit_wiki",
         "load_wiki",
+        "move_wiki",
         "search_web",
         "write_wiki",
     }
@@ -60,6 +63,7 @@ _DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
+    | AUTOMATION_TOOL_NAMES
     | frozenset(PLANNING_TOOL_NAMES)
     | GOAL_STATE_TOOL_NAMES
     | {
@@ -68,19 +72,16 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "calculator",
         "company_news",
         "convert_text_to_structured_data",
-        "create_automation",
         "create_html_canvas",
         "create_linear_issue",
         "create_meeting",
         "create_motion_html_canvas",
         "create_podcast_episode",
         "create_task",
-        "delete_automation",
         "edit_file",
         "generate_account_recommendations",
         "get_account_activity_timeline",
         "get_account_health",
-        "get_automation",
         "get_churn_likelihood",
         "get_contact_activity_timeline",
         "get_current_weather",
@@ -91,9 +92,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_user_location",
         "get_weather_forecast",
         "get_youtube_transcript",
-        "launch_automation",
-        "list_automation_events",
-        "list_automations",
         "list_directory",
         "list_knowledge_bases",
         "list_views",
@@ -102,14 +100,11 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "meeting_purposes",
         "model_council",
         "model_election",
-        "pause_automation",
         "post_meeting_notes_to_slack",
         "read_file",
         "read_kb_document",
         "read_settings",
-        "resume_automation",
         "retrieval",
-        "run_automation_now",
         "save_as_file",
         "search_attachments",
         "search_slack_messages",
@@ -117,7 +112,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "send_email",
         "send_slack_dm",
         "send_slack_message",
-        "update_automation",
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,

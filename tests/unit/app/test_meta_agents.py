@@ -54,8 +54,8 @@ async def test_list_agents_exposes_resource_counts(
 ) -> None:
     custom_chip = PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")
     configs = [
-        SimpleNamespace(id="main-id", prompt_chips=None),
-        SimpleNamespace(id="default-id", prompt_chips=[custom_chip]),
+        SimpleNamespace(id="main-id", is_system_agent=True, prompt_chips=None),
+        SimpleNamespace(id="default-id", is_system_agent=True, prompt_chips=[custom_chip]),
     ]
     runtime_agents = {
         "main-id": SimpleNamespace(
@@ -104,3 +104,40 @@ async def test_list_agents_exposes_resource_counts(
     assert result[1]["prompt_chips"] == [custom_chip.model_dump()]
     assert result[1]["prompt_chips_source"] == "agent_override"
     assert result[1]["default_prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
+
+
+@pytest.mark.asyncio
+async def test_list_agents_keeps_user_created_sub_agents_eligible_for_chat_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configs = [
+        SimpleNamespace(id="system-id", name="HiddenSystem", is_system_agent=True, prompt_chips=None),
+        SimpleNamespace(id="created-id", name="CreatedAgent", is_system_agent=False, prompt_chips=None),
+    ]
+    runtime_agents = {
+        config.id: SimpleNamespace(
+            name=config.name,
+            label=config.name,
+            to_dict=lambda name=config.name: {"name": name, "role": "sub_agent"},
+        )
+        for config in configs
+    }
+    registry = SimpleNamespace(
+        list_active_agents=AsyncMock(return_value=configs),
+        get_agents_by_id=AsyncMock(
+            return_value=SimpleNamespace(
+                agents_by_id=runtime_agents,
+                errors_by_id={},
+                tool_counts_by_agent_id={"system-id": 1, "created-id": 1},
+            )
+        ),
+    )
+
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(meta, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+    monkeypatch.setattr(meta, "_is_hidden_sub_agent", lambda _agent: True)
+    monkeypatch.setattr(meta.AgentFactory, "inherits_parent_tools", lambda _name: False)
+
+    result = await meta.list_agents()
+
+    assert [(agent["name"], agent["can_be_chat_root"]) for agent in result] == [("CreatedAgent", True)]

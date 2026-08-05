@@ -28,7 +28,6 @@ from pathlib import Path
 import re
 import uuid
 
-from config.settings import MAIN_AGENT_NAME
 from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
@@ -56,6 +55,22 @@ _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # Stable namespace so the same skill name always maps to the same UUID
 # across processes and tenants.
 _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
+
+DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
+    "account-magazine",
+    "artifact-authoring",
+    "brand",
+    "customer-communications-playbook",
+    "email-drafting",
+    "goal-management",
+    "html-canvas",
+    "html-template-registry",
+    "motion-html-canvas",
+    "podcast-production",
+    "report-preparation",
+    "skill-authoring",
+    "workflow-authoring",
+)
 
 
 def skill_id_for(name: str) -> str:
@@ -160,9 +175,13 @@ def load_skill_defaults(root: Path | None = None, *, strict: bool = False) -> li
     return out
 
 
-def default_skill_ids_for_ui_agents() -> list[str]:
-    """Return the shipped skill IDs granted to flexible UI-created agents."""
-    return [default.id for default in load_skill_defaults() if MAIN_AGENT_NAME in default.default_agents]
+def default_skill_ids_for_new_agents() -> list[str]:
+    """Return the ordered skill selection shown when creating an agent."""
+    defaults_by_name = {default.name: default for default in load_skill_defaults()}
+    missing = [name for name in DEFAULT_NEW_AGENT_SKILL_NAMES if name not in defaults_by_name]
+    if missing:
+        raise RuntimeError(f"Unknown new-agent skill defaults: {missing}")
+    return [defaults_by_name[name].id for name in DEFAULT_NEW_AGENT_SKILL_NAMES]
 
 
 def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
@@ -347,4 +366,10 @@ def _skill_enabled(skill: SkillDefault) -> bool:
     return os.getenv(skill.enabled_env) == "1"
 
 
-__all__ = ["SkillDefault", "default_skill_ids_for_ui_agents", "load_skill_defaults", "skill_id_for"]
+__all__ = [
+    "DEFAULT_NEW_AGENT_SKILL_NAMES",
+    "SkillDefault",
+    "default_skill_ids_for_new_agents",
+    "load_skill_defaults",
+    "skill_id_for",
+]

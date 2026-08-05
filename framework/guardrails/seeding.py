@@ -1,12 +1,4 @@
-"""Seed an agent's default guardrail bindings.
-
-Prompt guardrails run for a conversation regardless of which agent is its root,
-so every agent binds to all code-declared guardrails by default. Tenant
-bootstrap seeds this for every existing agent; agent creation must seed it for
-the new agent too, or a freshly created agent would chat with zero guardrails
-until the next bootstrap. Both paths call :func:`seed_default_guardrails_for_agent`
-so there is one seeding rule.
-"""
+"""Seed the code-declared or explicitly selected guardrails for an agent."""
 
 from __future__ import annotations
 

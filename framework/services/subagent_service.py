@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
-from framework.artifacts.defaults import default_artifact_ids_for_ui_agents
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -47,7 +46,7 @@ from framework.services.prompt_config_service import (
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -165,21 +164,15 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
-async def validate_guardrail_ids(db: Any, guardrail_ids: list[str] | None) -> list[str] | None:
-    """Resolve a create-time guardrail selection to catalog UUIDs, or ``None`` for defaults.
+async def validate_guardrail_ids(db: Any, guardrail_ids: list[str]) -> list[str]:
+    """Resolve an exact create-time guardrail selection to catalog UUIDs.
 
-    ``None`` (guardrail selection omitted) defers to
-    :func:`seed_default_guardrails_for_agent`'s shipped default set. A provided
-    list is assigned EXACTLY: each entry is a guardrail slug that must resolve to a
+    Each entry is a guardrail slug that must resolve to a
     real catalog guardrail that is ``available_in_catalog`` — an unknown or hidden
     slug is rejected loudly, mirroring the ``PUT /agents/{id}/guardrails/{gid}``
     409-on-unavailable contract (this reuses ``get_db_guardrail`` and the same
-    availability field rather than forking the rule). An empty list assigns no
-    guardrails. Returns the resolved catalog UUIDs to seed on the create
-    transaction.
+    availability field rather than forking the rule). An empty list assigns none.
     """
-    if guardrail_ids is None:
-        return None
     resolved: list[str] = []
     for slug in guardrail_ids:
         row = await db.get_db_guardrail(slug=slug)
@@ -324,6 +317,12 @@ class SubAgentService:
         user_id: str,
         name: str,
         description: str,
+        *,
+        tool_ids: list[str],
+        kb_ids: list[str],
+        skill_ids: list[str],
+        artifact_ids: list[str],
+        guardrail_ids: list[str],
         label: str | None = None,
         llm_config: dict[str, Any] | None = None,
         memory_policy: MemoryPolicy | None = None,
@@ -339,11 +338,6 @@ class SubAgentService:
         style: str = "default",
         verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
         prompt_chips: list[PromptChip] | None = None,
-        tool_ids: list[str] | None = None,
-        kb_ids: list[str] | None = None,
-        skill_ids: list[str] | None = None,
-        artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         parent_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
@@ -375,13 +369,9 @@ class SubAgentService:
         selected_tool_ids = await validate_tool_ids(db, tool_ids)
         validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
-        artifact_assignment_source = (
-            USER_ASSIGNMENT_SOURCE if artifact_ids is not None else SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
-        )
-        requested_artifact_ids = artifact_ids if artifact_ids is not None else default_artifact_ids_for_ui_agents()
         validated_artifact_ids = await validate_artifact_ids(
             db,
-            requested_artifact_ids,
+            artifact_ids,
         )
         validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
         selected_tool_ids = await expand_required_tool_ids(
@@ -464,13 +454,12 @@ class SubAgentService:
                 kb_ids=validated_kb_ids,
                 skill_ids=validated_skill_ids,
                 artifact_ids=validated_artifact_ids,
-                artifact_assignment_source=artifact_assignment_source,
+                artifact_assignment_source=USER_ASSIGNMENT_SOURCE,
                 tool_approval_overrides=validated_tool_approval_overrides,
             )
             # Seed the guardrail bindings on the SAME transaction (the flush above
-            # satisfies the agent_guardrails.agent_id FK in-tx). ``validated_guardrail_ids``
-            # is None for the default set (every built-in) or the exact validated
-            # selection. Enforcement resolves per-agent junction bindings at
+            # satisfies the agent_guardrails.agent_id FK in-tx). Enforcement resolves
+            # per-agent junction bindings at
             # runtime, so a seeding failure must roll the agent back rather than
             # persist an agent with the wrong guardrails — hence atomic with
             # creation, committed once here.

@@ -25,12 +25,6 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-_DEFAULT_GUARDRAILS = {
-    PII_GUARDRAIL_ID,
-    ADHERENCE_GUARDRAIL_ID,
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-}
-
 
 async def _first_active_agent_id(db: object) -> str:
     async with db.async_session_factory() as session:
@@ -39,12 +33,16 @@ async def _first_active_agent_id(db: object) -> str:
         ).scalar_one()
 
 
-async def _create(db: object, parent_id: str, *, guardrail_ids: list[str] | None):
+async def _create(db: object, parent_id: str, *, guardrail_ids: list[str]):
     return await SubAgentService.create_sub_agent(
         parent_agent_id=parent_id,
         user_id="guardrail-disposable-test",
         name=f"Guardrail Test {uuid.uuid4().hex}",
         description="disposable guardrail integration agent",
+        tool_ids=[],
+        kb_ids=[],
+        skill_ids=[],
+        artifact_ids=[],
         guardrail_ids=guardrail_ids,
     )
 
@@ -57,14 +55,11 @@ def _prompt_slugs(plan: object) -> set[str]:
 async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
     async with disposable_guardrail_tenant("assignment") as (_tenant, db):
         parent_id = await _first_active_agent_id(db)
-        default_agent = await _create(db, parent_id, guardrail_ids=None)
         subset_agent = await _create(db, parent_id, guardrail_ids=[PII_GUARDRAIL_ID])
         empty_agent = await _create(db, parent_id, guardrail_ids=[])
 
-        default_plan = await resolve_guardrail_execution_plan(default_agent.id, is_first_message=True)
         subset_plan = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
         empty_plan = await resolve_guardrail_execution_plan(empty_agent.id, is_first_message=True)
-        assert _prompt_slugs(default_plan) == _DEFAULT_GUARDRAILS
         assert _prompt_slugs(subset_plan) == {PII_GUARDRAIL_ID}
         assert _prompt_slugs(empty_plan) == set()
 
@@ -96,9 +91,9 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
         assert opt_out.assignment_source == "user"
 
         pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
-        assert await db.unassign_guardrail(default_agent.id, pii["id"]) is True
-        assert await db.unassign_guardrail(default_agent.id, pii["id"]) is False
-        detached = await resolve_guardrail_execution_plan(default_agent.id, is_first_message=True)
+        assert await db.unassign_guardrail(subset_agent.id, pii["id"]) is True
+        assert await db.unassign_guardrail(subset_agent.id, pii["id"]) is False
+        detached = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
         assert PII_GUARDRAIL_ID not in _prompt_slugs(detached)
 
 
@@ -124,6 +119,10 @@ async def test_invalid_or_hidden_selection_never_persists_an_agent() -> None:
                     user_id="guardrail-disposable-test",
                     name=agent_name,
                     description="must roll back",
+                    tool_ids=[],
+                    kb_ids=[],
+                    skill_ids=[],
+                    artifact_ids=[],
                     guardrail_ids=selected,
                 )
             async with db.async_session_factory() as session:
@@ -154,6 +153,11 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
                 user_id="guardrail-disposable-test",
                 name=agent_name,
                 description="must roll back",
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[],
             )
 
         async with db.async_session_factory() as session:

@@ -349,7 +349,11 @@ async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecyc
         user_id=state.agent_id,
         name=f"KB Capability Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",
+        tool_ids=[],
         kb_ids=[state.kb_id],
+        skill_ids=[],
+        artifact_ids=[],
+        guardrail_ids=[],
     )
     try:
         rows = {row.name: row for row in await _assignment_rows(db, created.id)}
@@ -368,7 +372,11 @@ async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_
         user_id=state.agent_id,
         name=f"KB Capability Approval Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",
+        tool_ids=[],
         kb_ids=[state.kb_id],
+        skill_ids=[],
+        artifact_ids=[],
+        guardrail_ids=[],
         tool_approval_overrides={state.retrieval_id: True},
     )
     try:

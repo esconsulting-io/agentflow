@@ -110,14 +110,14 @@ def test_main_agent_prompt_single_homes_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
-def test_source_trust_and_capability_rules_render_in_their_own_blocks() -> None:
+def test_data_provenance_and_capability_rules_render_in_their_own_blocks() -> None:
     for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
         prompt = _resolve_system_prompt(agent_name)
-        source_trust = prompt.split("<context_model>", 1)[1].split("</context_model>", 1)[0]
+        data_provenance = prompt.split("<data_provenance>", 1)[1].split("</data_provenance>", 1)[0]
         tool_guidance = prompt.split("<tool_guidance>", 1)[1].split("</tool_guidance>", 1)[0]
 
-        assert "**Source trust:**" in source_trust
-        assert "**Capability model:**" not in source_trust
+        assert "**Data provenance:**" in data_provenance
+        assert "**Capability model:**" not in data_provenance
         assert "**Capability model:**" in tool_guidance
 
 
@@ -127,15 +127,20 @@ def test_prospective_default_composition_renders_in_selected_order() -> None:
         role=ExecutionType.SUB_AGENT,
     )
     block_ids = default_prompt_block_ids(catalog)
+    static_block_ids = [
+        block_id
+        for block_id in block_ids
+        if next(item for item in catalog if item.id == block_id).block_type == "static"
+    ]
     prompt = build_prompt(
-        blocks=block_ids,
+        blocks=static_block_ids,
         agent_name="__prospective_agent__",
         role=ExecutionType.SUB_AGENT,
     ).prompt
 
-    _assert_tags_once_in_order(prompt, tuple(block_ids))
+    _assert_tags_once_in_order(prompt, tuple(static_block_ids))
     assert prompt.index("<execution_protocol>") < prompt.index("<communication>")
-    assert prompt.index("<context_model>") < prompt.index("<tool_guidance>")
+    assert prompt.index("<data_provenance>") < prompt.index("<tool_guidance>")
     assert "**Capability model:**" in prompt.split("<tool_guidance>", 1)[1].split("</tool_guidance>", 1)[0]
 
 
@@ -180,7 +185,7 @@ def test_default_prompt_uses_only_global_static_blocks() -> None:
 
 def test_universal_static_protocol_blocks_are_global() -> None:
     """Shared protocol blocks should not copy the full current agent roster."""
-    for block_name in ("context_model", "execution_protocol", "answer_format", "mentions", "citations"):
+    for block_name in ("data_provenance", "execution_protocol", "answer_format", "mentions", "citations"):
         reg = prompt_block_registry.get_block(block_name)
         assert reg is not None
         assert reg.agents == []

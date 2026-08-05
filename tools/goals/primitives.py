@@ -837,6 +837,7 @@ def _filter_wait_event_catalog(catalog: dict[str, Any], event_id: str | None) ->
     tags=["goal", "wait", "event"],
     group="Goals",
     icon="agentic-playbook",
+    runtime_visibility="goal_mode",
 )
 async def list_goal_wait_events(
     event_id: CatalogEventId = None,
@@ -1039,14 +1040,15 @@ async def _request_primitive(
     name="delay",
     label="Delay Goal",
     description=(
-        "Pause the active goal and resume it after a fixed duration. Requires an active goal. If no open goal exists, "
-        "call `start_goal` first; if the goal is paused, tell the user — only they can resume it. For a plain "
+        "Pause the active goal and resume it after a fixed duration. If the goal is paused, tell the user — only "
+        "they can resume it. For a plain "
         "conversation pause use sleep. If an equivalent wait is already active, do not schedule another; the "
         "existing continuation owns it."
     ),
     tags=["goal", "wait", "delay"],
     group="Goals",
     icon="clock",
+    runtime_visibility="goal_mode",
     progress_updates=(("goal_wait_queued", "Setting the goal to wait..."),),
 )
 async def delay(
@@ -1086,14 +1088,15 @@ async def delay(
     name="wait_until",
     label="Wait Until",
     description=(
-        "Pause the active goal until one timer, date, or catalogued workflow event signal is satisfied. Requires an "
-        "active goal. If no open goal exists, call `start_goal` first; if the goal is paused, tell the user — only "
-        "they can resume it. If an equivalent wait is already active, do not schedule another; the existing "
+        "Pause the active goal until one timer, date, or catalogued workflow event signal is satisfied. If the goal "
+        "is paused, tell the user — only they can resume it. If an equivalent wait is already active, do not "
+        "schedule another; the existing "
         "continuation owns it."
     ),
     tags=["goal", "wait", "event"],
     group="Goals",
     icon="agentic-playbook",
+    runtime_visibility="goal_mode",
     progress_updates=(("goal_wait_queued", "Setting the goal to wait..."),),
 )
 async def wait_until(
@@ -1164,13 +1167,14 @@ async def wait_until(
     label="Wait For Any",
     description=(
         "Pause the active goal until the first of several timer, date, or catalogued workflow event branches wins. "
-        "Requires an active goal. If no open goal exists, call `start_goal` first; if the goal is paused, tell the "
-        "user — only they can resume it. If an equivalent wait is already active, do not schedule another; the "
+        "If the goal is paused, tell the user — only they can resume it. If an equivalent wait is already active, "
+        "do not schedule another; the "
         "existing continuation owns it."
     ),
     tags=["goal", "wait", "race"],
     group="Goals",
     icon="agentic-playbook",
+    runtime_visibility="goal_mode",
     progress_updates=(("goal_wait_queued", "Setting the goal to wait..."),),
 )
 async def wait_for_any(

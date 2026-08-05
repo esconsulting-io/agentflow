@@ -4,15 +4,15 @@ from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     NEW_AGENT_DEFAULT_TOOL_NAMES,
-    NEW_SUB_AGENT_DEFAULT_TOOL_NAMES,
     PLANNING_TOOL_NAMES,
     RESOURCE_REQUIRED_TOOL_LABELS,
     SKILL_LOADER_TOOL_NAME,
     TOOL_SOURCE_VALUES,
     is_default_for_new_agent,
-    is_default_for_new_sub_agent,
     validate_tool_source,
 )
+from tools.automation import AUTOMATION_TOOL_NAMES
+from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = pytest.mark.unit
 
@@ -38,14 +38,37 @@ def test_tool_source_is_one_exact_four_value_contract() -> None:
 
 
 def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
-    assert {"ask_question", "search_web"} <= set(NEW_AGENT_DEFAULT_TOOL_NAMES)
-    assert {"ask_question", "search_web"} <= set(NEW_SUB_AGENT_DEFAULT_TOOL_NAMES)
-    assert set(PLANNING_TOOL_NAMES) <= set(NEW_AGENT_DEFAULT_TOOL_NAMES)
-    assert set(PLANNING_TOOL_NAMES).isdisjoint(NEW_SUB_AGENT_DEFAULT_TOOL_NAMES)
+    assert {
+        "ask_question",
+        *AUTOMATION_TOOL_NAMES,
+        "delete_wiki",
+        "edit_wiki",
+        "forget_memory",
+        "get_cached_result",
+        "get_current_conversation_link",
+        "get_sub_agent_progress",
+        *GOAL_STATE_TOOL_NAMES,
+        "list_knowledge_bases",
+        "load_artifact_spec",
+        "load_skill",
+        "load_wiki",
+        "message_parent",
+        "message_sub_agent",
+        "move_wiki",
+        *PLANNING_TOOL_NAMES,
+        "read_conversation",
+        "recall_memory",
+        "resolve_users",
+        "retrieval",
+        "save_memory",
+        "search_current_conversation",
+        "search_past_conversations",
+        "search_web",
+        "stop_sub_agent",
+        "write_wiki",
+    } == NEW_AGENT_DEFAULT_TOOL_NAMES
     assert is_default_for_new_agent("load_skill") is True
-    assert is_default_for_new_sub_agent("load_skill") is True
-    assert is_default_for_new_agent("message_parent") is False
-    assert is_default_for_new_sub_agent("message_parent") is True
+    assert is_default_for_new_agent("message_parent") is True
     assert "recommended" not in TOOL_SOURCE_VALUES
 
 

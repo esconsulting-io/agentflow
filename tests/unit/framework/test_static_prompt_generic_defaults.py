@@ -10,7 +10,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _STATIC_PROMPT_FILES = (
     _REPO_ROOT / "prompts" / "static" / "10-soul" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "20-role" / "PROMPT.md",
-    _REPO_ROOT / "prompts" / "static" / "21-context_model" / "PROMPT.md",
+    _REPO_ROOT / "prompts" / "static" / "21-data_provenance" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "30-constitution" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "85-mentions" / "PROMPT.md",
 )

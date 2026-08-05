@@ -9,6 +9,26 @@ from app.endpoints import subagents
 from framework.models.enums import ExecutionType
 from framework.services.subagent_service import InvalidToolAssignmentsError
 
+_CREATE_ASSIGNMENTS = {
+    "tool_ids": [],
+    "kb_ids": [],
+    "skill_ids": [],
+    "artifact_ids": [],
+    "guardrail_ids": [],
+}
+
+
+@pytest.mark.parametrize("field_name", _CREATE_ASSIGNMENTS)
+def test_create_request_requires_an_explicit_resource_snapshot(field_name: str) -> None:
+    assignments = {key: value for key, value in _CREATE_ASSIGNMENTS.items() if key != field_name}
+
+    with pytest.raises(ValidationError, match=field_name):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            **assignments,
+        )
+
 
 @pytest.mark.parametrize("field_name", ["prompt_block_ids", "system_prompt", "custom_instructions"])
 def test_sub_agent_mutation_requests_reject_unknown_prompt_authority_fields(field_name: str) -> None:
@@ -16,6 +36,7 @@ def test_sub_agent_mutation_requests_reject_unknown_prompt_authority_fields(fiel
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
+            **_CREATE_ASSIGNMENTS,
             **{field_name: ["stale-field"] if field_name == "prompt_block_ids" else "legacy prompt"},
         )
 
@@ -52,6 +73,7 @@ def test_create_request_accepts_create_only_prompt_composition() -> None:
     request = subagents.SubAgentCreateRequest(
         name="Research helper",
         description="Researches an account",
+        **_CREATE_ASSIGNMENTS,
         block_ids=["communication", "custom_block"],
         block_mutations=[
             {
@@ -79,6 +101,7 @@ def test_create_request_rejects_update_prompt_mutation() -> None:
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
+            **_CREATE_ASSIGNMENTS,
             block_ids=["communication"],
             block_mutations=[{"action": "update", "block_id": "communication", "expected_revision": 1, "body": "x"}],
         )
@@ -89,6 +112,7 @@ def test_create_request_rejects_block_mutations_without_block_ids() -> None:
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
+            **_CREATE_ASSIGNMENTS,
             block_mutations=[
                 {
                     "action": "create",
@@ -110,6 +134,7 @@ def test_create_request_rejects_unselected_created_block() -> None:
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
+            **_CREATE_ASSIGNMENTS,
             block_ids=["communication"],
             block_mutations=[
                 {
@@ -132,6 +157,7 @@ def test_create_request_rejects_duplicate_block_mutations() -> None:
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
+            **_CREATE_ASSIGNMENTS,
             block_ids=["custom_block"],
             block_mutations=[
                 {
@@ -164,7 +190,7 @@ def test_create_request_rejects_duplicate_block_mutations() -> None:
 def test_sub_agent_mutation_requests_reject_coerced_reflection_flag(request_model) -> None:
     kwargs = {"enable_reflection": "true"}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs.update(_CREATE_ASSIGNMENTS, name="Research helper", description="Researches an account")
 
     with pytest.raises(ValidationError, match="enable_reflection"):
         request_model(**kwargs)
@@ -175,7 +201,12 @@ def test_sub_agent_mutation_requests_reject_duplicate_resource_assignments(reque
     resource_id = str(uuid.uuid4())
     kwargs = {"kb_ids": [resource_id, resource_id]}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs = {
+            **_CREATE_ASSIGNMENTS,
+            "name": "Research helper",
+            "description": "Researches an account",
+            **kwargs,
+        }
 
     with pytest.raises(ValidationError, match="contains duplicate value"):
         request_model(**kwargs)
@@ -186,9 +217,14 @@ def test_sub_agent_mutation_requests_reject_duplicate_resource_assignments(reque
 def test_sub_agent_mutation_requests_reject_null_assignment_lists(request_model, field: str) -> None:
     kwargs = {field: None}
     if request_model is subagents.SubAgentCreateRequest:
-        kwargs.update(name="Research helper", description="Researches an account")
+        kwargs = {
+            **_CREATE_ASSIGNMENTS,
+            "name": "Research helper",
+            "description": "Researches an account",
+            **kwargs,
+        }
 
-    with pytest.raises(ValidationError, match="cannot be null"):
+    with pytest.raises(ValidationError, match=field):
         request_model(**kwargs)
 
 
@@ -198,6 +234,12 @@ def test_sub_agent_assignment_openapi_does_not_advertise_null() -> None:
         for field_name in ("tool_ids", "kb_ids", "skill_ids", "artifact_ids", "parent_ids"):
             assert properties[field_name]["type"] == "array"
         assert properties["tool_approval_overrides"]["type"] == "object"
+
+    assert set(subagents.SubAgentCreateRequest.model_json_schema()["required"]) == {
+        "name",
+        "description",
+        *_CREATE_ASSIGNMENTS,
+    }
 
 
 @pytest.mark.parametrize(
@@ -342,6 +384,10 @@ async def test_create_subagent_returns_422_for_unknown_tool_ids(monkeypatch: pyt
                 name="Catalog Exactness Probe",
                 description="Rejects unknown tool names before persistence.",
                 tool_ids=[str(uuid.uuid4())],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[],
             ),
             id=str(uuid.uuid4()),
             current_user=SimpleNamespace(user_id="auth0|assignment-probe"),

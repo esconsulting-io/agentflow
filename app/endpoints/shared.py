@@ -761,7 +761,6 @@ class ToolInfo(BaseModel):
     has_credentials: bool = False
     source: Literal["system", "mcp_server", "toolkit", "custom"]
     default_for_new_agent: bool = False
-    default_for_new_sub_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
     agents: list[ToolAgentInfo] = Field(default_factory=list)
     # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.

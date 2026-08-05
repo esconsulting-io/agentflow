@@ -64,7 +64,7 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         by_slug[ADHERENCE_GUARDRAIL_ID],
         by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
     ):
-        assert definition.assigned_by_default is True
+        assert definition.assigned_by_default is False
         assert definition.stage == "prompt"
         assert definition.execution_mode == "background"
         assert definition.evaluator_type == "llm"

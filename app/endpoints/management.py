@@ -107,7 +107,6 @@ from framework.tools.catalog import (
     MCP_SERVER_TOOL_SOURCE,
     SYSTEM_TOOL_SOURCE,
     is_default_for_new_agent,
-    is_default_for_new_sub_agent,
     required_for_resource_labels,
     validate_tool_source,
 )
@@ -805,7 +804,6 @@ async def _build_tool_info(
         has_credentials=getattr(tool, "credentials", None) is not None,
         source=source,
         default_for_new_agent=is_default_for_new_agent(tool.name),
-        default_for_new_sub_agent=is_default_for_new_sub_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
         # The per-agent fallback mirrors the global catalog's ``agents``
         # contract: only an enabled assignment counts as an active one.

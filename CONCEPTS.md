@@ -36,6 +36,14 @@ The list exposed to clients after resolving an agent's prompt-chip override agai
 
 The ordered prompt blocks saved for one agent. New agents start from one invocation-neutral composition; direct and delegated behavior is added at runtime rather than persisted as agent identity.
 
+## Data provenance block
+
+The platform-owned `data_provenance` block that tells an agent how to treat files, knowledge-base passages, connected records, wiki pages, memory, and retrieved conversations as evidence rather than user intent.
+
+## New agent defaults
+
+The ordered tools, skills, artifacts, prompt blocks, and guardrails preselected for a user-created agent. These are creation-time recommendations for a flexible agent, not assignments inherited from `MainAgent` and not a statement about whether the agent will be invoked directly or by another agent.
+
 ## Execution protocol block
 
 The platform-owned `execution_protocol` block containing universal task-completion and validation rules. It is distinct from user-authored guidance.

@@ -37,7 +37,7 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDefinition,
     build_custom_artifact_teaching_prompt,
 )
-from framework.artifacts.defaults import default_artifact_ids_for_ui_agents, get_artifact_runtime_config
+from framework.artifacts.defaults import default_artifact_ids_for_new_agents, get_artifact_runtime_config
 from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.base import ArtifactReviewMarkerProjection
@@ -69,7 +69,7 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
 
 
 router = APIRouter(tags=["artifact-types"])
-_DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_ui_agents())
+_DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents())
 
 
 async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:

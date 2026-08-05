@@ -29,7 +29,6 @@ import sys
 from typing import Any, Literal
 import uuid
 
-from config.settings import MAIN_AGENT_NAME
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -38,6 +37,21 @@ logger = get_logger()
 # Stable namespace so the same artifact name always maps to the same UUID
 # across processes and tenants.
 _ARTIFACT_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000002")
+
+DEFAULT_NEW_AGENT_ARTIFACT_NAMES: tuple[str, ...] = (
+    "automation",
+    "draft_artifact_renderer",
+    "draft_plan",
+    "draft_skill",
+    "draft_slack_message",
+    "draft_task",
+    "html_canvas",
+    "magazine",
+    "model_council",
+    "model_election",
+    "motion_html_canvas",
+    "report",
+)
 
 
 def artifact_id_for(name: str) -> str:
@@ -217,9 +231,13 @@ def load_artifact_defaults(
     return list(_DEFAULTS.values())
 
 
-def default_artifact_ids_for_ui_agents() -> list[str]:
-    """Return the shipped artifact IDs granted to MainAgent by default."""
-    return [default.id for default in load_artifact_defaults() if MAIN_AGENT_NAME in default.default_agents]
+def default_artifact_ids_for_new_agents() -> list[str]:
+    """Return the ordered artifact selection shown when creating an agent."""
+    defaults_by_name = {default.name: default for default in load_artifact_defaults()}
+    missing = [name for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES if name not in defaults_by_name]
+    if missing:
+        raise RuntimeError(f"Unknown new-agent artifact defaults: {missing}")
+    return [defaults_by_name[name].id for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES]
 
 
 def get_artifact_default(name: str) -> ArtifactDefault | None:
@@ -317,7 +335,8 @@ __all__ = [
     "ArtifactDefault",
     "ProgressPhrase",
     "artifact_id_for",
-    "default_artifact_ids_for_ui_agents",
+    "DEFAULT_NEW_AGENT_ARTIFACT_NAMES",
+    "default_artifact_ids_for_new_agents",
     "get_artifact_default",
     "get_artifact_runtime_config",
     "load_artifact_defaults",

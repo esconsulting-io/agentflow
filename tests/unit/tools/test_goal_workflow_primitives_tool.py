@@ -1325,10 +1325,10 @@ async def test_wait_for_any_allows_eight_external_branches_plus_internal_check_i
     assert len(request_primitive.await_args.args[0].expected_event["branches"]) == 9
 
 
-def test_goal_runtime_wait_tools_are_available_for_start_goal_turns() -> None:
+def test_goal_runtime_wait_tools_are_visible_only_for_active_goals() -> None:
     for tool_func in (delay, list_goal_wait_events, wait_until, wait_for_any):
         tool_instance = tool_func.get()
-        assert tool_instance.runtime_visibility == "always"
+        assert tool_instance.runtime_visibility == "goal_mode"
         assert tool_instance.approval_config is None
 
 
@@ -1339,9 +1339,7 @@ def test_goal_wait_tool_definitions_teach_only_valid_next_steps() -> None:
 
     for tool_func in (delay, wait_until, wait_for_any):
         description = tool_func.get().get_tool_definition()["function"]["description"]
-        assert "Requires an active goal" in description
-        assert "If no open goal exists, call `start_goal` first" in description
-        assert "if the goal is paused, tell the user — only they can resume it" in description
+        assert "goal is paused, tell the user — only they can resume it" in description
         assert "existing continuation owns it" in description
 
 

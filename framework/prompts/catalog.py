@@ -30,13 +30,16 @@ DEFAULT_AGENT_PROMPT_BLOCK_IDS: tuple[str, ...] = (
     "execution_protocol",
     "communication",
     "answer_format",
-    "context_model",
+    "data_provenance",
     "tool_guidance",
     "artifact_reuse",
     "cached_results",
     "mentions",
     "citations",
     "error_handling",
+    "available_artifacts",
+    "available_skills",
+    "available_wiki",
 )
 
 
@@ -165,7 +168,7 @@ def prompt_block_catalog_item(
         has_shared_baseline = registration is not None and registration.enabled
     return PromptBlockCatalogItem(
         id=name,
-        label="Source Trust" if name == "context_model" else name.replace("_", " ").replace("-", " ").title(),
+        label=name.replace("_", " ").replace("-", " ").title(),
         description=description,
         category=registration.category if registration is not None else "custom",
         block_type=block_type,

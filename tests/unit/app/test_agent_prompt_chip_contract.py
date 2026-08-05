@@ -89,12 +89,14 @@ def test_sub_agent_update_distinguishes_omitted_null_empty_and_override() -> Non
 
 
 def test_sub_agent_create_distinguishes_inherited_empty_and_override() -> None:
-    inherited = SubAgentCreateRequest(name="Inherited", description="Uses the shipped choices")
-    disabled = SubAgentCreateRequest(name="Disabled", description="Shows no choices", prompt_chips=[])
+    assignments = {"tool_ids": [], "kb_ids": [], "skill_ids": [], "artifact_ids": [], "guardrail_ids": []}
+    inherited = SubAgentCreateRequest(name="Inherited", description="Uses the shipped choices", **assignments)
+    disabled = SubAgentCreateRequest(name="Disabled", description="Shows no choices", prompt_chips=[], **assignments)
     overridden = SubAgentCreateRequest(
         name="Custom",
         description="Uses custom choices",
         prompt_chips=[{"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}],
+        **assignments,
     )
 
     assert inherited.prompt_chips is None
