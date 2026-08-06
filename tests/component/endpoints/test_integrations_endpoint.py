@@ -1371,6 +1371,53 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
     slack_service.test_installation_connection.assert_awaited_once_with(tenant_id="tenant-a", slack_team_id="T123")
 
 
+def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    async def slack_available(
+        integration_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> IntegrationAvailability:
+        assert integration_id == "slack_agent"
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=True,
+            source="shared",
+            status=INTEGRATION_STATUS_CONFIGURED,
+        )
+
+    shared_action = AsyncMock(return_value={"slackConversations": []})
+    slack_service = AsyncMock()
+    slack_service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
+    monkeypatch.setattr(integrations, "execute_shared_integration_action", shared_action, raising=False)
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: slack_service,
+    )
+
+    response = client.post(
+        "/api/v1/integrations/slack_agent/test",
+        headers={"Authorization": "Bearer user-token"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "error": None}
+    shared_action.assert_awaited_once_with(
+        provider_id="slack",
+        capability="channels_read",
+        action="slack.conversations.list",
+        payload={},
+        tool_name="test_slack_connection",
+    )
+    slack_service.list_installations.assert_not_awaited()
+
+
 def test_test_slack_reports_unconfigured_availability(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
