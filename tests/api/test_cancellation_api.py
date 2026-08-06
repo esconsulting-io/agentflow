@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -14,7 +15,11 @@ import pytest
 from app.asgi import app
 from app.endpoints import cancellation as cancellation_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.services.approval_manager import ApprovalManager
+from framework.services.artifact_service import ArtifactService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.utils.approval_artifacts import install_approval_artifact_store
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 
@@ -267,6 +272,178 @@ async def test_get_active_calls_returns_count(api_client: AsyncClient, cancellat
     assert cancellation_harness["get_active_owner_args"] == [
         ("test-tenant", canonical_test_user_id("auth0|cancel-test-user"))
     ]
+
+
+async def test_child_cancellation_retires_pending_approvals_for_the_root(monkeypatch):
+    store = install_approval_artifact_store(monkeypatch)
+    manager = ApprovalManager()
+    root_call_id = "call-root-with-approval"
+    conversation_id = "conv-with-approval"
+    user_id = canonical_test_user_id("auth0|cancel-test-user")
+    execution_parts = [
+        SimpleNamespace(
+            id="part-running-tool",
+            call_id="call-running-tool",
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            part_type="tool_request",
+            status="running",
+        ),
+        SimpleNamespace(
+            id="part-cancelled-sub-agent",
+            call_id="call-cancelled-sub-agent",
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            part_type="sub_agent_request",
+            status="cancelled",
+        ),
+        SimpleNamespace(
+            id="part-pre-cancelled-projection",
+            call_id="call-pre-cancelled-projection",
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            part_type="agent_text",
+            status=None,
+        ),
+        SimpleNamespace(
+            id="part-other-root",
+            call_id="call-other-root",
+            conversation_id=conversation_id,
+            root_call_id="call-other-root",
+            part_type="tool_request",
+            status="running",
+        ),
+    ]
+    approval_requests = [
+        ApprovalRequest(
+            id=f"approval-{part.call_id}",
+            tool_id="tool-write-file",
+            tool_name="Write File",
+            arguments={"path": "/tmp/approval-test.txt"},
+            conversation_id=conversation_id,
+            user_id=user_id,
+            call_id=part.call_id,
+        )
+        for part in execution_parts
+    ]
+    other_conversation_request = approval_requests[0].model_copy(
+        update={"id": "approval-other-conversation", "conversation_id": "conv-other"}
+    )
+    for request in [*approval_requests, other_conversation_request]:
+        await manager._ensure_persisted_request(request)
+    # Model the live waiter winning the durable cancellation just before the
+    # endpoint cleanup reads the conversation. The endpoint must still project
+    # this already-cancelled approval into the timeline and attention marker.
+    store[approval_requests[2].id].state["status"] = ApprovalStatus.CANCELLED.value
+
+    concurrent_future = asyncio.get_running_loop().create_future()
+    manager.pending_requests[approval_requests[1].id] = approval_requests[1]
+    manager.response_futures[approval_requests[1].id] = concurrent_future
+    resolve_request = manager._resolve_request
+
+    async def _resolve_with_concurrent_winner(request: ApprovalRequest, response):
+        if request.id != approval_requests[1].id:
+            return await resolve_request(request, response)
+
+        async def _finish_resolution():
+            await manager._persist_response_state(request, response, request_already_persisted=True)
+            concurrent_future.set_result(response)
+
+        asyncio.create_task(_finish_resolution())
+        return None
+
+    artifact_lookups: list[str | None] = []
+    approval_notifications: list[str] = []
+    interaction_events: list[dict[str, Any]] = []
+    resolved_marker_ids: list[str] = []
+    list_approval_artifacts = ArtifactService.get_artifacts_by_type
+
+    async def _counted_list_approval_artifacts(artifact_type: str, conversation_id: str | None = None):
+        artifact_lookups.append(conversation_id)
+        return await list_approval_artifacts(artifact_type, conversation_id=conversation_id)
+
+    class _FakeDb:
+        async def get_parts_by_call_id(self, call_id: str):
+            assert call_id == root_call_id
+            return [execution_parts[0]]
+
+        async def get_conversation_parts(self, requested_conversation_id: str, **_kwargs):
+            assert requested_conversation_id == conversation_id
+            return execution_parts
+
+        async def update_conversation_part(self, part_id: str, _updates: dict, **_kwargs):
+            return next(part for part in execution_parts if part.id == part_id)
+
+    async def _get_database():
+        return _FakeDb()
+
+    async def _cancel_call(_call_id: str, **_kwargs):
+        return True
+
+    async def _mark_cancelled(_task_id: str, **_kwargs):
+        return True
+
+    async def _notify_approval_owner(*, request: ApprovalRequest, **_kwargs):
+        approval_notifications.append(request.id)
+        return True
+
+    async def _reserve_seq_block(requested_conversation_id: str, block_size: int | None = None):
+        assert requested_conversation_id == conversation_id
+        assert block_size == 3
+        return 20
+
+    async def _record_interaction_event(**kwargs):
+        interaction_events.append(kwargs)
+
+    async def _resolve_marker(marker_id: str):
+        resolved_marker_ids.append(marker_id)
+
+    monkeypatch.setattr(cancellation_endpoints, "get_database", _get_database)
+    monkeypatch.setattr(cancellation_endpoints, "cancel_call", _cancel_call)
+    monkeypatch.setattr(cancellation_endpoints, "mark_cancelled", _mark_cancelled)
+    monkeypatch.setattr(cancellation_endpoints, "get_approval_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_resolve_request", _resolve_with_concurrent_winner)
+    monkeypatch.setattr(ArtifactService, "get_artifacts_by_type", _counted_list_approval_artifacts)
+    monkeypatch.setattr(manager.redis_coordination, "respond", _notify_approval_owner)
+    monkeypatch.setattr(
+        cancellation_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _reserve_seq_block,
+    )
+    monkeypatch.setattr(
+        cancellation_endpoints.ExecutionService,
+        "record_interaction_event",
+        _record_interaction_event,
+    )
+    monkeypatch.setattr(cancellation_endpoints.ConversationService, "resolve_marker", _resolve_marker)
+
+    await cancellation_endpoints._mark_active_execution_children_cancelled(
+        root_call_id,
+        tenant="test-tenant",
+        user_id=user_id,
+    )
+
+    assert artifact_lookups == [conversation_id]
+    assert approval_notifications == [approval_requests[0].id]
+    assert store[approval_requests[0].id].state["status"] == ApprovalStatus.CANCELLED.value
+    assert store[approval_requests[1].id].state["status"] == ApprovalStatus.CANCELLED.value
+    assert store[approval_requests[2].id].state["status"] == ApprovalStatus.CANCELLED.value
+    assert store[approval_requests[3].id].state["status"] == ApprovalStatus.PENDING.value
+    assert store[other_conversation_request.id].state["status"] == ApprovalStatus.PENDING.value
+    assert {event["payload"]["id"] for event in interaction_events} == {
+        approval_requests[0].id,
+        approval_requests[1].id,
+        approval_requests[2].id,
+    }
+    assert {event["event_type"] for event in interaction_events} == {"approval_cancelled"}
+    assert set(resolved_marker_ids) == {
+        cancellation_endpoints.conversation_interaction_marker_id(
+            conversation_id,
+            "needs_approval",
+            approval_requests[index].id,
+        )
+        for index in (0, 1, 2)
+    }
 
 
 async def test_cancel_all_requests_every_call(api_client: AsyncClient, cancellation_harness):

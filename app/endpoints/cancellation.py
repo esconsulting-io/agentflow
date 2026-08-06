@@ -24,10 +24,14 @@ from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, 
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalRequest
+from framework.models.executable import EventType
 from framework.security.redaction import redact_value
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_chat_runtime import conversation_interaction_marker_id
+from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.services.execution_contract import is_execution_request_part_type
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_naive
@@ -53,6 +57,59 @@ _SCOPE_LABELS = {
 
 _SYSTEM_EVENT_WRITE_TIMEOUT_SECONDS = 2.0
 CONVERSATION_WRITE_ACCESS_LEVEL = "editor"
+_ROOT_EXECUTION_CANCELLATION_REASON = "Root execution was cancelled by user request"
+
+
+async def _record_cancelled_approval_projections(
+    approvals: list[ApprovalRequest],
+    *,
+    conversation_id: str,
+    root_call_id: str,
+) -> None:
+    """Persist terminal timeline events and retire attention markers."""
+    approvals_with_calls = [approval for approval in approvals if approval.call_id]
+    if not approvals_with_calls:
+        return
+
+    try:
+        first_seq = await ConversationService.reserve_conversation_part_seq_block(
+            conversation_id,
+            block_size=len(approvals_with_calls),
+        )
+    except Exception:  # noqa: BLE001 - marker retirement must still run
+        logger.warning("Failed to reserve cancelled approval event sequences", exc_info=True)
+        first_seq = None
+    for offset, approval in enumerate(approvals_with_calls):
+        call_id = approval.call_id
+        assert call_id is not None
+        if first_seq is not None:
+            try:
+                await ExecutionService.record_interaction_event(
+                    conversation_id=conversation_id,
+                    call_id=call_id,
+                    root_call_id=root_call_id,
+                    event_type=EventType.APPROVAL_CANCELLED.value,
+                    payload={
+                        "id": approval.id,
+                        "tool_name": approval.tool_name,
+                        "reason": _ROOT_EXECUTION_CANCELLATION_REASON,
+                    },
+                    seq=first_seq + offset,
+                    parent_call_id=call_id,
+                    part_id=f"cancelled_approval_{approval.id}",
+                    extra_metadata={
+                        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                        "execution_status": "cancelled",
+                    },
+                )
+            except Exception:  # noqa: BLE001 - durable approval cancellation already succeeded
+                logger.warning(f"Failed to persist cancelled approval event {approval.id}", exc_info=True)
+        try:
+            await ConversationService.resolve_marker(
+                conversation_interaction_marker_id(conversation_id, "needs_approval", approval.id)
+            )
+        except Exception:  # noqa: BLE001 - durable approval cancellation already succeeded
+            logger.warning(f"Failed to resolve cancelled approval marker {approval.id}", exc_info=True)
 
 
 async def _record_user_cancellation_event(
@@ -303,31 +360,38 @@ async def _mark_active_execution_children_cancelled(
     """
     db = await get_database()
     root_parts = await db.get_parts_by_call_id(root_call_id)
-    if not root_parts:
-        return 0
-
-    conversation_id = root_parts[0].conversation_id
+    if root_parts:
+        conversation_id = root_parts[0].conversation_id
+    else:
+        run = await ConversationService.get_run_by_root_call_id(root_call_id)
+        if run is None:
+            return 0
+        conversation_id = run.conversation_id
     # Cancellation cares about runtime execution state, not UI visibility:
     # rows whose turn was just cascade-replaced by a regenerate may still
     # be queued/running and need their cancel tokens flipped.
     all_parts = await db.get_conversation_parts(conversation_id, limit=None, include_replaced=True)
     cancelled_count = 0
+    approval_call_ids: set[str] = set()
 
     for part in all_parts:
         if part.root_call_id != root_call_id:
             continue
+        scoped_call_id = (getattr(part, "call_id", None) or "").strip()
+        if scoped_call_id:
+            approval_call_ids.add(scoped_call_id)
         if not is_execution_request_part_type(part.part_type):
             continue
+        child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
         if part.status not in {"queued", "running"}:
             continue
         try:
-            child_call_id = (getattr(part, "call_id", None) or part.id or "").strip()
             if child_call_id:
                 await cancel_call(child_call_id, tenant=tenant, user_id=user_id)
                 job_prefix = "sub_agent" if part.part_type == "sub_agent_request" else "tool"
                 await mark_cancelled(
                     f"{job_prefix}_{child_call_id}",
-                    reason="Root execution was cancelled by user request",
+                    reason=_ROOT_EXECUTION_CANCELLATION_REASON,
                 )
             updated = await db.update_conversation_part(
                 part.id,
@@ -341,6 +405,22 @@ async def _mark_active_execution_children_cancelled(
             continue
         if updated is not None:
             cancelled_count += 1
+
+    if approval_call_ids:
+        try:
+            cancelled_approvals = await get_approval_manager().cancel_pending_approvals_for_calls(
+                approval_call_ids,
+                conversation_id=conversation_id,
+                canceller_id=user_id or "system",
+                reason=_ROOT_EXECUTION_CANCELLATION_REASON,
+            )
+            await _record_cancelled_approval_projections(
+                cancelled_approvals,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+            )
+        except Exception:  # noqa: BLE001 - root cancellation already succeeded
+            logger.warning(f"Failed to cancel approvals under root {root_call_id}", exc_info=True)
 
     return cancelled_count
 

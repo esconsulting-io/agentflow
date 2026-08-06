@@ -267,20 +267,27 @@ class ApprovalManager:
             return persisted
         return None
 
-    async def get_pending_approvals(
-        self, approver_id: str | None = None, include_expired: bool = False
-    ) -> list[ApprovalRequest]:
-        """Get pending approval requests, optionally filtered by approver."""
-        requests_by_id: dict[str, ApprovalRequest] = {
+    async def _get_approval_requests(self, conversation_id: str | None = None) -> list[ApprovalRequest]:
+        requests_by_id = {
             request_id: request
             for request_id, request in self.pending_requests.items()
             if self._request_matches_current_tenant(request_id)
+            and (conversation_id is None or request.conversation_id == conversation_id)
         }
-        for req in await ArtifactService.list_approval_requests():
-            requests_by_id[req.id] = req
+        for request in await ArtifactService.list_approval_requests(conversation_id=conversation_id):
+            requests_by_id[request.id] = request
+        return list(requests_by_id.values())
 
+    async def get_pending_approvals(
+        self,
+        approver_id: str | None = None,
+        include_expired: bool = False,
+        *,
+        conversation_id: str | None = None,
+    ) -> list[ApprovalRequest]:
+        """Get pending approval requests, optionally filtered by approver."""
         pending: list[ApprovalRequest] = []
-        for req in requests_by_id.values():
+        for req in await self._get_approval_requests(conversation_id):
             if req.status != ApprovalStatus.PENDING:
                 continue
             if not include_expired and req.is_expired():
@@ -343,6 +350,87 @@ class ApprovalManager:
             return ApprovalDecisionOutcome.REJECTED
         logger.info(f"Approval {request_id} cancelled by {canceller_id}")
         return ApprovalDecisionOutcome.APPLIED
+
+    async def cancel_pending_approvals_for_calls(
+        self,
+        call_ids: set[str],
+        *,
+        conversation_id: str,
+        canceller_id: str,
+        reason: str,
+    ) -> list[ApprovalRequest]:
+        """Retire pending approvals owned by cancelled execution calls."""
+        if not call_ids:
+            return []
+
+        cancelled: list[ApprovalRequest] = []
+        for request in await self._get_approval_requests(conversation_id):
+            if request.call_id not in call_ids:
+                continue
+            if request.status == ApprovalStatus.CANCELLED:
+                cancelled.append(request)
+                continue
+            if request.status != ApprovalStatus.PENDING:
+                continue
+            response = ApprovalResponse(
+                request_id=request.id,
+                status=ApprovalStatus.CANCELLED,
+                approver=canceller_id,
+                reason=reason,
+            )
+            try:
+                future = self.response_futures.get(request.id)
+                if future is not None:
+                    resolved = await self._resolve_request(request, response)
+                    if resolved is None:
+                        try:
+                            resolved = await asyncio.wait_for(asyncio.shield(future), timeout=1.0)
+                        except TimeoutError:
+                            resolved = await ArtifactService.get_approval_response(request.id)
+                            if resolved is None:
+                                raise RuntimeError(
+                                    f"Approval {request.id} cancellation did not settle within one second"
+                                ) from None
+                else:
+                    response.response_time_seconds = max(
+                        (response.timestamp - request.timestamp).total_seconds(),
+                        0.0,
+                    )
+                    if await self._persist_response_state(
+                        request,
+                        response,
+                        request_already_persisted=True,
+                    ):
+                        await self._update_statistics(
+                            request,
+                            response,
+                            response.response_time_seconds,
+                        )
+                        resolved = response
+                    else:
+                        resolved = await ArtifactService.get_approval_response(request.id)
+                        if resolved is None:
+                            raise RuntimeError(f"Approval {request.id} cancellation lost without a durable winner")
+                    if resolved.status == ApprovalStatus.CANCELLED:
+                        try:
+                            await self.redis_coordination.respond(
+                                request=request,
+                                status=resolved.status,
+                                approver_id=resolved.approver,
+                                reason=resolved.reason,
+                                modified_arguments=None,
+                            )
+                        except Exception:  # noqa: BLE001 - durable cancellation already succeeded
+                            logger.warning(
+                                f"Failed to notify the live owner that approval {request.id} was cancelled",
+                                exc_info=True,
+                            )
+            except Exception:  # noqa: BLE001 - one approval failure must not strand sibling cancellations
+                logger.warning(f"Failed to cancel approval {request.id} for execution {request.call_id}", exc_info=True)
+                continue
+            if resolved is not None and resolved.status == ApprovalStatus.CANCELLED:
+                cancelled.append(request)
+        return cancelled
 
     async def get_approval_statistics(self, tool_id: str) -> ApprovalStats | None:
         """Get approval statistics for a specific tool."""
@@ -721,11 +809,18 @@ class ApprovalManager:
         if existing is None:
             await ArtifactService.create_approval_artifact(request)
 
-    async def _persist_response_state(self, request: ApprovalRequest, response: ApprovalResponse) -> bool:
+    async def _persist_response_state(
+        self,
+        request: ApprovalRequest,
+        response: ApprovalResponse,
+        *,
+        request_already_persisted: bool = False,
+    ) -> bool:
         """Persist the latest approval lifecycle state when the request is durable."""
         if not request.conversation_id:
             return True
-        await self._ensure_persisted_request(request)
+        if not request_already_persisted:
+            await self._ensure_persisted_request(request)
         response_timestamp_iso = response.timestamp.astimezone(timezone.utc).isoformat()
         state: dict[str, Any] = {
             "status": response.status.value,
