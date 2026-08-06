@@ -1,0 +1,84 @@
+name: API Contract Impact
+
+on:
+  pull_request:
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-contract-impact-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze destructive v1 changes
+    runs-on: ubicloud-standard-2
+    steps:
+      - name: Check out pull request merge commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out pull request base
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: "candidate/.python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.7"
+          enable-cache: true
+          cache-dependency-glob: |
+            base/uv.lock
+            candidate/uv.lock
+
+      - name: Generate base OpenAPI document
+        working-directory: base
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: "true"
+        run: |
+          uv sync --locked
+          PYTHONPATH=. uv run python ../candidate/scripts/export_openapi.py \
+            ../api-contract-impact/base-openapi.json \
+            --path-prefix /api/v1
+
+      - name: Generate candidate OpenAPI document
+        working-directory: candidate
+        env:
+          AGENTFLOW_ALLOW_NO_DATABASE: "true"
+        run: |
+          uv sync --locked
+          uv run python scripts/export_openapi.py \
+            ../api-contract-impact/candidate-openapi.json \
+            --path-prefix /api/v1
+
+      - name: Detect potentially destructive contract changes
+        id: oasdiff
+        uses: oasdiff/oasdiff-action/breaking@b7c3adeb54330db1903d27c61db520e5661ad55b # v0.1.11
+        with:
+          base: api-contract-impact/base-openapi.json
+          revision: api-contract-impact/candidate-openapi.json
+          output-to-file: api-contract-impact/report.txt
+          review: false
+          github-token: ""
+
+      - name: Upload contract impact report
+        uses: actions/upload-artifact@v7
+        with:
+          name: api-contract-impact
+          path: api-contract-impact/
+          if-no-files-found: error
+          retention-days: 14
