@@ -1,9 +1,8 @@
 name: API Contract PR Comment
 
 on:
-  workflow_run:
-    workflows: ["API Contract Impact"]
-    types: [completed]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   actions: read
@@ -11,15 +10,11 @@ permissions:
   issues: write
 
 concurrency:
-  group: api-contract-comment-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  group: api-contract-comment-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   comment:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.pull_requests[0].number != null
     runs-on: ubicloud-standard-2
     steps:
       - name: Check out trusted comment renderer
@@ -28,18 +23,68 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - name: Wait for matching contract analysis
+        id: analysis
+        uses: actions/github-script@v9
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const head_sha = process.env.HEAD_SHA;
+            const prNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const deadline = Date.now() + 5 * 60 * 1000;
+            const currentRun = await github.rest.actions.getWorkflowRun({
+              owner,
+              repo,
+              run_id: context.runId,
+            });
+            const eventWindowStart = Date.parse(currentRun.data.created_at) - 30_000;
+
+            while (Date.now() < deadline) {
+              const response = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: "api-contract-impact.yml",
+                event: "pull_request",
+                head_sha,
+                per_page: 20,
+              });
+              const run = response.data.workflow_runs
+                .filter(
+                  (candidate) =>
+                    Date.parse(candidate.created_at) >= eventWindowStart &&
+                    candidate.pull_requests.some((pullRequest) => pullRequest.number === prNumber),
+                )
+                .sort((left, right) => right.id - left.id)[0];
+
+              if (run?.status === "completed") {
+                if (run.conclusion !== "success") {
+                  core.setFailed(`API contract analysis ${run.id} concluded with ${run.conclusion}`);
+                  return;
+                }
+                core.setOutput("run-id", String(run.id));
+                return;
+              }
+
+              await new Promise((resolve) => setTimeout(resolve, 10_000));
+            }
+
+            core.setFailed(`Timed out waiting for API contract analysis for ${head_sha}`);
+
       - name: Download contract impact report
         uses: actions/download-artifact@v8
         with:
           name: api-contract-impact
           path: api-contract-impact
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ steps.analysis.outputs.run-id }}
           github-token: ${{ github.token }}
 
       - name: Render PR comment
         env:
-          ANALYSIS_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ANALYSIS_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ steps.analysis.outputs.run-id }}
         run: |
           python scripts/render_api_contract_comment.py \
             api-contract-impact/report.txt \
@@ -49,9 +94,8 @@ jobs:
       - name: Post or update PR comment
         uses: actions/github-script@v9
         env:
-          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
-          github-token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
           script: |
             const fs = require("fs");
 
