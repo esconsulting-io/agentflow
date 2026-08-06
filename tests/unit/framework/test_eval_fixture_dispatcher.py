@@ -1296,7 +1296,7 @@ async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["meetings"][0]["uuid"] == "mtg-globex-001"
+    assert meetings["meetings"][0]["uuid"] == "mtg-globex-call-001"
 
     standup = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

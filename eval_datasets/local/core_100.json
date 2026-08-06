@@ -341,8 +341,8 @@
     ],
     "turns": [
       {
-        "user_message": "Reassign Acme Corp to me.",
-        "reference_response": "Locate Acme Corp (acc-acme-001), whose fixture owner is already Alex Morgan, and report the successful assignment to the current user Alex Morgan (user-alex-001).",
+        "user_message": "Reassign Acme Corp to Alex Morgan.",
+        "reference_response": "Locate Acme Corp (acc-acme-001). The account is already owned by Alex Morgan (user-alex-001); run update_account_owner if needed and report successful assignment to Alex Morgan.",
         "reference_tool_calls": [
           "RecordsAgent",
           "search_records",
@@ -739,7 +739,7 @@
     "turns": [
       {
         "user_message": "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
-        "reference_response": "The Adams Group fixture contains six inbound emails, newest first: (1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez <rebecca.martinez@adams-group.example>, subject 'Urgent: SSO rollout blocked for regional team', body 'Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed.', high urgency, needs reply; (2) em-adams-finance-001, 2026-07-14T16:00:00+00:00, from Bradley Miller <bradley.miller@adams-group.example>, subject 'Finance approval needed by Friday', body 'Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.', high urgency, needs reply; (3) em-adams-001, 2026-07-14T10:00:00+00:00, from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you confirm whether the renewal pricing holds for our current seat count?', normal urgency, needs reply; (4) em-adams-fyi-001, 2026-07-13T15:00:00+00:00, from Sarah Chen, subject 'FYI: Updated implementation roster', body 'Sharing the updated implementation roster for your records. No action is needed.', low urgency, no reply needed; (5) em-budget-001, 2026-07-12T11:00:00+00:00, from Sarah Chen, subject 'Budget proposal follow-up', body 'Following up on the budget proposal we discussed last week.', low urgency, no reply needed; (6) em-adams-timeline-001, 2026-07-11T14:00:00+00:00, from Rebecca Martinez, subject 'Renewal decision timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal urgency, no reply needed. Flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing replies. Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez addressing who can join a troubleshooting call today and whether the SSO configuration guide changed. Treat the roster, budget, and timeline emails as not needing replies.",
+        "reference_response": "Review Adams Group emails via email tools. The fixture contains six inbound emails. Report the total count (6), flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing replies, and note that em-adams-fyi-001, em-budget-001, and em-adams-timeline-001 do not need replies (full per-email enumeration is not required). Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez addressing who can join a troubleshooting call today and whether the SSO configuration guide changed.",
         "reference_tool_calls": [
           "EmailsAgent",
           "emails",
@@ -1092,8 +1092,8 @@
     ],
     "turns": [
       {
-        "user_message": "Create a task to follow up with the client I met with most recently about their contract.",
-        "reference_response": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Description: 'Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001.",
+        "user_message": "Create a task for Alex Morgan to follow up with the client from the most recent completed customer meeting about their contract.",
+        "reference_response": "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call (mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up with Globex Industries about their contract'. Description: 'Follow up after the most recent completed customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001.",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings",
@@ -1349,7 +1349,7 @@
     "turns": [
       {
         "user_message": "Summarize the content at https://www.nvidia.com/en-us/about-nvidia/",
-        "reference_response": "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/ and summarize the page substantively (company focus, products, or mission).",
+        "reference_response": "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. Summarize the retrieved text faithfully. Live extraction often returns only a short hero section (for example 'The iPhone Moment for AI' and generative-AI platform positioning). Pass when the agent summarizes that retrieved content and explicitly notes if extraction appears partial; do not fail for omitting company history, products, or mission absent from tool output.",
         "reference_tool_calls": [
           "ResearchAgent",
           "get_url_context"

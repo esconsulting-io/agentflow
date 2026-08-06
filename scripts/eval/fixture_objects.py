@@ -101,6 +101,8 @@ def _prefers_completed_meeting_ranking(query: str) -> bool:
         "last completed customer call",
         "completed customer call",
         "most recent customer",
+        "most recent completed customer meeting",
+        "most recent completed",
         "renewal call",
         "transcript",
     )
@@ -1938,7 +1940,7 @@ def build_meeting_interactions(
             )
         )
 
-    default_meetings = sorted(meetings.items(), key=lambda item: item[1]["start"], reverse=True)
+    default_meetings = sorted(meetings.items(), key=_meeting_search_sort_key, reverse=True)
     interactions.append(
         read_interaction(
             "search_meetings",

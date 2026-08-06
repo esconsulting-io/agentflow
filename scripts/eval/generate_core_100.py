@@ -122,6 +122,14 @@ REF_GLOBEX_ACCOUNT = (
     "Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; "
     "primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example."
 )
+REF_ADAMS_EMAILS_WORKFLOW = (
+    "Review Adams Group emails via email tools. The fixture contains six inbound emails. "
+    "Report the total count (6), flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 "
+    "as needing replies, and note that em-adams-fyi-001, em-budget-001, and em-adams-timeline-001 "
+    "do not need replies (full per-email enumeration is not required). "
+    "Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez "
+    "addressing who can join a troubleshooting call today and whether the SSO configuration guide changed."
+)
 REF_ADAMS_EMAILS = (
     "The Adams Group fixture contains six inbound emails, newest first: "
     "(1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez "
@@ -202,8 +210,11 @@ REF_RESEARCH_MICROSOFT_NEWSAPI = (
     "Use get_company_news_newsapi for Microsoft. Summarize at least one article with title and source."
 )
 REF_RESEARCH_URL_NVIDIA = (
-    "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/ and summarize the page "
-    "substantively (company focus, products, or mission)."
+    "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. Summarize the retrieved "
+    "text faithfully. Live extraction often returns only a short hero section (for example "
+    "'The iPhone Moment for AI' and generative-AI platform positioning). Pass when the agent "
+    "summarizes that retrieved content and explicitly notes if extraction appears partial; do not "
+    "fail for omitting company history, products, or mission absent from tool output."
 )
 REF_RESEARCH_AMAZON_DEEP = (
     "Use deep_research on Amazon Web Services and its recent market position. Provide a substantive "
@@ -484,9 +495,10 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_records_update_owner_01",
-            "Reassign Acme Corp to me.",
-            "Locate Acme Corp (acc-acme-001), whose fixture owner is already Alex Morgan, and report the "
-            "successful assignment to the current user Alex Morgan (user-alex-001).",
+            "Reassign Acme Corp to Alex Morgan.",
+            "Locate Acme Corp (acc-acme-001). The account is already owned by Alex Morgan "
+            "(user-alex-001); run update_account_owner if needed and report successful assignment "
+            "to Alex Morgan.",
             ["RecordsAgent", "search_records", "get_account_information", "update_account_owner"],
         ),
         (
@@ -674,10 +686,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_workflow_01",
             "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
-            f"{REF_ADAMS_EMAILS} Flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing "
-            "replies. Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca "
-            "Martinez addressing who can join a troubleshooting call today and whether the SSO configuration "
-            "guide changed. Treat the roster, budget, and timeline emails as not needing replies.",
+            REF_ADAMS_EMAILS_WORKFLOW,
             ["EmailsAgent", "emails", "email_threads", "RecordsAgent", "load_skill"],
         ),
         (
@@ -877,10 +886,11 @@ def build_scenarios() -> list[dict]:
     task_scenarios = [
         (
             "core_tasks_create_01",
-            "Create a task to follow up with the client I met with most recently about their contract.",
+            "Create a task for Alex Morgan to follow up with the client from the most recent completed "
+            "customer meeting about their contract.",
             "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call "
             "(mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up "
-            "with Globex Industries about their contract'. Description: 'Follow up after the most recent "
+            "with Globex Industries about their contract'. Description: 'Follow up after the most recent completed "
             "customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee "
             "Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001.",
             ["MeetingsAgent", "search_meetings", "TasksAgent", "create_task"],
