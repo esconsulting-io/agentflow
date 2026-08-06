@@ -7,7 +7,6 @@ import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 from framework.llm.model_registry import (
-    DEFAULT_REASONING_EFFORT,
     ModelSpec,
     SupportedModelId,
     apply_llm_config_update,
@@ -138,30 +137,38 @@ def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
         spec = get_model_spec(model_id)
         assert spec is not None
         if spec.supported_reasoning_efforts is not None:
-            assert DEFAULT_REASONING_EFFORT in spec.supported_reasoning_efforts, model_id
-            assert get_default_reasoning_effort(model_id) == DEFAULT_REASONING_EFFORT
+            default_effort = get_default_reasoning_effort(model_id)
+            assert default_effort in spec.supported_reasoning_efforts, model_id
         else:
             assert get_default_reasoning_effort(model_id) is None
 
 
+def test_gpt_55_pro_clamps_low_reasoning_effort_to_medium() -> None:
+    assert get_default_reasoning_effort("openai/gpt-5.5-pro") == "medium"
+    assert map_reasoning_effort_for_model("low", "openai/gpt-5.5-pro") == "medium"
+    assert map_reasoning_effort_for_model("none", "openai/gpt-5.5-pro") == "medium"
+
+
 def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
     try:
-        with pytest.raises(ValueError, match="must support the default 'low' effort"):
-            set_catalog_model_specs(
-                overrides={},
-                discovered={
-                    "openrouter/reasoning-without-default": ModelSpec(
-                        provider="openrouter",
-                        name="Invalid reasoning model",
-                        context_window=128000,
-                        supported_reasoning_efforts=["high"],
-                        supports_tools=True,
-                        released_at="2026-07-16",
-                        catalog_source="test",
-                    )
-                },
-                snapshot_id="test:missing-default-reasoning-effort",
-            )
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "openrouter/reasoning-without-default": ModelSpec(
+                    provider="openrouter",
+                    name="Invalid reasoning model",
+                    context_window=128000,
+                    supported_reasoning_efforts=[],
+                    supports_tools=True,
+                    released_at="2026-07-16",
+                    catalog_source="test",
+                )
+            },
+            snapshot_id="test:missing-default-reasoning-effort",
+        )
+        pytest.fail("expected empty supported_reasoning_efforts to fail validation")
+    except ValueError as exc:
+        assert "must declare at least one supported reasoning effort" in str(exc)
     finally:
         clear_spec_overrides()
 

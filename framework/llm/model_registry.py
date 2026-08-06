@@ -96,6 +96,14 @@ ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhig
 ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
+_REASONING_EFFORT_RANK: dict[str, int] = {
+    "none": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "xhigh": 4,
+    "max": 5,
+}
 _REASONING_BUDGET_TOKENS = {"low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
 ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
@@ -205,7 +213,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1050000,
         "openai",
         "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
-        ["none", "low", "medium", "high", "xhigh"],
+        ["medium", "high", "xhigh"],
         cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.003, "cache_write": 0.03},
         long_context_token_threshold=272000,
         long_context_cost_per_1k_tokens={"input": 0.06, "output": 0.27, "cached": 0.006, "cache_write": 0.06},
@@ -1171,17 +1179,36 @@ _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerat
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 
+def _clamp_reasoning_effort_for_model(effort: str, supported: list[str]) -> str:
+    """Upgrade or downgrade effort to the nearest tier the model actually accepts."""
+    if not supported:
+        raise ValueError("reasoning-capable models must declare at least one supported reasoning effort")
+    if effort in supported:
+        return effort
+    requested_rank = _REASONING_EFFORT_RANK.get(effort, 1)
+    upgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) >= requested_rank]
+    if upgraded:
+        return min(upgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+    downgraded = [candidate for candidate in supported if _REASONING_EFFORT_RANK.get(candidate, 0) <= requested_rank]
+    if downgraded:
+        return max(downgraded, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+    return supported[0]
+
+
+def _resolve_default_reasoning_effort(supported: list[str]) -> str:
+    return _clamp_reasoning_effort_for_model(DEFAULT_REASONING_EFFORT, supported)
+
+
 def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], *, source: str) -> None:
     invalid = sorted(
         model_id
         for model_id, spec in specs.items()
         if spec.supported_reasoning_efforts is not None
-        and DEFAULT_REASONING_EFFORT not in spec.supported_reasoning_efforts
+        and _resolve_default_reasoning_effort(spec.supported_reasoning_efforts) not in spec.supported_reasoning_efforts
     )
     if invalid:
         raise ValueError(
-            f"{source} reasoning-capable models must support the default "
-            f"'{DEFAULT_REASONING_EFFORT}' effort: {', '.join(invalid)}"
+            f"{source} reasoning-capable models must resolve a default reasoning effort: {', '.join(invalid)}"
         )
 
 
@@ -1333,11 +1360,7 @@ def get_default_reasoning_effort(model: str) -> str | None:
     spec = get_model_spec(model)
     if spec is None or spec.supported_reasoning_efforts is None:
         return None
-    if DEFAULT_REASONING_EFFORT not in spec.supported_reasoning_efforts:
-        raise ValueError(
-            f"Model '{model}' does not support the configured default reasoning effort '{DEFAULT_REASONING_EFFORT}'"
-        )
-    return DEFAULT_REASONING_EFFORT
+    return _resolve_default_reasoning_effort(spec.supported_reasoning_efforts)
 
 
 def get_supported_model_ids() -> list[str]:
@@ -1724,8 +1747,9 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     """
     Validate reasoning effort against model capabilities.
 
-    Returns the effort unchanged if supported, None if the model doesn't
-    accept reasoning_effort at all, or raises ValueError on mismatch.
+    Returns the effort unchanged if supported, clamps to the nearest supported
+    tier when the requested effort is unavailable, None if the model doesn't
+    accept reasoning_effort at all, or raises ValueError on unknown efforts.
     """
     if effort is None:
         return None
@@ -1738,6 +1762,18 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
     if spec and spec.supported_reasoning_efforts is not None:
         if effort in spec.supported_reasoning_efforts:
             return effort
+        if effort not in _REASONING_EFFORT_RANK:
+            raise ValueError(
+                f"reasoning_effort='{effort}' is not supported by model '{model}'. "
+                f"Supported values: {spec.supported_reasoning_efforts}"
+            )
+        requested_rank = _REASONING_EFFORT_RANK[effort]
+        min_supported = min(
+            spec.supported_reasoning_efforts,
+            key=lambda candidate: _REASONING_EFFORT_RANK[candidate],
+        )
+        if requested_rank < _REASONING_EFFORT_RANK[min_supported]:
+            return min_supported
         raise ValueError(
             f"reasoning_effort='{effort}' is not supported by model '{model}'. "
             f"Supported values: {spec.supported_reasoning_efforts}"

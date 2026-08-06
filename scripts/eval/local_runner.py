@@ -41,9 +41,9 @@ import httpx  # noqa: E402
 
 from scripts.eval.utils import (  # noqa: E402
     PROJECT_ROOT,
-    base_eval_scenario_id,
     build_dashboard_headers,
     dashboard_api_base,
+    dashboard_scenario_id,
     default_eval_artifact_dir,
     load_eval_scenarios,
     load_local_eval_scenarios,
@@ -51,7 +51,9 @@ from scripts.eval.utils import (  # noqa: E402
 
 DEFAULT_POLL_SECONDS = 5.0
 UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
-_RESULTS_EVAL_ID_RE = re.compile(r"^[\w-]+__root_[a-z0-9-]+_t\d+$")
+# Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
+# (local/core_100/foo__root_mainagent_t0).
+_RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
 
 # Fixture sets for hosted datasets when running locally (deterministic, no GraphQL).
 DATASET_FIXTURE_SETS: dict[str, str] = {
@@ -62,6 +64,17 @@ DATASET_FIXTURE_SETS: dict[str, str] = {
     "local_demo_smoke": "demo",
     "automated_evals": "core",
 }
+
+# Bundled datasets avoid live dashboard fetches during replay/judge (local .env often
+# points EVALS_DASHBOARD_URL at prod, which breaks unauthenticated scenario loads).
+LOCAL_DATASET_FILES: dict[str, str] = {
+    "core_100": "eval_datasets/local/core_100.json",
+    "misdirection_15": "eval_datasets/local/misdirection_15.json",
+    "demo_smoke": "eval_datasets/local/demo_smoke.json",
+    "local_demo_smoke": "eval_datasets/local/demo_smoke.json",
+}
+
+STALE_JOB_MINUTES = 10
 
 
 def resolve_dashboard_url(api_base: str | None = None) -> str:
@@ -219,6 +232,12 @@ def _load_replay_datasets(dataset_id: str, config: dict[str, Any]):
     if isinstance(dataset_file, str) and dataset_file.strip():
         return load_local_eval_scenarios(dataset_file.strip())
 
+    relative = LOCAL_DATASET_FILES.get(dataset_id)
+    if relative:
+        bundled = PROJECT_ROOT / relative
+        if bundled.is_file():
+            return load_local_eval_scenarios(str(bundled))
+
     try:
         return load_eval_scenarios(dataset_id)
     except (ValueError, httpx.HTTPError, OSError):
@@ -248,11 +267,13 @@ def _expected_turn_counts(dataset_id: str, config: dict[str, Any]) -> dict[str, 
     datasets = _load_replay_datasets(dataset_id, config)
     agent_multiplier = _agent_selection_multiplier(config)
     if datasets:
-        return {dataset.id: len(dataset.turns) * agent_multiplier for dataset in datasets}
+        return {dashboard_scenario_id(dataset.id): len(dataset.turns) * agent_multiplier for dataset in datasets}
 
     local_counts = _local_turn_counts(dataset_id)
     if local_counts:
-        return {scenario_id: turns * agent_multiplier for scenario_id, turns in local_counts.items()}
+        return {
+            dashboard_scenario_id(scenario_id): turns * agent_multiplier for scenario_id, turns in local_counts.items()
+        }
     return {}
 
 
@@ -284,7 +305,7 @@ def _count_completed_scenarios(
 
     rows_by_scenario: dict[str, int] = {}
     for eval_id in _iter_results_eval_ids(results_path):
-        scenario_id = base_eval_scenario_id(eval_id)
+        scenario_id = dashboard_scenario_id(eval_id)
         rows_by_scenario[scenario_id] = rows_by_scenario.get(scenario_id, 0) + 1
 
     completed = 0
@@ -309,6 +330,7 @@ def _progress_poller(
             job_id,
             status="running",
             phase="replay",
+            error_message="",
             progress={
                 "phase": "replay",
                 "completed": completed,
@@ -357,6 +379,30 @@ def _resolve_fixture_set(job: EvalJob, config: dict[str, Any]) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
     return DATASET_FIXTURE_SETS.get(job.dataset_id)
+
+
+def _resolve_dataset_file(job: EvalJob, config: dict[str, Any]) -> str | None:
+    raw = config.get("dataset_file")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    relative = LOCAL_DATASET_FILES.get(job.dataset_id)
+    if not relative:
+        return None
+    path = PROJECT_ROOT / relative
+    return str(path) if path.is_file() else None
+
+
+def _subprocess_env(config: dict[str, Any]) -> dict[str, str]:
+    """Preserve the runner's dashboard URL/token across subprocess .env overrides."""
+    env = os.environ.copy()
+    env["EVALS_DASHBOARD_URL"] = resolve_dashboard_url()
+    token = os.environ.get("EVALS_API_TOKEN", "").strip()
+    if token:
+        env["EVALS_API_TOKEN"] = token
+    base_url = _resolve_base_url(config)
+    env["AGENTFLOW_URL"] = base_url
+    env["EVAL_BASE_URL"] = base_url
+    return env
 
 
 def _check_agentflow_health(base_url: str) -> str | None:
@@ -431,26 +477,26 @@ def _resolve_auth_mode(config: dict[str, Any]) -> str:
 
 
 def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> list[str]:
-    cmd = [
-        sys.executable,
-        "-m",
-        "scripts.eval.run",
-        "--dataset",
-        job.dataset_id,
-        "--tag",
-        job.tag,
-        "--output",
-        str(results_path),
-    ]
-
-    dataset_file = config.get("dataset_file")
-    if isinstance(dataset_file, str) and dataset_file.strip():
+    dataset_file = _resolve_dataset_file(job, config)
+    if dataset_file:
         cmd = [
             sys.executable,
             "-m",
             "scripts.eval.run",
             "--dataset-file",
-            dataset_file.strip(),
+            dataset_file,
+            "--tag",
+            job.tag,
+            "--output",
+            str(results_path),
+        ]
+    else:
+        cmd = [
+            sys.executable,
+            "-m",
+            "scripts.eval.run",
+            "--dataset",
+            job.dataset_id,
             "--tag",
             job.tag,
             "--output",
@@ -497,14 +543,14 @@ def _build_judge_cmd(
     scored_path: Path,
     config: dict[str, Any],
 ) -> list[str]:
-    dataset_file = config.get("dataset_file")
-    if isinstance(dataset_file, str) and dataset_file.strip():
+    dataset_file = _resolve_dataset_file(job, config)
+    if dataset_file:
         cmd = [
             sys.executable,
             "-m",
             "scripts.eval.judge",
             "--dataset-file",
-            dataset_file.strip(),
+            dataset_file,
             "--results",
             str(results_path),
             "--output",
@@ -566,13 +612,14 @@ def _build_upload_cmd(
     return cmd
 
 
-def _run_subprocess(cmd: list[str]) -> tuple[int, str]:
+def _run_subprocess(cmd: list[str], *, config: dict[str, Any]) -> tuple[int, str]:
     proc = subprocess.run(
         cmd,
         cwd=str(PROJECT_ROOT),
         capture_output=True,
         text=True,
         check=False,
+        env=_subprocess_env(config),
     )
     output = (proc.stdout or "") + (proc.stderr or "")
     if proc.stdout:
@@ -624,7 +671,10 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
     poller.start()
 
     run_cmd = _build_run_cmd(job, results_path, config)
-    run_code, run_output = _run_subprocess(run_cmd)
+    dataset_file = _resolve_dataset_file(job, config)
+    if dataset_file:
+        print(f"Using bundled dataset file: {dataset_file}")
+    run_code, run_output = _run_subprocess(run_cmd, config=config)
     stop_event.set()
     poller.join(timeout=1.0)
 
@@ -649,7 +699,7 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
     )
 
     judge_cmd = _build_judge_cmd(job, results_path, scored_path, config)
-    judge_code, _judge_output = _run_subprocess(judge_cmd)
+    judge_code, _judge_output = _run_subprocess(judge_cmd, config=config)
     if judge_code != 0:
         client.patch_job(
             job.id,
@@ -680,7 +730,7 @@ def execute_job(client: DashboardClient, job: EvalJob) -> None:
     commit = _resolve_git_commit()
     api_base = resolve_dashboard_url(config.get("dashboard_url"))
     upload_cmd = _build_upload_cmd(job, scored_path, config, commit, api_base)
-    upload_code, upload_output = _run_subprocess(upload_cmd)
+    upload_code, upload_output = _run_subprocess(upload_cmd, config=config)
     if upload_code != 0:
         client.patch_job(
             job.id,

@@ -32,6 +32,7 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
     supports_vision,
 )
+from framework.llm.provider_model_access import resolve_provider_model_access
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.tenant_config_service import get_agent_display_name_overrides
@@ -210,6 +211,13 @@ async def list_available_models(
             "catalog: full AgentFlow chat catalog, including open-source models."
         ),
     ),
+    verify_access: bool = Query(
+        False,
+        description=(
+            "When true, probe configured provider credentials and annotate each model with "
+            "providerAccessible / providerAccessReason."
+        ),
+    ),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[dict]:
     available_models: list[dict] = []
@@ -238,6 +246,20 @@ async def list_available_models(
         )
         if model_info is not None:
             available_models.append(model_info)
+
+    if verify_access and available_models:
+        access_by_model = await resolve_provider_model_access(
+            tenant_id=current_user.tenant_name,
+            model_ids=[model["id"] for model in available_models],
+        )
+        for model in available_models:
+            access = access_by_model.get(model["id"])
+            if access is None:
+                model["providerAccessible"] = None
+                model["providerAccessReason"] = None
+            else:
+                model["providerAccessible"] = access.accessible
+                model["providerAccessReason"] = access.reason
 
     logger.info(f"Returning {len(available_models)} available models (scope={normalized_scope})")
     return available_models

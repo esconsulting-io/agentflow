@@ -676,6 +676,52 @@ async def _check_perplexity() -> bool:
     return True
 
 
+async def _check_model_access(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth: EvalRequestAuth,
+    model: str,
+) -> bool:
+    """Verify the configured provider credentials can reach ``model``."""
+    print("\n--- Model access ---")
+    headers = _build_request_headers(auth, content_type=None)
+    headers["Accept"] = "application/json"
+    try:
+        resp = await client.get(
+            f"{base_url.rstrip('/')}/api/v1/models",
+            params={"scope": "tenant", "verify_access": "true"},
+            headers=headers,
+            timeout=20.0,
+        )
+        if resp.status_code != 200:
+            print(f"  {_FAIL} Could not verify model access — HTTP {resp.status_code}")
+            return False
+        payload = resp.json()
+        if not isinstance(payload, list):
+            print(f"  {_FAIL} Could not verify model access — unexpected response")
+            return False
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("id") != model:
+                continue
+            accessible = entry.get("providerAccessible")
+            if accessible is False:
+                reason = entry.get("providerAccessReason") or f"Provider credentials cannot access '{model}'"
+                print(f"  {_FAIL} {reason}")
+                return False
+            print(f"  {_PASS} Model '{model}' is reachable")
+            return True
+        print(
+            f"  {_FAIL} Model '{model}' is not enabled for this tenant. "
+            "Pick a model from the Eval Runner list or enable it in AgentFlow settings."
+        )
+        return False
+    except httpx.HTTPError as exc:
+        print(f"  {_FAIL} Model access check failed: {exc}")
+        return False
+
+
 async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequestAuth) -> bool:
     """Run all preflight checks. Returns True if hard dependencies pass."""
     print("\n--- Preflight ---")
@@ -1846,6 +1892,9 @@ async def main():
             sys.exit(1)
 
         if not args.skip_preflight and not await run_preflight(client, args.base_url, eval_auth):
+            sys.exit(1)
+
+        if args.model and not await _check_model_access(client, args.base_url, eval_auth, args.model):
             sys.exit(1)
 
         try:

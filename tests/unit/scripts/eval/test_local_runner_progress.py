@@ -61,3 +61,50 @@ def test_count_completed_scenarios_waits_for_all_turns(tmp_path: Path) -> None:
         )
         == 0
     )
+
+
+def test_resolve_dataset_file_uses_bundled_core_100() -> None:
+    job = runner_module.EvalJob(
+        id="job-1",
+        batch_id="batch-1",
+        dataset_id="core_100",
+        model="openai/gpt-5.5",
+        tag="test",
+        config={},
+    )
+    dataset_file = runner_module._resolve_dataset_file(job, job.config)
+    assert dataset_file is not None
+    assert dataset_file.endswith("eval_datasets/local/core_100.json")
+
+
+def test_count_completed_scenarios_supports_local_dataset_namespace(tmp_path: Path) -> None:
+    results_path = tmp_path / "results.tsv"
+    results_path.write_text(
+        "eval_id\trun_index\n"
+        "local/core_100/core_greeting_01__root_mainagent_t0\t0\n"
+        "local/core_100/core_format_01__root_mainagent_t0\t0\n",
+        encoding="utf-8",
+    )
+
+    completed_turns = runner_module._count_completed_turns(
+        results_path,
+        "core_100",
+        {"agent_selection": "single"},
+    )
+    completed_scenarios = runner_module._count_completed_scenarios(
+        results_path,
+        "core_100",
+        {"agent_selection": "single"},
+    )
+
+    assert completed_turns == 2
+    assert completed_scenarios == 2
+
+
+def test_subprocess_env_preserves_runner_dashboard_url(monkeypatch) -> None:
+    monkeypatch.setenv("EVALS_DASHBOARD_URL", "http://localhost:8787/api")
+    monkeypatch.setenv("EVALS_API_TOKEN", "local-dev-token")
+    env = runner_module._subprocess_env({"base_url": "http://localhost:8001"})
+    assert env["EVALS_DASHBOARD_URL"] == "http://localhost:8787/api"
+    assert env["EVALS_API_TOKEN"] == "local-dev-token"
+    assert env["AGENTFLOW_URL"] == "http://localhost:8001"
