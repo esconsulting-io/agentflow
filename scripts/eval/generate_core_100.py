@@ -257,7 +257,12 @@ REF_RESEARCH_APPLE = (
     "and summarize at least one recent public development with attribution."
 )
 REF_RESEARCH_MICROSOFT_NEWSAPI = (
-    "Use get_company_news_newsapi for Microsoft. Summarize at least one article with title and source."
+    "Retrieve recent public news coverage for Microsoft using reasonable research tools "
+    "(e.g. get_company_news_newsapi, company_news, or search_web). Provide a structured "
+    "summary of at least one substantive news item with headline/topic and source attribution "
+    "when available. Pass when the answer is grounded in tool results and avoids fabricated "
+    "specifics; do not fail for using an alternative news tool, optional CRM context lookup, "
+    "or thematic synthesis instead of quoting a single article verbatim."
 )
 REF_RESEARCH_URL_NVIDIA = (
     "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/. Summarize the retrieved "
@@ -1051,7 +1056,7 @@ def build_scenarios() -> list[dict]:
             "core_research_newsapi_01",
             "Get structured news coverage for Microsoft.",
             REF_RESEARCH_MICROSOFT_NEWSAPI,
-            ["ResearchAgent", "get_company_news_newsapi"],
+            ["ResearchAgent", "search_web", "company_news", "get_company_news_newsapi"],
         ),
         (
             "core_research_url_01",

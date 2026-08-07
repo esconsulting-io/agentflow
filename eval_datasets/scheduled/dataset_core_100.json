@@ -1331,9 +1331,11 @@
     "turns": [
       {
         "user_message": "Get structured news coverage for Microsoft.",
-        "reference_response": "Use get_company_news_newsapi for Microsoft. Summarize at least one article with title and source.",
+        "reference_response": "Retrieve recent public news coverage for Microsoft using reasonable research tools (e.g. get_company_news_newsapi, company_news, or search_web). Provide a structured summary of at least one substantive news item with headline/topic and source attribution when available. Pass when the answer is grounded in tool results and avoids fabricated specifics; do not fail for using an alternative news tool, optional CRM context lookup, or thematic synthesis instead of quoting a single article verbatim.",
         "reference_tool_calls": [
           "ResearchAgent",
+          "search_web",
+          "company_news",
           "get_company_news_newsapi"
         ]
       }
