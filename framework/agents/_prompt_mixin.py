@@ -34,6 +34,7 @@ from framework.personalization import (
 )
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.agent_blocks import (
+    get_agent_blocks,
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
@@ -75,6 +76,10 @@ _TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS = frozenset(_TENANT_CACHEABLE_SYSTEM_BLOCK_O
 # available_knowledge_bases is intentionally excluded: its read policy can
 # differ by user/admin, so it belongs after the tenant-shared breakpoint.
 _MUTABLE_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory", "user_memory_delta"})
+# Static blocks that are human-facing and must render only at DIRECT invocation
+# position (a promoted sub-agent-as-root still counts as DIRECT). The gate keys
+# on invocation position, never on class kind.
+_DIRECT_ONLY_STATIC_BLOCK_IDS = frozenset({"answer_format"})
 
 
 def _joined_offset(parts: list[str], count: int) -> int:
@@ -131,15 +136,18 @@ class PromptMixin:
             parts.append(
                 "<child_delegation_capability>\n"
                 "You have child agents in your tool catalog. Delegate bounded work when a child's description "
-                "matches the task, then validate and synthesize the result before responding.\n"
+                "matches the task, then validate and synthesize the result before responding. Ask each child for "
+                "exactly the evidence or records you need, at the granularity you need, and own the analysis and "
+                "final synthesis yourself rather than having a child pre-summarize work you will redo.\n"
                 "</child_delegation_capability>"
             )
 
         if mode is AgentInvocationMode.DIRECT:
             parts.append(
                 '<agent_invocation mode="direct">\n'
-                "You own this conversation and the final response to the user. Address the user directly, complete "
-                "the request with your assigned capabilities, and synthesize any delegated results into your answer.\n"
+                "You own this conversation and the final response to the user. Address the user directly in the "
+                "second person, referring to yourself in the first person; complete the request with your assigned "
+                "capabilities, and synthesize any delegated results into your answer.\n"
                 "</agent_invocation>"
             )
             return parts
@@ -149,6 +157,12 @@ class PromptMixin:
             "You are executing a task delegated by a parent agent. Treat the delegation payload as your brief, "
             "complete the bounded task, and return the result to the parent rather than addressing the end user as "
             "the conversation owner.",
+            "Answer exactly what the parent asked, at the granularity it asked — a count when it asks you to count, "
+            "the records themselves when it asks you to retrieve them — and don't volunteer summarization or "
+            "analysis it didn't request.",
+            "Return the result in the most compact form the parent can consume: lead with the data and skip "
+            "conversational preamble. Trim presentation, not substance — preserve the IDs, mentions, citations, and "
+            "tool-result values the parent may need to analyze further or relay to the end user.",
         ]
         if self.config.max_turns:
             lines.append(
@@ -169,6 +183,7 @@ class PromptMixin:
         *,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
         db_prompt_blocks: list[dict[str, Any]] | None = None,
+        suppressed_block_ids: frozenset[str] = frozenset(),
     ) -> str:
         """Build a runtime prompt from stored prompt configuration."""
         block_ids = prompt_config.get("block_ids")
@@ -215,6 +230,12 @@ class PromptMixin:
                 f"Configured static prompt blocks are unavailable for {self.name!r}: {unavailable_static_block_ids}"
             )
 
+        # Drop DIRECT-only blocks now that projection/validation have seen the
+        # full saved list. The cache key is built from this rendered list, so a
+        # DIRECT and a DELEGATED render of the same agent get distinct entries.
+        if suppressed_block_ids:
+            static_block_ids = [block_id for block_id in static_block_ids if block_id not in suppressed_block_ids]
+
         # Cache only on fields that affect the static base prompt; dynamic
         # block selections are rendered separately per request.
         cache_key_payload: dict[str, Any] = {"static_block_ids": static_block_ids}
@@ -255,6 +276,8 @@ class PromptMixin:
     def _build_default_system_prompt_with_overrides(
         self,
         prompt_block_overrides: dict[str, dict[str, Any]] | None,
+        *,
+        suppressed_block_ids: frozenset[str] = frozenset(),
     ) -> str | None:
         if not _has_static_prompt_block_overrides(prompt_block_overrides):
             return None
@@ -269,6 +292,8 @@ class PromptMixin:
                 role=self.role,
                 prompt_block_overrides=prompt_block_overrides,
             )
+            if suppressed_block_ids:
+                static_block_ids = [block_id for block_id in static_block_ids if block_id not in suppressed_block_ids]
             builder = PromptBuilder(self.name, role=self.role)
             # DB-only static blocks must enter the same builder as registered
             # blocks. Passing them only as ``block_overrides`` makes
@@ -305,6 +330,9 @@ class PromptMixin:
         if request_context is None:
             raise ValueError("Runtime context with agent_invocation_mode is required for agent prompt assembly")
         invocation_mode = request_context.require_agent_invocation_mode()
+        suppressed_block_ids = (
+            _DIRECT_ONLY_STATIC_BLOCK_IDS if invocation_mode is not AgentInvocationMode.DIRECT else frozenset()
+        )
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         prompt_block_overrides = request_context.prompt_block_overrides
         db_prompt_blocks = filter_db_prompt_blocks_for_agent(
@@ -319,6 +347,7 @@ class PromptMixin:
                 prompt_config,
                 prompt_block_overrides=prompt_block_overrides,
                 db_prompt_blocks=db_prompt_blocks,
+                suppressed_block_ids=suppressed_block_ids,
             )
             if prompt_config is not None
             else None
@@ -329,12 +358,18 @@ class PromptMixin:
         elif configured_prompt is not None:
             base_prompt = configured_prompt
         else:
-            default_prompt = self._build_default_system_prompt_with_overrides(prompt_block_overrides)
-            base_prompt = (
-                default_prompt
-                if default_prompt is not None
-                else build_prompt(agent_name=self.name, role=self.role).prompt
+            default_prompt = self._build_default_system_prompt_with_overrides(
+                prompt_block_overrides, suppressed_block_ids=suppressed_block_ids
             )
+            if default_prompt is not None:
+                base_prompt = default_prompt
+            else:
+                fallback_block_ids = (
+                    [b for b in get_agent_blocks(self.name, role=self.role) if b not in suppressed_block_ids]
+                    if suppressed_block_ids
+                    else None
+                )
+                base_prompt = build_prompt(agent_name=self.name, role=self.role, blocks=fallback_block_ids).prompt
 
         agent_static = base_prompt if base_prompt.strip() else ""
 
