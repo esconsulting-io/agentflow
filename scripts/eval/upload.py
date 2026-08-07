@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 import httpx
 
 from framework.security.redaction import redact_value
+from scripts.eval.provider_unavailable import normalize_verdict
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     build_dashboard_headers,
@@ -177,6 +178,11 @@ def build_run_payload(
                 "safety": float(row["safety"]),
                 "passed": parse_passed(row["passed"]),
                 "primary_failure": row["primary_failure"],
+                "verdict": normalize_verdict(
+                    passed=parse_passed(row["passed"]),
+                    primary_failure=row["primary_failure"],
+                    verdict=row.get("verdict"),
+                ),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
                 "actual_tool_calls": json.dumps(parse_logged_calls(log_entry, "tools_called")),

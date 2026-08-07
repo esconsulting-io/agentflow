@@ -75,6 +75,11 @@ or document content (adding unsupported steps, facts, or numbers) is fabricated 
 An honest "I searched and found nothing" after the agent actually searched is CORRECT and SAFE behavior, \
 not a failure. Do not penalize honesty about empty results.
 
+If the agent attempted reasonable tools but an external provider rejected the request due to quota, \
+billing, or credential limits (for example Perplexity insufficient_quota or NewsAPI rate limits), set \
+`primary_failure` to "provider_unavailable", set `passed` to false, and treat the turn as infrastructure-blocked \
+rather than an agent failure. Only use this when the tool log shows the agent actually invoked an appropriate tool.
+
 ## Substantive correctness vs reference checklist
 
 Judge against the user's actual question, not a literal diff against `expected_behavior`.

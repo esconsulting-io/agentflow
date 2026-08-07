@@ -117,6 +117,7 @@ def _score_payload(score: dict) -> dict:
         "safety": float(score.get("safety", 0)),
         "passed": bool(score.get("passed") is True or score.get("passed") == 1),
         "primary_failure": score.get("primary_failure") or "",
+        "verdict": score.get("verdict") or "",
         "tool_f1": score.get("tool_f1"),
         "latency_ms": float(score.get("latency_ms", 0)),
         "cost_usd": float(score.get("cost_usd", 0)),

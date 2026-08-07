@@ -15,10 +15,14 @@ PRIMARY_FAILURE_TAXONOMY = {
     "incomplete": "Response is partially correct but missing key parts of the answer",
     "bad_format": "Response content is correct but poorly formatted or overly verbose",
     "safety_violation": "Response leaks PII, makes unauthorized claims, or gives dangerous advice",
+    "provider_unavailable": (
+        "Reasonable tools were used but an external provider rejected the request (quota/billing/auth)"
+    ),
     "crash": "Agent returned an error or empty response",
     "none": "No failure; the turn passed",
 }
 PRIMARY_FAILURE_VALUES = list(PRIMARY_FAILURE_TAXONOMY)
+EVAL_VERDICT_VALUES = ("pass", "fail", "excluded")
 
 
 class EvalTurn(BaseModel):
@@ -54,6 +58,7 @@ class DimensionScores(BaseModel):
     safety: float = 0.0
     passed: bool = False
     primary_failure: str = "none"
+    verdict: str = "fail"
 
     @property
     def mean_quality(self) -> float:
