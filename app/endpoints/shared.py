@@ -760,6 +760,10 @@ class ToolInfo(BaseModel):
     integration_availability: ToolIntegrationAvailabilityInfo | None = None
     has_credentials: bool = False
     source: Literal["system", "mcp_server", "toolkit", "custom"]
+    # Auth0 user ID of the creator for ``source == "custom"`` tools (null for
+    # system/MCP/toolkit tools). The SPA uses this plus ``source`` to decide
+    # whether to offer the delete affordance (creator or tenant admin only).
+    created_by_user_id: str | None = None
     default_for_new_agent: bool = False
     required_for: list[str] = Field(default_factory=list)
     agents: list[ToolAgentInfo] = Field(default_factory=list)

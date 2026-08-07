@@ -2629,3 +2629,141 @@ async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
     assert info.source != "mcp_server"
     assert info.mcp_server_id is None
     assert info.mcp_server_name is None
+
+
+# =============================================================================
+# Custom-tool delete permission (creator-or-admin) + creator field exposure
+# =============================================================================
+
+
+def _custom_tool(
+    *,
+    tool_id: str = "custom-tool-id",
+    name: str = "custom_echo",
+    created_by_user_id: str | None = "auth0|creator",
+    source: str = "custom",
+) -> ToolData:
+    return ToolData(
+        id=tool_id,
+        name=name,
+        description=f"{name} tool.",
+        function_code=f"def {name}(value: str):\n    return value\n",
+        created_by_user_id=created_by_user_id,
+        source=source,
+    )
+
+
+def _install_delete_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tool: ToolData,
+    is_admin: bool,
+) -> dict[str, bool]:
+    """Stub tool lookup, admin resolution, and the actual delete side effects.
+
+    Returns a mutable record so tests can assert whether the destructive
+    delete path was reached, keeping the assertions on the permission outcome
+    rather than on persistence internals.
+    """
+    calls = {"deleted": False}
+
+    async def fake_get_tool(_tool_id: str, *, session=None):
+        return tool if _tool_id == tool.id else None
+
+    async def fake_get_tool_by_name(_name: str, *, include_inactive: bool = False):
+        return tool if _name == tool.name else None
+
+    async def fake_is_tenant_admin_principal(_current_user, *, detail: str) -> bool:
+        return is_admin
+
+    async def fake_delete(persisted: ToolData) -> None:
+        calls["deleted"] = True
+
+    async def fake_invalidate(**_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
+    monkeypatch.setattr(ToolService, "get_tool_by_name", fake_get_tool_by_name)
+    monkeypatch.setattr(management, "is_tenant_admin_principal", fake_is_tenant_admin_principal)
+    monkeypatch.setattr(management, "_delete_persisted_user_tool_if_unassigned", fake_delete)
+    monkeypatch.setattr(management, "_invalidate_runtime_caches", fake_invalidate)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_delete_catalog_tool_allows_creator(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _custom_tool(created_by_user_id="auth0|creator")
+    calls = _install_delete_stubs(monkeypatch, tool=tool, is_admin=False)
+
+    result = await management.delete_catalog_tool(
+        tool_identifier=tool.id,
+        current_user=_user_principal(user_id="auth0|creator"),
+    )
+
+    assert calls["deleted"] is True
+    assert result.message == f"Tool '{tool.name}' deleted"
+
+
+@pytest.mark.asyncio
+async def test_delete_catalog_tool_rejects_other_non_admin_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _custom_tool(created_by_user_id="auth0|creator")
+    calls = _install_delete_stubs(monkeypatch, tool=tool, is_admin=False)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management.delete_catalog_tool(
+            tool_identifier=tool.id,
+            current_user=_user_principal(user_id="auth0|someone-else"),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Only a custom tool's creator or a tenant admin may delete it."
+    assert calls["deleted"] is False
+
+
+@pytest.mark.asyncio
+async def test_delete_catalog_tool_allows_tenant_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _custom_tool(created_by_user_id="auth0|creator")
+    calls = _install_delete_stubs(monkeypatch, tool=tool, is_admin=True)
+
+    result = await management.delete_catalog_tool(
+        tool_identifier=tool.id,
+        current_user=_user_principal(user_id="auth0|tenant-admin"),
+    )
+
+    assert calls["deleted"] is True
+    assert result.message == f"Tool '{tool.name}' deleted"
+
+
+@pytest.mark.asyncio
+async def test_delete_catalog_tool_rejects_non_custom_tool_even_for_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = _custom_tool(name="system_echo", source="system", created_by_user_id=None)
+    calls = _install_delete_stubs(monkeypatch, tool=tool, is_admin=True)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management.delete_catalog_tool(
+            tool_identifier=tool.id,
+            current_user=_user_principal(user_id="auth0|tenant-admin"),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Only custom tools can be deleted"
+    assert calls["deleted"] is False
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_exposes_created_by_user_id_for_custom_tool() -> None:
+    runtime_tool = _runtime_tool("custom_echo", source="custom")
+    persisted = _custom_tool(name="custom_echo", created_by_user_id="auth0|creator")
+
+    info = await management._build_tool_info(
+        runtime_tool,
+        agent=None,
+        agent_id=None,
+        enabled=True,
+        persisted_tool=persisted,
+    )
+
+    assert info.source == "custom"
+    assert info.created_by_user_id == "auth0|creator"

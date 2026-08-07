@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
     AgentConfigResponse,
@@ -104,6 +104,7 @@ from framework.services.tool_service import (
     tool_runtime_from_data,
 )
 from framework.tools.catalog import (
+    CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
     SYSTEM_TOOL_SOURCE,
     is_default_for_new_agent,
@@ -803,6 +804,7 @@ async def _build_tool_info(
         ),
         has_credentials=getattr(tool, "credentials", None) is not None,
         source=source,
+        created_by_user_id=persisted_tool.created_by_user_id if persisted_tool is not None else None,
         default_for_new_agent=is_default_for_new_agent(tool.name),
         required_for=list(required_for_resource_labels(tool.name)),
         # The per-agent fallback mirrors the global catalog's ``agents``
@@ -874,9 +876,29 @@ async def _resolve_persisted_user_tool_for_delete(tool_identifier: str) -> ToolD
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
-    if persisted.source == SYSTEM_TOOL_SOURCE:
-        raise HTTPException(status_code=403, detail="System tools cannot be deleted")
     return persisted
+
+
+async def _require_custom_tool_delete_permission(current_user: AuthenticatedPrincipal, tool: ToolData) -> None:
+    """Allow a custom tool's creator or a tenant admin to delete it.
+
+    Only ``custom`` tools are user-owned resources. System, MCP-server, and
+    toolkit tools are managed by their own lifecycle owners (code registry,
+    connected MCP servers, toolkit integrations) and are never deletable here.
+    """
+    if tool.source != CUSTOM_TOOL_SOURCE:
+        raise HTTPException(status_code=403, detail="Only custom tools can be deleted")
+    if tool.created_by_user_id is not None and tool.created_by_user_id == current_user.user_id:
+        return
+    if await is_tenant_admin_principal(
+        current_user,
+        detail="Only a custom tool's creator or a tenant admin may delete it.",
+    ):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="Only a custom tool's creator or a tenant admin may delete it.",
+    )
 
 
 async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -1397,11 +1419,15 @@ async def delete_catalog_tool(
     tool_identifier: str = Path(..., description="The tool ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    """Permanently delete a persisted user-created tool from the tenant catalog."""
-    await _require_agent_control_plane_admin(current_user)
+    """Permanently delete a persisted custom tool from the tenant catalog.
+
+    A custom tool's creator or a tenant admin may delete it. Only ``custom``
+    tools are user-owned; system/MCP/toolkit tools are not deletable here.
+    """
     require_tool_scope_for_machine(current_user, "tools:write")
 
     persisted = await _resolve_persisted_user_tool_for_delete(tool_identifier)
+    await _require_custom_tool_delete_permission(current_user, persisted)
     await _delete_persisted_user_tool_if_unassigned(persisted)
     await _invalidate_runtime_caches(tools=True)
     return MessageResponse(message=f"Tool '{persisted.name}' deleted")
