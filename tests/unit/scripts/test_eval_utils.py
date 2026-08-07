@@ -454,3 +454,40 @@ def test_parse_trace_log_keys_match_run_log(tmp_path: Path):
     expected_key = trace_log_key("core_refuse_01__root_mainagent", 0, 0)
     assert expected_key == "core_refuse_01__root_mainagent_t0#run0"
     assert entries[expected_key]["run_context"]["guardrails"]["evaluation"]["status"] == "blocked"
+
+
+def test_extract_artifact_content_from_events_prefers_complete_snapshot() -> None:
+    events = [
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {"body": "partial"},
+                "state": {"stream_status": "in_progress"},
+            }
+        },
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "rebecca@example.com",
+                    "subject": "Re: SSO",
+                    "body": "Hi Rebecca,\n\nFull draft body.",
+                },
+                "state": {"stream_status": "complete"},
+            }
+        },
+    ]
+
+    content = eval_utils.extract_artifact_content_from_events(events, "art_1")
+
+    assert content is not None
+    assert content["body"] == "Hi Rebecca,\n\nFull draft body."
+    assert content["to"] == "rebecca@example.com"
+
+
+def test_extract_artifact_content_from_events_returns_none_when_missing() -> None:
+    assert eval_utils.extract_artifact_content_from_events([], "art_missing") is None

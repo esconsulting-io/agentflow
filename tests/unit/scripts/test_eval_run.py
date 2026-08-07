@@ -725,3 +725,53 @@ async def test_enrich_result_run_context_swallows_fetch_errors(monkeypatch) -> N
 
     assert result.conversation_run_id == "run_xyz"
     assert result.run_context is None
+
+
+def test_summarize_draft_email_does_not_truncate_body() -> None:
+    body = "Line one.\n" + ("x" * 600)
+    summary = eval_run._summarize_artifact_content(
+        "draft_email",
+        {"to": "a@example.com", "subject": "Hello", "body": body},
+    )
+
+    assert body in summary
+    assert summary.endswith(body)
+    assert "..." not in summary
+
+
+@pytest.mark.asyncio
+async def test_fetch_artifact_summaries_falls_back_to_stream_events() -> None:
+    body = "Hi Rebecca,\n\nThanks for flagging this SSO issue.\n\nBest,\nJustin"
+    events = [
+        {
+            "content": {
+                "type": "artifact_result_delta",
+                "artifact_id": "art_stream",
+                "artifact_type": "draft_email",
+                "content": {
+                    "to": "rebecca@example.com",
+                    "subject": "Re: SSO rollout",
+                    "body": body,
+                },
+                "state": {"stream_status": "complete"},
+            }
+        }
+    ]
+    marker = '<artifact-marker type="draft_email" id="art_stream" />'
+    response_text = f"Draft ready.\n{marker}"
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(200, {"content": {}})
+
+    summarized = await eval_run._fetch_artifact_summaries(
+        FakeClient(),
+        "http://localhost:8000",
+        response_text,
+        {},
+        events=events,
+    )
+
+    assert "Draft ready." in summarized
+    assert body in summarized
+    assert "[Email Draft] (empty)" not in summarized

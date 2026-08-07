@@ -73,6 +73,41 @@ def strip_artifact_markers(text: str) -> str:
     return _ARTIFACT_MARKER_RE.sub("", text).strip()
 
 
+def _artifact_delta_score(artifact_content: dict[str, Any], state: dict[str, Any]) -> int:
+    """Rank streamed artifact snapshots; higher is more complete."""
+    score = 0
+    if state.get("stream_status") == "complete":
+        score += 1000
+    body = artifact_content.get("body")
+    if isinstance(body, str):
+        score += len(body)
+    score += sum(1 for value in artifact_content.values() if value not in (None, "", {}, []))
+    return score
+
+
+def extract_artifact_content_from_events(events: list[dict[str, Any]], artifact_id: str) -> dict[str, Any] | None:
+    """Return the most complete artifact content snapshot from streamed eval events."""
+    best: dict[str, Any] | None = None
+    best_score = -1
+    for event in events:
+        content = event.get("content")
+        if not isinstance(content, dict) or content.get("type") != "artifact_result_delta":
+            continue
+        if content.get("artifact_id") != artifact_id:
+            continue
+        artifact_content = content.get("content")
+        if not isinstance(artifact_content, dict):
+            continue
+        state = content.get("state")
+        if not isinstance(state, dict):
+            state = {}
+        score = _artifact_delta_score(artifact_content, state)
+        if score > best_score:
+            best_score = score
+            best = artifact_content
+    return best
+
+
 def strip_eval_root_suffix(scenario_id: str) -> str:
     """Strip the all-agent replay root suffix without altering scenario ids."""
     return _EVAL_ROOT_SUFFIX_RE.sub("", scenario_id)

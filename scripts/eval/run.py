@@ -52,6 +52,7 @@ from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
+    extract_artifact_content_from_events,
     extract_artifact_marker_refs,
     list_remote_scenarios,
     load_eval_scenarios,
@@ -873,6 +874,17 @@ def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn
     return False
 
 
+def _artifact_content_is_usable(artifact_type: str, content: dict) -> bool:
+    """Return True when fetched artifact content has enough fields to summarize."""
+    if artifact_type == "draft_email":
+        return bool(content.get("body") or content.get("to") or content.get("subject"))
+    if artifact_type == "draft_task":
+        return bool(content.get("title") or content.get("description"))
+    if artifact_type == "draft_meeting_invite":
+        return bool(content.get("title") or content.get("start_time"))
+    return any(value not in (None, "", {}, []) for value in content.values())
+
+
 def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
     """Build a human-readable summary from artifact content for eval scoring."""
     if artifact_type == "draft_email":
@@ -882,10 +894,7 @@ def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
         if content.get("subject"):
             parts.append(f"Subject: {content['subject']}")
         if content.get("body"):
-            body = content["body"]
-            if len(body) > 500:
-                body = body[:500] + "..."
-            parts.append(f"Body: {body}")
+            parts.append(f"Body: {content['body']}")
         return "[Email Draft]\n" + "\n".join(parts) if parts else "[Email Draft] (empty)"
 
     if artifact_type == "draft_task":
@@ -921,6 +930,8 @@ async def _fetch_artifact_summaries(
     base_url: str,
     text: str,
     headers: dict[str, str],
+    *,
+    events: list[dict] | None = None,
 ) -> str:
     """Extract artifact IDs from response text, fetch their content, and return a readable summary."""
     artifact_refs = extract_artifact_marker_refs(text)
@@ -929,14 +940,30 @@ async def _fetch_artifact_summaries(
 
     summaries: list[str] = []
     for artifact_type, artifact_id in artifact_refs:
+        content: dict | None = None
+        fetch_failed = False
         try:
             resp = await client.get(f"{base_url}/api/v1/artifacts/{artifact_id}", headers=headers, timeout=10.0)
             if resp.status_code == 200:
-                data = resp.json()
-                content = data.get("content", {})
-                summaries.append(_summarize_artifact_content(artifact_type, content))
+                fetched = resp.json().get("content", {})
+                if isinstance(fetched, dict) and _artifact_content_is_usable(artifact_type, fetched):
+                    content = fetched
+            else:
+                fetch_failed = True
         except (httpx.HTTPError, KeyError, ValueError):
+            fetch_failed = True
+
+        if content is None and events:
+            streamed = extract_artifact_content_from_events(events, artifact_id)
+            if isinstance(streamed, dict) and _artifact_content_is_usable(artifact_type, streamed):
+                content = streamed
+
+        if content is not None:
+            summaries.append(_summarize_artifact_content(artifact_type, content))
+        elif fetch_failed:
             summaries.append(f"[{artifact_type}] (fetch failed)")
+        else:
+            summaries.append(_summarize_artifact_content(artifact_type, {}))
 
     prose = strip_artifact_markers(text)
     parts = [prose] if prose else []
@@ -1089,7 +1116,13 @@ async def _replay_turn(
         import contextlib
 
         with contextlib.suppress(Exception):
-            response_text = await _fetch_artifact_summaries(client, base_url, response_text, headers)
+            response_text = await _fetch_artifact_summaries(
+                client,
+                base_url,
+                response_text,
+                headers,
+                events=events,
+            )
 
     elapsed_ms = (time.perf_counter() - start) * 1000
 
