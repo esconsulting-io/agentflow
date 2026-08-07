@@ -4,18 +4,22 @@ from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.exceptions import ToolError
-from framework.prompts.block_registry import SkipPromptBlockCache
-from framework.utils.shared_cache import SharedCache
-from prompts.dynamic.crm_context.PROMPT import (
+from content_packs.syncly.prompts.dynamic.crm_context.PROMPT import (
     _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS,
     _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
     _fetch_crm_user_context_data,
     _render_crm_context_lines,
     render,
 )
+from framework.context.tool_context import clear_context
+from framework.exceptions import ToolError
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
+from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+_CONNECTED_INTEGRATIONS = {
+    "integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]
+}
 
 
 class _FakeGraphQLClient:
@@ -25,11 +29,15 @@ class _FakeGraphQLClient:
         me_response: dict[str, Any] | None = None,
         me_error: ToolError | None = None,
         fail_operation: str | None = None,
+        integrations_response: dict[str, Any] | None = None,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self._me_response = me_response
         self._me_error = me_error
         self._fail_operation = fail_operation
+        self._integrations_response = (
+            integrations_response if integrations_response is not None else (_CONNECTED_INTEGRATIONS)
+        )
 
     async def execute(
         self,
@@ -69,7 +77,7 @@ class _FakeGraphQLClient:
                 }
             }
         if operation_name == "Integrations":
-            return {"integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]}
+            return self._integrations_response
         if operation_name == "GetAllFiscalQuarters":
             return {"getAllFiscalQuarters": [{"uuid": "q1", "year": 2026, "quarter": 1}]}
         if operation_name == "GetOwnedAccounts":
@@ -212,6 +220,29 @@ async def test_crm_context_partial_failure_returns_current_data_without_caching(
     assert "fiscal_quarters:" in exc_info.value.content
     assert "accounts_owned" not in exc_info.value.content
     assert exc_info.value.reason == "CRM context dependency failure"
+
+
+@pytest.mark.asyncio
+async def test_crm_context_renders_when_a_crm_is_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_client = _FakeGraphQLClient()
+    _install_fake_client(monkeypatch, fake_client)
+
+    content = await render()
+
+    assert "<crm_context>" in content
+    assert "crm_user_id: crm-user-1" in content
+    assert "accounts_owned: 2" in content
+
+
+@pytest.mark.asyncio
+async def test_crm_context_suppressed_when_no_crm_connected_even_with_other_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_client = _FakeGraphQLClient(integrations_response={"integrations": []})
+    _install_fake_client(monkeypatch, fake_client)
+
+    with pytest.raises(PromptBlockEmpty):
+        await render()
 
 
 def test_crm_context_does_not_repeat_current_user_identity_or_role() -> None:

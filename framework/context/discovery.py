@@ -100,13 +100,13 @@ def import_context_modules() -> ContextDiscoveryResult:
     _scan_package("framework.context.resolvers", result)
     from framework.content_paths import (
         base_entity_resolver_roots,
-        bundled_syncly_entity_resolver_roots,
+        bundled_content_pack_entity_resolver_roots,
         extension_entity_resolver_roots,
     )
 
     for root in [
         *base_entity_resolver_roots(),
-        *bundled_syncly_entity_resolver_roots(),
+        *bundled_content_pack_entity_resolver_roots(),
         *extension_entity_resolver_roots(),
     ]:
         _scan_path(root, result)

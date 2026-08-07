@@ -12,7 +12,7 @@ package so their registration side-effects run before any prompt renders.
 """
 
 from config.settings import AGENTFLOW_STRICT_DISCOVERY
-from framework.content_paths import base_prompt_roots, extension_prompt_roots
+from framework.content_paths import base_prompt_roots, bundled_content_pack_prompt_roots, extension_prompt_roots
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.discovery import default_prompt_root, discover_prompts
@@ -26,7 +26,12 @@ def get_block_category(block_id: str) -> str:
 
 
 _default_prompt_root = default_prompt_root()
-for _root in [*base_prompt_roots(), _default_prompt_root, *extension_prompt_roots()]:
+for _root in [
+    *base_prompt_roots(),
+    _default_prompt_root,
+    *bundled_content_pack_prompt_roots(),
+    *extension_prompt_roots(),
+]:
     _discovery = discover_prompts(
         _root,
         skip_existing=True,

@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
+from content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT import render
 from framework.prompts.block_registry import PromptBlockEmpty, PromptContext
 from framework.tools.integration_dependencies import ToolIntegrationDependencyAvailability
-from prompts.dynamic.slack_integration_status.PROMPT import render
 
 
 def _availability(
@@ -40,11 +40,11 @@ async def test_slack_status_explains_outdated_history_permissions(monkeypatch: p
         return _availability(available=False, reason_code="missing_scope")
 
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
         fake_resolve,
     )
 
@@ -63,11 +63,11 @@ async def test_slack_status_explains_when_slack_is_not_connected(monkeypatch: py
         return _availability(available=False, reason_code="missing")
 
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
         fake_resolve,
     )
 
@@ -89,11 +89,11 @@ async def test_slack_status_is_omitted_when_availability_is_ambiguous(
         )
 
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
         fake_resolve,
     )
 
@@ -109,15 +109,15 @@ async def test_slack_status_is_omitted_before_prompt_builder_timeout(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
         slow_resolve,
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT._SLACK_STATUS_LOOKUP_TIMEOUT_SECONDS",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT._SLACK_STATUS_LOOKUP_TIMEOUT_SECONDS",
         0.01,
     )
 
@@ -131,11 +131,11 @@ async def test_slack_status_is_omitted_when_history_is_available(monkeypatch: py
         return _availability(available=True, reason_code=None)
 
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.resolve_slack_dependency_availability",
         fake_resolve,
     )
 
@@ -146,7 +146,7 @@ async def test_slack_status_is_omitted_when_history_is_available(monkeypatch: py
 @pytest.mark.asyncio
 async def test_slack_status_is_omitted_without_shared_auth_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: None,
     )
 
@@ -159,11 +159,11 @@ async def test_slack_status_is_omitted_when_integration_gating_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
         False,
     )
     monkeypatch.setattr(
-        "prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
+        "content_packs.syncly.prompts.dynamic.slack_integration_status.PROMPT.get_bearer_token",
         lambda: "bearer-token",
     )
 
