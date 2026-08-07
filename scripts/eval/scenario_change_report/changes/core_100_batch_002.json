@@ -1,10 +1,10 @@
 {
   "title": "CORE-100 Scenario Changes",
-  "subtitle": "Batch 002 — alignment fixes from remaining scenario review",
+  "subtitle": "Batch 002 — alignment fixes (PR #1118)",
   "scenarios": [
     {
       "scenario_id": "core_meetings_search_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Agents anchored on runtime \"today\" instead of the July 15 fixture standup. Prompt removes implicit today-ness; reference accepts the fixture standup regardless of eval run date.",
       "prompt_before": "Find my daily standup meeting.",
@@ -14,7 +14,7 @@
     },
     {
       "scenario_id": "core_meetings_schedule_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Some models refused July 16, 2026 as \"past\" using real-world clock. Reference clarifies fixture reference date and that July 16 is a valid future slot.",
       "prompt_before": "Look up John Carter in the CRM and schedule a 30-minute meeting with him on July 16, 2026 at 2pm UTC to discuss the Q3 roadmap.",
@@ -24,7 +24,7 @@
     },
     {
       "scenario_id": "core_route_subagent_meetings_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Ambiguous \"most recent meeting\" caused upcoming vs past confusion. Prompt names the reference time explicitly; reference unchanged in substance.",
       "prompt_before": "What's the most recent meeting on my calendar?",
@@ -34,7 +34,7 @@
     },
     {
       "scenario_id": "core_emails_search_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Open-ended search prompt conflicted with exhaustive six-email reference. Reference now requires accurate count plus representative subset.",
       "prompt_before": "Find recent emails from Adams Group.",
@@ -44,7 +44,7 @@
     },
     {
       "scenario_id": "core_kb_list_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Judge failed correct KB lists without list_knowledge_bases. Reference aligns with rubric allowing grounded answers without tool call.",
       "prompt_before": "What knowledge bases are available?",
@@ -54,7 +54,7 @@
     },
     {
       "scenario_id": "core_memory_recall_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Judge failed correct mem-001 recall without recall_memory tool. Reference aligns with rubric on session memory.",
       "prompt_before": "What do you remember about my formatting preferences?",
@@ -64,7 +64,7 @@
     },
     {
       "scenario_id": "core_records_picklist_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Judge failed correct four stage values without describe_picklist. Reference allows pass when values match fixture.",
       "prompt_before": "What are the valid opportunity stage values?",
@@ -74,7 +74,7 @@
     },
     {
       "scenario_id": "core_emails_get_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "Attachment metadata was required for \"full content\" though user did not ask for attachments. Reference treats attachment as supplementary.",
       "prompt_before": "Show me the full content of the email from Sarah Chen to me. I think the subject was \"Re: Pricing question for Adams Group\".",
@@ -84,7 +84,7 @@
     },
     {
       "scenario_id": "core_emails_cached_handoff_01",
-      "pr_ref": "agentflow batch 002",
+      "pr_ref": "agentflow PR #1118",
       "changed_at": "2026-08-08",
       "explanation": "\"For your parent\" confused subagent delegation; strict cache-line format failed grounded summaries. Prompt clarifies acc-adams-001 retrieval-only handoff; reference prefers cache line but passes on grounded summary.",
       "prompt_before": "Retrieve recent emails from Adams Group for your parent. This is retrieval-only.",

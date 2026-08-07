@@ -26,3 +26,11 @@ class ChangeReport:
     title: str
     subtitle: str
     scenarios: list[ScenarioChange] = field(default_factory=list)
+
+
+def merge_reports(reports: list[ChangeReport], *, title: str, subtitle: str) -> ChangeReport:
+    """Combine multiple batch reports into one ordered document."""
+    scenarios: list[ScenarioChange] = []
+    for report in reports:
+        scenarios.extend(report.scenarios)
+    return ChangeReport(title=title, subtitle=subtitle, scenarios=scenarios)
