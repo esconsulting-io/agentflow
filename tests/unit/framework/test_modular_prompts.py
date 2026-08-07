@@ -21,7 +21,7 @@ from tests.utils.tool_defaults import code_tools_for_agent
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
 ASK_POLICY_HEADING = "Proceed under stated assumptions; ask only when blocked"
-ASK_ASSUMPTION_EXAMPLE = "Assuming you mean the Q3 pipeline"
+ASK_ASSUMPTION_EXAMPLE = "Assuming you mean the current quarter"
 ASK_POLICY_REQUIRED_PHRASES = (
     ASK_POLICY_HEADING,
     "state the assumption in one clause",

@@ -29,9 +29,9 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
 Charts — all values are **comma-separated inline data** (not column names):
-- `<line_chart title="Revenue by Quarter" x="Q1,Q2,Q3,Q4" y="120,185,210,240" />`
-- `<bar_chart title="Deals by Stage" x="Discovery,Proposal,Negotiation,Closed" y="12,8,5,3" />`
-- `<donut_chart title="Pipeline by Source" labels="Inbound,Outbound,Referral" values="45,30,25" />`
+- `<line_chart title="Signups by Month" x="Jan,Feb,Mar,Apr" y="120,185,210,240" />`
+- `<bar_chart title="Items by Status" x="Open,In Progress,Blocked,Done" y="12,8,5,3" />`
+- `<donut_chart title="Tasks by Priority" labels="High,Medium,Low" values="45,30,25" />`
 - `<sparkline values="3,5,4,7,6,8" />`
 `x`/`labels` = comma-separated category labels; `y`/`values` = comma-separated numbers; `title` = chart heading.
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
@@ -48,15 +48,15 @@ Wrap components in layout tags to control spatial arrangement.
 
 Carousel example:
 `<carousel>`
-`<bar_chart title="Q1 Pipeline" x="Discovery,Proposal,Closed" y="12,8,3" />`
-`<bar_chart title="Q2 Pipeline" x="Discovery,Proposal,Closed" y="15,10,6" />`
-`<donut_chart title="Pipeline Mix" labels="Inbound,Outbound,Referral" values="45,30,25" />`
+`<bar_chart title="Q1 Items" x="Open,In Progress,Done" y="12,8,3" />`
+`<bar_chart title="Q2 Items" x="Open,In Progress,Done" y="15,10,6" />`
+`<donut_chart title="Items by Priority" labels="High,Medium,Low" values="45,30,25" />`
 `</carousel>`
 
 Split example:
 `<split>`
-`<bar_chart title="Inbound" x="Q1,Q2,Q3" y="40,55,62" />`
-`<bar_chart title="Outbound" x="Q1,Q2,Q3" y="30,28,35" />`
+`<bar_chart title="Team A" x="Q1,Q2,Q3" y="40,55,62" />`
+`<bar_chart title="Team B" x="Q1,Q2,Q3" y="30,28,35" />`
 `</split>`
 
 **Calendar View:**
@@ -73,7 +73,7 @@ The frontend renders suggested_slots as green clickable blocks. When the user cl
 
 Optional fields for scoping the view:
 - `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
-- `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches
+- `filters`: `{"internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches
 
 Never wrap XML in code fences.
 
