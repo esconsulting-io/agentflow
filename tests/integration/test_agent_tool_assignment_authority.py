@@ -217,7 +217,7 @@ async def _artifact_assignment(
     return (bool(row.is_active), str(row.assignment_source)) if row is not None else None
 
 
-async def test_user_add_and_remove_override_seed_default_through_later_convergence(
+async def test_user_choices_override_extension_default_through_later_convergence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     database = await _make_database()
@@ -227,6 +227,9 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
     tool_name = f"assignment_authority_tool_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Assignment authority probe", func=lambda: {"ok": True})
     state = TenantToolState()
+    from framework.plugins.contributions import extension_contribution_registry
+
+    contribution_snapshot = extension_contribution_registry.snapshot()
 
     async with database.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
@@ -238,8 +241,9 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
     )
     monkeypatch.setattr(
         "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
-        {agent_name: frozenset({tool_name})},
+        {},
     )
+    extension_contribution_registry.register_agent_tool_defaults(agent_name, {tool_name})
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
@@ -252,6 +256,9 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
         assert await _assignment(database, agent_id, tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
         tool_id = await _tool_id(database, tool_name)
 
+        await state.sync_system_tools_to_db(database)
+        assert await _tool_id(database, tool_name) == tool_id
+
         await database.unassign_tool_from_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
         await state.sync_system_tools_to_db(database)
@@ -262,6 +269,7 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
         await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
     finally:
+        extension_contribution_registry.restore(contribution_snapshot)
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools
             tool_registry._tools_by_id = original_ids

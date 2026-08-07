@@ -7,12 +7,14 @@ import importlib
 import re
 
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.contributions import extension_contribution_registry
 from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import (
     PluginProviderSelection,
     PluginRegistry,
     plugin_registry,
 )
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
@@ -71,7 +73,7 @@ def import_plugin_modules(
             importlib.import_module(module_name)
             loaded_modules.append(module_name)
         except Exception as exc:  # noqa: BLE001 - import side effects can raise arbitrary plugin errors
-            failed_modules[module_name] = f"{type(exc).__name__}: {exc}"
+            failed_modules[module_name] = redact_text(f"{type(exc).__name__}: {exc}")
 
     result = PluginLoadResult(loaded_modules=tuple(loaded_modules), failed_modules=failed_modules)
     if failed_modules and raise_on_failure:
@@ -113,6 +115,7 @@ def load_configured_plugins(
             data={"failed_modules": result.failed_modules},
         )
     registry.validate_provider_selection(provider_selection)
+    extension_contribution_registry.validate_readiness()
     return result
 
 

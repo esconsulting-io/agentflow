@@ -342,7 +342,7 @@ def _probe(provider_id: str) -> IntegrationProbeBinding:
     return IntegrationProbeBinding(probe_id=provider_id)
 
 
-INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
+INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
     "newsapi": IntegrationManifest(
         provider_id="newsapi",
         display_name="NewsAPI",
@@ -680,7 +680,7 @@ INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
 # migrate to manifest terminology.
 INTEGRATION_SPECS: Mapping[str, IntegrationSpec] = INTEGRATION_MANIFESTS
 
-EXTERNAL_API_KEY_PROVIDERS: Mapping[str, ExternalApiKeyProvider] = {
+EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
     field.key_id: ExternalApiKeyProvider(
         id=field.key_id,
         display_name=field.display_name,
@@ -693,12 +693,40 @@ EXTERNAL_API_KEY_PROVIDERS: Mapping[str, ExternalApiKeyProvider] = {
     for field in manifest.fields
 }
 
-_KEY_ID_TO_LOCATION: Mapping[str, tuple[str, str]] = {
+_KEY_ID_TO_LOCATION: dict[str, tuple[str, str]] = {
     field.key_id: (manifest.provider_id, field.field_id)
     for manifest in INTEGRATION_MANIFESTS.values()
     if manifest.uses_external_api_keys
     for field in manifest.fields
 }
+
+
+def register_integration_manifest(manifest: IntegrationManifest) -> None:
+    """Register one customer integration without replacing an existing provider."""
+    if not isinstance(manifest, IntegrationManifest):
+        raise TypeError("manifest must be an IntegrationManifest")
+    if manifest.provider_id in INTEGRATION_MANIFESTS:
+        raise ValueError(f"Integration manifest {manifest.provider_id!r} is already registered")
+
+    duplicate_key_ids = sorted(field.key_id for field in manifest.fields if field.key_id in _KEY_ID_TO_LOCATION)
+    if duplicate_key_ids:
+        raise ValueError(
+            f"Integration manifest {manifest.provider_id!r} reuses registered key ids: {duplicate_key_ids}"
+        )
+
+    INTEGRATION_MANIFESTS[manifest.provider_id] = manifest
+    if not manifest.uses_external_api_keys:
+        return
+    for field in manifest.fields:
+        EXTERNAL_API_KEY_PROVIDERS[field.key_id] = ExternalApiKeyProvider(
+            id=field.key_id,
+            display_name=field.display_name,
+            env_vars=field.env_vars,
+            category=manifest.category,
+            description=field.description,
+        )
+        _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
+
 
 _PROVIDER_ALIASES = {
     "perplexity_api_key": "perplexity",

@@ -11,9 +11,8 @@ additions so each tool name appears once: ``_DEFAULT_AGENT_TOOLS`` is the base,
 agents with narrower contracts declare their exact tools instead.
 """
 
-from collections.abc import Iterable
-
 from config.settings import MAIN_AGENT_NAME
+from framework.plugins.contributions import extension_contribution_registry
 from framework.tools.catalog import PLANNING_TOOL_NAMES
 from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -199,33 +198,20 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
 }
 
 
-def extend_system_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
-    """Extend a consumer's defaults after verifying every tool is registered by name."""
-    additions = frozenset(tool_names)
-    if not additions:
-        raise ValueError("tool_names must not be empty")
-    if any(not isinstance(name, str) or not name for name in additions):
-        raise ValueError("tool_names must contain non-empty strings")
-    from framework.registry import tool_registry
-
-    # ``get_tool`` matches by name OR id, so a UUID would pass here yet poison the
-    # name-based manifest and fail every later tenant sync. Require an exact
-    # name match so only real tool names extend the defaults.
-    def _is_registered_by_name(name: str) -> bool:
-        tool = tool_registry.get_tool(name)
-        return tool is not None and getattr(tool, "name", None) == name
-
-    unknown_names = sorted(name for name in additions if not _is_registered_by_name(name))
-    if unknown_names:
-        raise ValueError(f"Cannot add unknown system agent tool defaults: {unknown_names}")
-    SYSTEM_AGENT_TOOL_DEFAULTS[agent_name] = SYSTEM_AGENT_TOOL_DEFAULTS.get(agent_name, frozenset()) | additions
+def get_system_agent_tool_defaults() -> dict[str, frozenset[str]]:
+    """Return bundled defaults plus configured extension contributions."""
+    combined = dict(SYSTEM_AGENT_TOOL_DEFAULTS)
+    for agent_name, tool_names in extension_contribution_registry.agent_tool_defaults().items():
+        combined[agent_name] = combined.get(agent_name, frozenset()) | tool_names
+    return combined
 
 
 def validate_system_agent_tool_defaults(registered_tool_names: set[str]) -> None:
     """Fail startup when a bundled agent references an unknown tool."""
+    defaults = get_system_agent_tool_defaults()
     unknown_by_agent = {
         agent_name: sorted(tool_names - registered_tool_names)
-        for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items()
+        for agent_name, tool_names in defaults.items()
         if tool_names - registered_tool_names
     }
     if unknown_by_agent:

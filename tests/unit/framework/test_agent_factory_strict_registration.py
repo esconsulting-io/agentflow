@@ -77,6 +77,28 @@ def test_register_agent_implementations_uses_decorator_names():
             AgentFactory.register_implementation(name, impl)
 
 
+def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence():
+    original_implementations = AgentFactory.list_implementations()
+
+    def register_core_agent() -> None:
+        AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
+
+    try:
+        AgentFactory.clear_registrations()
+        with (
+            patch("agents.register_agent_implementations", side_effect=register_core_agent),
+            patch("framework.plugins.loader.load_configured_plugins") as load_configured_plugins,
+        ):
+            AgentFactory.ensure_implementations_registered()
+
+        load_configured_plugins.assert_called_once_with()
+        assert AgentFactory.list_implementations()["FactoryGateAgent"] is FactoryGateAgent
+    finally:
+        AgentFactory.clear_registrations()
+        for name, impl in original_implementations.items():
+            AgentFactory.register_implementation(name, impl)
+
+
 def test_register_agent_implementations_orders_root_agents_first_then_alphabetical():
     """Discovery must register root ``Agent`` classes ahead of any ``SubAgent``
     subclass, then keep each group in alphabetical order.

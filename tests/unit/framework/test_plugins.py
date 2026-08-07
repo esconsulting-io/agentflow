@@ -6,6 +6,7 @@ import pytest
 from framework.plugins import (
     AuthPrincipal,
     DuplicatePluginProviderError,
+    ExtensionReadinessError,
     PluginModuleLoadError,
     PluginProviderNotFoundError,
     PluginProviderSelection,
@@ -16,7 +17,10 @@ from framework.plugins import (
     import_plugin_modules,
     load_configured_plugins,
     plugin_registry,
+    register_agent_tool_defaults,
+    register_extension_readiness_check,
 )
+from framework.plugins.contributions import extension_contribution_registry
 from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID, register_default_providers
 
 pytestmark = pytest.mark.unit
@@ -31,10 +35,12 @@ def _remove_modules(module_prefix: str) -> None:
 @pytest.fixture(autouse=True)
 def restore_plugin_registry():
     snapshot = plugin_registry.snapshot()
+    contribution_snapshot = extension_contribution_registry.snapshot()
     try:
         yield
     finally:
         plugin_registry.restore(snapshot)
+        extension_contribution_registry.restore(contribution_snapshot)
 
 
 @pytest.mark.asyncio
@@ -178,6 +184,54 @@ def test_import_plugin_modules_reports_or_raises_failures(tmp_path, monkeypatch)
         import_plugin_modules(["broken_plugin.providers"], raise_on_failure=True)
 
     _remove_modules("broken_plugin")
+
+
+@pytest.mark.parametrize(
+    ("customer", "agent_name", "tool_name"),
+    (("syncly", "SynclyAgent", "syncly_lookup"), ("xplor", "XplorAgent", "xplor_lookup")),
+)
+def test_customer_compositions_load_independently(tmp_path, monkeypatch, customer, agent_name, tool_name):
+    module_name = f"{customer}_extension"
+    (tmp_path / f"{module_name}.py").write_text(
+        f'''from framework.plugins import register_agent_tool_defaults, register_extension_readiness_check
+
+register_agent_tool_defaults("{agent_name}", {{"{tool_name}"}})
+register_extension_readiness_check("{customer}.configuration", lambda: None)
+''',
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        result = load_configured_plugins(module_names=[module_name], provider_selection=PluginProviderSelection())
+
+        assert result.loaded_modules == (module_name,)
+        extension_contribution_registry.validate_agent_tool_defaults(
+            registered_agent_names={agent_name},
+            registered_tool_names={tool_name},
+        )
+    finally:
+        _remove_modules(module_name)
+
+
+def test_extension_readiness_failure_is_redacted():
+    def fail_readiness() -> None:
+        raise RuntimeError("Authorization: Bearer customer-secret-token")
+
+    register_extension_readiness_check("customer.credentials", fail_readiness)
+
+    with pytest.raises(ExtensionReadinessError) as exc_info:
+        load_configured_plugins(module_names=[], provider_selection=PluginProviderSelection())
+
+    assert "customer.credentials" in str(exc_info.value)
+    assert "customer-secret-token" not in str(exc_info.value)
+
+
+def test_extension_default_registration_is_idempotent_for_one_module():
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+
+    assert extension_contribution_registry.agent_tool_defaults() == {"CustomerAgent": frozenset({"customer_lookup"})}
 
 
 def test_scope_path_contract_rejects_mixed_providers():

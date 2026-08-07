@@ -133,16 +133,18 @@ class Application:
 
         register_agent_implementations()
 
-        registered = AgentFactory.list_implementations()
-        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
-
         from framework.plugins.loader import load_configured_plugins
 
         plugin_discovery = load_configured_plugins()
         logger.info(f"Loaded {plugin_discovery.loaded_count} AgentFlow plugin extension modules")
 
+        registered = AgentFactory.list_implementations()
+        logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
+
         await self._create_litellm_service()
         await self._load_application_tools()
+
+        self._validate_composed_registries(registered)
 
         # Step 3b: Validate every registered content item's agent targeting
         # and emit the one-line startup summary (prompt/artifact/skill counts).
@@ -187,6 +189,24 @@ class Application:
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
+
+    @staticmethod
+    def _validate_composed_registries(registered_agents: dict[str, type]) -> None:
+        """Validate built-in and customer registrations as one startup composition."""
+        from agents.tool_defaults import validate_system_agent_tool_defaults
+        from framework.integrations.manifests import validate_integration_manifest_agent_bindings
+        from framework.integrations.probes import validate_integration_probe_bindings
+        from framework.plugins.contributions import extension_contribution_registry
+        from framework.registry import tool_registry
+
+        registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
+        validate_integration_manifest_agent_bindings(registered_agents.keys())
+        validate_system_agent_tool_defaults(registered_tool_names)
+        extension_contribution_registry.validate_agent_tool_defaults(
+            registered_agent_names=registered_agents,
+            registered_tool_names=registered_tool_names,
+        )
+        validate_integration_probe_bindings()
 
     @staticmethod
     def _startup_tenant_names() -> list[str]:

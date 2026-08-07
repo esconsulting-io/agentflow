@@ -255,7 +255,89 @@ defaults:
 
 ## Customer / external extension
 
-A tenant or external package ships its own content without editing framework source. Put content at any filesystem path with the same shape:
+A customer application composes AgentFlow from two explicit inputs:
+
+1. Python modules named in `AGENTFLOW_EXTENSION_MODULES` register code through AgentFlow's existing decorators and registries.
+2. Filesystem roots named in `AGENTFLOW_EXTENSION_CONTENT_PATHS` add prompts, skills, artifacts, knowledge bases, mentions, and entity resolvers.
+
+There is no package scanning or entry-point discovery. An installed package does nothing unless its module is explicitly configured, and customer resources cannot replace a registered code resource with the same identifier.
+
+### Code module
+
+Use one small composition module in the customer-owned package:
+
+```python
+from framework import tool
+from framework.agents.agent_factory import AgentFactory
+from framework.plugins import (
+    IntegrationField,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+    register_agent_tool_defaults,
+    register_extension_readiness_check,
+    register_integration_manifest,
+    register_integration_probe,
+)
+
+from customer_agentflow.agents import CustomerAgent
+
+
+@tool(auth="service", supports_async=True)
+async def customer_lookup(record_id: str) -> dict:
+    """Load one record from the customer system."""
+    ...
+
+
+async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
+    ...
+
+
+def require_configuration() -> None:
+    if not customer_configuration_is_available():
+        raise RuntimeError("Customer system configuration is unavailable")
+
+
+AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
+register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+register_integration_probe("customer_system", probe_customer_system)
+register_integration_manifest(
+    IntegrationManifest(
+        provider_id="customer_system",
+        display_name="Customer system",
+        category="records",
+        description="Customer-owned record system.",
+        auth_scheme="api_key",
+        fields=(
+            IntegrationField(
+                field_id="api_key",
+                key_id="customer_system_api_key",
+                display_name="API key",
+                env_vars=("CUSTOMER_SYSTEM_API_KEY",),
+                description="API key for the customer system.",
+            ),
+        ),
+        docs_url="https://customer.example/docs",
+        probe=IntegrationProbeBinding(probe_id="customer_system"),
+        capabilities=("records",),
+    )
+)
+register_extension_readiness_check("customer_system.configuration", require_configuration)
+```
+
+Configure the exact module path:
+
+```bash
+export AGENTFLOW_EXTENSION_MODULES=customer_agentflow.extension
+```
+
+Tools continue to use `@tool`, agents continue to use `AgentFactory.register_implementation`, and auth/scope/tenant providers continue to use the registration helpers in `framework.plugins`. The four customer-composition helpers cover only the missing seams: default agent-tool assignments, integration manifests, integration probes, and synchronous configuration readiness.
+
+At startup, AgentFlow registers its built-in agents, imports the configured modules, validates the combined agent and provider registries, discovers tools and content, validates combined default assignments and integration probes, and then runs the existing tenant convergence. Duplicate agent, tool, provider, integration, probe, or readiness identifiers fail startup. Readiness checks must be synchronous, side-effect-free configuration checks; failures are redacted before they reach startup diagnostics.
+
+### External content
+
+Put customer content at any filesystem path with the same shape:
 
 ```
 my_app/content/
@@ -282,6 +364,8 @@ export AGENTFLOW_EXTENSION_CONTENT_PATHS=/abs/path/to/extensions/content
 ```
 
 (Both are comma-separated for multiple roots.) Base content loads before AgentFlow's generic built-ins for named content, so it can replace prompts, artifacts, skills, and KB templates by using the same folder name. Extension content loads after the effective base and can add content; duplicate extension names produce a WARN log and the extension entry is skipped. Entity resolver modules are imported for `@entity_resolver(...)` side effects from either `entity_resolvers/` or `context/resolvers/`; duplicate resolver systems remain invalid.
+
+Customer packages should normally use `AGENTFLOW_EXTENSION_CONTENT_PATHS`. `AGENTFLOW_BASE_CONTENT_PATHS` is for an installation that intentionally supplies a different baseline rather than additive customer content.
 
 ---
 

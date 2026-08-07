@@ -1112,6 +1112,7 @@ class TestTenantAgnosticStartup:
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -1153,6 +1154,7 @@ class TestTenantAgnosticStartup:
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -1185,6 +1187,7 @@ class TestTenantAgnosticStartup:
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -1223,6 +1226,7 @@ class TestTenantAgnosticStartup:
             patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
+            patch.object(app, "_validate_composed_registries"),
         ):
             mock_factory.list_implementations.return_value = {}
 

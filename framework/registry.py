@@ -240,10 +240,11 @@ class TenantToolState:
 
             from sqlalchemy import text
 
-            from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS, validate_system_agent_tool_defaults
+            from agents.tool_defaults import get_system_agent_tool_defaults, validate_system_agent_tool_defaults
 
             active_tool_names = set(all_tools.keys())
             validate_system_agent_tool_defaults(active_tool_names)
+            system_agent_tool_defaults = get_system_agent_tool_defaults()
 
             async with db.async_session_factory() as session:
                 result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
@@ -251,7 +252,7 @@ class TenantToolState:
                 default_consumers_by_tool = {
                     tool_name: {
                         agent_name
-                        for agent_name, default_names in SYSTEM_AGENT_TOOL_DEFAULTS.items()
+                        for agent_name, default_names in system_agent_tool_defaults.items()
                         if tool_name in default_names and agent_name in agent_name_to_id
                     }
                     for tool_name in all_tools

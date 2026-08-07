@@ -18,6 +18,7 @@ from framework.integrations.manifests import (
     integration_location_for_key_id,
     is_external_api_key_integration,
     key_id_for_field,
+    register_integration_manifest,
     validate_integration_manifest_agent_bindings,
 )
 from framework.services import tenant_external_api_key_service as external_key_service
@@ -378,3 +379,43 @@ def test_manifest_tool_binding_validation_rejects_unknown_agent_references() -> 
             {"MainAgent", "SnowflakeAgent"},
             manifests={"example": manifest},
         )
+
+
+def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+    monkeypatch.setattr(
+        manifests_module,
+        "EXTERNAL_API_KEY_PROVIDERS",
+        dict(manifests_module.EXTERNAL_API_KEY_PROVIDERS),
+    )
+    monkeypatch.setattr(manifests_module, "_KEY_ID_TO_LOCATION", dict(manifests_module._KEY_ID_TO_LOCATION))
+    manifest = IntegrationManifest(
+        provider_id="customer_crm",
+        display_name="Customer CRM",
+        category="crm",
+        description="Customer-owned CRM integration.",
+        auth_scheme="api_key",
+        fields=(
+            IntegrationField(
+                field_id="api_key",
+                key_id="customer_crm_api_key",
+                display_name="API key",
+                env_vars=("CUSTOMER_CRM_API_KEY",),
+                description="Customer CRM API key.",
+            ),
+        ),
+        docs_url="https://example.com/docs",
+        probe=IntegrationProbeBinding(probe_id="customer_crm"),
+        capabilities=("records",),
+    )
+
+    register_integration_manifest(manifest)
+
+    assert manifests_module.INTEGRATION_MANIFESTS["customer_crm"] is manifest
+    assert manifests_module.EXTERNAL_API_KEY_PROVIDERS["customer_crm_api_key"].env_vars == ("CUSTOMER_CRM_API_KEY",)
+    assert manifests_module._KEY_ID_TO_LOCATION["customer_crm_api_key"] == ("customer_crm", "api_key")
+
+    with pytest.raises(ValueError, match="already registered"):
+        register_integration_manifest(manifest)

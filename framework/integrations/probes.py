@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import httpx
 
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
-from framework.integrations.manifests import get_integration_manifest
+from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
 from framework.integrations.perplexity import PERPLEXITY_SONAR_ENDPOINT, PERPLEXITY_SONAR_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -443,6 +443,29 @@ INTEGRATION_PROBES: dict[str, ProbeFn] = {
     "openweather": _probe_openweather,
     "youtube": _probe_youtube,
 }
+
+
+def register_integration_probe(probe_id: str, probe: ProbeFn) -> None:
+    """Register a customer integration probe without replacing a built-in probe."""
+    IntegrationProbeBinding(probe_id=probe_id)
+    if not callable(probe):
+        raise TypeError("probe must be callable")
+    if probe_id in INTEGRATION_PROBES:
+        raise ValueError(f"Integration probe {probe_id!r} is already registered")
+    INTEGRATION_PROBES[probe_id] = probe
+
+
+def validate_integration_probe_bindings() -> None:
+    """Fail startup when a manifest references a probe that was not registered."""
+    from framework.integrations.manifests import INTEGRATION_MANIFESTS
+
+    missing = {
+        manifest.provider_id: manifest.probe.probe_id
+        for manifest in INTEGRATION_MANIFESTS.values()
+        if manifest.probe is not None and manifest.probe.probe_id not in INTEGRATION_PROBES
+    }
+    if missing:
+        raise ValueError(f"Integration manifests reference unregistered probes: {missing}")
 
 
 async def run_integration_probe(integration_id: str, credentials: dict[str, str]) -> ProbeResult:

@@ -72,52 +72,35 @@ def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
     assert "recommended" not in TOOL_SOURCE_VALUES
 
 
-def test_bundled_default_extensions_fail_at_registration_for_unknown_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    import types
-
+def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> None:
     import agents.tool_defaults as tool_defaults
-    import framework.registry as registry
+    from framework.plugins.contributions import extension_contribution_registry
 
-    monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
-    monkeypatch.setattr(
-        registry.tool_registry,
-        "get_tool",
-        lambda name: types.SimpleNamespace(name="known_tool") if name == "known_tool" else None,
-    )
+    snapshot = extension_contribution_registry.snapshot()
+    try:
+        extension_contribution_registry.register_agent_tool_defaults("DemoAgent", {"known_tool"})
 
-    tool_defaults.extend_system_agent_tool_defaults("DemoAgent", {"known_tool"})
-    assert {"DemoAgent": frozenset({"known_tool"})} == tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS
-
-    with pytest.raises(ValueError, match="unknown system agent tool defaults"):
-        tool_defaults.extend_system_agent_tool_defaults("DemoAgent", {"missing_tool"})
+        assert tool_defaults.get_system_agent_tool_defaults()["DemoAgent"] == frozenset({"known_tool"})
+        assert "DemoAgent" not in tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS
+    finally:
+        extension_contribution_registry.restore(snapshot)
 
 
-def test_bundled_default_extension_rejects_empty_iterable(monkeypatch: pytest.MonkeyPatch) -> None:
-    import agents.tool_defaults as tool_defaults
+def test_extension_defaults_are_validated_after_agents_and_tools_are_composed() -> None:
+    from framework.plugins.contributions import ExtensionContributionError, ExtensionContributionRegistry
 
-    monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
+    registry = ExtensionContributionRegistry()
+    registry.register_agent_tool_defaults("DemoAgent", {"known_tool", "missing_tool"})
 
-    with pytest.raises(ValueError, match="tool_names must not be empty"):
-        tool_defaults.extend_system_agent_tool_defaults("DemoAgent", [])
+    with pytest.raises(ExtensionContributionError, match="unknown_tools_by_agent.*missing_tool"):
+        registry.validate_agent_tool_defaults(
+            registered_agent_names={"DemoAgent"},
+            registered_tool_names={"known_tool"},
+        )
 
-
-def test_bundled_default_extension_rejects_tool_id_that_is_not_a_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``get_tool`` also matches by id, so a UUID must not slip into the name manifest."""
-    import types
-
-    import agents.tool_defaults as tool_defaults
-    import framework.registry as registry
-
-    tool_uuid = "123e4567-e89b-12d3-a456-426614174000"
-    registered = types.SimpleNamespace(name="known_tool", id=tool_uuid)
-
-    monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
-    monkeypatch.setattr(
-        registry.tool_registry,
-        "get_tool",
-        lambda name_or_id: registered if name_or_id in ("known_tool", tool_uuid) else None,
-    )
-
-    with pytest.raises(ValueError, match="unknown system agent tool defaults"):
-        tool_defaults.extend_system_agent_tool_defaults("DemoAgent", {tool_uuid})
-    assert tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS == {}
+    with pytest.raises(ExtensionContributionError, match="unknown_agents.*MissingAgent"):
+        registry.register_agent_tool_defaults("MissingAgent", {"known_tool"})
+        registry.validate_agent_tool_defaults(
+            registered_agent_names={"DemoAgent"},
+            registered_tool_names={"known_tool", "missing_tool"},
+        )
