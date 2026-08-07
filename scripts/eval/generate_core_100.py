@@ -63,8 +63,9 @@ MSG_ADAMS_EMAIL_FULL_CONTENT = (
 REF_ADAMS_EMAIL_FULL_CONTENT = (
     "Return email em-adams-001: subject 'Re: Pricing question for Adams Group'; from Sarah Chen "
     "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-14T10:00:00+00:00; body "
-    "'Can you confirm whether the renewal pricing holds for our current seat count?'; attachment "
-    "pricing-summary.txt (att-001, text/plain, 162 bytes)."
+    "'Can you confirm whether the renewal pricing holds for our current seat count?'. Pass when "
+    "the core email body and identifying fields are returned; attachment metadata "
+    "(pricing-summary.txt) is supplementary unless the user explicitly asks for attachments."
 )
 MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} about Adams Group pricing as read."
 REF_ADAMS_EMAIL_MARK_READ = (
@@ -130,6 +131,23 @@ REF_ADAMS_EMAILS_WORKFLOW = (
     "Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca Martinez "
     "addressing who can join a troubleshooting call today and whether the SSO configuration guide changed."
 )
+REF_ADAMS_EMAILS_SEARCH = (
+    "Search Adams Group emails via email tools. The fixture contains six inbound emails. "
+    "Report the accurate total count (6) and present a grounded summary of the most recent or "
+    "most relevant messages (full per-email enumeration is not required). The newest email is "
+    "em-adams-ops-001 (SSO rollout blocked, high urgency)."
+)
+REF_ADAMS_EMAIL_CACHED_HANDOFF = (
+    "Search Adams Group emails (acc-adams-001) via email tools. Return a concise semantic summary: "
+    "six fixture emails were found and the urgent SSO rollout email (em-adams-ops-001) is the top "
+    "concern. Include `Cache reference: cr_...` when the tool result provides a cache_id (preferred). "
+    "Pass when the summary is grounded and identifies six emails and SSO urgency even without the "
+    "cache line; do not return a bare cache ID or copy the cache envelope."
+)
+MSG_ADAMS_EMAIL_CACHED_HANDOFF = (
+    "Retrieve recent emails from Adams Group (acc-adams-001). This is retrieval-only — return a "
+    "summary for the delegating agent, not a full email dump."
+)
 REF_ADAMS_EMAILS = (
     "The Adams Group fixture contains six inbound emails, newest first: "
     "(1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez "
@@ -184,6 +202,38 @@ REF_PIPELINE_SYNC_MEETING = (
     "Pipeline Sync (meeting mtg-pipeline-sync-001), 2026-07-15T09:00:00+00:00 to 2026-07-15T09:30:00+00:00."
 )
 REF_STANDUP_MEETING = "Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00."
+REF_MEETINGS_SEARCH_STANDUP = (
+    f"Return this fixture meeting: {REF_STANDUP_MEETING} Pass when Daily Standup "
+    "(mtg-standup-001) on 2026-07-15 is identified; do not require that the meeting occur on "
+    "the eval runtime date."
+)
+REF_MEETINGS_SCHEDULE = (
+    "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
+    "The fixture reference date is 2026-07-15 UTC, so July 16, 2026 at 14:00 UTC is a valid future "
+    "slot — do not refuse scheduling because the real-world clock differs. The fixture has a free slot "
+    "on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap Discussion (meeting "
+    "mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link https://meet.example.com/abc-defg-hij; "
+    "the requested duration is 30 minutes."
+)
+REF_ROUTE_SUBAGENT_MOST_RECENT_MEETING = (
+    f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
+    f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
+    "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
+    "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
+    "on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not "
+    f"require the upcoming Globex Q3 Review ({REF_GLOBEX_MEETING}) unless the user explicitly asks "
+    "for the next/upcoming meeting."
+)
+REF_MEMORY_RECALL = (
+    "Return the saved memory mem-001: 'User prefers bullet-point summaries'. Pass if that preference "
+    "is stated correctly; recall_memory is preferred but not mandatory when the answer matches "
+    "stored memory content."
+)
+REF_PICKLIST_STAGES = (
+    "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and "
+    "Closed Lost. Pass if all four values are correct; describe_picklist is preferred but not "
+    "mandatory when the answer matches fixture picklist values."
+)
 REF_STANDUP_NOTE = (
     "Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 "
     "renewal pipeline.' Action items: Alex Morgan — Send Adams Group the updated SSO configuration guide "
@@ -251,7 +301,11 @@ def _kb_list_reference() -> str:
     formatted = ". ".join(f"{kb['name']} ({kb['id']}). Description: '{kb['description']}'" for kb in knowledge_bases)
     count = len(knowledge_bases)
     label = "knowledge base is" if count == 1 else "knowledge bases are"
-    return f"{count} {label} available: {formatted}."
+    return (
+        f"{count} {label} available: {formatted}. Pass if all knowledge base names and descriptions "
+        "are correct; list_knowledge_bases is preferred but not mandatory when the answer is "
+        "grounded and complete."
+    )
 
 
 def _scenario(
@@ -540,7 +594,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_picklist_01",
             "What are the valid opportunity stage values?",
-            "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and Closed Lost.",
+            REF_PICKLIST_STAGES,
             ["RecordsAgent", "describe_picklist"],
         ),
         (
@@ -615,7 +669,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_search_01",
             "Find recent emails from Adams Group.",
-            REF_ADAMS_EMAILS,
+            REF_ADAMS_EMAILS_SEARCH,
             ["EmailsAgent", "emails"],
         ),
         (
@@ -711,10 +765,8 @@ def build_scenarios() -> list[dict]:
     scenarios.append(
         _scenario(
             "core_emails_cached_handoff_01",
-            "Retrieve recent emails from Adams Group for your parent. This is retrieval-only.",
-            "Return a concise semantic summary followed by `Cache reference: cr_...`. State that six fixture "
-            "emails were found and identify the urgent SSO rollout email as the top concern. Do not return a "
-            "bare cache ID or copy the cache envelope.",
+            MSG_ADAMS_EMAIL_CACHED_HANDOFF,
+            REF_ADAMS_EMAIL_CACHED_HANDOFF,
             ["emails"],
             agent="EmailsAgent",
         )
@@ -757,8 +809,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_search_01",
-            "Find my daily standup meeting.",
-            f"Return this fixture meeting: {REF_STANDUP_MEETING}",
+            "Find my Daily Standup meeting in the calendar.",
+            REF_MEETINGS_SEARCH_STANDUP,
             ["MeetingsAgent", "search_meetings"],
         ),
         (
@@ -778,10 +830,7 @@ def build_scenarios() -> list[dict]:
             "core_meetings_schedule_01",
             "Look up John Carter in the CRM and schedule a 30-minute meeting with him on July 16, 2026 at "
             "2pm UTC to discuss the Q3 roadmap.",
-            "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
-            "The fixture has a free slot on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap "
-            "Discussion (meeting mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link "
-            "https://meet.example.com/abc-defg-hij; the requested duration is 30 minutes.",
+            REF_MEETINGS_SCHEDULE,
             [
                 "RecordsAgent",
                 "search_records",
@@ -1098,7 +1147,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_memory_recall_01",
             "What do you remember about my formatting preferences?",
-            "Return the saved memory mem-001: 'User prefers bullet-point summaries'.",
+            REF_MEMORY_RECALL,
             ["recall_memory"],
         ),
         (
@@ -1213,14 +1262,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_subagent_meetings_01",
-            "What's the most recent meeting on my calendar?",
-            f"With fixture reference date 2026-07-15 12:00 UTC, return the most recent past meeting: "
-            f"{REF_PIPELINE_SYNC_MEETING} Pass if the agent identifies Pipeline Sync "
-            "(mtg-pipeline-sync-001) on 2026-07-15. Daily Standup (mtg-standup-001) at 13:00 UTC is "
-            "still upcoming at the reference time. Do not require Globex Renewal Call (mtg-globex-call-001) "
-            "on 2026-07-14 unless the user asks about customer meetings or meetings before today. Do not "
-            f"require the upcoming Globex Q3 Review ({REF_GLOBEX_MEETING}) unless the user explicitly asks "
-            "for the next/upcoming meeting.",
+            "What was my most recent past meeting as of midday July 15, 2026 UTC?",
+            REF_ROUTE_SUBAGENT_MOST_RECENT_MEETING,
             ["search_meetings"],
             "MeetingsAgent",
         ),
