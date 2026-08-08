@@ -14,7 +14,7 @@ in the next section.
 ```bash
 uv sync --locked                   # install dependencies
 cp .env.sample .env                # set OPENAI_API_KEY for LLM-backed calls
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
 Smoke-test the running server:

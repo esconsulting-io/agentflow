@@ -371,6 +371,41 @@ async def test_release_sse_slot_allows_next_acquire(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_release_sse_slot_survives_cleared_asyncio_module(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    sse_utils._current_sse_slot_lease_id.set(((("scope", "lease"),),))
+    await semaphore.acquire()
+
+    monkeypatch.setattr(sse_utils, "asyncio", None)
+
+    sse_utils.release_sse_slot()
+
+    assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
+async def test_sse_generator_exit_survives_cleared_asyncio_module(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    sse_utils._current_sse_slot_lease_id.set(((("scope", "lease"),),))
+    await semaphore.acquire()
+
+    async def event_generator():
+        yield {"event": "never"}
+
+    response = sse_utils.create_sse_response(event_generator())
+    iterator = response.body_iterator
+    assert await anext(iterator) == "retry: 5000\n\n"
+
+    monkeypatch.setattr(sse_utils, "asyncio", None)
+
+    await iterator.aclose()
+
+    assert semaphore.locked() is False
+
+
+@pytest.mark.asyncio
 async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)

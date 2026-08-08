@@ -87,7 +87,7 @@ HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
 # Run directly from the built virtualenv. Using `uv run` here would try to
 # install the local project at container startup, which fails for the non-root
 # runtime user because /opt/venv is intentionally not writable.
-CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--log-config", "config/uvicorn_logging.json"]
 
 FROM base AS development
 
@@ -110,4 +110,4 @@ RUN mkdir -p /app/uploads/knowledge_bases \
 
 USER agentflow
 
-CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--log-config", "config/uvicorn_logging.json"]

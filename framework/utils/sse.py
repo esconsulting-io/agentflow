@@ -330,6 +330,17 @@ _current_sse_slot_lease_id: contextvars.ContextVar[tuple[_SSELeaseGroup, ...] | 
 _shutting_down = False
 
 
+def _get_running_loop_or_none() -> asyncio.AbstractEventLoop | None:
+    """Return the active loop without failing during interpreter teardown."""
+    get_running_loop = getattr(asyncio, "get_running_loop", None)
+    if get_running_loop is None:
+        return None
+    try:
+        return get_running_loop()
+    except RuntimeError:
+        return None
+
+
 def mark_sse_shutting_down() -> None:
     """Flip the SSE shutdown flag so ``try_acquire_sse_slot`` rejects new streams.
 
@@ -622,8 +633,10 @@ def release_sse_slot() -> None:
     _current_sse_slot_lease_id.set(remaining_lease_groups or None)
     # Process teardown without a running loop: stale leases are cleaned by the
     # next acquire after the lease age exceeds the configured TTL.
+    loop = _get_running_loop_or_none()
+    if loop is None:
+        return
     with contextlib.suppress(RuntimeError):
-        loop = asyncio.get_running_loop()
         for lease_token in lease_group:
             loop.create_task(_release_distributed_sse_slot(lease_token))
 
@@ -709,6 +722,8 @@ def create_sse_response(
     Returns:
         StreamingResponse configured for SSE
     """
+    cancelled_error = asyncio.CancelledError
+    timeout_error = asyncio.TimeoutError
 
     async def sse_event_stream():
         """Convert events to proper SSE format."""
@@ -822,7 +837,7 @@ def create_sse_response(
                 wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
-                except asyncio.TimeoutError:
+                except timeout_error:
                     yield ": heartbeat\n\n"
                     continue
 
@@ -863,7 +878,7 @@ def create_sse_response(
                     seq += 1
                     yield _encode_sse_frame(safe_event)
 
-        except asyncio.CancelledError:
+        except cancelled_error:
             # Client disconnected — either cancel the backing call or only
             # detach from it, depending on how the stream was constructed.
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
@@ -887,8 +902,10 @@ def create_sse_response(
                 _release_slot_once()
             except Exception as release_exc:  # noqa: BLE001
                 logger.warning(f"SSE slot release failed during generator exit: {release_exc}")
-            with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(_handle_stream_disconnect())
+            loop = _get_running_loop_or_none()
+            if loop is not None:
+                with contextlib.suppress(RuntimeError):
+                    loop.create_task(_handle_stream_disconnect())
             raise
         except Exception as e:
             logger.error(f"Error in SSE event stream: {e}", exc_info=True)

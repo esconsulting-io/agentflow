@@ -55,7 +55,7 @@ It is not an agent runtime.
 
 ```bash
 uv sync --locked
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
 Do not run migrations or deployment jobs in this mode. Migration commands fail

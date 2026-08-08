@@ -12,7 +12,7 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 ## Quick Start
 ```bash
 uv sync --locked
-uv run python -m uvicorn main:app --reload --port 8000   # Local dev
+uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json   # Local dev
 make dev                                 # Docker dev
 make start                               # Docker prod
 ```
