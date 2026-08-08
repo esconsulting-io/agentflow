@@ -37,6 +37,8 @@ from framework.mentions.models import (
     MentionDataObject,
     MentionDefinition,
     MentionHydrationResult,
+    MentionOptionHover,
+    MentionOptionHoverField,
     MentionSearchContext,
     MentionTrigger,
 )
@@ -1177,7 +1179,7 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
                     ],
                 }
             }
-        assert operation_name == "HydrateMentionDataObject"
+        assert operation_name in {"HydrateMentionDataObject", "HoverMentionDataObject"}
         assert "dataObjectRecord" in query
         return {
             "dataObjectRecord": {
@@ -1220,6 +1222,7 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
 
     options = await search_mentions(definition, query="login", limit=5)
     hydrated = await hydrate_mention_context(definition, ref_id="ck1.opaque-case-reference")
+    hover = await provider.hover(definition, ref_id="ck1.opaque-case-reference")
 
     assert [item.slug for item in data_objects] == ["cases"]
     assert data_objects[0].primary_key_fields == ["tenant_id", "case_id"]
@@ -1235,6 +1238,13 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
     assert hydrated is not None
     assert "Login broken" in hydrated["content"]
     assert "Customer cannot sign in." not in hydrated["content"]
+    # Hover reads the same configured fields live, with labels from the catalog
+    # rather than anything persisted alongside the mention.
+    assert hover is not None
+    assert [(field.label, field.value) for field in hover.fields] == [
+        (long_hover_label[:80], long_hover_value[:240]),
+        ("Description", "Customer cannot sign in."),
+    ]
     assert calls == [
         ("ListMentionDataObjectCatalog", {}),
         (
@@ -1263,6 +1273,20 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
                 }
             },
         ),
+        # Hover asks for exactly the configured fields, then the catalog for
+        # their labels. Two calls, paid only when someone hovers a badge — which
+        # is why this is not folded into the resolve path that renders them all.
+        (
+            "HoverMentionDataObject",
+            {
+                "input": {
+                    "schemaSlug": "cases",
+                    "recordId": "ck1.opaque-case-reference",
+                    "fields": ["status", "description"],
+                }
+            },
+        ),
+        ("ListMentionDataObjectCatalog", {}),
     ]
 
 
@@ -2625,3 +2649,65 @@ async def test_every_builtin_mention_type_can_hydrate():
         if type(get_provider(definition.provider_key)).hydrate is MentionSearchProvider.hydrate
     ]
     assert missing == []
+
+
+@pytest.mark.asyncio
+async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypatch):
+    """Hover rows are read live, so a renamed field updates old transcripts."""
+    from app.endpoints.mention_types import MentionResolveRef, mention_hover
+
+    definition = MentionDefinition(id="tenant:ticket", key="ticket", label="Ticket", provider_key="ticket_provider")
+
+    class _Provider(MentionSearchProvider):
+        key = "ticket_provider"
+        label = "Tickets"
+        description = ""
+
+        async def hover(self, definition, *, ref_id):
+            _ = (definition, ref_id)
+            return MentionOptionHover(fields=[MentionOptionHoverField(label="Status", value="Escalated")])
+
+    async def _get_mention_type(_db, _key):
+        return definition
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await mention_hover(
+        MentionResolveRef(type="ticket", id="TICK-1"),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert [(field.label, field.value) for field in response.fields] == [("Status", "Escalated")]
+
+
+@pytest.mark.asyncio
+async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
+    """A provider with nothing configured yields no rows rather than an error."""
+    from app.endpoints.mention_types import MentionResolveRef, mention_hover
+
+    definition = MentionDefinition(id="tenant:ticket", key="ticket", label="Ticket", provider_key="ticket_provider")
+
+    class _Provider(MentionSearchProvider):
+        key = "ticket_provider"
+        label = "Tickets"
+        description = ""
+
+    async def _get_mention_type(_db, _key):
+        return definition
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await mention_hover(
+        MentionResolveRef(type="ticket", id="TICK-1"),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert response.fields == []

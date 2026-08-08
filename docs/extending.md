@@ -150,6 +150,50 @@ async def enrich_account(account_id: str) -> dict:
 
 `auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses service/client/provider credentials, and `internal` uses tenant/user context plus `INTERNAL_API_TOKEN`. Omit it when a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the background worker; only those tools expose the framework-owned `blocking` control to the LLM.
 
+## Adding a mention type
+
+A mention type pairs a definition (under `mentions/`) with a provider that knows
+how to search and resolve its entities:
+
+```python
+class SupportTicketMentionProvider(MentionSearchProvider):
+    key = "support_ticket"
+
+    async def search(self, definition, *, query, limit=10, context=None):
+        ...  # options for the picker
+
+    async def hydrate(self, definition, *, ref_id, ref=None):
+        ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
+
+    async def hover(self, definition, *, ref_id):
+        ...  # optional MentionOptionHover, fetched only when someone hovers
+```
+
+`search` alone is not enough. Badges render from `POST /mentions/resolve`, which
+calls `hydrate` — a provider without one resolves to `unavailable`, so every
+badge of that type renders greyed and unclickable no matter how well search
+works. The base implementation raises rather than echoing the caller's label,
+because a provider that silently returned the id would reintroduce exactly the
+stale-name bug this contract exists to prevent.
+
+Three rules the contract enforces:
+
+- **`name` is an output.** `hydrate` resolves it from the source; it never
+  returns a name it was handed. An entity that no longer exists returns `None`,
+  not a stub carrying the ref's label.
+- **Identity and content are separate tiers.** `hydrate` is called for every
+  badge in a transcript, so keep it to identity. `hover` is called for one badge
+  when someone points at it, and is where record content belongs. Folding hover
+  data into `hydrate` makes rendering a transcript fetch content nobody asked
+  for.
+- **Appearance and click behaviour belong to the definition**, not the persisted
+  tag, so a tenant recolouring a badge or retargeting its drawer applies to
+  transcripts already written.
+
+`tests/unit/framework/test_mentions.py` asserts every bundled definition has a
+provider that can hydrate. External providers are not covered by that test —
+the same rule applies to them.
+
 ## Customer-owned toolkits
 
 Customers do not write into this repo. A tenant admin imports a JavaScript

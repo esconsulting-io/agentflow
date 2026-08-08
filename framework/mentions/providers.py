@@ -9,6 +9,7 @@ from framework.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
+    MentionOptionHover,
     MentionSearchContext,
 )
 
@@ -68,6 +69,22 @@ class MentionSearchProvider:
         """
         _ = (definition, ref_id, ref)
         raise NotImplementedError(f"{type(self).__name__} does not implement mention hydration")
+
+    async def hover(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+    ) -> MentionOptionHover | None:
+        """Detail rows to show when someone hovers a badge of this type.
+
+        Separate from ``hydrate`` because it is fetched lazily, on hover, rather
+        than for every badge in a transcript: hover detail is entity content, and
+        pulling it to render a pill is the cost this split exists to avoid.
+        Providers with nothing configured return ``None``.
+        """
+        _ = (definition, ref_id)
+        return None
 
 
 class StaticOptionsMentionProvider(MentionSearchProvider):

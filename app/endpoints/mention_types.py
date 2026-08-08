@@ -30,6 +30,7 @@ from framework.mentions.models import (
     MentionDefinition,
     MentionDrawerConfig,
     MentionOption,
+    MentionOptionHoverField,
     MentionSearchContext,
     MentionTrigger,
     MentionTriggerOption,
@@ -694,6 +695,46 @@ async def _resolve_one_mention(db: Any, ref: MentionResolveRef) -> MentionResolv
         icon_color=definition.icon_color,
         drawer=MentionDrawerConfig(**definition.drawer_config),
     )
+
+
+class MentionHoverResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fields: list[MentionOptionHoverField] = Field(default_factory=list)
+
+
+@router.post(
+    "/mentions/hover",
+    summary="Mention Hover Detail",
+    response_model=MentionHoverResponse,
+)
+async def mention_hover(
+    request: Annotated[MentionResolveRef, Body()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> MentionHoverResponse:
+    """Detail rows for one mention, fetched when someone hovers its badge.
+
+    Deliberately separate from ``/mentions/resolve``: that call renders every
+    badge in a transcript and stays identity-only, while this pulls record
+    content for exactly one badge, only once someone asks for it. Values and
+    their labels are read live, so a renamed field updates hovers on transcripts
+    already written.
+    """
+    set_request_tool_context(current_user, credentials)
+    db = await get_database()
+    definition = await get_mention_type(db, request.type)
+    if definition is None or not definition.is_enabled:
+        return MentionHoverResponse()
+
+    try:
+        provider = get_provider(definition.provider_key)
+        hover = await provider.hover(definition, ref_id=request.id)
+    except (MentionProviderError, NotImplementedError) as exc:
+        logger.warning(f"Mention hover failed for {definition.key} {request.id}: {redact_text(str(exc))}")
+        return MentionHoverResponse()
+
+    return MentionHoverResponse(fields=list(hover.fields) if hover else [])
 
 
 @router.post(
