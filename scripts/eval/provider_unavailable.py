@@ -149,10 +149,10 @@ def detect_provider_unavailable(
 
 def normalize_verdict(*, passed: bool, primary_failure: str, verdict: str | None = None) -> str:
     """Resolve a stored verdict from explicit or legacy score fields."""
-    if verdict in {"pass", "fail", "excluded"}:
-        return verdict
-    if primary_failure == PROVIDER_UNAVAILABLE_FAILURE:
+    if verdict == EXCLUDED_VERDICT or primary_failure == PROVIDER_UNAVAILABLE_FAILURE:
         return EXCLUDED_VERDICT
     if passed:
         return "pass"
+    if verdict in {"pass", "fail", "excluded"}:
+        return verdict
     return "fail"

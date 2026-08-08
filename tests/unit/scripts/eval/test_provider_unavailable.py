@@ -78,6 +78,10 @@ def test_normalize_verdict_legacy_primary_failure() -> None:
     assert normalize_verdict(passed=True, primary_failure="none") == "pass"
 
 
+def test_normalize_verdict_ignores_default_fail_when_passed() -> None:
+    assert normalize_verdict(passed=True, primary_failure="none", verdict="fail") == "pass"
+
+
 def test_collect_provider_unavailable_messages_deduplicates() -> None:
     messages = collect_provider_unavailable_messages(
         trace_entry={
