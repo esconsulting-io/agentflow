@@ -780,6 +780,8 @@ def prompt_api_harness(monkeypatch):
         kb_results: dict[str, Any] | None,
         file_contents: list[dict[str, Any]],
         entities: list[dict[str, Any]] | None = None,
+        unavailable: list[dict[str, str]] | None = None,
+        **_kwargs: Any,
     ) -> SimpleNamespace:
         captures["context_calls"].append(
             {
@@ -787,6 +789,7 @@ def prompt_api_harness(monkeypatch):
                 "kb_results": kb_results,
                 "file_contents": file_contents,
                 "entities": entities,
+                "unavailable": unavailable,
             }
         )
         kb_count = kb_results["total_results"] if kb_results else 0

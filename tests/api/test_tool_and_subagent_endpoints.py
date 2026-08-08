@@ -23,6 +23,7 @@ from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.entity_resolvers import ContextRefResolution
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -638,7 +639,11 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
         AsyncMock(return_value=attachment_payload),
     )
     monkeypatch.setattr(chat_preparation_endpoints, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(chat_preparation_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
+    monkeypatch.setattr(
+        chat_preparation_endpoints,
+        "resolve_entities",
+        AsyncMock(return_value=ContextRefResolution(entities=entity_payload, unavailable=[])),
+    )
     monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
 
     InputCapturingSubAgent.captured_input = None

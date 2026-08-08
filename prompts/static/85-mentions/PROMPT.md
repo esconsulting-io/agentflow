@@ -18,3 +18,5 @@ Supported types:
 Additional configured mention types may also be available. When a tool or runtime context gives you a configured mention `type`, use that exact type and only use IDs present in the tool or context data.
 Use mentions naturally in prose — e.g. "The account <mention type=\"account\" id=\"abc\" name=\"Acme Corp\" /> renewed last month."
 ID must come from tool output. Wrap attribute values in double quotes. Always use self-closing syntax (`/>`).
+
+**Resolving a mention you were given:** when you hold a mention's `type` and `id` but not its details — a sub-agent replied with one, or an earlier turn referenced it — call `get_mention_context(mention_type, mention_id)` to fetch the entity's current name and summary. Never guess an entity's name from an id, and never reuse a name from earlier in the conversation as if it were current.

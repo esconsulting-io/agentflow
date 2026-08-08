@@ -243,3 +243,35 @@ def test_turn_input_artifact_round_trips_structured_parts():
     artifact = build_turn_input_artifact(parts)
 
     assert extract_turn_input_content(artifact) == parts
+
+
+def test_unavailable_context_refs_are_stated_in_the_prompt():
+    """A ref the runtime could not load must be visible to the model, not omitted."""
+    packed = build_llm_input_with_context_tags(
+        message="What happened in that channel?",
+        entities=[],
+        unavailable=[{"system": "slack", "type": "channel", "id": "C123", "reason": "not_found"}],
+    )
+
+    assert "<context_refs_unavailable>" in packed.llm_input
+    assert 'system="slack"' in packed.llm_input
+    assert 'id="C123"' in packed.llm_input
+    assert 'reason="not_found"' in packed.llm_input
+
+
+def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():
+    entities = [
+        {"system": "crm", "type": "account", "id": f"a{index}", "name": f"Acme {index}", "content": "x" * 400}
+        for index in range(5)
+    ]
+
+    packed = build_llm_input_with_context_tags(
+        message="Summarize",
+        entities=entities,
+        max_entity_total_chars=600,
+    )
+
+    assert "<context_refs_unavailable>" in packed.llm_input
+    assert 'reason="budget"' in packed.llm_input
+    # The entities that did not fit are named, so the model knows what is missing.
+    assert 'id="a4"' in packed.llm_input

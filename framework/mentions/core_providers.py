@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException
 
-from framework.attachments import search_attachment_files
-from framework.context.tool_context import get_is_tenant_admin
+from framework.attachments import get_attachment_metadata, search_attachment_files
+from framework.context.tool_context import get_is_tenant_admin, get_tenant_context
 from framework.database.connection import get_database
 from framework.knowledge_bases.registry import list_knowledge_bases
-from framework.mentions.models import MentionDefinition, MentionOption, MentionSearchContext
+from framework.mentions.models import (
+    MentionDefinition,
+    MentionHydrationResult,
+    MentionOption,
+    MentionSearchContext,
+)
 from framework.mentions.providers import MentionSearchProvider
 from framework.services.access_control_service import require_conversation_access
 
@@ -47,6 +53,25 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
     key = "knowledge_base"
     label = "Knowledge bases"
     description = "Search AgentFlow knowledge bases visible to the current agent and caller."
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        _ = (definition, ref)
+        db = await get_database()
+        knowledge_bases = await list_knowledge_bases(
+            db=db,
+            agent_id=None,
+            user_id=None,
+            include_private=get_is_tenant_admin(),
+            enforce_read_policy=True,
+        )
+        match = next((kb for kb in knowledge_bases if kb.id == ref_id), None)
+        return MentionHydrationResult(id=ref_id, name=match.name) if match else None
 
     async def search(
         self,
@@ -143,6 +168,44 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
             if len(options) >= limit:
                 break
         return options
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        """Resolve a file id to the name it has now.
+
+        Visibility is re-checked here rather than trusted from whenever the
+        mention was written: a file the caller can no longer open must read as
+        gone, not render its name back to them.
+        """
+        _ = ref
+        tenant_id, user_id = get_tenant_context()
+        attachment = await get_attachment_metadata(ref_id, tenant=tenant_id)
+        if attachment is None:
+            return None
+
+        visible = await self._filter_visible_attachments([attachment], SimpleNamespace(user_id=user_id))
+        if not visible:
+            return None
+
+        name = _text(attachment.get("original_name"))
+        if not name:
+            return None
+        return MentionHydrationResult(
+            id=ref_id,
+            name=name,
+            fields=_ref_metadata(
+                definition,
+                file_type=attachment.get("file_type"),
+                file_size=attachment.get("file_size"),
+                conversation_id=attachment.get("conversation_id"),
+                uploaded_at=attachment.get("uploaded_at"),
+            ),
+        )
 
     async def _filter_visible_attachments(
         self,

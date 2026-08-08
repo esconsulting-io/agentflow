@@ -36,6 +36,7 @@ from framework.mentions.models import (
     DataObjectMentionConfig,
     MentionDataObject,
     MentionDefinition,
+    MentionHydrationResult,
     MentionSearchContext,
     MentionTrigger,
 )
@@ -46,6 +47,20 @@ from framework.mentions.providers import (
     hydrate_mention_context,
     search_mentions,
 )
+
+
+def _fake_get_database():
+    class _Db:
+        async def get_db_mention_type_availability(self, _key):
+            return None
+
+        async def get_db_mention_type(self, **_kwargs):
+            return None
+
+    async def _get():
+        return _Db()
+
+    return _get
 
 
 class _MentionDb:
@@ -2409,3 +2424,204 @@ def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeyp
         match="unregistered required providers: missing_provider: support_ticket",
     ):
         mention_defaults._validate_registered_provider_references(strict=True)
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(monkeypatch):
+    """Badge resolution is identity-only and never echoes an id back as a name."""
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    class _Provider(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            _ = (definition, ref)
+            if ref_id == "kb-live":
+                return MentionHydrationResult(id=ref_id, name="Renamed Playbook")
+            return None
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await resolve_mentions(
+        MentionResolveRequest(
+            refs=[
+                MentionResolveRef(type="knowledge_base", id="kb-live"),
+                MentionResolveRef(type="knowledge_base", id="kb-deleted"),
+                MentionResolveRef(type="knowledge_base", id="kb-live"),
+            ]
+        ),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    # Duplicate refs collapse to one lookup.
+    assert [(r.id, r.status, r.name) for r in response.results] == [
+        ("kb-live", "resolved", "Renamed Playbook"),
+        ("kb-deleted", "unavailable", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydrate(monkeypatch):
+    """A provider without hydration must not fail the whole batch or invent a name."""
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    class _NoHydrate(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await resolve_mentions(
+        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-1")]),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert response.results[0].status == "unavailable"
+    assert response.results[0].name is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definition(monkeypatch):
+    """Click behavior follows the mention type today, not what the tag was written with.
+
+    The request carries only ``type`` and ``id``, so a tenant retargeting a
+    drawer applies to transcripts that were already persisted.
+    """
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    definition = MentionDefinition(
+        id="system:support_ticket",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="support_ticket",
+        icon="ticket",
+        icon_color="blue",
+        drawer_config={"kind": "url_template", "url_template": "https://tickets.example.com/{id}"},
+    )
+
+    class _Provider(MentionSearchProvider):
+        key = "support_ticket"
+        label = "Support tickets"
+        description = ""
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            _ = (definition, ref)
+            return MentionHydrationResult(id=ref_id, name="Printer is on fire")
+
+    async def _get_mention_type(_db, _key):
+        return definition
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await resolve_mentions(
+        MentionResolveRequest(refs=[MentionResolveRef(type="support_ticket", id="T-1")]),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    result = response.results[0]
+    assert result.status == "resolved"
+    assert (result.icon, result.icon_color) == ("ticket", "blue")
+    assert result.drawer is not None
+    assert result.drawer.kind == "url_template"
+    assert result.drawer.url_template == "https://tickets.example.com/{id}"
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monkeypatch):
+    """An unavailable badge is not clickable, so it carries no click behavior."""
+    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+
+    class _Provider(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            _ = (definition, ref_id, ref)
+            return None
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+
+    response = await resolve_mentions(
+        MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-gone")]),
+        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        None,
+    )
+
+    assert response.results[0].status == "unavailable"
+    assert response.results[0].drawer is None
+
+
+@pytest.mark.asyncio
+async def test_file_mention_hydrates_to_its_current_name(monkeypatch):
+    """A file badge shows what the file is called now, resolved from its id."""
+    from framework.mentions.core_providers import FileMentionProvider
+
+    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
+
+    async def _metadata(file_id, tenant=None):
+        _ = tenant
+        assert file_id == "file-1"
+        # Deliberately different from any name a caller could have supplied.
+        return {"file_id": file_id, "original_name": "Renewal terms (final).pdf", "file_type": "pdf"}
+
+    monkeypatch.setattr("framework.mentions.core_providers.get_attachment_metadata", _metadata)
+    monkeypatch.setattr("framework.mentions.core_providers.get_tenant_context", lambda: ("t1", "u1"))
+    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: True)
+
+    result = await FileMentionProvider().hydrate(definition, ref_id="file-1")
+
+    assert result is not None
+    assert result.name == "Renewal terms (final).pdf"
+
+
+@pytest.mark.asyncio
+async def test_file_mention_stays_unresolved_when_the_caller_cannot_see_it(monkeypatch):
+    """Visibility is re-checked on resolve, so a file the caller lost access to reads as gone."""
+    from framework.mentions.core_providers import FileMentionProvider
+
+    definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
+
+    async def _metadata(file_id, tenant=None):
+        _ = tenant
+        return {"file_id": file_id, "original_name": "Someone else's upload.pdf", "conversation_id": "c-9"}
+
+    async def _deny(conversation_id, user_id):
+        _ = (conversation_id, user_id)
+        raise HTTPException(status_code=403, detail="no access")
+
+    monkeypatch.setattr("framework.mentions.core_providers.get_attachment_metadata", _metadata)
+    monkeypatch.setattr("framework.mentions.core_providers.get_tenant_context", lambda: ("t1", "u1"))
+    monkeypatch.setattr("framework.mentions.core_providers.get_is_tenant_admin", lambda: False)
+    monkeypatch.setattr("framework.mentions.core_providers.require_conversation_access", _deny)
+
+    assert await FileMentionProvider().hydrate(definition, ref_id="file-1") is None
+
+
+@pytest.mark.asyncio
+async def test_every_builtin_mention_type_can_hydrate():
+    """A type whose provider cannot hydrate renders every one of its badges unavailable."""
+    from framework.mentions.defaults import get_builtin_mention_definitions
+    from framework.mentions.providers import MentionSearchProvider, get_provider
+
+    missing = [
+        definition.key
+        for definition in get_builtin_mention_definitions()
+        if type(get_provider(definition.provider_key)).hydrate is MentionSearchProvider.hydrate
+    ]
+    assert missing == []

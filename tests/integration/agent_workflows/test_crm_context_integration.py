@@ -206,14 +206,30 @@ class TestEntityResolvers:
     """Tests for the entity resolver registry."""
 
     async def test_resolve_entities_groups_by_system(self):
+        # A resolver claims a ref by echoing its ref_id; an entity that claims
+        # nothing leaves the ref reported unavailable, however good its content.
         crm_resolver = AsyncMock(
             return_value=[
-                {"system": "crm", "type": "account", "id": "001", "name": "Acme", "content": "<account>Acme</account>"},
+                {
+                    "system": "crm",
+                    "type": "account",
+                    "id": "001",
+                    "ref_id": "001",
+                    "name": "Acme",
+                    "content": "<account>Acme</account>",
+                },
             ]
         )
         slack_resolver = AsyncMock(
             return_value=[
-                {"system": "slack", "type": "channel", "id": "C123", "name": "#general", "content": "Slack channel"},
+                {
+                    "system": "slack",
+                    "type": "channel",
+                    "id": "C123",
+                    "ref_id": "C123",
+                    "name": "#general",
+                    "content": "Slack channel",
+                },
             ]
         )
 
@@ -230,7 +246,8 @@ class TestEntityResolvers:
             ]
             result = await resolve_entities(refs, db=_AvailabilityDb())
 
-        assert len(result) == 2
+        assert len(result.entities) == 2
+        assert result.unavailable == []
         crm_resolver.assert_called_once()
         slack_resolver.assert_called_once()
 
@@ -279,14 +296,18 @@ class TestEntityResolvers:
                 [{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}], db=_AvailabilityDb()
             )
 
-        assert result == []
+        # A ref dropped by the timeout is reported, not silently missing: the
+        # model must be able to tell "not attached" from "attached but lost".
+        assert result.entities == []
+        assert result.unavailable == [{"system": "crm", "type": "account", "id": "001", "reason": "timeout"}]
 
     async def test_resolve_entities_handles_unknown_system(self):
         with patch.dict("framework.context.entity_resolvers._resolvers", {}, clear=True):
             refs = [{"ref_system": "unknown", "ref_type": "thing", "ref_id": "1"}]
             result = await resolve_entities(refs, db=_AvailabilityDb())
 
-        assert result == []
+        assert result.entities == []
+        assert result.unavailable == [{"system": "unknown", "type": "thing", "id": "1", "reason": "unsupported"}]
 
     async def test_resolve_entities_handles_resolver_failure(self):
         failing_resolver = AsyncMock(side_effect=RuntimeError("Connection failed"))
@@ -295,11 +316,13 @@ class TestEntityResolvers:
             refs = [{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}]
             result = await resolve_entities(refs, db=_AvailabilityDb())
 
-        assert result == []
+        assert result.entities == []
+        assert result.unavailable == [{"system": "crm", "type": "account", "id": "001", "reason": "error"}]
 
     async def test_resolve_entities_empty_refs(self):
         result = await resolve_entities([], db=_AvailabilityDb())
-        assert result == []
+        assert result.entities == []
+        assert result.unavailable == []
 
 
 class TestCrmContextBlockIntegration:

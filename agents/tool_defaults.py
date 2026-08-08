@@ -26,6 +26,7 @@ _DEFAULT_AGENT_TOOLS = frozenset(
         "forget_memory",
         "get_cached_result",
         "get_current_conversation_link",
+        "get_mention_context",
         "get_sub_agent_progress",
         "list_slack_channels",
         "load_artifact_spec",

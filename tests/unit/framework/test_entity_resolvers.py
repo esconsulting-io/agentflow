@@ -137,7 +137,12 @@ async def test_slack_entity_resolution_preserves_global_25_ref_cap():
 
     expected_ids = [f"C{index:03d}" for index in range(entity_resolvers.MAX_CONTEXT_REFS)]
     assert [ref["ref_id"] for ref in received[0]] == expected_ids
-    assert [ref["ref_id"] for ref in resolved] == expected_ids
+    assert [entity["ref_id"] for entity in resolved.entities] == expected_ids
+    # The refs past the cap are reported, not dropped in silence.
+    capped = [entry for entry in resolved.unavailable if entry["reason"] == "cap"]
+    assert [entry["id"] for entry in capped] == [
+        f"C{index:03d}" for index in range(entity_resolvers.MAX_CONTEXT_REFS, entity_resolvers.MAX_CONTEXT_REFS + 5)
+    ]
 
 
 @pytest.mark.asyncio
@@ -156,3 +161,71 @@ async def test_disabled_builtin_mentions_are_not_resolved():
     )
 
     assert called is False
+
+
+@pytest.mark.asyncio
+async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
+    """PR-1 made deleted entities resolve to nothing; the model must be told which."""
+
+    @entity_resolvers.entity_resolver("slack")
+    async def resolve(refs):
+        return [
+            {"system": "slack", "type": "channel", "ref_id": "C-live", "id": "C-live", "name": "#ops", "content": "x"}
+            for ref in refs
+            if ref["ref_id"] == "C-live"
+        ]
+
+    resolved = await entity_resolvers.resolve_entities(
+        [
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": "C-live"},
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": "C-deleted"},
+        ],
+        db=_AvailabilityDb(),
+    )
+
+    assert [entity["id"] for entity in resolved.entities] == ["C-live"]
+    assert resolved.unavailable == [{"system": "slack", "type": "channel", "id": "C-deleted", "reason": "not_found"}]
+
+
+@pytest.mark.asyncio
+async def test_system_without_a_resolver_is_reported_not_dropped():
+    """Knowledge-base mentions have no resolver today — that gap must be visible."""
+    resolved = await entity_resolvers.resolve_entities(
+        [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],
+        db=_AvailabilityDb(),
+    )
+
+    assert resolved.entities == []
+    assert resolved.unavailable == [
+        {"system": "knowledge_base", "type": "knowledge_base", "id": "kb-1", "reason": "unsupported"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_resolver_failure_reports_every_ref_it_was_given():
+    @entity_resolvers.entity_resolver("crm")
+    async def resolve(refs):
+        raise RuntimeError("GraphQL down")
+
+    resolved = await entity_resolvers.resolve_entities(
+        [
+            {"ref_system": "crm", "ref_type": "account", "ref_id": "a1"},
+            {"ref_system": "crm", "ref_type": "contact", "ref_id": "c1"},
+        ],
+        db=_AvailabilityDb(),
+    )
+
+    assert resolved.entities == []
+    assert [entry["reason"] for entry in resolved.unavailable] == ["error", "error"]
+    assert {entry["id"] for entry in resolved.unavailable} == {"a1", "c1"}
+
+
+@pytest.mark.asyncio
+async def test_tenant_disabled_mention_is_reported_rather_than_skipped_silently():
+    resolved = await entity_resolvers.resolve_entities(
+        [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],
+        db=_AvailabilityDb({"knowledge_base": False}),
+    )
+
+    assert resolved.entities == []
+    assert [entry["reason"] for entry in resolved.unavailable] == ["disabled"]

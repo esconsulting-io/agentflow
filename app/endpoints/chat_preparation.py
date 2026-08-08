@@ -670,6 +670,7 @@ class ContextLoadingWarning(NamedTuple):
 
 class ContextResolutionOutcome(NamedTuple):
     entities: list[dict[str, Any]]
+    unavailable: list[dict[str, str]]
     warnings: list[ContextLoadingWarning]
 
 
@@ -678,7 +679,23 @@ class KnowledgeSearchOutcome(NamedTuple):
     warnings: list[ContextLoadingWarning]
 
 
-async def _resolve_context_refs_best_effort(
+def _all_context_refs_unavailable(context_refs: list[dict[str, Any]] | None, reason: str) -> list[dict[str, str]]:
+    """Mark every attached ref unavailable when resolution fails wholesale."""
+    if not isinstance(context_refs, list):
+        return []
+    return [
+        {
+            "system": str(ref.get("ref_system") or ""),
+            "type": str(ref.get("ref_type") or ""),
+            "id": str(ref.get("ref_id") or ""),
+            "reason": reason,
+        }
+        for ref in context_refs
+        if isinstance(ref, dict)
+    ]
+
+
+async def _resolve_context_refs(
     context_refs: list[dict[str, Any]] | None,
     *,
     failure_label: str,
@@ -686,12 +703,14 @@ async def _resolve_context_refs_best_effort(
     requested_count = len(context_refs) if context_refs else None
     try:
         if not context_refs:
-            return ContextResolutionOutcome([], [])
-        return ContextResolutionOutcome(await resolve_entities(context_refs, db=await get_database()), [])
+            return ContextResolutionOutcome([], [], [])
+        resolution = await resolve_entities(context_refs, db=await get_database())
+        return ContextResolutionOutcome(resolution.entities, resolution.unavailable, [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
         return ContextResolutionOutcome(
             [],
+            _all_context_refs_unavailable(context_refs, "error"),
             [
                 ContextLoadingWarning(
                     source="context_refs",
@@ -799,6 +818,7 @@ def _prepare_enriched_llm_input(
     kb_results: dict[str, Any] | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[dict[str, Any]],
+    unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
     has_images = any(is_vision_file(content) for content in file_contents)
@@ -807,12 +827,13 @@ def _prepare_enriched_llm_input(
 
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
-    if kb_results or file_contents or all_entities:
+    if kb_results or file_contents or all_entities or unavailable:
         packed = build_llm_input_with_context_tags(
             message=llm_input,
             kb_results=kb_results,
             file_contents=file_contents,
             entities=all_entities,
+            unavailable=unavailable,
         )
         llm_input = packed.llm_input
         user_turn_metadata = packed.enrichment_data
@@ -1402,13 +1423,14 @@ async def _prepare_agent_chat_run(
     context_refs_task = create_preparation_task(
         "context_refs",
         _with_timeout(
-            _resolve_context_refs_best_effort(
+            _resolve_context_refs(
                 request.context_refs,
                 failure_label=context_refs_failure_label,
             ),
             _GATHER_TIMEOUT_CONTEXT_REFS,
             ContextResolutionOutcome(
                 [],
+                _all_context_refs_unavailable(request.context_refs, "timeout"),
                 [
                     _context_loading_timeout_warning(
                         "context_refs",
@@ -1573,6 +1595,7 @@ async def _prepare_agent_chat_run(
         kb_results=kb_results,
         file_contents=file_contents,
         all_entities=all_entities,
+        unavailable=context_resolution.unavailable,
     )
 
     turn_prompt_reminders: list[str] = []

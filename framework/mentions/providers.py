@@ -347,6 +347,7 @@ async def hydrate_mention_context(
     return {
         "system": "dynamic",
         "type": definition.key,
+        "ref_id": ref_id,
         "id": hydrated.id,
         "name": hydrated.name,
         "mention_type_id": definition.id,

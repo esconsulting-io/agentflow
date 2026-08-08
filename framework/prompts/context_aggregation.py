@@ -235,6 +235,28 @@ def _group_kb_results(
     return blocks, total, included, kb_ids_in_order
 
 
+UNAVAILABLE_REASON_GUIDANCE = (
+    "These references could not be loaded. Do not describe them as if you have their contents, "
+    "and do not reuse a name for them from earlier in the conversation — say they are unavailable "
+    "if it matters to the answer."
+)
+
+
+def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
+    """Render refs the runtime could not load so the model knows what is missing."""
+    if not unavailable:
+        return None
+    lines = [f"<!-- {UNAVAILABLE_REASON_GUIDANCE} -->"]
+    for entry in unavailable:
+        attrs = " ".join(
+            f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
+            for key in ("system", "type", "id", "reason")
+            if entry.get(key)
+        )
+        lines.append(f"<context_ref {attrs} />")
+    return named_context_block("context_refs_unavailable", "\n".join(lines))
+
+
 def _format_entity_tags(
     entities: list[dict[str, Any]],
     *,
@@ -242,10 +264,12 @@ def _format_entity_tags(
     head_chars: int,
     tail_chars: int,
     max_total_chars: int,
-) -> list[str]:
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Render entity blocks. Returns the tags plus any entity dropped for budget."""
     tags: list[str] = []
+    dropped: list[dict[str, str]] = []
     remaining_total = max_total_chars if max_total_chars > 0 else None
-    for ent in entities:
+    for index, ent in enumerate(entities):
         if not isinstance(ent, dict):
             continue
         system = _safe_str(ent.get("system") or "crm")
@@ -272,6 +296,17 @@ def _format_entity_tags(
         if remaining_total is not None:
             content_budget = remaining_total - len(prefix) - len(suffix)
             if content_budget <= 0:
+                # Out of budget. Report the remainder instead of dropping it silently.
+                dropped.extend(
+                    {
+                        "system": _safe_str(rest.get("system") or ""),
+                        "type": _safe_str(rest.get("type") or ""),
+                        "id": _safe_str(rest.get("id") or ""),
+                        "reason": "budget",
+                    }
+                    for rest in entities[index:]
+                    if isinstance(rest, dict)
+                )
                 break
             if len(content) > content_budget:
                 content = _middle_truncate(
@@ -284,7 +319,7 @@ def _format_entity_tags(
         tags.append(tag)
         if remaining_total is not None:
             remaining_total -= len(tag)
-    return tags
+    return tags, dropped
 
 
 def build_llm_input_with_context_tags(
@@ -293,6 +328,7 @@ def build_llm_input_with_context_tags(
     kb_results: dict[str, Any] | None = None,
     file_contents: list[dict[str, Any]] | None = None,
     entities: list[dict[str, Any]] | None = None,
+    unavailable: list[dict[str, str]] | None = None,
     max_kb_results_per_kb: int = 5,
     kb_snippet_chars: int = 800,
     max_document_chars: int = 50_000,
@@ -307,13 +343,14 @@ def build_llm_input_with_context_tags(
     kb_results = kb_results or {}
     entities = entities or []
 
-    entity_tags = _format_entity_tags(
+    entity_tags, budget_dropped = _format_entity_tags(
         entities,
         max_chars=max_entity_chars,
         max_total_chars=max_entity_total_chars,
         head_chars=entity_head_chars,
         tail_chars=entity_tail_chars,
     )
+    unavailable_tag = _format_unavailable_tag([*(unavailable or []), *budget_dropped])
 
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
@@ -332,9 +369,9 @@ def build_llm_input_with_context_tags(
         if isinstance(fi, dict)
     ]
 
-    # Deterministic ordering inside system_context: mentions -> KB -> documents.
+    # Deterministic ordering inside system_context: mentions -> unavailable -> KB -> documents.
     parts: list[str] = []
-    context_parts = [*entity_tags, *kb_blocks, *doc_tags]
+    context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
     if context_parts:
         connected_source_data = data_provenance_disclosure(
             "\n\n".join(context_parts),

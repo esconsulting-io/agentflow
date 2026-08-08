@@ -152,6 +152,7 @@ def _format_channel_entity(
         return {
             "system": "slack",
             "type": "channel",
+            "ref_id": channel_id,
             "id": channel_id,
             "name": name,
             "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
@@ -171,6 +172,7 @@ def _format_channel_entity(
     return {
         "system": "slack",
         "type": "channel",
+        "ref_id": channel_id,
         "id": channel_id,
         "name": name,
         "content": "\n".join(lines),
@@ -193,6 +195,7 @@ def _format_user_entity(profile: dict[str, Any]) -> dict[str, Any]:
     return {
         "system": "slack",
         "type": "user",
+        "ref_id": user_id,
         "id": user_id,
         "name": name,
         **_workspace_metadata_fields(profile),
@@ -225,6 +228,7 @@ def _format_file_entity(file_id: str, metadata: dict[str, Any], file_info: dict[
     return {
         "system": "slack",
         "type": "file",
+        "ref_id": file_id,
         "id": file_id,
         "name": str(title),
         **_workspace_metadata_fields(metadata),
@@ -354,6 +358,7 @@ async def _direct_fetch_channel_context(
         return {
             "system": "slack",
             "type": "channel",
+            "ref_id": channel_id,
             "id": channel_id,
             "name": name,
             **_workspace_metadata_fields(metadata),
@@ -384,6 +389,7 @@ async def _direct_fetch_channel_context(
     return {
         "system": "slack",
         "type": "channel",
+        "ref_id": channel_id,
         "id": channel_id,
         "name": name,
         **_workspace_metadata_fields(metadata),
@@ -615,3 +621,16 @@ async def get_slack_entity_contexts(
         entities.append(_format_user_entity(profile))
 
     return entities
+
+
+async def resolve_slack_identity(ref_id: str, *, is_user: bool) -> str:
+    """Resolve one Slack conversation or user id to its current name.
+
+    Identity only — no history, no profile detail. ``""`` means the entity no
+    longer exists or is not visible to this workspace's integration.
+    """
+    if is_user:
+        profile = (await _fetch_users_by_id({ref_id})).get(ref_id)
+        return _display_name(profile) if profile else ""
+    conversation = (await _fetch_conversations()).get(ref_id)
+    return str(conversation.get("name") or "") if conversation else ""

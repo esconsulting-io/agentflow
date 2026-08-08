@@ -43,7 +43,7 @@ from config.settings import (
 )
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
-from framework.context.entity_resolvers import resolve_entities
+from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -799,14 +799,14 @@ async def _preview_system_prompt_for_agent(
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
 
-        async def _resolve_context_refs() -> list[dict[str, Any]]:
+        async def _resolve_context_refs() -> ContextRefResolution:
             if not request.context_refs:
-                return []
+                return ContextRefResolution([], [])
             try:
                 return await resolve_entities(request.context_refs, db=await get_database())
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Context reference resolution failed for preview: {exc}")
-                return []
+                return ContextRefResolution([], [])
 
         async def _search_kb() -> dict[str, Any] | None:
             if not allowed_kb_ids:
@@ -915,7 +915,8 @@ async def _preview_system_prompt_for_agent(
             *(cast(Awaitable[Any], task) for task in recall_tasks),
         )
         file_contents = cast(list[dict[str, Any]], preview_results[0])
-        all_entities = cast(list[dict[str, Any]], preview_results[1])
+        context_resolution = cast(ContextRefResolution, preview_results[1])
+        all_entities = context_resolution.entities
         kb_results = cast(dict[str, Any] | None, preview_results[2])
         context_blocks_snapshot, db_prompt_blocks = cast(
             tuple[dict[str, str], list[dict[str, Any]]],
@@ -962,12 +963,13 @@ async def _preview_system_prompt_for_agent(
             model = get_default_vision_model()
 
         llm_input = message_text
-        if kb_results or file_contents or all_entities:
+        if kb_results or file_contents or all_entities or context_resolution.unavailable:
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
                 kb_results=kb_results,
                 file_contents=file_contents,
                 entities=all_entities,
+                unavailable=context_resolution.unavailable,
             )
             llm_input = packed.llm_input
 

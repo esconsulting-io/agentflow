@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+import asyncio
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
@@ -27,6 +28,7 @@ from framework.mentions.models import (
     DataObjectMentionConfig,
     MentionDataObject,
     MentionDefinition,
+    MentionDrawerConfig,
     MentionOption,
     MentionSearchContext,
     MentionTrigger,
@@ -618,3 +620,105 @@ async def get_agent_mention_manifest(
         "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],
         "providers": list_provider_metadata(),
     }
+
+
+MAX_MENTION_RESOLVE_REFS = 100
+
+
+class MentionResolveRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(min_length=1, max_length=128)
+    id: str = Field(min_length=1, max_length=256)
+
+
+class MentionResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refs: list[MentionResolveRef] = Field(min_length=1, max_length=MAX_MENTION_RESOLVE_REFS)
+
+
+class MentionResolveResult(BaseModel):
+    """A badge's live identity, or the fact that it no longer has one.
+
+    ``resolved`` carries everything the caller needs to render and act on the
+    badge; ``unavailable`` carries none of it, so a caller cannot accidentally
+    paint a missing entity as a live one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str
+    id: str
+    status: Literal["resolved", "unavailable"]
+    name: str | None = None
+    icon: str | None = None
+    icon_color: str | None = None
+    drawer: MentionDrawerConfig | None = None
+
+    @model_validator(mode="after")
+    def _validate_status_contract(self) -> MentionResolveResult:
+        present = (self.name, self.icon, self.icon_color, self.drawer)
+        if self.status == "resolved" and not all(field is not None for field in present):
+            raise ValueError("resolved results carry name, icon, icon_color and drawer")
+        if self.status == "unavailable" and any(field is not None for field in present):
+            raise ValueError("unavailable results carry no identity or behavior")
+        return self
+
+
+class MentionResolveResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    results: list[MentionResolveResult]
+
+
+async def _resolve_one_mention(db: Any, ref: MentionResolveRef) -> MentionResolveResult:
+    unavailable = MentionResolveResult(type=ref.type, id=ref.id, status="unavailable")
+    definition = await get_mention_type(db, ref.type)
+    if definition is None or not definition.is_enabled:
+        return unavailable
+    try:
+        provider = get_provider(definition.provider_key)
+        hydrated = await provider.hydrate(definition, ref_id=ref.id)
+    except (MentionProviderError, NotImplementedError) as exc:
+        logger.warning(f"Mention resolve failed for {definition.key} {ref.id}: {redact_text(str(exc))}")
+        return unavailable
+    if hydrated is None or not hydrated.name:
+        return unavailable
+    return MentionResolveResult(
+        type=definition.key,
+        id=hydrated.id,
+        status="resolved",
+        name=hydrated.name,
+        icon=definition.icon,
+        icon_color=definition.icon_color,
+        drawer=MentionDrawerConfig(**definition.drawer_config),
+    )
+
+
+@router.post(
+    "/mentions/resolve",
+    summary="Resolve Mention Badges",
+    response_model=MentionResolveResponse,
+)
+async def resolve_mentions(
+    request: Annotated[MentionResolveRequest, Body()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> MentionResolveResponse:
+    """Resolve mention references to their current display identity and behavior.
+
+    This is identity only — the caller gets a name, not the entity's contents —
+    so rendering a transcript's badges never pulls channel history or email
+    bodies. Anything that no longer exists, or is not visible to this caller,
+    comes back ``unavailable`` with no name rather than echoing the id.
+
+    ``icon``, ``icon_color`` and ``drawer`` come from the mention *type*
+    definition rather than the persisted tag, so a tenant retitling a drawer or
+    recoloring a badge applies retroactively to transcripts already written.
+    """
+    set_request_tool_context(current_user, credentials)
+    db = await get_database()
+    deduped = list({(ref.type, ref.id): ref for ref in request.refs}.values())
+    results = await asyncio.gather(*(_resolve_one_mention(db, ref) for ref in deduped))
+    return MentionResolveResponse(results=list(results))

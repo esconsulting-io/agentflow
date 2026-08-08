@@ -53,6 +53,7 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
         {
             "system": "emails",
             "type": "email",
+            "ref_id": "hashed-email-1",
             "id": "email-1",
             "name": "Discovery follow-up",
             "content": result[0]["content"],
