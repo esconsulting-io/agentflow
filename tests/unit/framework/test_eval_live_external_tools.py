@@ -304,6 +304,26 @@ def test_normalize_company_news_args_maps_fixture_account_key_to_uuid():
     assert normalized["account_id"] == fixture_account_key_to_uuid("acc-nvidia-001")
 
 
+def test_normalize_churn_likelihood_args_maps_fixture_account_key_to_uuid():
+    normalized = normalize_eval_tool_args("get_churn_likelihood", {"account_id": "acc-adams-001"})
+    assert normalized["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+
+
+@pytest.mark.asyncio
+async def test_tool_run_normalizes_fixture_account_id_before_schema_validation():
+    from tools.research.account_research import churn_likelihood
+
+    events = await _events(
+        churn_likelihood.get_churn_likelihood.get(),
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-churn-tool-run",
+        input={"account_id": "acc-adams-001"},
+    )
+
+    assert events[1].content["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+    assert events[1].content["churn_likelihood"] == "moderate"
+
+
 @pytest.mark.asyncio
 async def test_live_external_tool_scope_persists_through_execute_create_task():
     from framework.evals.context import active_live_external_tool

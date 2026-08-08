@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 from tools.emails.emails_tools import _same_thread_reply_goal_wait
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
@@ -1004,26 +1005,16 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
     adams_id = next(account_id for account_id, account in accounts.items() if account.get("churn_likelihood"))
     adams = accounts[adams_id]
+    adams_account_id = fixture_account_key_to_uuid(adams_id)
     interactions.append(
         read_interaction(
             "get_churn_likelihood",
             {
-                "account_id": adams_id,
+                "account_id": adams_account_id,
                 "churn_likelihood": adams["churn_likelihood"],
                 "drivers": adams["churn_drivers"],
             },
             match_arguments={"account_id": adams_id},
-        )
-    )
-    interactions.append(
-        read_interaction(
-            "get_churn_likelihood",
-            {
-                "account_id": adams_id,
-                "churn_likelihood": adams["churn_likelihood"],
-                "drivers": adams["churn_drivers"],
-            },
-            is_default=True,
         )
     )
 

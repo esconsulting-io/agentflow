@@ -31,3 +31,9 @@ def test_domain_agent_defaults_exclude_web_and_wiki_tools_without_changing_other
     assert SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] >= _WEB_WIKI_TOOL_NAMES
     assert SYSTEM_AGENT_TOOL_DEFAULTS["DefaultSubAgent"] >= _WEB_WIKI_TOOL_NAMES
     assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
+
+
+def test_list_views_is_scoped_to_records_agent() -> None:
+    owners = {agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "list_views" in tool_names}
+
+    assert owners == {"RecordsAgent"}

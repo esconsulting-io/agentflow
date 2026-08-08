@@ -8,6 +8,7 @@ import pytest
 
 from framework.evals import dispatcher
 from framework.evals.context import fixture_scope
+from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.shared_transport import execute_shared_integration_rest_json
@@ -1189,9 +1190,23 @@ async def test_core_fixture_exposes_adams_churn_in_account_and_intelligence_tool
         fixture_set="core",
         conversation_id="core-adams-churn-tool",
         tool_name="get_churn_likelihood",
-        arguments={"account_id": "acc-adams-001"},
+        arguments={"account_id": fixture_account_key_to_uuid("acc-adams-001")},
     )
     assert churn["churn_likelihood"] == "moderate"
+    assert churn["account_id"] == fixture_account_key_to_uuid("acc-adams-001")
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_churn_does_not_fallback_to_another_account():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-unknown-churn-account",
+            tool_name="get_churn_likelihood",
+            arguments={"account_id": fixture_account_key_to_uuid("acc-unknown-001")},
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
 
 
 @pytest.mark.asyncio

@@ -397,8 +397,11 @@ class TestCrmContextBlockIntegration:
 
         assert "<crm_field_mappings>" in result
         assert "We centralize provider data in a standardized warehouse." in result
-        assert "Canonical field names:" in result
-        assert "Call get_record_fields for the complete catalog" in result
+        assert "A non-exhaustive list of known canonical field names:" in result
+        assert (
+            "Call get_record_fields only for custom columns, metric fields, picklist options, field IDs, or writable "
+            "fields not established here"
+        ) in result
         assert "with writable=true" in result
         assert "Do not assume native Salesforce or HubSpot field names exist in the warehouse." in result
         assert "  accounts:\n    - revenueKey" in result

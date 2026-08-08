@@ -95,7 +95,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_youtube_transcript",
         "list_directory",
         "list_knowledge_bases",
-        "list_views",
         "list_youtube_videos",
         "make_call",
         "meeting_purposes",

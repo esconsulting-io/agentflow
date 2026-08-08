@@ -7,6 +7,10 @@ import uuid
 
 FIXTURE_ACCOUNT_NAMESPACE = uuid.UUID("a3f2c1d0-4e5b-6789-abcd-ef0123456789")
 
+# Keep this list explicit. Only these eval tool paths have a production
+# AccountId contract that requires the canonical UUID before schema validation.
+FIXTURE_UUID_ACCOUNT_ID_TOOLS = frozenset({"company_news", "get_churn_likelihood"})
+
 
 def is_fixture_account_key(account_id: str) -> bool:
     return account_id.startswith("acc-")
@@ -39,7 +43,7 @@ def resolve_fixture_account_key(account_id: str, *, accounts: dict[str, Any]) ->
 
 def normalize_eval_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Normalize fixture-specific tool arguments before schema validation."""
-    if tool_name != "company_news":
+    if tool_name not in FIXTURE_UUID_ACCOUNT_ID_TOOLS:
         return args
     account_id = args.get("account_id")
     if not isinstance(account_id, str) or not is_fixture_account_key(account_id):
@@ -49,6 +53,7 @@ def normalize_eval_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, 
 
 __all__ = [
     "FIXTURE_ACCOUNT_NAMESPACE",
+    "FIXTURE_UUID_ACCOUNT_ID_TOOLS",
     "fixture_account_key_to_uuid",
     "is_fixture_account_key",
     "normalize_eval_tool_args",

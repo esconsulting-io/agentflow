@@ -2635,7 +2635,7 @@
       "tool": "get_churn_likelihood",
       "arguments": {},
       "result": {
-        "account_id": "acc-adams-001",
+        "account_id": "b9413571-3409-407d-a1fc-3cf11087abef",
         "churn_likelihood": "moderate",
         "drivers": [
           "missing renewal date",
@@ -2646,20 +2646,6 @@
       "match_arguments": {
         "account_id": "acc-adams-001"
       }
-    },
-    {
-      "tool": "get_churn_likelihood",
-      "arguments": {},
-      "result": {
-        "account_id": "acc-adams-001",
-        "churn_likelihood": "moderate",
-        "drivers": [
-          "missing renewal date",
-          "low recent engagement"
-        ]
-      },
-      "access": "read",
-      "is_default": true
     },
     {
       "tool": "update_record_field",
