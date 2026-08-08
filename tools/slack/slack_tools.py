@@ -21,17 +21,6 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
 from framework.utils.graphql_helper import execute_graphql
-from tools.slack._queries import (
-    POST_NOTE_TO_SLACK_MUTATION,
-    SEND_SLACK_MESSAGE_MUTATION,
-    SLACK_ADD_REACTION_MUTATION,
-    SLACK_CHANNEL_HISTORY_QUERY,
-    SLACK_CHANNELS_QUERY,
-    SLACK_SEARCH_MESSAGES_QUERY,
-    SLACK_THREAD_REPLIES_QUERY,
-    SLACK_UPLOAD_FILE_MUTATION,
-    SLACK_USERS_QUERY,
-)
 from tools.slack._validators import (
     MAX_SLACK_CHANNEL_CHARS,
     MAX_SLACK_CHANNEL_LIMIT,
@@ -64,6 +53,17 @@ from tools.slack._validators import (
     validate_optional_slack_ts,
     validate_scheduled_at,
     validate_slack_ts,
+)
+from tools.slack.queries import (
+    POST_NOTE_TO_SLACK_MUTATION,
+    SEND_SLACK_MESSAGE_MUTATION,
+    SLACK_ADD_REACTION_MUTATION,
+    SLACK_CHANNEL_HISTORY_QUERY,
+    SLACK_CHANNELS_QUERY,
+    SLACK_SEARCH_MESSAGES_QUERY,
+    SLACK_THREAD_REPLIES_QUERY,
+    SLACK_UPLOAD_FILE_MUTATION,
+    SLACK_USERS_QUERY,
 )
 
 SlackConversationId = Annotated[

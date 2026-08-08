@@ -41,6 +41,7 @@ from framework.mentions.models import (
 )
 from framework.mentions.providers import (
     MentionProviderError,
+    MentionSearchProvider,
     get_provider,
     hydrate_mention_context,
     search_mentions,
@@ -290,7 +291,7 @@ async def test_static_provider_search_and_hydration_escape_template_values():
     )
 
     options = await search_mentions(definition, query="login", limit=5)
-    hydrated = await hydrate_mention_context(definition, ref_id="TICK-1", ref_name="Fallback")
+    hydrated = await hydrate_mention_context(definition, ref_id="TICK-1")
 
     assert options[0]["id"] == "TICK-1"
     assert options[0]["subtitle"] == "Priority <high>"
@@ -298,6 +299,30 @@ async def test_static_provider_search_and_hydration_escape_template_values():
     assert hydrated["system"] == "dynamic"
     assert hydrated["type"] == "support_ticket"
     assert hydrated["content"] == "Ticket TICK-1: Login is broken is Escalated &lt;script&gt;"
+
+    # An option removed from the config resolves to nothing rather than echoing
+    # back whatever the caller happened to pass in.
+    assert await hydrate_mention_context(definition, ref_id="TICK-DELETED") is None
+
+
+@pytest.mark.asyncio
+async def test_provider_without_hydration_fails_instead_of_echoing_the_ref():
+    """The base contract has no default: a provider that cannot look an id up must say so."""
+
+    class _SearchOnlyProvider(MentionSearchProvider):
+        key = "search_only"
+        label = "Search only"
+        description = "Has no hydrate implementation."
+
+    definition = MentionDefinition(
+        id="1b8b1c0e-4b0e-4f4e-9c5e-6a1f1d2b3c4d",
+        key="search_only_mention",
+        label="Search only",
+        provider_key="search_only",
+    )
+
+    with pytest.raises(NotImplementedError):
+        await _SearchOnlyProvider().hydrate(definition, ref_id="anything")
 
 
 def test_mention_type_public_dict_omits_source_config_secrets():

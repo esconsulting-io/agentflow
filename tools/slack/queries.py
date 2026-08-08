@@ -1,7 +1,8 @@
-"""GraphQL query and mutation documents for the Slack tools.
+"""Canonical GraphQL query and mutation documents for Slack.
 
 Kept separate so ``slack_tools.py`` reads as tool definitions + orchestration,
-not as a wall of GraphQL strings.
+not as a wall of GraphQL strings. The read queries are also the single source
+for ``framework/services/slack_context_service.py`` — do not fork them.
 """
 
 # Syncly API exposes only includeDirectMessages on slackConversations
@@ -22,8 +23,8 @@ query SlackConversations($includeDirectMessages: Boolean) {
 """
 
 SLACK_USERS_QUERY = """
-query SlackUsers($query: String, $limit: Int) {
-  slackUsers(query: $query, limit: $limit) {
+query SlackUsers($query: String, $limit: Int, $userIds: [String!]) {
+  slackUsers(query: $query, limit: $limit, userIds: $userIds) {
     id
     name
     display_name

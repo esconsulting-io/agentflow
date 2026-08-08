@@ -22,37 +22,15 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.utils.graphql_helper import execute_graphql
+from tools.slack.queries import (
+    SLACK_CHANNEL_HISTORY_QUERY,
+    SLACK_CHANNELS_QUERY,
+    SLACK_USERS_QUERY,
+)
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_HISTORY_QUERY = """
-query SlackChannelHistory($channel: String!, $limit: Int) {
-  slackChannelHistory(channel: $channel, limit: $limit) {
-    conversation_id
-    messages {
-      ts
-      text
-      user
-      subtype
-    }
-  }
-}
-"""
-
-SLACK_USERS_QUERY = """
-query SlackUsers($query: String, $limit: Int) {
-  slackUsers(query: $query, limit: $limit) {
-    id
-    name
-    display_name
-    real_name
-    email
-  }
-}
-"""
-
 CONTEXT_HISTORY_LIMIT = 20
-DIRECTORY_LIMIT = 500
 MAX_CONTEXT_CHANNELS = 8
 MAX_CONTEXT_USERS = 20
 MAX_CONTEXT_FILES = 20
@@ -80,93 +58,129 @@ def _workspace_metadata_fields(value: Any) -> dict[str, Any]:
     return fields
 
 
-async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
-    """Fetch workspace user directory and return a {user_id: profile_dict} map."""
+def _display_name(profile: dict[str, Any]) -> str:
+    """Canonical Slack display-name precedence. The profile is the only source."""
+    return profile.get("display_name") or profile.get("real_name") or profile.get("name") or ""
+
+
+async def _fetch_users_by_id(user_ids: set[str]) -> dict[str, dict[str, Any]]:
+    """Resolve Slack user IDs to live profiles in one batched call.
+
+    Deactivated users are dropped: a deleted account has no current name, and
+    echoing the caller's stale label would be worse than omitting the entity.
+    """
+    if not user_ids:
+        return {}
+    ids = sorted(user_ids)
     try:
-        variables: dict[str, Any] = {"limit": DIRECTORY_LIMIT}
         data = await execute_graphql(
             "SlackUsers",
             SLACK_USERS_QUERY,
-            variables,
+            {"userIds": ids, "limit": len(ids)},
             tool_name="slack_context_service",
         )
-        users = data.get("slackUsers", [])
+        users = data.get("slackUsers")
         if not isinstance(users, list):
             raise TypeError("SlackUsers response is malformed")
-
-        directory: dict[str, dict[str, Any]] = {}
-        for u in users:
-            if not isinstance(u, dict) or not u.get("id"):
-                continue
-            directory[u["id"]] = u
-        return directory
     except (ToolError, ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(f"Failed to fetch Slack user directory: {exc}")
+        logger.warning(f"Failed to resolve {len(ids)} Slack user profiles: {exc}")
         return {}
 
-
-def _resolve_display_name(directory: dict[str, dict[str, Any]], user_id: str) -> str:
-    """Resolve a user ID to a display name from the directory, falling back to the raw ID."""
-    profile = directory.get(user_id)
-    if not profile:
-        return user_id
-    return profile.get("display_name") or profile.get("real_name") or profile.get("name") or user_id
+    return {
+        user["id"]: user for user in users if isinstance(user, dict) and user.get("id") and not user.get("is_deleted")
+    }
 
 
-async def _fetch_channel_context(
-    channel_id: str,
-    name: str,
-    directory: dict[str, dict[str, Any]],
-) -> dict[str, Any] | None:
-    """Fetch recent history for a channel/DM and format as an entity payload."""
+async def _fetch_conversations() -> dict[str, dict[str, Any]]:
+    """Fetch the workspace conversation list as a {conversation_id: conversation} map.
+
+    This is the only source of a channel's current name — history alone cannot
+    tell us what the channel is called today.
+    """
     try:
-        variables: dict[str, Any] = {"channel": channel_id, "limit": CONTEXT_HISTORY_LIMIT}
+        data = await execute_graphql(
+            "SlackConversations",
+            SLACK_CHANNELS_QUERY,
+            {"includeDirectMessages": True},
+            tool_name="slack_context_service",
+        )
+        conversations = data.get("slackConversations")
+        if not isinstance(conversations, list):
+            raise TypeError("SlackConversations response is malformed")
+    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(f"Failed to fetch Slack conversations: {exc}")
+        return {}
+
+    return {c["id"]: c for c in conversations if isinstance(c, dict) and c.get("id")}
+
+
+async def _fetch_channel_messages(channel_id: str) -> list[dict[str, Any]] | None:
+    """Fetch recent messages for one channel/DM. ``None`` means the fetch failed."""
+    try:
         data = await execute_graphql(
             "SlackChannelHistory",
-            CHANNEL_HISTORY_QUERY,
-            variables,
+            SLACK_CHANNEL_HISTORY_QUERY,
+            {"channel": channel_id, "limit": CONTEXT_HISTORY_LIMIT},
             tool_name="slack_context_service",
         )
         history = data.get("slackChannelHistory")
         if not isinstance(history, dict):
             raise TypeError("SlackChannelHistory response is malformed")
-        messages = history.get("messages", [])
+        messages = history.get("messages")
         if not isinstance(messages, list):
             raise TypeError("SlackChannelHistory.messages response is malformed")
+        return [msg for msg in messages if isinstance(msg, dict)]
+    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(f"Failed to fetch Slack channel history for {channel_id}: {exc}")
+        return None
 
-        if not messages:
-            return {
-                "system": "slack",
-                "type": "channel",
-                "id": channel_id,
-                "name": name,
-                "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
-            }
 
-        lines = [f'<slack_channel id="{xml_attr(channel_id)}" name="{xml_attr(name)}">']
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            user_id = msg.get("user", "unknown")
-            text = msg.get("text", "")
-            if text:
-                lines.append(f"[{_xml_text(_resolve_display_name(directory, user_id))}]: {_xml_text(text)}")
-        lines.append("</slack_channel>")
+def _message_author_ids(messages: list[dict[str, Any]]) -> set[str]:
+    return {msg["user"] for msg in messages if isinstance(msg.get("user"), str) and msg["user"]}
 
+
+def _format_channel_entity(
+    conversation: dict[str, Any],
+    messages: list[dict[str, Any]],
+    users_by_id: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Format a channel/DM into an entity payload. Name comes from the conversation."""
+    channel_id = conversation["id"]
+    name = conversation.get("name") or channel_id
+
+    if not messages:
         return {
             "system": "slack",
             "type": "channel",
             "id": channel_id,
             "name": name,
-            "content": "\n".join(lines),
+            "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
         }
-    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(f"Failed to fetch Slack channel context for {channel_id}: {exc}")
-        return None
+
+    lines = [f'<slack_channel id="{xml_attr(channel_id)}" name="{xml_attr(name)}">']
+    for msg in messages:
+        text = msg.get("text", "")
+        if not text:
+            continue
+        author_id = msg.get("user")
+        profile = users_by_id.get(author_id) if isinstance(author_id, str) else None
+        author = _display_name(profile) if profile else "unknown"
+        lines.append(f"[{_xml_text(author)}]: {_xml_text(text)}")
+    lines.append("</slack_channel>")
+
+    return {
+        "system": "slack",
+        "type": "channel",
+        "id": channel_id,
+        "name": name,
+        "content": "\n".join(lines),
+    }
 
 
-def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dict[str, Any]:
-    """Format a user profile dict into an entity payload."""
+def _format_user_entity(profile: dict[str, Any]) -> dict[str, Any]:
+    """Format a user profile dict into an entity payload. Name comes from the profile."""
+    user_id = profile["id"]
+    name = _display_name(profile) or user_id
     lines = [f'<slack_user id="{xml_attr(user_id)}" name="{xml_attr(name)}">']
     if profile.get("real_name"):
         lines.append(f"- Real name: {_xml_text(profile['real_name'])}")
@@ -186,12 +200,10 @@ def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dic
     }
 
 
-def _format_file_entity(
-    file_id: str, name: str, metadata: dict[str, Any], file_info: dict[str, Any] | None = None
-) -> dict[str, Any]:
+def _format_file_entity(file_id: str, metadata: dict[str, Any], file_info: dict[str, Any]) -> dict[str, Any]:
     """Format Slack file metadata without exposing private Slack URLs."""
-    info = file_info or {}
-    title = info.get("title") or info.get("name") or name or file_id
+    info = file_info
+    title = info.get("title") or info.get("name") or file_id
     lines = [f'<slack_file id="{xml_attr(file_id)}" name="{xml_attr(title)}">']
     for label, key in (
         ("Title", "title"),
@@ -262,8 +274,9 @@ async def _direct_slack_api_get(
 
 
 def _profile_from_slack_user_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Map a ``users.info`` payload to a profile. Deactivated users resolve to ``None``."""
     user = payload.get("user")
-    if not isinstance(user, dict):
+    if not isinstance(user, dict) or user.get("deleted"):
         return None
     profile_value = user.get("profile")
     profile = profile_value if isinstance(profile_value, dict) else {}
@@ -291,15 +304,42 @@ async def _direct_fetch_user_profile(
     return _profile_from_slack_user_payload(payload)
 
 
+async def _direct_fetch_channel_name(
+    client: httpx.AsyncClient,
+    *,
+    bot_token: str,
+    channel_id: str,
+) -> str:
+    """Resolve a conversation's current name. DMs are named by their counterpart."""
+    payload = await _direct_slack_api_get(
+        client,
+        bot_token=bot_token,
+        method="conversations.info",
+        params={"channel": channel_id},
+    )
+    channel = payload.get("channel")
+    if not isinstance(channel, dict):
+        raise TypeError("Slack conversations.info response is malformed")
+    if channel.get("name"):
+        return str(channel["name"])
+
+    counterpart_id = channel.get("user")
+    if isinstance(counterpart_id, str) and counterpart_id:
+        profile = await _direct_fetch_user_profile(client, bot_token=bot_token, user_id=counterpart_id)
+        if profile:
+            return _display_name(profile) or channel_id
+    return channel_id
+
+
 async def _direct_fetch_channel_context(
     client: httpx.AsyncClient,
     *,
     bot_token: str,
     channel_id: str,
-    name: str,
     metadata: dict[str, Any],
     user_cache: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
+    name = await _direct_fetch_channel_name(client, bot_token=bot_token, channel_id=channel_id)
     payload = await _direct_slack_api_get(
         client,
         bot_token=bot_token,
@@ -335,7 +375,7 @@ async def _direct_fetch_channel_context(
                     _log_direct_slack_context_skip("user", user_id, exc)
                     profile = {}
                 user_cache[user_id] = profile
-            user_label = _resolve_display_name({user_id: profile}, user_id)
+            user_label = _display_name(profile) or "unknown"
         text = msg.get("text", "")
         if text:
             lines.append(f"[{_xml_text(user_label)}]: {_xml_text(text)}")
@@ -356,7 +396,6 @@ async def _direct_fetch_file_context(
     *,
     bot_token: str,
     file_id: str,
-    name: str,
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
     payload = await _direct_slack_api_get(
@@ -365,8 +404,8 @@ async def _direct_fetch_file_context(
         method="files.info",
         params={"file": file_id},
     )
-    file_info = payload.get("file") if isinstance(payload.get("file"), dict) else {}
-    return _format_file_entity(file_id, name, metadata, file_info)
+    file_info = payload.get("file")
+    return _format_file_entity(file_id, metadata, file_info if isinstance(file_info, dict) else {})
 
 
 async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -415,7 +454,6 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                 continue
             entry_type = str(entry.get("ref_type") or "")
             entry_id = str(entry.get("ref_id") or "")
-            entry_name = str(entry.get("label") or entry_id)
             metadata_value = entry.get("metadata")
             metadata: dict[str, Any] = metadata_value if isinstance(metadata_value, dict) else {}
             if not entry_id:
@@ -431,21 +469,12 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                 except DIRECT_SLACK_CONTEXT_ERRORS as exc:
                     _log_direct_slack_context_skip(entry_type, entry_id, exc)
                     continue
-                if profile:
-                    profile_with_metadata = {**metadata, **profile}
-                    user_cache[entry_id] = profile_with_metadata
-                    entities.append(_format_user_entity(entry_id, entry_name, profile_with_metadata))
-                else:
-                    entities.append(
-                        {
-                            "system": "slack",
-                            "type": "user",
-                            "id": entry_id,
-                            "name": entry_name,
-                            **_workspace_metadata_fields(metadata),
-                            "content": f"Slack user {_xml_text(entry_name)} ({_xml_text(entry_id)}).",
-                        }
-                    )
+                if not profile:
+                    logger.info(f"Skipping Slack user context {entry_id}: no live profile (missing or deactivated)")
+                    continue
+                profile_with_metadata = {**metadata, **profile}
+                user_cache[entry_id] = profile_with_metadata
+                entities.append(_format_user_entity(profile_with_metadata))
                 continue
 
             if entry_type == "file":
@@ -459,7 +488,6 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                             client,
                             bot_token=bot_token,
                             file_id=entry_id,
-                            name=entry_name,
                             metadata=metadata,
                         )
                     )
@@ -476,7 +504,6 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                     client,
                     bot_token=bot_token,
                     channel_id=entry_id,
-                    name=entry_name,
                     metadata=metadata,
                     user_cache=user_cache,
                 )
@@ -489,34 +516,13 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
     return entities
 
 
-async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
-    """Fetch user profile info and format as an entity payload."""
-    try:
-        variables: dict[str, Any] = {"query": name, "limit": 5}
-        data = await execute_graphql(
-            "SlackUsers",
-            SLACK_USERS_QUERY,
-            variables,
-            tool_name="slack_context_service",
-        )
-        users = data.get("slackUsers", [])
-        if not isinstance(users, list):
-            raise TypeError("SlackUsers response is malformed")
-
-        matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
-        if not matched:
-            return {
-                "system": "slack",
-                "type": "user",
-                "id": user_id,
-                "name": name,
-                "content": f"Slack user {_xml_text(name)} ({_xml_text(user_id)}).",
-            }
-
-        return _format_user_entity(user_id, name, matched)
-    except (ToolError, ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(f"Failed to fetch Slack user context for {user_id}: {exc}")
-        return None
+def _capped(ids: list[str], cap: int, kind: str) -> list[str]:
+    """Dedupe preserving order, then cap. Logs what the cap dropped."""
+    unique = list(dict.fromkeys(ids))
+    if len(unique) <= cap:
+        return unique
+    logger.info(f"Capped {kind} context refs at {cap}; dropped {len(unique) - cap}")
+    return unique[:cap]
 
 
 async def get_slack_entity_contexts(
@@ -525,10 +531,11 @@ async def get_slack_entity_contexts(
     """
     Fetch Slack context as per-entity payloads suitable for context aggregation.
 
-    Each entry in context_ids should have canonical context ref keys:
-    ref_type, ref_id, and optional label/metadata.
-    For channel/DM types: fetches recent message history with resolved user names.
-    For user type: fetches user profile info.
+    Each entry in context_ids carries canonical context ref keys: ref_type,
+    ref_id, and optional metadata. Names are always resolved from Slack by ID —
+    a ref's ``label`` is never read — so renamed channels and users resolve to
+    their current names, and deleted ones resolve to nothing rather than to a
+    stale name.
 
     Returns a list of dicts:
       { system: "slack", type: "...", id: "...", name: "...", content: "..." }
@@ -540,98 +547,71 @@ async def get_slack_entity_contexts(
     if direct_contexts is not None:
         return direct_contexts
 
-    has_channels = any(
-        isinstance(e, dict) and (e.get("ref_type") != "user" or bool(_entry_conversation_id(e))) for e in context_ids
-    )
-
-    channel_tasks = []
-    directory_task: asyncio.Task[dict[str, dict[str, Any]]] | None = None
-    seen_channel_ids: set[str] = set()
-    user_entries = []
-    file_entries = []
-    skipped_channel_count = 0
-    skipped_user_count = 0
-    skipped_file_count = 0
-
-    def get_directory_task() -> asyncio.Task[dict[str, dict[str, Any]]]:
-        nonlocal directory_task
-        if directory_task is None:
-            directory_task = asyncio.create_task(_fetch_user_directory())
-        return directory_task
-
-    async def fetch_channel_context_with_directory(
-        channel_id: str,
-        name: str,
-    ) -> dict[str, Any] | None:
-        directory = await get_directory_task() if has_channels else {}
-        return await _fetch_channel_context(channel_id, name, directory)
-
-    def enqueue_channel_context(channel_id: str, name: str) -> None:
-        nonlocal skipped_channel_count
-        if channel_id in seen_channel_ids:
-            return
-        if len(channel_tasks) >= MAX_CONTEXT_CHANNELS:
-            skipped_channel_count += 1
-            return
-        seen_channel_ids.add(channel_id)
-        channel_tasks.append(fetch_channel_context_with_directory(channel_id, name))
+    raw_channel_ids: list[str] = []
+    raw_user_ids: list[str] = []
+    file_ref_count = 0
 
     for entry in context_ids:
         if not isinstance(entry, dict):
             continue
         entry_type = entry.get("ref_type", "")
         entry_id = entry.get("ref_id", "")
-        entry_name = entry.get("label", "")
         if not entry_id:
             continue
-
         if entry_type == "user":
-            if len(user_entries) < MAX_CONTEXT_USERS:
-                user_entries.append(entry)
-            else:
-                skipped_user_count += 1
+            raw_user_ids.append(entry_id)
             conversation_id = _entry_conversation_id(entry)
             if conversation_id:
-                enqueue_channel_context(conversation_id, entry_name or entry_id)
+                raw_channel_ids.append(conversation_id)
         elif entry_type == "file":
-            if len(file_entries) < MAX_CONTEXT_FILES:
-                file_entries.append(entry)
-            else:
-                skipped_file_count += 1
+            file_ref_count += 1
         else:
-            enqueue_channel_context(entry_id, entry_name)
+            raw_channel_ids.append(entry_id)
 
-    if skipped_channel_count:
-        logger.info(
-            f"Skipped {skipped_channel_count} Slack channel context fetches after reaching cap {MAX_CONTEXT_CHANNELS}"
-        )
-    if skipped_user_count:
-        logger.info(f"Skipped {skipped_user_count} Slack user context fetches after reaching cap {MAX_CONTEXT_USERS}")
-    if skipped_file_count:
-        logger.info(f"Skipped {skipped_file_count} Slack file contexts after reaching cap {MAX_CONTEXT_FILES}")
+    if file_ref_count:
+        # Slack files are only readable through workspace-scoped tokens, which
+        # is the direct path above. Syncly-origin refs cannot resolve them.
+        logger.info(f"Skipping {file_ref_count} Slack file refs: no workspace token for this request")
 
-    results = await asyncio.gather(*channel_tasks, return_exceptions=True)
+    channel_ids = _capped(raw_channel_ids, MAX_CONTEXT_CHANNELS, "Slack channel")
+    user_ids = _capped(raw_user_ids, MAX_CONTEXT_USERS, "Slack user")
 
-    entities = []
-    for result in results:
-        if isinstance(result, dict):
-            entities.append(result)
-        elif isinstance(result, Exception):
-            logger.warning(f"Slack context fetch task failed: {result}")
+    # Wave 1: conversation list (the only source of current channel names) plus
+    # each channel's history, concurrently.
+    conversations: dict[str, dict[str, Any]] = {}
+    messages_by_channel: dict[str, list[dict[str, Any]] | None] = {}
+    if channel_ids:
+        conversations_task = asyncio.create_task(_fetch_conversations())
+        histories = await asyncio.gather(*(_fetch_channel_messages(channel_id) for channel_id in channel_ids))
+        conversations = await conversations_task
+        messages_by_channel = dict(zip(channel_ids, histories, strict=True))
 
-    for entry in user_entries:
-        uid, uname = entry["ref_id"], entry.get("label", "")
-        directory = await get_directory_task() if has_channels else {}
-        profile = directory.get(uid)
-        if profile:
-            entities.append(_format_user_entity(uid, uname, profile))
-        else:
-            result = await _fetch_user_context(uid, uname)
-            if result:
-                entities.append(result)
+    # Wave 2: one batched profile lookup covering mentioned users and every
+    # message author across all histories.
+    author_ids = {
+        author_id
+        for messages in messages_by_channel.values()
+        if messages
+        for author_id in _message_author_ids(messages)
+    }
+    users_by_id = await _fetch_users_by_id(set(user_ids) | author_ids)
 
-    for entry in file_entries:
-        metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
-        entities.append(_format_file_entity(entry["ref_id"], entry.get("label", ""), metadata))
+    entities: list[dict[str, Any]] = []
+    for channel_id in channel_ids:
+        conversation = conversations.get(channel_id)
+        if conversation is None:
+            logger.info(f"Skipping Slack channel context {channel_id}: not visible to this integration")
+            continue
+        messages = messages_by_channel.get(channel_id)
+        if messages is None:
+            continue
+        entities.append(_format_channel_entity(conversation, messages, users_by_id))
+
+    for user_id in user_ids:
+        profile = users_by_id.get(user_id)
+        if profile is None:
+            logger.info(f"Skipping Slack user context {user_id}: no live profile (missing or deactivated)")
+            continue
+        entities.append(_format_user_entity(profile))
 
     return entities

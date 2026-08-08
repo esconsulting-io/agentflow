@@ -58,11 +58,16 @@ class MentionSearchProvider:
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = definition
-        return MentionHydrationResult(id=ref_id, name=ref_name or ref_id, fields=dict(ref or {}))
+        """Resolve a ref id to its current name and fields, or ``None`` if it no longer exists.
+
+        There is deliberately no default implementation: a provider that cannot
+        look an id up must say so rather than echo the caller's stale label back
+        as if it were freshly resolved.
+        """
+        _ = (definition, ref_id, ref)
+        raise NotImplementedError(f"{type(self).__name__} does not implement mention hydration")
 
 
 class StaticOptionsMentionProvider(MentionSearchProvider):
@@ -157,14 +162,14 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
+        _ = ref
         self.validate_source_config(definition.source_config)
         for item in definition.source_config.get("options", []):
             if item["id"] == ref_id:
                 return MentionHydrationResult(id=ref_id, name=item["name"], fields=item)
-        return await super().hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
+        return None
 
 
 class PlaceholderMentionProvider(MentionSearchProvider):
@@ -195,10 +200,9 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         definition: MentionDefinition,
         *,
         ref_id: str,
-        ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        _ = (definition, ref_id, ref_name, ref)
+        _ = (definition, ref_id, ref)
         raise MentionProviderError(
             f"Mention provider '{self.key}' is served by an existing resolver or needs a developer adapter."
         )
@@ -320,12 +324,11 @@ async def hydrate_mention_context(
     definition: MentionDefinition,
     *,
     ref_id: str,
-    ref_name: str = "",
     ref: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     provider = get_provider(definition.provider_key)
     await require_mention_provider_available(provider)
-    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
+    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref=ref)
     if hydrated is None:
         return None
     fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}

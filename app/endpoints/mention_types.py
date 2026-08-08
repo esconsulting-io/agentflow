@@ -432,7 +432,6 @@ async def preview_mention_data_object(
             hydrated = await hydrate_mention_context(
                 definition,
                 ref_id=options[0]["id"],
-                ref_name=options[0]["name"],
                 ref=options[0].get("metadata"),
             )
             context = hydrated["content"] if hydrated is not None else None

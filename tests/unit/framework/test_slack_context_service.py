@@ -1,3 +1,11 @@
+"""Slack context resolution tests.
+
+Every fixture here deliberately gives the incoming ref a **stale** ``label`` that
+differs from what Slack currently returns. Names are an output of resolution,
+never an input, so a test whose label matches the live value cannot tell the two
+apart and would pass even with resolution deleted.
+"""
+
 from types import SimpleNamespace
 
 import httpx
@@ -9,234 +17,501 @@ from framework.services.slack_integration_service import (
     SlackInstallationNotFoundError,
 )
 
+STALE = "stale-label-that-must-never-be-rendered"
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+
+    def json(self):
+        return self._payload
+
+
+def fake_slack_client(handlers, calls=None, *, expected_token=None):
+    """An ``httpx.AsyncClient`` stand-in dispatching Slack Web API methods to ``handlers``."""
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            method = url.rsplit("/", 1)[-1]
+            if calls is not None:
+                calls.append((method, params or {}))
+            if expected_token is not None:
+                assert headers == {"Authorization": f"Bearer {expected_token}"}
+            handler = handlers.get(method)
+            if handler is None:
+                raise AssertionError(f"Unexpected Slack API method {method}")
+            return _FakeResponse(handler(params or {}))
+
+    return _Client
+
+
+def fake_graphql(*, conversations=(), users=(), messages_by_channel=None, calls=None):
+    """A ``execute_graphql`` stand-in backed by explicit Slack fixtures."""
+    messages = messages_by_channel or {}
+
+    async def _execute(op_name, _query, variables=None, tool_name=None):
+        assert tool_name == "slack_context_service"
+        variables = variables or {}
+        if calls is not None:
+            calls.append((op_name, variables))
+        if op_name == "SlackConversations":
+            return {"slackConversations": list(conversations)}
+        if op_name == "SlackUsers":
+            requested = variables.get("userIds")
+            return {"slackUsers": [u for u in users if not requested or u["id"] in requested]}
+        if op_name == "SlackChannelHistory":
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": variables["channel"],
+                    "messages": messages.get(variables["channel"], []),
+                }
+            }
+        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
+
+    return _execute
+
+
+def use_direct_slack(monkeypatch, handlers, calls=None, *, token="xoxb-token", teams=("T123",)):
+    class FakeService:
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
+            assert tenant_id == "tenant-a"
+            assert slack_team_ids == list(teams)
+            return {team: SimpleNamespace(bot_token=token) for team in teams}
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(
+        slack_context_service.httpx,
+        "AsyncClient",
+        fake_slack_client(handlers, calls, expected_token=token),
+    )
+
 
 def test_workspace_metadata_fields_rejects_non_dict_values():
     assert slack_context_service._workspace_metadata_fields(None) == {}
     assert slack_context_service._workspace_metadata_fields("team:T123") == {}
 
 
+# --------------------------------------------------------------------------
+# Names resolve from Slack, never from the ref
+# --------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
-async def test_slack_user_context_uses_dm_conversation_when_provided(monkeypatch):
-    calls: list[tuple[str, dict]] = []
-
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
-        assert tool_name == "slack_context_service"
-        calls.append((op_name, variables or {}))
-        if op_name == "SlackUsers":
-            return {
-                "slackUsers": [
-                    {
-                        "id": "U123",
-                        "name": "dana",
-                        "display_name": "Dana",
-                        "real_name": "Dana Example",
-                        "email": "dana@example.com",
-                    }
-                ]
-            }
-        if op_name == "SlackChannelHistory":
-            assert variables == {"channel": "D123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT}
-            return {
-                "slackChannelHistory": {
-                    "conversation_id": "D123",
-                    "messages": [
-                        {
-                            "ts": "1710000000.000000",
-                            "text": "Can you look at <escalation> & status?",
-                            "user": "U123",
-                        }
-                    ],
-                }
-            }
-        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
-
-    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
+async def test_channel_and_user_names_come_from_slack_not_the_stale_ref_label(monkeypatch):
+    """A channel renamed after the ref was stored resolves to its current name."""
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(
+            conversations=[{"id": "C123", "name": "platform-alerts", "conversation_type": "public_channel"}],
+            users=[{"id": "U123", "name": "dana", "display_name": "Dana Lovelace", "email": "dana@example.com"}],
+            messages_by_channel={"C123": [{"user": "U123", "text": "Deploy is green"}]},
+        ),
+    )
 
     result = await slack_context_service.get_slack_entity_contexts(
         [
-            {
-                "ref_system": "slack",
-                "ref_type": "direct_message",
-                "ref_id": "D123",
-                "label": "Dana",
-            },
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": "C123", "label": STALE},
+            {"ref_system": "slack", "ref_type": "user", "ref_id": "U123", "label": STALE},
+        ]
+    )
+
+    channel, user = result
+    assert channel["name"] == "platform-alerts"
+    assert user["name"] == "Dana Lovelace"
+    assert 'name="platform-alerts"' in channel["content"]
+    assert "[Dana Lovelace]: Deploy is green" in channel["content"]
+    assert STALE not in channel["content"] + user["content"]
+
+
+@pytest.mark.asyncio
+async def test_dm_conversation_resolves_alongside_its_user(monkeypatch):
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(
+            conversations=[{"id": "D123", "name": "dana-lovelace", "conversation_type": "direct_message"}],
+            users=[{"id": "U123", "name": "dana", "display_name": "Dana Lovelace", "email": "dana@example.com"}],
+            messages_by_channel={"D123": [{"user": "U123", "text": "Can you look at <escalation> & status?"}]},
+        ),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_system": "slack", "ref_type": "direct_message", "ref_id": "D123", "label": STALE},
             {
                 "ref_system": "slack",
                 "ref_type": "user",
                 "ref_id": "U123",
-                "label": "Dana",
+                "label": STALE,
                 "metadata": {"conversation_id": "D123"},
             },
         ]
     )
 
-    assert [call[0] for call in calls] == ["SlackUsers", "SlackChannelHistory"]
-    assert len(result) == 2
-    assert result[0]["type"] == "channel"
+    assert [entity["type"] for entity in result] == ["channel", "user"]
+    assert result[0]["name"] == "dana-lovelace"
     assert "Can you look at &lt;escalation&gt; &amp; status?" in result[0]["content"]
-    assert result[1]["type"] == "user"
     assert "dana@example.com" in result[1]["content"]
 
 
 @pytest.mark.asyncio
-async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
+async def test_resolved_profile_text_is_escaped(monkeypatch):
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(users=[{"id": "U1", "name": "x", "display_name": "Dana <script>", "email": "d@example.com"}]),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "user", "ref_id": "U1", "label": STALE}]
+    )
+
+    assert result[0]["name"] == "Dana <script>"
+    assert 'name="Dana &lt;script&gt;"' in result[0]["content"]
+    assert "<script>" not in result[0]["content"]
+
+
+# --------------------------------------------------------------------------
+# Unresolvable entities produce nothing, never a stale-named stub
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_deactivated_user_resolves_to_no_entity(monkeypatch):
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(users=[{"id": "U1", "name": "dana", "display_name": "Dana", "is_deleted": True}]),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "user", "ref_id": "U1", "label": STALE}]
+    )
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_user_resolves_to_no_entity(monkeypatch):
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_graphql(users=[]))
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "user", "ref_id": "U404", "label": STALE}]
+    )
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_channel_not_visible_to_the_integration_resolves_to_no_entity(monkeypatch):
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(conversations=[{"id": "C999", "name": "other"}]),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "channel", "ref_id": "C123", "label": STALE}]
+    )
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_message_author_missing_from_the_directory_renders_as_unknown(monkeypatch):
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(
+            conversations=[{"id": "C123", "name": "launch"}],
+            users=[],
+            messages_by_channel={"C123": [{"user": "U404", "text": "orphaned message"}]},
+        ),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "channel", "ref_id": "C123", "label": STALE}]
+    )
+
+    assert "[unknown]: orphaned message" in result[0]["content"]
+    assert "U404" not in result[0]["content"]
+
+
+# --------------------------------------------------------------------------
+# Request-path shape
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_user_profiles_resolve_in_one_batched_call_regardless_of_ref_count(monkeypatch):
+    """Guards the N+1: users and message authors share a single SlackUsers round trip."""
     calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(
+            conversations=[{"id": "C1", "name": "one"}, {"id": "C2", "name": "two"}],
+            users=[{"id": f"U{i}", "name": f"u{i}", "display_name": f"User {i}"} for i in range(10)],
+            messages_by_channel={
+                "C1": [{"user": "U5", "text": "a"}, {"user": "U6", "text": "b"}],
+                "C2": [{"user": "U7", "text": "c"}],
+            },
+            calls=calls,
+        ),
+    )
 
-    class FakeResponse:
-        def __init__(self, payload):
-            self._payload = payload
+    await slack_context_service.get_slack_entity_contexts(
+        [{"ref_system": "slack", "ref_type": "channel", "ref_id": "C1", "label": STALE}]
+        + [{"ref_system": "slack", "ref_type": "channel", "ref_id": "C2", "label": STALE}]
+        + [{"ref_system": "slack", "ref_type": "user", "ref_id": f"U{i}", "label": STALE} for i in range(4)]
+    )
 
-        def raise_for_status(self):
-            return None
+    user_calls = [call for call in calls if call[0] == "SlackUsers"]
+    assert len(user_calls) == 1
+    # Mentioned users and every message author resolve together.
+    assert set(user_calls[0][1]["userIds"]) == {"U0", "U1", "U2", "U3", "U5", "U6", "U7"}
 
-        def json(self):
-            return self._payload
 
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
+@pytest.mark.asyncio
+async def test_channel_history_fanout_is_capped(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    channel_count = slack_context_service.MAX_CONTEXT_CHANNELS + 3
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(
+            conversations=[{"id": f"C{i}", "name": f"channel-{i}"} for i in range(channel_count)],
+            calls=calls,
+        ),
+    )
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, _exc_type, _exc, _traceback):
-            return False
-
-        async def get(self, url, headers=None, params=None):
-            method = url.rsplit("/", 1)[-1]
-            calls.append((method, params or {}))
-            assert headers == {"Authorization": "Bearer xoxb-token"}
-            if method == "conversations.history":
-                return FakeResponse(
-                    {
-                        "ok": True,
-                        "messages": [
-                            {
-                                "user": "U123",
-                                "text": "Can you review <launch> & risks?",
-                            }
-                        ],
-                    }
-                )
-            if method == "users.info":
-                return FakeResponse(
-                    {
-                        "ok": True,
-                        "user": {
-                            "id": params["user"],
-                            "name": "dana",
-                            "profile": {
-                                "display_name": "Dana",
-                                "real_name": "Dana Example",
-                                "email": "dana@example.com",
-                            },
-                        },
-                    }
-                )
-            if method == "files.info":
-                return FakeResponse(
-                    {
-                        "ok": True,
-                        "file": {
-                            "id": params["file"],
-                            "title": "Launch brief",
-                            "name": "launch.md",
-                            "mimetype": "text/markdown",
-                            "size": 128,
-                            "url_private": "https://files.slack.com/private-url",
-                        },
-                    }
-                )
-            raise AssertionError(f"Unexpected Slack API method {method}")
-
-    class FakeService:
-        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
-            assert tenant_id == "tenant-a"
-            assert slack_team_ids == ["T123"]
-            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
-
-    async def fail_execute_graphql(*_args, **_kwargs):
-        raise AssertionError("direct Slack refs should not call GraphQL")
-
-    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
-    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
-    monkeypatch.setattr(slack_context_service, "execute_graphql", fail_execute_graphql)
-
-    workspace_metadata = {
-        "team_id": "T123",
-        "workspace_name": "Acme",
-        "workspace_domain": "acme",
-    }
     result = await slack_context_service.get_slack_entity_contexts(
         [
-            {
-                "ref_system": "slack",
-                "ref_type": "public_channel",
-                "ref_id": "C123",
-                "label": "launch",
-                "metadata": workspace_metadata,
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "user",
-                "ref_id": "U123",
-                "label": "Dana",
-                "metadata": workspace_metadata,
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Launch brief",
-                "metadata": workspace_metadata,
-            },
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": f"C{i}", "label": STALE}
+            for i in range(channel_count)
         ]
     )
 
-    assert [entity["type"] for entity in result] == ["channel", "user", "file"]
-    for entity in result:
-        assert entity["team_id"] == "T123"
-        assert entity["workspace_name"] == "Acme"
-        assert entity["workspace_domain"] == "acme"
-        # Direct Slack context routes by team_id; integration_uuid is not workspace metadata.
-        assert "integration_uuid" not in entity
-    assert "Can you review &lt;launch&gt; &amp; risks?" in result[0]["content"]
-    assert "dana@example.com" in result[1]["content"]
-    assert "Launch brief" in result[2]["content"]
-    assert "files.slack.com" not in result[2]["content"]
-    assert [call[0] for call in calls] == ["conversations.history", "users.info", "users.info", "files.info"]
+    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
+    assert len(history_calls) == slack_context_service.MAX_CONTEXT_CHANNELS
+    assert len(result) == slack_context_service.MAX_CONTEXT_CHANNELS
 
 
 @pytest.mark.asyncio
-async def test_direct_slack_context_routes_multiple_team_tokens_from_one_bulk_lookup(monkeypatch):
+async def test_duplicate_channel_refs_fetch_history_once(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(conversations=[{"id": "C123", "name": "general"}], calls=calls),
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": "C123", "label": STALE},
+            {"ref_system": "slack", "ref_type": "channel", "ref_id": "C123", "label": STALE},
+        ]
+    )
+
+    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
+    assert history_calls == [
+        ("SlackChannelHistory", {"channel": "C123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT})
+    ]
+    assert len(result) == 1
+
+
+# --------------------------------------------------------------------------
+# Direct (workspace-token) path
+# --------------------------------------------------------------------------
+
+WORKSPACE_METADATA = {"team_id": "T123", "workspace_name": "Acme", "workspace_domain": "acme"}
+
+
+@pytest.mark.asyncio
+async def test_direct_path_resolves_names_from_slack(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    use_direct_slack(
+        monkeypatch,
+        {
+            "conversations.info": lambda p: {"ok": True, "channel": {"id": p["channel"], "name": "platform-alerts"}},
+            "conversations.history": lambda _p: {
+                "ok": True,
+                "messages": [{"user": "U123", "text": "Can you review <launch> & risks?"}],
+            },
+            "users.info": lambda p: {
+                "ok": True,
+                "user": {
+                    "id": p["user"],
+                    "name": "dana",
+                    "profile": {"display_name": "Dana Lovelace", "email": "dana@example.com"},
+                },
+            },
+            "files.info": lambda p: {
+                "ok": True,
+                "file": {
+                    "id": p["file"],
+                    "title": "Launch brief",
+                    "name": "launch.md",
+                    "url_private": "https://files.slack.com/private-url",
+                },
+            },
+        },
+        calls,
+    )
+    monkeypatch.setattr(
+        slack_context_service,
+        "execute_graphql",
+        fake_graphql(),  # direct path must not fall through to GraphQL
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_type": "public_channel", "ref_id": "C123", "label": STALE, "metadata": WORKSPACE_METADATA},
+            {"ref_type": "user", "ref_id": "U123", "label": STALE, "metadata": WORKSPACE_METADATA},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": WORKSPACE_METADATA},
+        ]
+    )
+
+    channel, user, file_entity = result
+    assert channel["name"] == "platform-alerts"
+    assert user["name"] == "Dana Lovelace"
+    assert file_entity["name"] == "Launch brief"
+    for entity in result:
+        assert entity["team_id"] == "T123"
+        assert entity["workspace_name"] == "Acme"
+        # Direct Slack context routes by team_id; integration_uuid is not workspace metadata.
+        assert "integration_uuid" not in entity
+        assert STALE not in entity["content"]
+    assert "Can you review &lt;launch&gt; &amp; risks?" in channel["content"]
+    assert "files.slack.com" not in file_entity["content"]
+
+
+@pytest.mark.asyncio
+async def test_direct_path_names_a_dm_by_its_counterpart(monkeypatch):
+    use_direct_slack(
+        monkeypatch,
+        {
+            "conversations.info": lambda p: {"ok": True, "channel": {"id": p["channel"], "user": "U123"}},
+            "conversations.history": lambda _p: {"ok": True, "messages": []},
+            "users.info": lambda p: {
+                "ok": True,
+                "user": {"id": p["user"], "name": "dana", "profile": {"display_name": "Dana Lovelace"}},
+            },
+        },
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_type": "direct_message", "ref_id": "D123", "label": STALE, "metadata": {"team_id": "T123"}}]
+    )
+
+    assert result[0]["name"] == "Dana Lovelace"
+    assert result[0]["content"] == "Slack channel #Dana Lovelace (D123) — no recent messages."
+
+
+@pytest.mark.asyncio
+async def test_direct_path_skips_deactivated_user(monkeypatch):
+    use_direct_slack(
+        monkeypatch,
+        {
+            "users.info": lambda p: {"ok": True, "user": {"id": p["user"], "name": "dana", "deleted": True}},
+            "files.info": lambda p: {"ok": True, "file": {"id": p["file"], "title": "Launch brief"}},
+        },
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_type": "user", "ref_id": "U1", "label": STALE, "metadata": {"team_id": "T123"}},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
+        ]
+    )
+
+    assert [entity["type"] for entity in result] == ["file"]
+
+
+@pytest.mark.asyncio
+async def test_direct_path_skips_user_lookup_failure(monkeypatch):
+    use_direct_slack(
+        monkeypatch,
+        {
+            "users.info": lambda _p: {"ok": False, "error": "user_not_found"},
+            "files.info": lambda p: {"ok": True, "file": {"id": p["file"], "title": "Launch brief"}},
+        },
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_type": "user", "ref_id": "U404", "label": STALE, "metadata": {"team_id": "T123"}},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
+        ]
+    )
+
+    assert [entity["type"] for entity in result] == ["file"]
+    assert result[0]["id"] == "F123"
+
+
+@pytest.mark.asyncio
+async def test_direct_path_channel_survives_author_profile_http_error(monkeypatch):
+    request = httpx.Request("GET", "https://slack.com/api/users.info")
+    http_error = httpx.HTTPStatusError(
+        "Slack unavailable", request=request, response=httpx.Response(500, request=request)
+    )
+    use_direct_slack(
+        monkeypatch,
+        {
+            "conversations.info": lambda p: {"ok": True, "channel": {"id": p["channel"], "name": "launch"}},
+            "conversations.history": lambda _p: {"ok": True, "messages": [{"user": "U123", "text": "Still include"}]},
+            "users.info": lambda _p: http_error,
+        },
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [{"ref_type": "public_channel", "ref_id": "C123", "label": STALE, "metadata": {"team_id": "T123"}}]
+    )
+
+    assert result[0]["name"] == "launch"
+    assert "[unknown]: Still include" in result[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_direct_path_skips_entries_without_team_id(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    use_direct_slack(
+        monkeypatch,
+        {"files.info": lambda p: {"ok": True, "file": {"id": p["file"], "title": "Launch brief"}}},
+        calls,
+    )
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {"ref_type": "user", "ref_id": "U123", "label": STALE, "metadata": {"workspace_name": "Acme"}},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
+        ]
+    )
+
+    assert [entity["type"] for entity in result] == ["file"]
+    assert calls == [("files.info", {"file": "F123"})]
+
+
+@pytest.mark.asyncio
+async def test_direct_path_routes_multiple_team_tokens_from_one_bulk_lookup(monkeypatch):
     slack_calls = []
     bulk_calls = []
-
-    class FakeResponse:
-        def __init__(self, file_id):
-            self._file_id = file_id
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {"ok": True, "file": {"id": self._file_id, "title": f"File {self._file_id}"}}
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, _exc_type, _exc, _traceback):
-            return False
-
-        async def get(self, url, headers=None, params=None):
-            assert url.endswith("/files.info")
-            slack_calls.append((headers, params))
-            return FakeResponse(params["file"])
 
     class FakeService:
         async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
@@ -246,33 +521,31 @@ async def test_direct_slack_context_routes_multiple_team_tokens_from_one_bulk_lo
                 "T456": SimpleNamespace(bot_token="xoxb-team-b"),
             }
 
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            assert url.endswith("/files.info")
+            params = params or {}
+            slack_calls.append((headers, params))
+            return _FakeResponse({"ok": True, "file": {"id": params["file"], "title": f"File {params['file']}"}})
+
     monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
-    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", _Client)
 
     result = await slack_context_service.get_slack_entity_contexts(
         [
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F456",
-                "label": "Team B file",
-                "metadata": {"team_id": "T456"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Team A file",
-                "metadata": {"team_id": "T123"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Duplicate team A file",
-                "metadata": {"team_id": "T123"},
-            },
+            {"ref_type": "file", "ref_id": "F456", "label": STALE, "metadata": {"team_id": "T456"}},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
         ]
     )
 
@@ -294,11 +567,8 @@ async def test_direct_slack_context_routes_multiple_team_tokens_from_one_bulk_lo
     ],
     ids=["missing", "disabled", "decryption"],
 )
-async def test_direct_slack_context_bulk_failure_falls_back_atomically_and_redacts(
-    monkeypatch,
-    caplog,
-    bulk_error,
-):
+async def test_direct_path_token_failure_resolves_nothing_and_redacts(monkeypatch, caplog, bulk_error):
+    """Without a workspace token a Slack file cannot be resolved, so it yields no entity."""
     calls = []
 
     class FakeService:
@@ -313,380 +583,17 @@ async def test_direct_slack_context_bulk_failure_falls_back_atomically_and_redac
     monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
     monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FailAsyncClient)
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_graphql())
 
     result = await slack_context_service.get_slack_entity_contexts(
         [
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Team A file",
-                "metadata": {"team_id": "T123"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F456",
-                "label": "Team B file",
-                "metadata": {"team_id": "T456"},
-            },
+            {"ref_type": "file", "ref_id": "F123", "label": STALE, "metadata": {"team_id": "T123"}},
+            {"ref_type": "file", "ref_id": "F456", "label": STALE, "metadata": {"team_id": "T456"}},
         ]
     )
 
     assert calls == [("tenant-a", ["T123", "T456"])]
-    assert [entity["id"] for entity in result] == ["F123", "F456"]
+    assert result == []
     assert "xoxb-secret" not in caplog.text
     if type(bulk_error) is RuntimeError:
         assert "access_token=[REDACTED]" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_direct_slack_channel_context_preserves_metadata_without_messages():
-    class FakeResponse:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {"ok": True, "messages": []}
-
-    class FakeClient:
-        async def get(self, url, headers=None, params=None):
-            assert url.endswith("/conversations.history")
-            assert headers == {"Authorization": "Bearer xoxb-token"}
-            assert params == {"channel": "C123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT}
-            return FakeResponse()
-
-    result = await slack_context_service._direct_fetch_channel_context(
-        FakeClient(),
-        bot_token="xoxb-token",
-        channel_id="C123",
-        name="launch",
-        metadata={
-            "team_id": "T123",
-            "workspace_name": "Acme",
-            "workspace_domain": "acme",
-        },
-        user_cache={},
-    )
-
-    assert result == {
-        "system": "slack",
-        "type": "channel",
-        "id": "C123",
-        "name": "launch",
-        "team_id": "T123",
-        "workspace_name": "Acme",
-        "workspace_domain": "acme",
-        "content": "Slack channel #launch (C123) — no recent messages.",
-    }
-
-
-@pytest.mark.asyncio
-async def test_slack_context_graphql_fallback_ignores_unsupported_integration_uuid(monkeypatch):
-    calls: list[tuple[str, dict]] = []
-
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
-        assert tool_name == "slack_context_service"
-        variables = variables or {}
-        calls.append((op_name, variables))
-        if op_name == "SlackUsers":
-            return {
-                "slackUsers": [
-                    {
-                        "id": "U123",
-                        "name": "dana",
-                        "display_name": "Dana",
-                    }
-                ]
-            }
-        if op_name == "SlackChannelHistory":
-            assert variables["channel"] == "C123"
-            assert "integrationUuid" not in variables
-            return {
-                "slackChannelHistory": {
-                    "conversation_id": "C123",
-                    "messages": [
-                        {
-                            "ts": "1710000000.000000",
-                            "text": "Message from fallback",
-                            "user": "U123",
-                        }
-                    ],
-                }
-            }
-        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
-
-    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "channel",
-                "ref_id": "C123",
-                "label": "general",
-                "metadata": {"integration_uuid": "slack-int-a"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "channel",
-                "ref_id": "C123",
-                "label": "general",
-                "metadata": {"integration_uuid": "slack-int-b"},
-            },
-        ]
-    )
-
-    assert len(result) == 1
-    assert result[0]["type"] == "channel"
-    assert "[Dana]: Message from fallback" in result[0]["content"]
-    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
-    assert history_calls == [
-        ("SlackChannelHistory", {"channel": "C123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT})
-    ]
-
-
-@pytest.mark.asyncio
-async def test_direct_slack_context_skips_failed_user_ref(monkeypatch):
-    class FakeResponse:
-        def __init__(self, payload):
-            self._payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self._payload
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, _exc_type, _exc, _traceback):
-            return False
-
-        async def get(self, url, headers=None, params=None):
-            method = url.rsplit("/", 1)[-1]
-            if method == "users.info":
-                return FakeResponse({"ok": False, "error": "user_not_found"})
-            if method == "files.info":
-                return FakeResponse({"ok": True, "file": {"id": params["file"], "title": "Launch brief"}})
-            raise AssertionError(f"Unexpected Slack API method {method}")
-
-    class FakeService:
-        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
-            assert tenant_id == "tenant-a"
-            assert slack_team_ids == ["T123"]
-            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
-
-    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
-    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "user",
-                "ref_id": "U404",
-                "label": "Missing user",
-                "metadata": {"team_id": "T123"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Launch brief",
-                "metadata": {"team_id": "T123"},
-            },
-        ]
-    )
-
-    assert [entity["type"] for entity in result] == ["file"]
-    assert result[0]["id"] == "F123"
-
-
-@pytest.mark.asyncio
-async def test_direct_slack_context_skips_entries_without_team_id(monkeypatch):
-    calls: list[tuple[str, dict]] = []
-
-    class FakeResponse:
-        def __init__(self, payload):
-            self._payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self._payload
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, _exc_type, _exc, _traceback):
-            return False
-
-        async def get(self, url, headers=None, params=None):
-            method = url.rsplit("/", 1)[-1]
-            calls.append((method, params or {}))
-            if method == "files.info":
-                return FakeResponse({"ok": True, "file": {"id": params["file"], "title": "Launch brief"}})
-            raise AssertionError(f"Unexpected Slack API method {method}")
-
-    class FakeService:
-        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
-            assert tenant_id == "tenant-a"
-            assert slack_team_ids == ["T123"]
-            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
-
-    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
-    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "user",
-                "ref_id": "U123",
-                "label": "Dana",
-                "metadata": {"workspace_name": "Acme"},
-            },
-            {
-                "ref_system": "slack",
-                "ref_type": "file",
-                "ref_id": "F123",
-                "label": "Launch brief",
-                "metadata": {"team_id": "T123"},
-            },
-        ]
-    )
-
-    assert [entity["type"] for entity in result] == ["file"]
-    assert calls == [("files.info", {"file": "F123"})]
-
-
-@pytest.mark.asyncio
-async def test_direct_slack_channel_context_survives_profile_http_error(monkeypatch):
-    request = httpx.Request("GET", "https://slack.com/api/users.info")
-
-    class FakeResponse:
-        def __init__(self, payload=None, *, status_error=False):
-            self._payload = payload or {}
-            self._status_error = status_error
-
-        def raise_for_status(self):
-            if self._status_error:
-                response = httpx.Response(500, request=request)
-                raise httpx.HTTPStatusError("Slack unavailable", request=request, response=response)
-
-        def json(self):
-            return self._payload
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, _exc_type, _exc, _traceback):
-            return False
-
-        async def get(self, url, headers=None, params=None):
-            method = url.rsplit("/", 1)[-1]
-            if method == "conversations.history":
-                return FakeResponse({"ok": True, "messages": [{"user": "U123", "text": "Still include this"}]})
-            if method == "users.info":
-                return FakeResponse(status_error=True)
-            raise AssertionError(f"Unexpected Slack API method {method}")
-
-    class FakeService:
-        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
-            assert tenant_id == "tenant-a"
-            assert slack_team_ids == ["T123"]
-            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
-
-    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
-    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "public_channel",
-                "ref_id": "C123",
-                "label": "launch",
-                "metadata": {"team_id": "T123"},
-            }
-        ]
-    )
-
-    assert len(result) == 1
-    assert result[0]["type"] == "channel"
-    assert "Still include this" in result[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_slack_user_context_escapes_fallback_profile_text(monkeypatch):
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
-        assert tool_name == "slack_context_service"
-        assert op_name == "SlackUsers"
-        assert variables == {"query": "Dana <script>", "limit": 5}
-        return {"slackUsers": []}
-
-    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "user",
-                "ref_id": "U<script>",
-                "label": "Dana <script>",
-            }
-        ]
-    )
-
-    assert len(result) == 1
-    assert result[0]["content"] == "Slack user Dana &lt;script&gt; (U&lt;script&gt;)."
-
-
-@pytest.mark.asyncio
-async def test_slack_context_caps_channel_history_fanout(monkeypatch):
-    calls: list[tuple[str, dict]] = []
-
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
-        assert tool_name == "slack_context_service"
-        calls.append((op_name, variables or {}))
-        if op_name == "SlackUsers":
-            return {"slackUsers": []}
-        if op_name == "SlackChannelHistory":
-            return {"slackChannelHistory": {"conversation_id": variables["channel"], "messages": []}}
-        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
-
-    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
-
-    result = await slack_context_service.get_slack_entity_contexts(
-        [
-            {
-                "ref_system": "slack",
-                "ref_type": "channel",
-                "ref_id": f"C{i}",
-                "label": f"channel-{i}",
-            }
-            for i in range(slack_context_service.MAX_CONTEXT_CHANNELS + 3)
-        ]
-    )
-
-    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
-    assert len(history_calls) == slack_context_service.MAX_CONTEXT_CHANNELS
-    assert len(result) == slack_context_service.MAX_CONTEXT_CHANNELS
