@@ -97,6 +97,14 @@ Source = "https://github.com/esconsulting-io/agentflow"
 default-groups = ["server", "dev"]
 required-version = "==0.11.7"
 package = true
+# Security floors for transitive dependencies. These are not direct imports;
+# they are pinned here so a re-lock cannot quietly drop back to a version with a
+# known advisory.
+constraint-dependencies = [
+    # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
+    # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
+    "lxml-html-clean>=0.4.5",
+]
 
 [tool.setuptools]
 include-package-data = true
