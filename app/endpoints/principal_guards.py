@@ -17,7 +17,7 @@ from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
-    is_delegated_user_exchange_principal,
+    is_delegated_principal,
 )
 import config.settings as config_settings
 from config.settings import settings
@@ -196,7 +196,7 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     if _user_has_tenant_admin_scope(current_principal):
         return
 
-    if is_delegated_user_exchange_principal(current_principal):
+    if is_delegated_principal(current_principal):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if is_dev_bypass_principal(current_principal):

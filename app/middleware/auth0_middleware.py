@@ -596,6 +596,19 @@ def _extract_namespaced_claim(claims: dict, claim_name: str) -> str | None:
     return None
 
 
+def _extract_delegated_actor_claim(claims: dict, claim_name: str) -> object | None:
+    """Return an unmodified signed actor claim so identity validation can fail closed."""
+    for prefix in _claim_prefixes():
+        claim_key = f"{prefix}{claim_name}"
+        if claim_key in claims:
+            return claims[claim_key]
+
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if isinstance(custom_claims, dict) and claim_name in custom_claims:
+        return custom_claims[claim_name]
+    return None
+
+
 def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: str | None = None) -> str | None:
     claim_value = claims.get(claim_name)
     if isinstance(claim_value, str) and claim_value.strip():
@@ -759,7 +772,52 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Machine token tenant claim does not match {SNC_TENANT_HEADER} header.",
         )
-    identity = _principal_ref(claims=claims, provider="auth0", subject=user_id, kind="service")
+    credential_identity = _principal_ref(claims=claims, provider="auth0", subject=user_id, kind="service")
+    actor_claims = {
+        "actor_user_id": _extract_delegated_actor_claim(claims, "actor_user_id"),
+        "actor_issuer": _extract_delegated_actor_claim(claims, "actor_issuer"),
+        "actor_provider": _extract_delegated_actor_claim(claims, "actor_provider"),
+    }
+    delegated_actor: DelegatedActor | None = None
+    if any(value is not None for value in actor_claims.values()):
+        if not all(value is not None for value in actor_claims.values()):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Machine token includes incomplete delegated actor claims.",
+            )
+        required_delegation_scope = settings.AUTH0_M2M_DELEGATION_REQUIRED_SCOPE.strip()
+        if not required_delegation_scope:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Machine-token delegation is not configured.",
+            )
+        token_scopes = _extract_token_scopes(claims)
+        if required_delegation_scope not in token_scopes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Machine token is missing required delegation scope: {required_delegation_scope}",
+            )
+        actor_subject = _require_authenticated_principal_id(
+            actor_claims["actor_user_id"],
+            invalid_detail="Invalid machine token: actor_user_id must be a non-empty string without padding.",
+        )
+        actor_issuer = _require_authenticated_principal_id(
+            actor_claims["actor_issuer"],
+            invalid_detail="Invalid machine token: delegated actors require signed actor_issuer.",
+        )
+        actor_provider = _require_authenticated_principal_id(
+            actor_claims["actor_provider"],
+            invalid_detail="Invalid machine token: delegated actors require signed actor_provider.",
+        )
+        effective_identity = PrincipalRef(
+            provider=actor_provider,
+            issuer=actor_issuer,
+            subject=actor_subject,
+            kind="human",
+        )
+        delegated_actor = DelegatedActor(identity=effective_identity)
+    else:
+        effective_identity = credential_identity
     tenant_name = _apply_tenant_context(
         token_tenant,
         invalid_detail="Machine token includes an invalid tenant claim.",
@@ -772,8 +830,9 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
 
     return _bind_authenticated_principal(
         AuthenticatedPrincipal(
-            identity=identity,
-            credential_identity=identity,
+            identity=effective_identity,
+            credential_identity=credential_identity,
+            delegated_actor=delegated_actor,
             email=None,
             tenant_name=tenant_name,
             name=display_name,
@@ -1293,15 +1352,15 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     )
 
 
-def is_delegated_user_exchange_principal(principal: AuthenticatedPrincipal) -> bool:
-    return principal.token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE and principal.delegated_actor is not None
+def is_delegated_principal(principal: AuthenticatedPrincipal) -> bool:
+    return principal.delegated_actor is not None
 
 
-def _require_delegated_user_exchange_scopes(
+def _require_delegated_principal_scopes(
     principal: AuthenticatedPrincipal,
     required_scopes: tuple[str, ...],
 ) -> None:
-    if not is_delegated_user_exchange_principal(principal):
+    if not is_delegated_principal(principal):
         return
     if required_scopes and set(required_scopes).issubset(principal.token_scopes):
         return
@@ -1416,7 +1475,7 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> AuthenticatedPrincipal:
     principal = await _get_current_user(request, credentials)
-    _require_delegated_user_exchange_scopes(principal, ())
+    _require_delegated_principal_scopes(principal, ())
     return principal
 
 
@@ -1508,7 +1567,7 @@ async def get_current_principal(
     security_scopes: SecurityScopes = SecurityScopes(),
 ) -> AuthenticatedPrincipal:
     principal = await _get_current_principal(request, credentials)
-    _require_delegated_user_exchange_scopes(principal, tuple(security_scopes.scopes))
+    _require_delegated_principal_scopes(principal, tuple(security_scopes.scopes))
     return principal
 
 

@@ -493,6 +493,7 @@ class Settings(BaseSettings):
     AUTH0_USER_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES: str | None = None
     AUTH0_M2M_REQUIRED_SCOPE: str | None = None
+    AUTH0_M2M_DELEGATION_REQUIRED_SCOPE: str = "agentflow:delegate"
     AUTH_SERVICE_ISSUER: str | None = None
     AUTH_SERVICE_AUDIENCE: str | None = None
     AUTH_SERVICE_JWKS_URL: str | None = None
