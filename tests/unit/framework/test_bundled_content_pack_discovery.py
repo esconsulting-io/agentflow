@@ -17,6 +17,7 @@ _PACK_BLOCK_AGENTS = {
     "crm_context": [MAIN_AGENT_NAME, "RecordsAgent"],
     "crm_field_mappings": ["RecordsAgent"],
     "slack_integration_status": [MAIN_AGENT_NAME, "SlackAgent"],
+    "tasks_overview": [MAIN_AGENT_NAME, "TasksAgent"],
 }
 
 

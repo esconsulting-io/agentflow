@@ -5,7 +5,7 @@ description: XML syntax for entity mentions in responses
 **Entity mentions:**
 `<mention type="TYPE" id="ID" name="DISPLAY_NAME" />`
 Use mention tags when referencing known entities inline. The UI renders them as clickable interactive badges (like @-mentions).
-Supported types:
+Supported types (always available):
 - `knowledge_base`: required `id`, `name`
 - `file`: required `id`, `name`
 - `account`: required `id`, `name`
