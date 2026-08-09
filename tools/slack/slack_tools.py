@@ -152,7 +152,6 @@ async def _execute_slack_graphql(
         action=action,
         payload=payload,
         tool_name=tool_name,
-        graphql_execute=execute_graphql,
         fallback_execute=lambda: execute_graphql(operation_name, query, variables, tool_name=tool_name),
     )
 

@@ -12,6 +12,13 @@ from typing import Any
 
 from framework.context.tool_context import get_effective_user_subject, get_tenant_id
 from framework.exceptions import ToolError
+from framework.integrations.shared_provider import (
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationConsumer,
+    SharedIntegrationSubject,
+    require_shared_integration_provider,
+)
 from framework.integrations.shared_transport import (
     SHARED_INTEGRATION_REST_ACTION_PATH,
     RestPostJsonFn,
@@ -22,25 +29,9 @@ from framework.integrations.shared_transport import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
 
-INTEGRATION_ACTION_EXECUTE_MUTATION = """
-mutation IntegrationActionExecute($input: IntegrationActionExecuteInput!) {
-  integrationActionExecute(input: $input) {
-    providerId
-    action
-    ownerPlatform
-    ok
-    data
-    error
-    reasonCode
-  }
-}
-"""
-
-GraphQLExecuteFn = Callable[..., Awaitable[dict[str, Any]]]
 FallbackExecuteFn = Callable[[], Awaitable[dict[str, Any]]]
 
 
@@ -53,7 +44,6 @@ async def execute_shared_integration_action(
     tool_name: str,
     transport: SharedIntegrationTransport = "graphql",
     rest_base_url: str | None = None,
-    graphql_execute: GraphQLExecuteFn = execute_graphql,
     rest_post_json: RestPostJsonFn | None = None,
     fallback_execute: FallbackExecuteFn | None = None,
 ) -> dict[str, Any]:
@@ -72,31 +62,21 @@ async def execute_shared_integration_action(
             error_type="INTEGRATION_ACTION_HUMAN_PRINCIPAL_REQUIRED",
         )
 
-    input_payload: dict[str, Any] = {
-        "providerId": provider_id,
-        "capability": capability,
-        "action": action,
-        "payload": payload,
-        "consumer": {
-            "platform": "agentflow",
-            "surface": "tool_runtime",
-        },
-        "subject": {
-            key: value
-            for key, value in (
-                ("tenantId", get_tenant_id()),
-                ("userId", user_subject),
-            )
-            if value
-        },
-    }
+    request = SharedIntegrationActionRequest(
+        provider_id=provider_id,
+        capability=capability,
+        action=action,
+        payload=payload,
+        consumer=SharedIntegrationConsumer(platform="agentflow", surface="tool_runtime"),
+        subject=SharedIntegrationSubject(tenant_id=get_tenant_id(), user_id=user_subject),
+        tool_name=tool_name,
+    )
 
     try:
-        action_payload = await _execute_shared_action_contract(
-            input_payload,
+        action_result = await _execute_shared_action_contract(
+            request,
             transport=transport,
             rest_base_url=rest_base_url,
-            graphql_execute=graphql_execute,
             rest_post_json=rest_post_json,
             tool_name=tool_name,
         )
@@ -117,9 +97,11 @@ async def execute_shared_integration_action(
             return await fallback_execute()
         raise
 
-    if action_payload.get("ok") is not True:
-        reason_code = _optional_text(action_payload.get("reasonCode"))
-        error_message = redact_text(str(action_payload.get("error") or reason_code or "unknown error"), max_chars=500)
+    if not action_result.ok:
+        error_message = redact_text(
+            str(action_result.error or action_result.reason_code or "unknown error"),
+            max_chars=500,
+        )
         raise ToolError(
             f"Shared integration action failed: {error_message}",
             tool_name=tool_name,
@@ -127,56 +109,46 @@ async def execute_shared_integration_action(
                 "provider_id": provider_id,
                 "capability": capability,
                 "action": action,
-                "reason_code": reason_code,
-                "owner_platform": _optional_text(action_payload.get("ownerPlatform")),
+                "reason_code": action_result.reason_code,
+                "owner_platform": action_result.owner_platform,
             },
             error_type="INTEGRATION_ACTION_FAILED",
         )
 
-    result_data = action_payload.get("data")
-    if not isinstance(result_data, dict):
+    if action_result.data is None:
         raise ToolError(
             "Shared integration action data is malformed",
             tool_name=tool_name,
             error_type="INTEGRATION_ACTION_MALFORMED_RESPONSE",
         )
 
-    return result_data
+    return action_result.data
 
 
 async def _execute_shared_action_contract(
-    input_payload: dict[str, Any],
+    request: SharedIntegrationActionRequest,
     *,
     transport: SharedIntegrationTransport,
     rest_base_url: str | None,
-    graphql_execute: GraphQLExecuteFn,
     rest_post_json: RestPostJsonFn | None,
     tool_name: str,
-) -> dict[str, Any]:
+) -> SharedIntegrationActionResult:
     transport = validate_shared_integration_transport(transport)
     if transport == "graphql":
-        data = await graphql_execute(
-            "IntegrationActionExecute",
-            INTEGRATION_ACTION_EXECUTE_MUTATION,
-            {"input": input_payload},
-            tool_name=tool_name,
-            timeout=30.0,
-            max_attempts=1,
-        )
-        action_payload = data.get("integrationActionExecute")
-    else:
-        rest_url = resolve_shared_integration_rest_url(
-            rest_base_url,
-            SHARED_INTEGRATION_REST_ACTION_PATH,
-            tool_name=tool_name,
-        )
-        action_payload = await execute_shared_integration_rest_json(
-            url=rest_url,
-            payload=input_payload,
-            tool_name=tool_name,
-            timeout=30.0,
-            rest_post_json=rest_post_json,
-        )
+        return await require_shared_integration_provider().execute_action(request)
+
+    rest_url = resolve_shared_integration_rest_url(
+        rest_base_url,
+        SHARED_INTEGRATION_REST_ACTION_PATH,
+        tool_name=tool_name,
+    )
+    action_payload = await execute_shared_integration_rest_json(
+        url=rest_url,
+        payload=_action_request_payload(request),
+        tool_name=tool_name,
+        timeout=30.0,
+        rest_post_json=rest_post_json,
+    )
 
     if not isinstance(action_payload, dict):
         raise ToolError(
@@ -184,7 +156,39 @@ async def _execute_shared_action_contract(
             tool_name=tool_name,
             error_type="INTEGRATION_ACTION_MALFORMED_RESPONSE",
         )
-    return action_payload
+    ok = action_payload.get("ok") is True
+    result_data = action_payload.get("data")
+    if ok and not isinstance(result_data, dict):
+        raise ToolError(
+            "Shared integration action data is malformed",
+            tool_name=tool_name,
+            error_type="INTEGRATION_ACTION_MALFORMED_RESPONSE",
+        )
+    return SharedIntegrationActionResult(
+        ok=ok,
+        data=result_data if isinstance(result_data, dict) else None,
+        owner_platform=_optional_text(action_payload.get("ownerPlatform")),
+        error=_optional_text(action_payload.get("error")),
+        reason_code=_optional_text(action_payload.get("reasonCode")),
+    )
+
+
+def _action_request_payload(request: SharedIntegrationActionRequest) -> dict[str, Any]:
+    return {
+        "providerId": request.provider_id,
+        "capability": request.capability,
+        "action": request.action,
+        "payload": request.payload,
+        "consumer": {"platform": request.consumer.platform, "surface": request.consumer.surface},
+        "subject": {
+            key: value
+            for key, value in (
+                ("tenantId", request.subject.tenant_id),
+                ("userId", request.subject.user_id),
+            )
+            if value
+        },
+    }
 
 
 def _validate_text(value: str, field_name: str) -> str:

@@ -2,6 +2,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_bearer_token
 from framework.exceptions import ToolError
+from framework.integrations import shared_graphql_provider
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.slack import slack_tools
 
@@ -270,6 +271,7 @@ async def test_list_slack_channels_can_route_through_shared_action(
 
     monkeypatch.setattr(slack_tools, "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED", True)
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
 
     result = await slack_tools.list_slack_channels(query="general")
 

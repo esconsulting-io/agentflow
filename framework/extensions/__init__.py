@@ -50,11 +50,27 @@ from framework.integrations.manifests import (
     register_integration_manifest,
 )
 from framework.integrations.probes import ProbeResult, register_integration_probe
+from framework.integrations.shared_provider import (
+    DuplicateSharedIntegrationProviderError,
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationCapabilityGrant,
+    SharedIntegrationConsumer,
+    SharedIntegrationGrant,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantRequirement,
+    SharedIntegrationGrantResult,
+    SharedIntegrationProvider,
+    SharedIntegrationProviderUnavailableError,
+    SharedIntegrationSubject,
+    register_shared_integration_provider,
+)
 
 __all__ = [
     "EXTENSION_API_VERSION",
     "AgentFlowExtension",
     "DuplicateExtensionError",
+    "DuplicateSharedIntegrationProviderError",
     "DuplicateWorkflowEventProviderError",
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
@@ -75,6 +91,17 @@ __all__ = [
     "GoalWorkflowPrimitiveType",
     "RequestUserProfile",
     "RequestUserProfileProvider",
+    "SharedIntegrationActionRequest",
+    "SharedIntegrationActionResult",
+    "SharedIntegrationCapabilityGrant",
+    "SharedIntegrationConsumer",
+    "SharedIntegrationGrant",
+    "SharedIntegrationGrantRequest",
+    "SharedIntegrationGrantRequirement",
+    "SharedIntegrationGrantResult",
+    "SharedIntegrationProvider",
+    "SharedIntegrationProviderUnavailableError",
+    "SharedIntegrationSubject",
     "WorkflowEventProvider",
     "WorkflowEventProviderError",
     "WorkflowEventProviderUnavailableError",
@@ -92,5 +119,6 @@ __all__ = [
     "register_request_user_profile_provider",
     "register_integration_manifest",
     "register_integration_probe",
+    "register_shared_integration_provider",
     "register_workflow_event_provider",
 ]

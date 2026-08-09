@@ -3,6 +3,7 @@ import pytest
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.identity.principal import DelegatedActor, PrincipalRef
+from framework.integrations import shared_graphql_provider
 from framework.integrations.shared_actions import execute_shared_integration_action
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
@@ -17,7 +18,7 @@ def integration_action_context():
     clear_context()
 
 
-async def test_execute_shared_integration_action_builds_contract_payload() -> None:
+async def test_execute_shared_integration_action_builds_contract_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
     actor = PrincipalRef(
@@ -62,13 +63,14 @@ async def test_execute_shared_integration_action_builds_contract_payload() -> No
             }
         }
 
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+
     result = await execute_shared_integration_action(
         provider_id="slack",
         capability="message_send",
         action="slack.messages.send",
         payload={"channel": "C123", "text": "hello"},
         tool_name="send_slack_message",
-        graphql_execute=fake_execute_graphql,
     )
 
     assert result == {"sendSlackMessage": {"ok": True}}
@@ -133,7 +135,7 @@ async def test_execute_shared_integration_action_calls_rest_contract() -> None:
     }
 
 
-async def test_execute_shared_integration_action_rejects_machine_principal() -> None:
+async def test_execute_shared_integration_action_rejects_machine_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-1",
@@ -143,6 +145,8 @@ async def test_execute_shared_integration_action_rejects_machine_principal() -> 
     async def fake_execute_graphql(*_args, **_kwargs):
         raise AssertionError("shared action contract should not run without a human principal")
 
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+
     with pytest.raises(ToolError, match="authenticated human principal"):
         await execute_shared_integration_action(
             provider_id="slack",
@@ -150,11 +154,12 @@ async def test_execute_shared_integration_action_rejects_machine_principal() -> 
             action="slack.messages.send",
             payload={"channel": "C123", "text": "hello"},
             tool_name="send_slack_message",
-            graphql_execute=fake_execute_graphql,
         )
 
 
-async def test_execute_shared_integration_action_falls_back_when_endpoint_missing() -> None:
+async def test_execute_shared_integration_action_falls_back_when_endpoint_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[str] = []
 
     async def fake_execute_graphql(*_args, **_kwargs):
@@ -170,13 +175,14 @@ async def test_execute_shared_integration_action_falls_back_when_endpoint_missin
         calls.append("fallback")
         return {"slackUsers": []}
 
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+
     result = await execute_shared_integration_action(
         provider_id="slack",
         capability="users_read",
         action="slack.users.list",
         payload={"query": "Jane"},
         tool_name="find_slack_users",
-        graphql_execute=fake_execute_graphql,
         fallback_execute=fallback_execute,
     )
 
@@ -216,7 +222,9 @@ async def test_execute_shared_integration_action_falls_back_when_rest_endpoint_m
     assert calls == ["shared", "fallback"]
 
 
-async def test_execute_shared_integration_action_does_not_fallback_on_action_errors() -> None:
+async def test_execute_shared_integration_action_does_not_fallback_on_action_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def fake_execute_graphql(*_args, **_kwargs):
         raise ToolError(
             "GraphQL responded with errors: Action slack.messages.send requires capability message_send.",
@@ -228,6 +236,8 @@ async def test_execute_shared_integration_action_does_not_fallback_on_action_err
     async def fallback_execute():
         raise AssertionError("fallback should not run for supported endpoint action errors")
 
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+
     with pytest.raises(ToolError, match="requires capability"):
         await execute_shared_integration_action(
             provider_id="slack",
@@ -235,6 +245,5 @@ async def test_execute_shared_integration_action_does_not_fallback_on_action_err
             action="slack.messages.send",
             payload={"channel": "C123", "text": "hello"},
             tool_name="send_slack_message",
-            graphql_execute=fake_execute_graphql,
             fallback_execute=fallback_execute,
         )

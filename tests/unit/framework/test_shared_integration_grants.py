@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.integrations import shared_grants
+from framework.integrations import shared_graphql_provider
 from framework.integrations.shared_grants import (
     SharedIntegrationGrantRequirement,
     resolve_shared_integration_grants,
@@ -44,7 +44,7 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
             }
         }
 
-    monkeypatch.setattr(shared_grants, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
@@ -141,7 +141,7 @@ async def test_resolve_shared_integration_grants_skips_without_verified_human_id
     async def fail_execute_graphql(*_args, **_kwargs):
         raise AssertionError("GraphQL should not be called without a user bearer token")
 
-    monkeypatch.setattr(shared_grants, "execute_graphql", fail_execute_graphql)
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fail_execute_graphql)
     clear_context()
 
     grants = await resolve_shared_integration_grants(
@@ -163,7 +163,7 @@ async def test_resolve_shared_integration_grants_propagates_lookup_error(
     async def fail_execute_graphql(*_args, **_kwargs):
         raise RuntimeError("upstream unavailable")
 
-    monkeypatch.setattr(shared_grants, "execute_graphql", fail_execute_graphql)
+    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fail_execute_graphql)
     set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         with pytest.raises(RuntimeError, match="upstream unavailable"):
