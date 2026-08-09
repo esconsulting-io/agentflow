@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_effective_user_subject
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.llm.model_registry import LLMGenerationConfig
@@ -71,16 +71,14 @@ MeetingAttachmentList = Annotated[list[MeetingAttachment], Field(max_length=MAX_
 # ---------- Helpers ----------
 
 
-def _current_user_id_for_calendar(*, tool_name: str) -> str:
-    user_id = get_user_id()
-    if not isinstance(user_id, str) or not user_id.strip():
+def _require_current_human_subject_for_calendar(*, tool_name: str) -> None:
+    if get_effective_user_subject() is None:
         raise ToolError(
             "Current user context is required to scope calendar results.",
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    return user_id.strip()
 
 
 def _parse_optional_iso_datetime(value: Any) -> datetime | None:
@@ -209,7 +207,7 @@ def _validate_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> 
         if rep_id == GLOBAL_REP_ID:
             return []
         if rep_id == SELF_REP_ID:
-            rep_id = _current_user_id_for_calendar(tool_name=tool_name)
+            _require_current_human_subject_for_calendar(tool_name=tool_name)
 
         if rep_id in validated:
             raise ToolError(f"rep_ids contains duplicate id `{rep_id}`", tool_name=tool_name)
@@ -1075,7 +1073,13 @@ async def search_meetings(
         if validated_rep_ids:
             search_input["attendeeUserIds"] = validated_rep_ids
     elif record_id is None:
-        search_input["attendeeUserIds"] = [_current_user_id_for_calendar(tool_name=tool_name)]
+        _require_current_human_subject_for_calendar(tool_name=tool_name)
+        search_input["attendeeUserIds"] = [SELF_REP_ID]
+
+    if response_status == "accepted" and attendee_email is None:
+        accepted_by_user_ids = search_input.get("attendeeUserIds")
+        if accepted_by_user_ids:
+            search_input["acceptedByUserIds"] = accepted_by_user_ids
 
     es_filters: list[dict[str, Any]] = []
     if start_date_time is not None:
@@ -1175,7 +1179,7 @@ async def check_availability(
     )
 
     search_input: dict[str, Any] = {
-        "attendeeUserIds": [_current_user_id_for_calendar(tool_name="check_availability")],
+        "attendeeUserIds": [SELF_REP_ID],
         "filters": [
             {"range": {"startDateTime": {"lte": end_date_time}}},
             {"range": {"endDateTime": {"gte": start_date_time}}},
@@ -1183,6 +1187,7 @@ async def check_availability(
         "sorting": {"field": "startDateTime", "order": "asc"},
         "limit": 200,
     }
+    _require_current_human_subject_for_calendar(tool_name=tool_name)
     data = await execute_graphql(
         "AvailabilitySearch",
         AVAILABILITY_SEARCH_QUERY,

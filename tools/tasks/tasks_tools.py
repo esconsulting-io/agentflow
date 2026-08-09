@@ -7,7 +7,7 @@ from pydantic import Field
 
 from framework import ToolRuntimeContext
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_agent_name, get_user_id
+from framework.context.tool_context import get_agent_name, get_effective_user_subject
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -193,25 +193,23 @@ def _validate_id_list(
     return validated
 
 
-def _current_user_id(*, tool_name: str) -> str:
-    user_id = get_user_id()
-    if not isinstance(user_id, str) or not user_id:
+def _require_current_human_subject(*, tool_name: str) -> None:
+    if get_effective_user_subject() is None:
         raise ToolError(
             "Current user context is required for task user scoping.",
             tool_name=tool_name,
             error_type="VALIDATION_ERROR",
             is_retryable=False,
         )
-    return user_id
 
 
 def _current_user_scope_filters(current_user_scope: TaskUserScope, *, tool_name: str) -> dict[str, list[str]]:
-    current_user_id = _current_user_id(tool_name=tool_name)
+    _require_current_human_subject(tool_name=tool_name)
     filters: dict[str, list[str]] = {}
     if current_user_scope in {"assigned_or_created_by_me", "assigned_to_me"}:
-        filters["assignees"] = [current_user_id]
+        filters["assignees"] = ["self"]
     if current_user_scope in {"assigned_or_created_by_me", "created_by_me"}:
-        filters["createdBy"] = [current_user_id]
+        filters["createdBy"] = ["self"]
     return filters
 
 

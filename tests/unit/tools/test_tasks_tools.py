@@ -109,7 +109,7 @@ async def test_get_task_uses_current_user_tasks_page_scope(monkeypatch):
         monkeypatch,
         {"tasks": {"data": [{"uuid": "task-1", "name": "Visible task"}]}},
     )
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     result = await tasks_tools.get_task("task-1")
 
@@ -121,8 +121,8 @@ async def test_get_task_uses_current_user_tasks_page_scope(monkeypatch):
             "offset": 0,
             "limit": 1,
             "uuids": ["task-1"],
-            "assignees": ["user-1"],
-            "createdBy": ["user-1"],
+            "assignees": ["self"],
+            "createdBy": ["self"],
         }
     }
 
@@ -133,7 +133,7 @@ async def test_get_task_requires_user_context(monkeypatch):
         raise AssertionError("GraphQL should not run without current user context")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: None)
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: None)
 
     with pytest.raises(ToolError, match="Current user context"):
         await tasks_tools.get_task("task-1")
@@ -142,7 +142,7 @@ async def test_get_task_requires_user_context(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_task_rejects_not_visible_task(monkeypatch):
     _stub_execute_graphql(monkeypatch, {"tasks": {"data": []}})
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError) as exc_info:
         await tasks_tools.get_task("task-1")
@@ -164,7 +164,7 @@ async def test_get_task_rejects_not_visible_task(monkeypatch):
 )
 async def test_get_task_rejects_malformed_lookup_response(monkeypatch, payload):
     _stub_execute_graphql(monkeypatch, payload)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError) as exc_info:
         await tasks_tools.get_task("task-1")
@@ -178,7 +178,7 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
         monkeypatch,
         {"tasks": {"data": [], "pagination": {"total": 0, "offset": 5, "limit": 200}}},
     )
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     result = await tasks_tools.list_tasks(
         completed=False,
@@ -197,7 +197,7 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
             "offset": 5,
             "limit": 200,
             "completed": False,
-            "assignees": ["user-1"],
+            "assignees": ["self"],
             "uuids": ["task-1", "task-2"],
             "sorting": {"field": "priority", "order": "asc"},
         }
@@ -210,7 +210,7 @@ async def test_list_tasks_defaults_to_current_user_assigned_scope(monkeypatch):
         monkeypatch,
         {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT}}},
     )
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     await tasks_tools.list_tasks(completed=False)
 
@@ -219,7 +219,7 @@ async def test_list_tasks_defaults_to_current_user_assigned_scope(monkeypatch):
             "offset": 0,
             "limit": tasks_tools.DEFAULT_TASK_LIMIT,
             "completed": False,
-            "assignees": ["user-1"],
+            "assignees": ["self"],
         }
     }
 
@@ -228,8 +228,8 @@ async def test_list_tasks_defaults_to_current_user_assigned_scope(monkeypatch):
 @pytest.mark.parametrize(
     ("scope", "expected_filter"),
     [
-        ("assigned_to_me", {"assignees": ["user-1"]}),
-        ("created_by_me", {"createdBy": ["user-1"]}),
+        ("assigned_to_me", {"assignees": ["self"]}),
+        ("created_by_me", {"createdBy": ["self"]}),
     ],
 )
 async def test_list_tasks_supports_current_user_scope_variants(monkeypatch, scope, expected_filter):
@@ -237,7 +237,7 @@ async def test_list_tasks_supports_current_user_scope_variants(monkeypatch, scop
         monkeypatch,
         {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT}}},
     )
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     await tasks_tools.list_tasks(current_user_scope=scope)
 
@@ -256,7 +256,7 @@ async def test_list_tasks_requires_user_context_for_current_user_scope(monkeypat
         raise AssertionError("GraphQL should not run without current user context")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: None)
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: None)
 
     with pytest.raises(ToolError, match="Current user context"):
         await tasks_tools.list_tasks()
@@ -388,7 +388,7 @@ async def test_task_due_at_flow_uses_due_at_public_parameter(monkeypatch):
         raise AssertionError(f"unexpected operation {operation_name}")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     await tasks_tools.create_task(name="Follow up", due_at="2026-05-22T10:00:00Z")
     await tasks_tools.list_tasks(due_at="2026-05-22T10:00:00Z")
@@ -651,7 +651,7 @@ async def test_task_mutations_require_visible_task(monkeypatch, tool_name):
         raise AssertionError("Mutation should not run for a task outside the current user's scope")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError, match="not visible") as exc_info:
         if tool_name == "update_task":
@@ -667,8 +667,8 @@ async def test_task_mutations_require_visible_task(monkeypatch, tool_name):
             "offset": 0,
             "limit": 1,
             "uuids": ["task-1"],
-            "assignees": ["user-1"],
-            "createdBy": ["user-1"],
+            "assignees": ["self"],
+            "createdBy": ["self"],
         }
     }
 
@@ -682,7 +682,7 @@ async def test_task_mutations_reject_malformed_lookup_response(monkeypatch, tool
         raise AssertionError("Mutation should not run after a malformed visibility lookup")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError) as exc_info:
         if tool_name == "update_task":
@@ -713,7 +713,7 @@ async def test_update_task_returns_single_final_task_payload(monkeypatch):
         return {payload_key: {"task": {"uuid": "task-1", "lastOperation": operation_name}}}
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     result = await tasks_tools.update_task(
         uuid="task-1",
@@ -744,7 +744,7 @@ async def test_update_task_returns_applied_fields_for_subset_update(monkeypatch)
         raise AssertionError(f"Unexpected operation: {operation_name}")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     result = await tasks_tools.update_task(uuid="task-1", name="Updated")
 
@@ -778,7 +778,7 @@ async def test_set_task_completion_is_idempotent_when_state_already_matches(
         raise AssertionError("Completion mutation should not run when task already has requested state")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     first_result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
     second_result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
@@ -813,7 +813,7 @@ async def test_set_task_completion_toggles_once_when_state_differs(
         raise AssertionError(f"Unexpected operation: {operation_name}")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
 
@@ -838,7 +838,7 @@ async def test_set_task_completion_rejects_post_mutation_state_mismatch(monkeypa
         raise AssertionError(f"Unexpected operation: {operation_name}")
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError) as exc_info:
         await tasks_tools.set_task_completion("task-1", completed=True)
@@ -866,7 +866,7 @@ async def test_update_task_reports_partial_side_effects(monkeypatch):
         return {"changeTaskName": {"task": {"uuid": "task-1", "name": "Updated"}}}
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks_tools, "get_effective_user_subject", lambda: "auth0|user-1")
 
     with pytest.raises(ToolError) as exc_info:
         await tasks_tools.update_task(

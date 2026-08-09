@@ -4,7 +4,13 @@ import json
 
 import pytest
 
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import (
+    build_internal_proxy_principal,
+    build_service_principal,
+    clear_context,
+    set_auth_principal,
+    set_tenant_context,
+)
 from framework.exceptions import ToolError
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import LiteLLMService
@@ -744,10 +750,91 @@ async def test_search_meetings_defaults_calendar_wide_scope_to_current_user(monk
         start_date_time="2026-05-20T00:00:00+00:00",
         end_date_time="2026-05-21T00:00:00+00:00",
     )
-    assert captured["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|calendar-user")]
+    assert captured["input"]["attendeeUserIds"] == ["self"]
 
     await meetings_tools.search_meetings(rep_ids=["self"])
-    assert captured["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|calendar-user")]
+    assert captured["input"]["attendeeUserIds"] == ["self"]
+
+    await meetings_tools.search_meetings(rep_ids=["self"], response_status="accepted")
+    assert captured["input"]["acceptedByUserIds"] == ["self"]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_preserves_self_and_explicit_teammate_filters(monkeypatch):
+    captured: dict = {}
+    _set_calendar_user()
+
+    async def fake_execute_graphql(_operation_name, _query, variables, **_kwargs):
+        captured["input"] = variables["input"]
+        return _empty_meeting_search_response()
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    await meetings_tools.search_meetings(rep_ids=["self", "teammate-user-id"])
+
+    assert captured["input"]["attendeeUserIds"] == ["self", "teammate-user-id"]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_requires_human_subject_for_self_scope(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("GraphQL should not run without a human subject")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(meetings_tools, "get_effective_user_subject", lambda: None)
+
+    with pytest.raises(ToolError, match="Current user context"):
+        await meetings_tools.search_meetings(rep_ids=["self"])
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_accepts_delegated_human_for_self_scope(monkeypatch):
+    captured: dict = {}
+    user_id = canonical_test_user_id("auth0|delegated-calendar-user")
+    principal = build_internal_proxy_principal(tenant_id="tenant-a", user_id=user_id)
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id=user_id,
+        auth_principal=principal,
+    )
+
+    async def fake_execute_graphql(_operation_name, _query, variables, **_kwargs):
+        captured["input"] = variables["input"]
+        return _empty_meeting_search_response()
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    await meetings_tools.search_meetings(rep_ids=["self"])
+
+    assert captured["input"]["attendeeUserIds"] == ["self"]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_rejects_service_principal_for_self_scope(monkeypatch):
+    set_tenant_context("tenant-a")
+    set_auth_principal(build_service_principal(tenant_id="tenant-a"))
+
+    async def fake_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("GraphQL should not run for a service principal")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="Current user context"):
+        await meetings_tools.search_meetings(rep_ids=["self"])
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_rejects_duplicate_self_filter(monkeypatch):
+    _set_calendar_user()
+
+    async def fake_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("GraphQL should not run for duplicate rep IDs")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="duplicate id `self`"):
+        await meetings_tools.search_meetings(rep_ids=["self", "self"])
 
 
 @pytest.mark.asyncio
@@ -1160,7 +1247,7 @@ async def test_check_availability_scopes_busy_blocks_to_current_user(monkeypatch
     assert result["total_free_slots"] == 1
     assert captured["operation_name"] == "AvailabilitySearch"
     assert captured["kwargs"]["tool_name"] == "check_availability"
-    assert captured["variables"]["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|availability-user")]
+    assert captured["variables"]["input"]["attendeeUserIds"] == ["self"]
 
 
 @pytest.mark.asyncio
