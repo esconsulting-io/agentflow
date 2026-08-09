@@ -81,7 +81,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "edit_settings",
         "generate_account_recommendations",
         "get_account_activity_timeline",
-        "get_account_health",
         "get_churn_likelihood",
         "get_contact_activity_timeline",
         "get_current_weather",

@@ -6,10 +6,7 @@ from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.exceptions import ToolError, ToolValidationError
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result, load_skill, plan_update, planning, reflection
-from tools.research.account_research import (
-    account_health,
-    account_recommendations,
-)
+from tools.research.account_research import account_recommendations
 from tools.research.account_research.sources import opencorporates
 
 pytestmark = [pytest.mark.unit]
@@ -148,25 +145,3 @@ async def test_reflection_rejects_empty_response_before_llm(monkeypatch: pytest.
             runtime=build_tool_runtime_context(call_id="call_reflection"),
         ):
             pass
-
-
-@pytest.mark.asyncio
-async def test_shared_account_id_contract_rejects_whitespace_before_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_execute_graphql(*args, **kwargs):
-        raise AssertionError("GraphQL should not run for invalid account ids")
-
-    monkeypatch.setattr(account_health, "execute_graphql", fake_execute_graphql)
-
-    with pytest.raises(ToolError, match="canonical Syncly account UUID"):
-        await account_health.get_account_health(f" {_ACCOUNT_ID}")
-
-
-@pytest.mark.asyncio
-async def test_account_health_rejects_missing_nonnullable_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_execute_graphql(*args, **kwargs):
-        return {"accountHealth": {"riskLevel": "medium"}}
-
-    monkeypatch.setattr(account_health, "execute_graphql", fake_execute_graphql)
-
-    with pytest.raises(ToolError, match="healthScore"):
-        await account_health.get_account_health(_ACCOUNT_ID)

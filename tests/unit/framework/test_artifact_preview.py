@@ -68,14 +68,6 @@ def test_compute_artifact_preview_returns_none_for_unknown_type():
     assert compute_artifact_preview("unknown_type_xyz", {"foo": "bar"}) is None
 
 
-def test_compute_artifact_preview_raises_on_non_dict_content_for_registered_type():
-    # Corrupt (non-dict) content for a registered type must surface loudly
-    # rather than silently coercing to an empty, misleading preview.
-    for bad_content in ([{"foo": "bar"}], "corrupt", 42, None):
-        with pytest.raises(TypeError, match="must be a dict to summarize"):
-            compute_artifact_preview("account_health", bad_content)
-
-
 @pytest.mark.parametrize(
     "artifact_type",
     sorted(t for t in MINIMAL_CONTENT_BY_TYPE if t in _DEFAULTS),
@@ -121,36 +113,6 @@ def test_crm_batch_change_preview_waits_for_complete_summary_fields(content: dic
     preview = compute_artifact_preview("crm_batch_change", content)
 
     assert preview == {"title": "Batch CRM update", "subtitle": "Review required"}
-
-
-def test_account_health_preview_includes_agent_context_details():
-    content = {
-        "account_id": "acct_123",
-        "risk_level": "high",
-        "health_score": 31,
-        "assessment": "Adoption has dropped and renewal sentiment is negative.",
-        "signals": [
-            {"name": "Usage", "value": "Down 22%", "status": "negative"},
-            {"name": "Exec engagement", "value": "No sponsor activity", "status": "warning"},
-        ],
-        "risk_factors": [
-            {"label": "Renewal in 30 days with no mutual plan", "severity": "high"},
-            {"label": "Support escalations increased", "severity": "medium"},
-        ],
-        "generated_at": "2026-05-07T12:00:00Z",
-    }
-
-    preview = compute_artifact_preview("account_health", content)
-
-    assert preview is not None
-    assert preview["title"] == "Account Health"
-    assert preview["subtitle"] == "high risk · score 31"
-    assert preview["assessment"] == content["assessment"]
-    assert preview["signals"] == content["signals"]
-    assert preview["risk_factors"] == content["risk_factors"]
-    assert preview["generated_at"] == content["generated_at"]
-    assert preview["signal_count"] == 2
-    assert preview["risk_factor_count"] == 2
 
 
 def test_records_table_preview_infers_object_type_from_records():

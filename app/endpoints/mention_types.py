@@ -36,6 +36,7 @@ from framework.mentions.models import (
     MentionTriggerOption,
 )
 from framework.mentions.providers import (
+    MentionDataObjectCatalogProvider,
     MentionProviderError,
     MentionSourceUnavailableError,
     filter_available_mention_definitions,
@@ -192,13 +193,11 @@ async def _require_source_available(definition: MentionDefinition) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _get_syncly_data_object_provider():
-    from content_packs.syncly.mentions.data_object_provider import SynclyDataObjectMentionProvider
-
+def _get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
     get_builtin_mention_definitions()
     provider = get_provider(_SYNCLY_DATA_OBJECT_PROVIDER_KEY)
-    if not isinstance(provider, SynclyDataObjectMentionProvider):
-        raise MentionProviderError("Registered Syncly data-object mention provider has an incompatible implementation.")
+    if not isinstance(provider, MentionDataObjectCatalogProvider):
+        raise MentionProviderError("Registered provider has an incompatible data-object catalog implementation.")
     return provider
 
 
@@ -348,7 +347,7 @@ async def _list_mention_data_object_catalog(
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
-        provider = _get_syncly_data_object_provider()
+        provider = _get_data_object_catalog_provider()
     except MentionProviderError as exc:
         if not is_mention_provider_registered(_SYNCLY_DATA_OBJECT_PROVIDER_KEY):
             return [
@@ -356,7 +355,7 @@ async def _list_mention_data_object_catalog(
                     code="provider_not_registered",
                     reason=(
                         "The Syncly data-object mention provider is not registered in this deployment. "
-                        "Enable the Syncly content pack only when its GraphQL companion is available."
+                        "Load SynclyUS/agentflow-extensions only when its GraphQL companion is available."
                     ),
                 )
             ]

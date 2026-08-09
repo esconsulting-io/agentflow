@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
 from framework.mentions.models import (
+    MentionDataObject,
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
     MentionOptionHover,
     MentionSearchContext,
 )
+
+
+@runtime_checkable
+class MentionDataObjectCatalogProvider(Protocol):
+    """Optional provider capability for installation-owned data-object catalogs."""
+
+    async def list_data_objects(self) -> list[MentionDataObject]: ...
 
 
 class MentionProviderError(RuntimeError):

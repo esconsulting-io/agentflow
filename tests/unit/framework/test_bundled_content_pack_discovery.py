@@ -1,6 +1,6 @@
 """Bundled content packs under ``content_packs/`` load generically: the
-framework hardcodes no pack name. With packs enabled the Syncly pack's prompt
-blocks, mentions, and entity resolvers are discovered; with
+framework hardcodes no pack name. With packs enabled the remaining bundled
+Syncly prompt blocks are discovered; with
 ``AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`` (the standalone/fork path)
 none are, and a fork with no ``content_packs/`` loads nothing."""
 
@@ -36,17 +36,11 @@ def test_bundled_content_pack_roots_empty_when_disabled(monkeypatch: pytest.Monk
     assert content_paths.bundled_content_pack_entity_resolver_roots() == []
 
 
-def test_bundled_content_pack_discovers_syncly_content_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bundled_content_pack_discovers_syncly_prompts_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_paths, "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", True)
 
-    # Mentions and entity resolvers are discovered generically from the pack.
-    assert any(
-        root.match("content_packs/syncly/mentions") for root in content_paths.bundled_content_pack_mention_roots()
-    )
-    assert any(
-        root.match("content_packs/syncly/entity_resolvers")
-        for root in content_paths.bundled_content_pack_entity_resolver_roots()
-    )
+    assert content_paths.bundled_content_pack_mention_roots() == []
+    assert content_paths.bundled_content_pack_entity_resolver_roots() == []
 
     prompt_roots = content_paths.bundled_content_pack_prompt_roots()
     assert any(root.match("content_packs/syncly/prompts") for root in prompt_roots)

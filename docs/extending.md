@@ -396,6 +396,8 @@ my_app/content/
     my_playbook/SKILL.md
   knowledge_bases/
     public_documentation/KB.yaml
+  mentions/
+    MENTIONS.py
   entity_resolvers/
     my_system.py
 ```
