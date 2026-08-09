@@ -348,6 +348,7 @@ from framework.extensions import (
     register_integration_manifest,
     register_integration_probe,
     register_request_user_profile_provider,
+    register_shared_integration_provider,
     register_workflow_event_provider,
 )
 from framework.plugins import register_runtime_auth_provider
@@ -460,6 +461,7 @@ Supported extension capabilities are:
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
+| Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
@@ -490,6 +492,12 @@ At most one extension may register a request user-profile provider. The async
 provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow
 continues with empty profile enrichment when no provider is registered or when
 the provider fails.
+
+Workflow-event and shared-integration providers are also single-owner runtime
+contracts. Configured extensions register first; only when no extension owns a
+contract does startup install the built-in GraphQL fallback. A second extension
+provider remains a startup error, so module ordering never silently selects an
+owner.
 
 A managed key-pair integration can also own its provisioning behavior. Register
 its `IntegrationManifest` first, then register exactly one

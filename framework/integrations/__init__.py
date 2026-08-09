@@ -1,6 +1,6 @@
-"""First-party integration manifest registry and runtime helpers."""
+"""First-party integration manifest registry and runtime helpers.
 
-from framework.integrations.shared_graphql_provider import GraphQLSharedIntegrationProvider
-from framework.integrations.shared_provider import register_shared_integration_provider
-
-register_shared_integration_provider(GraphQLSharedIntegrationProvider())
+Concrete integration providers are composed explicitly during application
+startup so configured extensions can own a provider before core fallbacks are
+installed.
+"""

@@ -118,12 +118,28 @@ class SharedIntegrationProviderRegistry:
                 raise DuplicateSharedIntegrationProviderError("a shared integration provider is already registered")
             self._provider = provider
 
+    def register_default(self, provider: SharedIntegrationProvider) -> None:
+        """Install a built-in fallback only when no extension owns the capability."""
+        if not isinstance(provider, SharedIntegrationProvider):
+            raise TypeError("shared integration provider must implement execute_action and resolve_grants")
+        with self._lock:
+            if self._provider is None:
+                self._provider = provider
+
     def require(self) -> SharedIntegrationProvider:
         with self._lock:
             provider = self._provider
         if provider is None:
             raise SharedIntegrationProviderUnavailableError("no shared integration provider is registered")
         return provider
+
+    def snapshot(self) -> SharedIntegrationProvider | None:
+        with self._lock:
+            return self._provider
+
+    def restore(self, provider: SharedIntegrationProvider | None) -> None:
+        with self._lock:
+            self._provider = provider
 
 
 def parse_shared_integration_grant_result(payload: Any) -> SharedIntegrationGrantResult:

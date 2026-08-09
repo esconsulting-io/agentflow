@@ -56,6 +56,16 @@ def test_provider_registry_reports_absent_provider() -> None:
         registry.require()
 
 
+def test_provider_registry_default_does_not_replace_extension_provider() -> None:
+    registry = SharedIntegrationProviderRegistry()
+    extension_provider = _Provider()
+    registry.register(extension_provider)
+
+    registry.register_default(_Provider())
+
+    assert registry.require() is extension_provider
+
+
 def test_public_extension_registration_export_registers_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = SharedIntegrationProviderRegistry()
     provider = _Provider()

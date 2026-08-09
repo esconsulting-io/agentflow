@@ -15,10 +15,19 @@ from framework.extensions import (
     ExtensionRegistry,
     InvalidExtensionError,
     RequestUserProfile,
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    WorkflowEventWaitCancellation,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
     load_configured_extensions,
     load_extensions,
     register_extension_api_router,
     register_new_agent_tool_recommendations,
+    register_shared_integration_provider,
+    register_workflow_event_provider,
 )
 from framework.extensions.contributions import (
     ExtensionContributionError,
@@ -30,8 +39,12 @@ from framework.extensions.contributions import (
     register_new_agent_skill_defaults,
 )
 from framework.extensions.request_profiles import request_user_profile_provider_registry
+from framework.extensions.workflow_events import workflow_event_provider_registry
+from framework.integrations.shared_graphql_provider import graphql_shared_integration_provider
+from framework.integrations.shared_provider import shared_integration_provider_registry
 from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
+from framework.services.workflow_event_graphql_provider import graphql_workflow_event_provider
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -46,13 +59,85 @@ def _remove_modules(module_prefix: str) -> None:
 def restore_extension_contributions():
     contribution_snapshot = extension_contribution_registry.snapshot()
     request_user_profile_provider_snapshot = request_user_profile_provider_registry.snapshot()
+    shared_integration_provider_snapshot = shared_integration_provider_registry.snapshot()
+    workflow_event_provider_snapshot = workflow_event_provider_registry.snapshot()
     provider_snapshot = plugin_registry.snapshot()
     try:
         yield
     finally:
         extension_contribution_registry.restore(contribution_snapshot)
         request_user_profile_provider_registry.restore(request_user_profile_provider_snapshot)
+        shared_integration_provider_registry.restore(shared_integration_provider_snapshot)
+        workflow_event_provider_registry.restore(workflow_event_provider_snapshot)
         plugin_registry.restore(provider_snapshot)
+
+
+class _SharedIntegrationProvider:
+    async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
+        return SharedIntegrationActionResult(
+            ok=True,
+            data={"action": request.action},
+            owner_platform="customer",
+            error=None,
+            reason_code=None,
+        )
+
+    async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+        return SharedIntegrationGrantResult(grants=())
+
+
+class _WorkflowEventProvider:
+    async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
+        return {"tool_name": tool_name}
+
+    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
+        return WorkflowEventWaitHandle(workflow_id=request.continuation_id, workflow_run_id=request.idempotency_key)
+
+    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
+        return None
+
+
+def test_configured_extension_providers_take_precedence_over_core_graphql_fallbacks() -> None:
+    shared_provider = _SharedIntegrationProvider()
+    workflow_provider = _WorkflowEventProvider()
+    shared_integration_provider_registry.restore(None)
+    workflow_event_provider_registry.restore(None)
+    module_name = "customer_provider_extension"
+    module = ModuleType(module_name)
+
+    def register() -> None:
+        register_shared_integration_provider(shared_provider)
+        register_workflow_event_provider(workflow_provider)
+
+    module.extension = AgentFlowExtension(id="customer-provider", version="1.0.0", register=register)
+    sys.modules[module_name] = module
+    try:
+        load_configured_extensions(
+            module_names=[module_name],
+            provider_selection=PluginProviderSelection(),
+            registry=ExtensionRegistry(),
+            provider_registry=PluginRegistry(),
+        )
+
+        assert shared_integration_provider_registry.require() is shared_provider
+        assert workflow_event_provider_registry.require() is workflow_provider
+    finally:
+        _remove_modules(module_name)
+
+
+def test_core_graphql_providers_remain_standalone_fallbacks() -> None:
+    shared_integration_provider_registry.restore(None)
+    workflow_event_provider_registry.restore(None)
+
+    load_configured_extensions(
+        module_names=[],
+        provider_selection=PluginProviderSelection(),
+        registry=ExtensionRegistry(),
+        provider_registry=PluginRegistry(),
+    )
+
+    assert shared_integration_provider_registry.require() is graphql_shared_integration_provider
+    assert workflow_event_provider_registry.require() is graphql_workflow_event_provider
 
 
 @pytest.mark.parametrize(

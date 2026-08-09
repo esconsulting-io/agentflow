@@ -14,6 +14,7 @@ from framework.extensions.contracts import (
 )
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import ExtensionRegistry, LoadedExtension, extension_registry
+from framework.integrations.shared_graphql_provider import register_default_shared_integration_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
@@ -199,6 +200,7 @@ def load_configured_extensions(
 
     register_default_providers(provider_registry)
     result = load_extensions(module_names, registry=registry, raise_on_failure=raise_on_failure)
+    register_default_shared_integration_provider()
     register_default_workflow_event_provider()
     if result.failed_count:
         logger.warning(

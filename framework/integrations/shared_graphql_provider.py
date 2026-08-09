@@ -12,6 +12,7 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantResult,
     parse_shared_integration_grant_result,
+    shared_integration_provider_registry,
 )
 from framework.utils.graphql_helper import execute_graphql
 
@@ -107,6 +108,14 @@ class GraphQLSharedIntegrationProvider:
         return parse_shared_integration_grant_result(payload)
 
 
+graphql_shared_integration_provider = GraphQLSharedIntegrationProvider()
+
+
+def register_default_shared_integration_provider() -> None:
+    """Register the current built-in transport once during startup composition."""
+    shared_integration_provider_registry.register_default(graphql_shared_integration_provider)
+
+
 def _action_input(request: SharedIntegrationActionRequest) -> dict[str, Any]:
     return {
         "providerId": request.provider_id,
@@ -161,4 +170,9 @@ def _optional_action_text(value: Any) -> str | None:
     return None
 
 
-__all__ = ["GraphQLExecuteFn", "GraphQLSharedIntegrationProvider"]
+__all__ = [
+    "GraphQLExecuteFn",
+    "GraphQLSharedIntegrationProvider",
+    "graphql_shared_integration_provider",
+    "register_default_shared_integration_provider",
+]
