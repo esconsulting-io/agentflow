@@ -367,7 +367,7 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         role=role,
     )
     available_ids = {item.id for item in catalog}
-    optional_context = {"about_user", "company_context", "crm_context", "tasks_overview"}
+    optional_context = {"about_user", "company_context"}
 
     assert optional_context <= available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
@@ -489,19 +489,19 @@ def test_agent_catalog_only_offers_baselines_that_target_the_agent() -> None:
         "agents": ["MainAgent"],
         "body": "MainAgent role body",
     }
-    owned_crm_context = {
+    owned_company_context = {
         **owned_role,
-        "name": "crm_context",
-        "body": "Custom CRM context",
+        "name": "company_context",
+        "body": "Custom company context",
     }
 
     catalog = build_agent_prompt_block_catalog(
         agent_name="UserCreatedAgent",
         owner_agent_id="agent-1",
         role=ExecutionType.SUB_AGENT,
-        db_prompt_blocks=[main_agent_role, owned_role, owned_crm_context],
+        db_prompt_blocks=[main_agent_role, owned_role, owned_company_context],
     )
     baselines = {item.id: item.has_shared_baseline for item in catalog}
 
     assert baselines["role"] is False
-    assert baselines["crm_context"] is True
+    assert baselines["company_context"] is True

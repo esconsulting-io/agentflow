@@ -11,8 +11,6 @@ from tools.research.account_research.sources import opencorporates
 
 pytestmark = [pytest.mark.unit]
 
-_ACCOUNT_ID = "cba5b2a3-22e9-40f2-94a2-79628ea0c8c4"
-
 
 def _schema_for(tool_func):
     return tool_func.get().input_schema_openai

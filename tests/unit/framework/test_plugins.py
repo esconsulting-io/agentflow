@@ -11,7 +11,7 @@ from framework.plugins import (
     ScopePath,
     ScopeRef,
 )
-from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID, register_default_providers
+from framework.plugins.defaults import register_default_providers
 
 pytestmark = pytest.mark.unit
 
@@ -23,7 +23,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
     registry.validate_provider_selection(PluginProviderSelection())
 
     assert registry.providers_by_kind() == {
-        "admin_auth": ("default", "noop", "syncly"),
+        "admin_auth": ("default", "noop"),
         "runtime_auth": ("default", "noop"),
         "scope_directory": ("default", "noop"),
         "scope_resolver": ("default", "noop"),
@@ -34,20 +34,10 @@ async def test_default_providers_keep_tenant_only_behavior_available():
     scope = ScopeRef(provider="agentflow", scope_type="tenant", scope_id="tenant_a")
 
     assert await registry.get_admin_auth_provider("default").authenticate(token=None) is None
-    assert await registry.get_admin_auth_provider(SYNCLY_ADMIN_PROVIDER_ID).authenticate(token=None) is None
     assert await registry.get_runtime_auth_provider("noop").authenticate(token="external-token") is None
     assert await registry.get_scope_directory_provider("default").list_scope_options(principal=principal) == ()
     assert await registry.get_scope_resolver("default").resolve_scope_path(principal=principal, scope=scope) is None
     assert await registry.get_tenant_mapping_provider("default").resolve_tenant_mapping(principal=principal) is None
-
-
-def test_deprecated_syncly_admin_provider_is_a_noop_compatibility_selection():
-    registry = PluginRegistry()
-    register_default_providers(registry)
-
-    registry.validate_provider_selection(PluginProviderSelection(admin_auth_provider=SYNCLY_ADMIN_PROVIDER_ID))
-
-    assert registry.list_provider_ids("admin_auth") == ("default", "noop", "syncly")
 
 
 def test_registry_lists_provider_ids_deterministically_and_rejects_duplicates():

@@ -38,9 +38,7 @@ def test_prompts_for_main_agent_includes_core_blocks() -> None:
 def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:
     result = prompts("MainAgent", role=ExecutionType.AGENT)
     names = [b["name"] for b in result["dynamic"]]
-    assert "crm_context" in names
     assert "available_knowledge_bases" in names
-    assert "tasks_overview" in names
 
 
 def test_tools_returns_id_name_description_auth_async_shape() -> None:

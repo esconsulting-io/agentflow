@@ -62,10 +62,9 @@ reconstructed. Migration `0167` removes that retired table.
   supplied, must match the signed claim.
 
 Tenant administrators are authorized exclusively from signed
-`agentflow:admin` permissions for both user and machine principals. The
-deprecated `AGENTFLOW_ADMIN_AUTH_PROVIDER=syncly` selection remains a no-op
-startup compatibility alias during deployment cutover; it never invokes the
-Syncly control plane.
+`agentflow:admin` permissions for both user and machine principals. Customer
+extensions may register a compatibility provider selection during deployment
+cutover; it must not weaken the signed-permission requirement.
 
 ## Tenant-Setting Capabilities
 

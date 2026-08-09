@@ -855,14 +855,14 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     monkeypatch.setattr(prompt_mixin_mod, "_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
-    sub_agent = SubAgent(name="RecordsAgent", llm_service=object())
+    sub_agent = SubAgent(name="MainAgent", llm_service=object())
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
     request_context = RuntimeContext(
         db_prompt_block_rows=[
             {
-                "id": "crm-context",
-                "name": "crm_context",
-                "description": "CRM context.",
+                "id": "company-context",
+                "name": "company_context",
+                "description": "Company context.",
                 "message": "system",
                 "type": "dynamic",
                 "mode": "real_time",
@@ -870,7 +870,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 "tags": [],
                 "order": None,
                 "ttl": None,
-                "agents": ["RecordsAgent"],
+                "agents": ["MainAgent"],
                 "owner_agent_id": None,
                 "enabled": True,
                 "revision": 1,
@@ -885,7 +885,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     prepared = await sub_agent._prepare_request_context(request_context, execution_context)
 
     assert prepared.runtime_prompt_blocks == {}
-    assert prepared.context_snapshots["RecordsAgent"] is None
+    assert prepared.context_snapshots["MainAgent"] is None
     assert execution_context.get_custom_metrics()["sub_agent_prompt_block_build_timeout"] is True
 
 
