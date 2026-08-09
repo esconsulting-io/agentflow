@@ -13,7 +13,7 @@ from __future__ import annotations
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
-from framework.services.graphql_client import get_internal_api_token
+from framework.services.internal_service_credentials import get_internal_api_token
 
 _DELEGATION_TOOL = "get_sub_agent_progress"
 

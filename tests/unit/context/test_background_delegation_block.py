@@ -48,10 +48,6 @@ async def test_omitted_when_no_tenant_or_user(monkeypatch):
 
 async def test_omitted_when_no_internal_token(monkeypatch):
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    monkeypatch.setattr(
-        "framework.services.graphql_client._get_local_api_env_path",
-        lambda: None,
-    )
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     with pytest.raises(PromptBlockEmpty):
         await background_delegation_mod.render()

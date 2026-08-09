@@ -4,11 +4,9 @@ from dataclasses import dataclass
 import json
 import logging
 import os
-from pathlib import Path
 import time
 from typing import Any
 
-from dotenv import dotenv_values
 import httpx
 from tenacity import (
     AsyncRetrying,
@@ -24,6 +22,7 @@ from framework.base_client import BaseClientSingleton, client
 from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text, redact_value
+from framework.services.internal_service_credentials import get_internal_api_token
 
 logger = logging.getLogger(__name__)
 telemetry_logger = logging.getLogger("agent_framework")
@@ -126,39 +125,6 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
         return float(raw)
     except ValueError:
         return None
-
-
-def _get_local_api_env_path() -> Path | None:
-    try:
-        return Path(__file__).resolve().parents[4] / "api" / ".env"
-    except IndexError:
-        return None
-
-
-def get_internal_api_token() -> str:
-    token = (os.getenv("INTERNAL_API_TOKEN") or "").strip()
-    if token:
-        return token
-
-    api_env_path = _get_local_api_env_path()
-    if api_env_path is None or not api_env_path.is_file():
-        return ""
-
-    try:
-        api_env = dotenv_values(api_env_path)
-    except (OSError, ValueError):
-        return ""
-
-    token_value = api_env.get("INTERNAL_API_TOKEN")
-    if not isinstance(token_value, str):
-        return ""
-
-    token = token_value.strip()
-    if not token:
-        return ""
-
-    os.environ["INTERNAL_API_TOKEN"] = token
-    return token
 
 
 @dataclass
@@ -762,6 +728,5 @@ __all__ = [
     "GraphQLClient",
     "GraphQLClientError",
     "get_graphql_client",
-    "get_internal_api_token",
     "is_graphql_service_unavailable_error",
 ]

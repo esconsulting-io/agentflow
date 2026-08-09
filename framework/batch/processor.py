@@ -109,7 +109,7 @@ from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
-from framework.services.graphql_client import get_internal_api_token
+from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
