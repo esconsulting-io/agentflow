@@ -104,6 +104,10 @@ constraint-dependencies = [
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
     "lxml-html-clean>=0.4.5",
+    # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
+    # unbounded allocation or catastrophic regex backtracking. Reaches us
+    # through Beautiful Soup.
+    "soupsieve>=2.8.4",
 ]
 
 [tool.setuptools]
