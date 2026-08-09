@@ -198,8 +198,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_recall_conversations(**_kwargs: Any) -> None:
         return None
 
-    async def _stub_fetch_user_profile() -> dict[str, Any]:
-        return {}
+    async def _stub_fetch_user_profile() -> None:
+        return None
 
     async def _stub_load_prompt_configs(_user_id: str) -> dict[str, Any]:
         return {}

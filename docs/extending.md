@@ -327,6 +327,7 @@ from framework.extensions import (
     IntegrationManifest,
     IntegrationProbeBinding,
     ProbeResult,
+    RequestUserProfile,
     register_agent_tool_defaults,
     register_extension_api_router,
     register_extension_readiness_check,
@@ -334,6 +335,7 @@ from framework.extensions import (
     register_new_agent_tool_recommendations,
     register_integration_manifest,
     register_integration_probe,
+    register_request_user_profile_provider,
 )
 from framework.plugins import register_runtime_auth_provider
 
@@ -347,6 +349,17 @@ async def get_customer_account(account_id: str) -> dict[str, str]:
 
 async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
     ...
+
+
+async def load_request_user_profile() -> RequestUserProfile | None:
+    profile = await customer_current_user()
+    if profile is None:
+        return None
+    return RequestUserProfile(
+        title=profile.title,
+        department=profile.department,
+        is_manager=profile.is_manager,
+    )
 
 
 def require_configuration() -> None:
@@ -369,6 +382,7 @@ def register() -> None:
         api_router,
         mount=ExtensionApiRouterMount.API_V1,
     )
+    register_request_user_profile_provider(load_request_user_profile)
     register_integration_probe("customer_system", probe_customer_system)
     register_integration_manifest(
         IntegrationManifest(
@@ -425,6 +439,7 @@ Supported extension capabilities are:
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
+| Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 
 Extension routers are mounted during application lifespan startup, after every
@@ -446,6 +461,11 @@ register.
 Database migrations and lifecycle hooks remain intentionally unsupported
 extension capabilities because they change host-owned schema and process
 lifecycle contracts.
+
+At most one extension may register a request user-profile provider. The async
+provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow
+continues with empty profile enrichment when no provider is registered or when
+the provider fails.
 
 At startup, AgentFlow registers built-in agents, validates all configured
 descriptors, calls each extension's registration callback once, validates the

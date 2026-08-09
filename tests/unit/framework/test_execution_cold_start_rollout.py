@@ -604,7 +604,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         ]
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
@@ -790,7 +790,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}

@@ -450,7 +450,7 @@ def _patch_common_chat_dependencies(
         )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
@@ -1266,7 +1266,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value={}))
+        monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "_load_prompt_configs", AsyncMock(return_value={}))
         monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
         monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
@@ -1351,7 +1351,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
     monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value={}))
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value=None))
     attachment_task_started, attachment_task_cancelled = _patch_prompt_config_failure_with_pending_attachments(
         monkeypatch,
         exec_mod,

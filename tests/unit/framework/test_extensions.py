@@ -13,6 +13,7 @@ from framework.extensions import (
     ExtensionLoadError,
     ExtensionRegistry,
     InvalidExtensionError,
+    RequestUserProfile,
     load_configured_extensions,
     load_extensions,
     register_extension_api_router,
@@ -26,6 +27,7 @@ from framework.extensions.contributions import (
     register_extension_readiness_check,
     register_new_agent_skill_defaults,
 )
+from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
 
@@ -41,11 +43,13 @@ def _remove_modules(module_prefix: str) -> None:
 @pytest.fixture(autouse=True)
 def restore_extension_contributions():
     contribution_snapshot = extension_contribution_registry.snapshot()
+    request_user_profile_provider_snapshot = request_user_profile_provider_registry.snapshot()
     provider_snapshot = plugin_registry.snapshot()
     try:
         yield
     finally:
         extension_contribution_registry.restore(contribution_snapshot)
+        request_user_profile_provider_registry.restore(request_user_profile_provider_snapshot)
         plugin_registry.restore(provider_snapshot)
 
 
@@ -151,6 +155,7 @@ from framework.extensions import (
     IntegrationManifest,
     IntegrationProbeBinding,
     ProbeResult,
+    RequestUserProfile,
 )
 
 api_router = APIRouter(prefix="/customer")
@@ -165,6 +170,10 @@ async def probe(credentials):
     return ProbeResult(ok=True)
 
 
+async def load_request_user_profile():
+    return RequestUserProfile(title="Director", department="Product", is_manager=True)
+
+
 def register():
     from customer_extension.agent import CustomerAgent
     from customer_extension import tools as _tools
@@ -176,6 +185,7 @@ def register():
         register_new_agent_tool_recommendations,
         register_integration_manifest,
         register_integration_probe,
+        register_request_user_profile_provider,
     )
     from framework.plugins import AuthPrincipal, register_runtime_auth_provider
 
@@ -184,6 +194,7 @@ def register():
             return AuthPrincipal(provider="customer", issuer="https://issuer.example", subject=token or "anonymous")
 
     register_runtime_auth_provider("customer", RuntimeAuthProvider())
+    register_request_user_profile_provider(load_request_user_profile)
     AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
     register_new_agent_tool_recommendations(["customer_lookup"])
@@ -248,6 +259,13 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
         assert tool_registry.get_tool("customer_lookup") is not None
         assert manifests.get_integration_manifest("customer_system").probe.probe_id == "customer_system"
         assert "customer_system" in probes.INTEGRATION_PROBES
+        profile_provider = request_user_profile_provider_registry.get()
+        assert profile_provider is not None
+        assert await profile_provider() == RequestUserProfile(
+            title="Director",
+            department="Product",
+            is_manager=True,
+        )
 
         repeated = load_configured_extensions(
             module_names=["customer_extension.extension"],

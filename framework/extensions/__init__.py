@@ -25,6 +25,11 @@ from framework.extensions.registry import (
     LoadedExtension,
     extension_registry,
 )
+from framework.extensions.request_profiles import (
+    RequestUserProfile,
+    RequestUserProfileProvider,
+    register_request_user_profile_provider,
+)
 from framework.integrations.manifests import (
     IntegrationAgentBinding,
     IntegrationField,
@@ -55,6 +60,8 @@ __all__ = [
     "InvalidExtensionError",
     "LoadedExtension",
     "ProbeResult",
+    "RequestUserProfile",
+    "RequestUserProfileProvider",
     "extension_registry",
     "load_configured_extensions",
     "load_extensions",
@@ -63,6 +70,7 @@ __all__ = [
     "register_extension_readiness_check",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",
+    "register_request_user_profile_provider",
     "register_integration_manifest",
     "register_integration_probe",
 ]

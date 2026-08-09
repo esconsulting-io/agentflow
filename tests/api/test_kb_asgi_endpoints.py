@@ -579,7 +579,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _fake_load_prompt_configs(_user_id: str):
         return {}

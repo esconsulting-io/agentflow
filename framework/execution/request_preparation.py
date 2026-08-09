@@ -4,9 +4,12 @@ from html import escape
 from typing import Any
 
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.extensions.request_profiles import (
+    RequestUserProfile,
+    request_user_profile_provider_registry,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
-from framework.services.core_user_profile import fetch_core_user_profile
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
 
@@ -43,18 +46,19 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
     return extract_personalization(user_settings)
 
 
-async def _fetch_user_profile() -> dict[str, Any]:
-    """Fetch title, department, and manager status from core API.
-
-    The shared Core profile helper is also used by CRM prompt context, so a
-    request only pays one current-user GraphQL read per short TTL window.
-    """
+async def _fetch_user_profile() -> RequestUserProfile | None:
+    """Best-effort request enrichment through the configured extension provider."""
+    provider = request_user_profile_provider_registry.get()
+    if provider is None:
+        return None
     try:
-        profile = await fetch_core_user_profile()
+        profile = await provider()
+        if profile is not None and not isinstance(profile, RequestUserProfile):
+            raise TypeError("request user-profile providers must return RequestUserProfile or None")
     except Exception:  # noqa: BLE001
         logger.debug("Failed to load user profile", exc_info=True)
-        return {}
-    return profile.request_context_payload() if profile is not None else {}
+        return None
+    return profile
 
 
 async def _load_prompt_configs(user_id: str) -> dict[str, Any]:
@@ -68,7 +72,7 @@ def _build_request_context(
     current_user,
     user_settings: dict[str, Any],
     client_timezone: str | None,
-    user_profile: dict[str, Any] | None = None,
+    user_profile: RequestUserProfile | None = None,
     prompt_configs: dict[str, Any] | None = None,
     session_context: dict[str, Any] | None = None,
 ) -> RuntimeContext:
@@ -84,12 +88,12 @@ def _build_request_context(
     if current_user.email:
         request_context.user_email = current_user.email
 
-    if isinstance(user_profile, dict):
-        if user_profile.get("title"):
-            request_context.user_title = user_profile["title"]
-        if user_profile.get("department"):
-            request_context.user_department = user_profile["department"]
-        if user_profile.get("is_manager"):
+    if user_profile is not None:
+        if user_profile.title:
+            request_context.user_title = user_profile.title
+        if user_profile.department:
+            request_context.user_department = user_profile.department
+        if user_profile.is_manager:
             request_context.user_is_manager = True
 
     # Personalization is always provided; the per-agent ``personalization``

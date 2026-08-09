@@ -164,7 +164,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         )
 
     async def _fake_fetch_user_profile():
-        return {}
+        return None
 
     async def _noop_title_background(*_args, **_kwargs):
         return None

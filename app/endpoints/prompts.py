@@ -64,6 +64,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
+from framework.extensions import RequestUserProfile
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge_bases import list_knowledge_bases
@@ -940,7 +941,7 @@ async def _preview_system_prompt_for_agent(
                 status_code=400,
                 detail={"message": "Invalid prompt composition", "error": str(exc)},
             ) from exc
-        user_profile = cast(dict[str, Any] | None, preview_results[4])
+        user_profile = cast(RequestUserProfile | None, preview_results[4])
         archival_recall_matches = (
             cast(list[ArchivalRecallMatch] | None, archival_recall_task.result())
             if archival_recall_task is not None

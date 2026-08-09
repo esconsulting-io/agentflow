@@ -23,6 +23,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.artifacts import Artifact
 from framework.execution.runtime_context import RuntimeContext
+from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
@@ -804,7 +805,7 @@ def prompt_api_harness(monkeypatch):
         agent_name: str | None = None,
         user_settings: dict[str, Any],
         client_timezone: str | None,
-        user_profile: dict[str, Any] | None = None,
+        user_profile: RequestUserProfile | None = None,
         prompt_configs: dict[str, Any] | None = None,
         session_context: dict[str, Any] | None = None,
     ) -> RuntimeContext:
@@ -820,7 +821,7 @@ def prompt_api_harness(monkeypatch):
         if prompt_configs:
             request_context.prompt_configs = prompt_configs
         if user_profile:
-            request_context.user_title = user_profile.get("title")
+            request_context.user_title = user_profile.title
         return request_context
 
     async def _resolve_entities(_context_refs: list[dict[str, str]] | None, *, db: Any) -> list[dict[str, Any]]:  # noqa: ARG001
@@ -844,8 +845,8 @@ def prompt_api_harness(monkeypatch):
             ]
         )
 
-    async def _fetch_user_profile() -> dict[str, Any]:
-        return {"title": "Prompt Tester"}
+    async def _fetch_user_profile() -> RequestUserProfile:
+        return RequestUserProfile(title="Prompt Tester")
 
     async def _load_user_settings(user_id: str) -> dict[str, Any]:
         return await settings_service.get_settings(user_id)

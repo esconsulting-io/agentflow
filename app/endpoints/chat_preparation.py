@@ -1481,7 +1481,7 @@ async def _prepare_agent_chat_run(
     )
     user_profile_task = create_preparation_task(
         "user_profile",
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile")),
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, None, timeout_label("user_profile")),
     )
     pre_llm_tasks = [
         history_task,

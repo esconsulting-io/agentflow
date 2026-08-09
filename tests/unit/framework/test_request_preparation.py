@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,13 @@ from framework.execution.request_preparation import (
     _render_selection_context,
 )
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.extensions import (
+    ExtensionContributionError,
+    RequestUserProfile,
+    register_request_user_profile_provider,
+)
+from framework.extensions.request_profiles import request_user_profile_provider_registry
+from framework.services.core_user_profile import CoreUserProfile, fetch_core_user_profile
 from framework.utils.shared_cache import SharedCache
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -25,6 +33,83 @@ def _user():
         name="Test User",
         email="test@example.com",
     )
+
+
+@pytest.fixture
+def isolated_request_user_profile_provider():
+    snapshot = request_user_profile_provider_registry.snapshot()
+    request_user_profile_provider_registry.restore(None)
+    try:
+        yield
+    finally:
+        request_user_profile_provider_registry.restore(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_is_empty_without_registered_provider(
+    isolated_request_user_profile_provider,
+) -> None:
+    assert await _fetch_user_profile() is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_uses_registered_provider(
+    isolated_request_user_profile_provider,
+) -> None:
+    expected = RequestUserProfile(title="Director", department="Product", is_manager=True)
+
+    async def provide_profile() -> RequestUserProfile:
+        return expected
+
+    register_request_user_profile_provider(provide_profile)
+
+    assert await _fetch_user_profile() == expected
+    context = _build_request_context(
+        current_user=_user(),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="America/New_York",
+        user_profile=expected,
+    )
+    assert (context.user_title, context.user_department, context.user_is_manager) == (
+        "Director",
+        "Product",
+        True,
+    )
+
+
+def test_register_request_user_profile_provider_rejects_duplicate(
+    isolated_request_user_profile_provider,
+) -> None:
+    async def provide_profile() -> RequestUserProfile | None:
+        return None
+
+    register_request_user_profile_provider(provide_profile)
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_request_user_profile_provider(provide_profile)
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_absorbs_provider_failure(
+    isolated_request_user_profile_provider,
+) -> None:
+    async def fail_profile() -> RequestUserProfile | None:
+        raise RuntimeError("profile service unavailable")
+
+    register_request_user_profile_provider(fail_profile)
+
+    assert await _fetch_user_profile() is None
+
+
+def test_request_user_profile_is_exact_and_immutable() -> None:
+    profile = RequestUserProfile(title="Director", department="Product", is_manager=True)
+
+    with pytest.raises(FrozenInstanceError):
+        profile.title = "Vice President"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        RequestUserProfile(title="Director", region="EMEA")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="is_manager must be a boolean"):
+        RequestUserProfile(is_manager=1)  # type: ignore[arg-type]
 
 
 class _ProfileGraphQLClient:
@@ -41,7 +126,7 @@ class _ProfileGraphQLClient:
 
 
 @pytest.mark.asyncio
-async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
+async def test_core_user_profile_caches_unprovisioned_user_as_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import framework.services.core_user_profile as core_user_profile
@@ -70,13 +155,13 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
     monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
 
     try:
-        assert await _fetch_user_profile() == {}
+        assert await fetch_core_user_profile() is None
         monkeypatch.setattr(
             core_user_profile,
             "_core_user_profile_cache",
             SharedCache(cache_name="core_user_profile_test_cleared", ttl_sec=60),
         )
-        assert await _fetch_user_profile() == {}
+        assert await fetch_core_user_profile() is None
     finally:
         core_user_profile._core_user_profile_inflight.clear()
         clear_context()
@@ -85,7 +170,7 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
 
 
 @pytest.mark.asyncio
-async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
+async def test_core_user_profile_coalesces_concurrent_cache_misses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import framework.services.core_user_profile as core_user_profile
@@ -124,12 +209,24 @@ async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
     monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
 
     try:
-        results = await asyncio.gather(*(_fetch_user_profile() for _ in range(5)))
+        results = await asyncio.gather(*(fetch_core_user_profile() for _ in range(5)))
     finally:
         core_user_profile._core_user_profile_inflight.clear()
         clear_context()
 
-    assert results == [{"title": "Director", "department": "Product", "is_manager": True}] * 5
+    assert (
+        results
+        == [
+            CoreUserProfile(
+                user_id=canonical_test_user_id("user-a"),
+                email=None,
+                title="Director",
+                department="Product",
+                is_manager=True,
+            )
+        ]
+        * 5
+    )
     assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
     assert [call["bearer_token_override"] for call in fake_client.calls] == ["token-a"]
     assert [call["timeout"] for call in fake_client.calls] == [core_user_profile.CORE_USER_PROFILE_GRAPHQL_TIMEOUT_SEC]
@@ -139,7 +236,7 @@ async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
 
 
 @pytest.mark.asyncio
-async def test_fetch_user_profile_uses_cache_after_success(
+async def test_core_user_profile_uses_cache_after_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import framework.services.core_user_profile as core_user_profile
@@ -177,8 +274,15 @@ async def test_fetch_user_profile_uses_cache_after_success(
     monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
 
     try:
-        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
-        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
+        expected = CoreUserProfile(
+            user_id=canonical_test_user_id("user-a"),
+            email=None,
+            title="Director",
+            department="Product",
+            is_manager=False,
+        )
+        assert await fetch_core_user_profile() == expected
+        assert await fetch_core_user_profile() == expected
     finally:
         core_user_profile._core_user_profile_inflight.clear()
         clear_context()
@@ -197,7 +301,7 @@ async def test_fetch_user_profile_uses_cache_after_success(
         {"present": True, "is_manager": False, "unexpected_extra": "stale"},
     ],
 )
-async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
+async def test_core_user_profile_treats_malformed_cache_payload_as_miss(
     monkeypatch: pytest.MonkeyPatch,
     malformed_payload: dict[str, Any],
 ) -> None:
@@ -234,7 +338,13 @@ async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
 
     try:
         await cache.set("tenant-a:user-a", malformed_payload)
-        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
+        assert await fetch_core_user_profile() == CoreUserProfile(
+            user_id=canonical_test_user_id("user-a"),
+            email=None,
+            title="Director",
+            department="Product",
+            is_manager=False,
+        )
     finally:
         core_user_profile._core_user_profile_inflight.clear()
         clear_context()

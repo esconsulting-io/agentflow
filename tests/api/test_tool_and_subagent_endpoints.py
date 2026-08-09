@@ -111,7 +111,7 @@ def test_registry(monkeypatch):
         return {}
 
     async def _mock_fetch_user_profile():
-        return {}
+        return None
 
     async def _mock_build_registered_prompt_blocks(*_args, **_kwargs):
         return {}, []
