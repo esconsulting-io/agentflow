@@ -16,6 +16,7 @@ Usage:
 """
 
 import asyncio
+from dataclasses import dataclass
 import os
 import sys
 
@@ -28,6 +29,20 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
 logger = get_logger()
+
+
+@dataclass(frozen=True)
+class TenantDeprovisionResult:
+    """Resources removed by one retry-safe tenant deprovision attempt."""
+
+    tenant: str
+    database_dropped: bool
+    s3_bucket: str | None
+    s3_bucket_deleted: bool
+
+    @property
+    def resources_deleted(self) -> bool:
+        return self.database_dropped or self.s3_bucket_deleted
 
 
 def _url_attr(url: URL | None, name: str):
@@ -244,6 +259,16 @@ class TenantProvisioner:
         bucket_created = await s3_service.ensure_bucket_provisioned()
         return s3_service.bucket_name, bucket_created
 
+    async def deprovision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
+        """Permanently delete the tenant-scoped S3 bucket and its contents."""
+        tenant = validate_tenant_name(tenant)
+
+        from framework.services.s3_service import get_s3_service
+
+        s3_service = get_s3_service(tenant)
+        bucket_deleted = await s3_service.delete_bucket_and_all_objects()
+        return s3_service.bucket_name, bucket_deleted
+
     async def provision_tenant(
         self,
         tenant: str,
@@ -309,21 +334,44 @@ class TenantProvisioner:
         logger.info(f"Tenant provisioning complete for '{tenant}': {result}")
         return result
 
-    async def deprovision_tenant(self, tenant: str, force: bool = False) -> bool:
+    async def deprovision_tenant(
+        self,
+        tenant: str,
+        force: bool = False,
+        deprovision_s3_bucket: bool = True,
+    ) -> TenantDeprovisionResult:
         """
-        Remove a tenant's database (use with caution!).
+        Remove a tenant's S3 bucket and database (use with caution!).
+
+        The database existence check is read-only and runs before either
+        destructive step. S3 is then deleted before the database so an S3
+        failure leaves the database intact and the full operation retryable.
+        If the bucket is deleted but the database drop fails, a retry treats
+        the absent bucket as an idempotent no-op and retries the database.
 
         Args:
             tenant: The tenant name (database name)
             force: If True, terminates existing connections before dropping
+            deprovision_s3_bucket: Whether to permanently delete tenant S3 storage
 
         Returns:
-            True if database was dropped
+            Per-resource deletion status for this attempt
         """
         tenant = validate_tenant_name(tenant)
-        if not await self.database_exists(tenant):
+        database_exists = await self.database_exists(tenant)
+        s3_bucket = None
+        s3_bucket_deleted = False
+        if deprovision_s3_bucket:
+            s3_bucket, s3_bucket_deleted = await self.deprovision_s3_bucket(tenant)
+
+        if not database_exists:
             logger.warning(f"Database for tenant '{tenant}' does not exist")
-            return False
+            return TenantDeprovisionResult(
+                tenant=tenant,
+                database_dropped=False,
+                s3_bucket=s3_bucket,
+                s3_bucket_deleted=s3_bucket_deleted,
+            )
 
         conn = await asyncpg.connect(
             host=self.host,
@@ -348,7 +396,12 @@ class TenantProvisioner:
 
             await conn.execute(f'DROP DATABASE "{tenant}"')
             logger.info(f"Dropped database for tenant '{tenant}'")
-            return True
+            return TenantDeprovisionResult(
+                tenant=tenant,
+                database_dropped=True,
+                s3_bucket=s3_bucket,
+                s3_bucket_deleted=s3_bucket_deleted,
+            )
         finally:
             await conn.close()
 
@@ -400,7 +453,11 @@ if __name__ == "__main__":
         provisioner = TenantProvisioner()
 
         if args.drop:
-            result = await provisioner.deprovision_tenant(args.tenant, force=args.force)
+            result = await provisioner.deprovision_tenant(
+                args.tenant,
+                force=args.force,
+                deprovision_s3_bucket=not args.no_s3,
+            )
             print(f"Dropped: {result}")
         else:
             result = await provisioner.provision_tenant(

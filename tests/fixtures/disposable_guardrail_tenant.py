@@ -76,4 +76,4 @@ async def disposable_guardrail_tenant(label: str) -> AsyncIterator[tuple[str, ob
             with suppress(Exception):
                 await entry.close()
         with suppress(Exception):
-            await provisioner.deprovision_tenant(tenant, force=True)
+            await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)

@@ -1,4 +1,4 @@
-"""Unit tests for ``TenantProvisioner.provision_tenant``.
+"""Unit tests for ``TenantProvisioner`` resource lifecycle behavior.
 
 Pins two production-safety invariants:
 
@@ -9,6 +9,8 @@ Pins two production-safety invariants:
 * A ``bootstrap_tenant`` failure propagates out of ``provision_tenant``
   instead of being swallowed into a ``result['errors']`` list that callers
   routinely ignore.
+* Deprovisioning removes versioned tenant S3 storage before the database,
+  fails closed on partial deletion, and remains safe to retry.
 
 External dependencies (``create_database``, ``run_migrations``,
 ``get_database``) are patched at the module boundary so these tests stay
@@ -194,14 +196,135 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
         "framework.database.tenant_provisioning.asyncpg.connect",
         AsyncMock(return_value=FakeConnection()),
     )
-    with patch.object(provisioner, "database_exists", AsyncMock(return_value=True)):
-        assert await provisioner.deprovision_tenant("Acme", force=True) is True
+    with (
+        patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
+        patch.object(
+            provisioner,
+            "deprovision_s3_bucket",
+            AsyncMock(return_value=("syncly-dev-acme-pipeline", True)),
+        ),
+    ):
+        result = await provisioner.deprovision_tenant("Acme", force=True)
 
     terminate_call, drop_call = execute_calls
     assert "$1" in str(terminate_call[0])
     assert "'acme'" not in str(terminate_call[0])
     assert terminate_call[1:] == ("acme",)
     assert drop_call == ('DROP DATABASE "acme"',)
+    assert result.database_dropped is True
+    assert result.s3_bucket == "syncly-dev-acme-pipeline"
+    assert result.s3_bucket_deleted is True
+
+
+@pytest.mark.asyncio
+async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
+    provisioner = TenantProvisioner()
+    calls: list[str] = []
+
+    async def _deprovision_s3_bucket(_tenant: str) -> tuple[str, bool]:
+        calls.append("s3")
+        return "syncly-dev-acme-pipeline", True
+
+    class FakeConnection:
+        async def execute(self, *_args):
+            calls.append("database")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "framework.database.tenant_provisioning.asyncpg.connect",
+        AsyncMock(return_value=FakeConnection()),
+    )
+    with (
+        patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
+        patch.object(provisioner, "deprovision_s3_bucket", _deprovision_s3_bucket),
+    ):
+        result = await provisioner.deprovision_tenant("acme")
+
+    assert calls == ["s3", "database"]
+    assert result.resources_deleted is True
+
+
+@pytest.mark.asyncio
+async def test_deprovision_tenant_keeps_database_when_s3_deletion_fails(monkeypatch):
+    provisioner = TenantProvisioner()
+    connect = AsyncMock()
+    monkeypatch.setattr("framework.database.tenant_provisioning.asyncpg.connect", connect)
+
+    with (
+        patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
+        patch.object(
+            provisioner,
+            "deprovision_s3_bucket",
+            AsyncMock(side_effect=RuntimeError("bucket deletion failed")),
+        ),
+        pytest.raises(RuntimeError, match="bucket deletion failed"),
+    ):
+        await provisioner.deprovision_tenant("acme")
+
+    connect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monkeypatch):
+    provisioner = TenantProvisioner()
+    drop_attempts = 0
+
+    class FakeConnection:
+        async def execute(self, *_args):
+            nonlocal drop_attempts
+            drop_attempts += 1
+            if drop_attempts == 1:
+                raise RuntimeError("database drop failed")
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "framework.database.tenant_provisioning.asyncpg.connect",
+        AsyncMock(side_effect=[FakeConnection(), FakeConnection()]),
+    )
+    deprovision_s3_bucket = AsyncMock(
+        side_effect=[
+            ("syncly-dev-acme-pipeline", True),
+            ("syncly-dev-acme-pipeline", False),
+        ]
+    )
+
+    with (
+        patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
+        patch.object(provisioner, "deprovision_s3_bucket", deprovision_s3_bucket),
+    ):
+        with pytest.raises(RuntimeError, match="database drop failed"):
+            await provisioner.deprovision_tenant("acme")
+        result = await provisioner.deprovision_tenant("acme")
+
+    assert deprovision_s3_bucket.await_count == 2
+    assert result.database_dropped is True
+    assert result.s3_bucket_deleted is False
+
+
+@pytest.mark.asyncio
+async def test_deprovision_tenant_removes_orphan_bucket_when_database_is_absent(monkeypatch):
+    provisioner = TenantProvisioner()
+    connect = AsyncMock()
+    monkeypatch.setattr("framework.database.tenant_provisioning.asyncpg.connect", connect)
+
+    with (
+        patch.object(provisioner, "database_exists", AsyncMock(return_value=False)),
+        patch.object(
+            provisioner,
+            "deprovision_s3_bucket",
+            AsyncMock(return_value=("syncly-dev-acme-pipeline", True)),
+        ),
+    ):
+        result = await provisioner.deprovision_tenant("acme")
+
+    assert result.database_dropped is False
+    assert result.s3_bucket_deleted is True
+    assert result.resources_deleted is True
+    connect.assert_not_awaited()
 
 
 def test_connection_strings_percent_encode_special_characters_in_password(monkeypatch):
@@ -403,6 +526,53 @@ class _FakeS3Client:
         return {}
 
 
+class _FakeTenantBucketPaginator:
+    def __init__(self, pages: list[dict]):
+        self.pages = pages
+        self.calls: list[dict] = []
+
+    def paginate(self, **kwargs):
+        self.calls.append(kwargs)
+        yield from self.pages
+
+
+class _FakeTenantBucketS3Client:
+    def __init__(
+        self,
+        *,
+        version_pages: list[dict] | None = None,
+        object_pages: list[dict] | None = None,
+        head_error_code: str | None = None,
+        delete_responses: list[dict] | None = None,
+    ):
+        self.version_paginator = _FakeTenantBucketPaginator(version_pages or [])
+        self.object_paginator = _FakeTenantBucketPaginator(object_pages or [])
+        self.head_error_code = head_error_code
+        self.delete_responses = list(delete_responses or [])
+        self.delete_objects_calls: list[dict] = []
+        self.delete_bucket_calls: list[dict] = []
+
+    def head_bucket(self, **_kwargs):
+        if self.head_error_code is not None:
+            raise ClientError({"Error": {"Code": self.head_error_code, "Message": "fake"}}, "HeadBucket")
+        return {}
+
+    def get_paginator(self, name: str):
+        if name == "list_object_versions":
+            return self.version_paginator
+        if name == "list_objects_v2":
+            return self.object_paginator
+        raise AssertionError(f"Unexpected paginator: {name}")
+
+    def delete_objects(self, **kwargs):
+        self.delete_objects_calls.append(kwargs)
+        return self.delete_responses.pop(0) if self.delete_responses else {}
+
+    def delete_bucket(self, **kwargs):
+        self.delete_bucket_calls.append(kwargs)
+        return {}
+
+
 @pytest.mark.asyncio
 async def test_s3_bucket_provisioning_creates_and_hardens_bucket(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "dev")
@@ -483,6 +653,65 @@ async def test_s3_bucket_provisioning_omits_location_constraint_for_us_east_1(mo
 
     create_bucket_call = next(kwargs for name, kwargs in client.calls if name == "create_bucket")
     assert create_bucket_call == {"Bucket": "agentflow-dev-acme-pipeline"}
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_deletion_removes_versions_delete_markers_and_current_objects(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    versions = [{"Key": f"versioned/{index}", "VersionId": f"v{index}"} for index in range(1001)]
+    client = _FakeTenantBucketS3Client(
+        version_pages=[
+            {"Versions": versions[:1000]},
+            {
+                "Versions": versions[1000:],
+                "DeleteMarkers": [{"Key": "deleted/key", "VersionId": "marker-1"}],
+            },
+        ],
+        object_pages=[{"Contents": [{"Key": "unversioned/key"}]}],
+    )
+    service = S3Service("acme")
+    service.s3_client = client
+
+    assert await service.delete_bucket_and_all_objects() is True
+
+    assert [len(call["Delete"]["Objects"]) for call in client.delete_objects_calls] == [1000, 2, 1]
+    assert client.delete_objects_calls[1]["Delete"]["Objects"] == [
+        {"Key": "versioned/1000", "VersionId": "v1000"},
+        {"Key": "deleted/key", "VersionId": "marker-1"},
+    ]
+    assert client.delete_objects_calls[2]["Delete"]["Objects"] == [{"Key": "unversioned/key"}]
+    assert client.delete_bucket_calls == [{"Bucket": "agentflow-dev-acme-pipeline"}]
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_deletion_is_idempotent_when_bucket_is_absent(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    client = _FakeTenantBucketS3Client(head_error_code="NoSuchBucket")
+    service = S3Service("acme")
+    service.s3_client = client
+
+    assert await service.delete_bucket_and_all_objects() is False
+    assert client.delete_objects_calls == []
+    assert client.delete_bucket_calls == []
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_deletion_fails_closed_on_partial_batch_error(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    client = _FakeTenantBucketS3Client(
+        version_pages=[{"Versions": [{"Key": "versioned/key", "VersionId": "v1"}]}],
+        delete_responses=[{"Errors": [{"Key": "versioned/key", "Code": "AccessDenied"}]}],
+    )
+    service = S3Service("acme")
+    service.s3_client = client
+
+    with pytest.raises(RuntimeError, match="Failed to delete 1 object revisions"):
+        await service.delete_bucket_and_all_objects()
+
+    assert client.delete_bucket_calls == []
 
 
 def test_tenant_s3_bucket_name_normalizes_database_valid_underscore_tenants(monkeypatch):

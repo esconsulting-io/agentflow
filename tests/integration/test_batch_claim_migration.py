@@ -42,7 +42,7 @@ async def _disposable_migration_database():
         engine.dispose()
         yield database_url
     finally:
-        await provisioner.deprovision_tenant(database_name, force=True)
+        await provisioner.deprovision_tenant(database_name, force=True, deprovision_s3_bucket=False)
 
 
 async def _upgrade(database_url: str, revision: str) -> None:

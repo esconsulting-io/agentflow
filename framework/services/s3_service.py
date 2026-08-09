@@ -28,6 +28,9 @@ _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 _S3_BUCKET_MAX_LENGTH = 63
 _S3_BUCKET_HASH_LENGTH = 8
 _S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
+_S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
+_S3_DELETE_BATCH_SIZE = 1000
+_TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 
 
 def is_s3_object_missing_error(error: Exception) -> bool:
@@ -228,6 +231,77 @@ class S3Service:
         created = await run_with_timeout(provision_sync, timeout_type="general", wrap_errors=False)
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
+
+    async def delete_bucket_and_all_objects(self) -> bool:
+        """Permanently delete the tenant bucket and every object revision.
+
+        Versioned buckets require both object versions and delete markers to be
+        removed before ``DeleteBucket`` succeeds. A second unversioned listing
+        catches current/null-version objects for unversioned or suspended
+        buckets and S3-compatible providers.
+
+        Returns ``True`` when this call deleted the bucket and ``False`` when
+        the bucket was already absent. Any partial-delete or access failure is
+        raised so callers do not continue with destructive downstream cleanup.
+        Retrying is safe: previously deleted versions simply no longer appear.
+        """
+
+        def delete_batch(client, objects: list[dict[str, str]]) -> None:
+            for start in range(0, len(objects), _S3_DELETE_BATCH_SIZE):
+                batch = objects[start : start + _S3_DELETE_BATCH_SIZE]
+                response = client.delete_objects(
+                    Bucket=self.bucket_name,
+                    Delete={"Objects": batch, "Quiet": True},
+                )
+                errors = response.get("Errors") or []
+                if errors:
+                    raise RuntimeError(
+                        f"Failed to delete {len(errors)} object revisions from tenant S3 bucket '{self.bucket_name}'."
+                    )
+
+        def delete_sync() -> bool:
+            client = self._get_s3_client()
+            try:
+                client.head_bucket(Bucket=self.bucket_name)
+            except ClientError as error:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                    return False
+                if error_code in {"403", "AccessDenied"}:
+                    raise PermissionError(
+                        f"Access denied to S3 bucket '{self.bucket_name}'. Check AWS credentials and bucket ownership."
+                    ) from error
+                raise
+
+            try:
+                version_paginator = client.get_paginator("list_object_versions")
+                for page in version_paginator.paginate(Bucket=self.bucket_name):
+                    versioned_objects = [
+                        {"Key": item["Key"], "VersionId": item["VersionId"]}
+                        for item in [*(page.get("Versions") or []), *(page.get("DeleteMarkers") or [])]
+                    ]
+                    delete_batch(client, versioned_objects)
+
+                object_paginator = client.get_paginator("list_objects_v2")
+                for page in object_paginator.paginate(Bucket=self.bucket_name):
+                    current_objects = [{"Key": item["Key"]} for item in page.get("Contents") or []]
+                    delete_batch(client, current_objects)
+
+                client.delete_bucket(Bucket=self.bucket_name)
+            except ClientError as error:
+                error_code = str(error.response.get("Error", {}).get("Code", ""))
+                if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                    return False
+                raise
+            return True
+
+        deleted = await run_with_timeout(
+            delete_sync,
+            timeout=_TENANT_BUCKET_DELETE_TIMEOUT_SECONDS,
+            wrap_errors=False,
+        )
+        logger.info(f"Deleted S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, deleted={deleted}")
+        return deleted
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""

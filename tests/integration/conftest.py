@@ -36,7 +36,8 @@ async def disposable_processing_tenant() -> AsyncIterator[str]:
             entry = _tenant_database_registry.detach_for_testing(tenant)
             if entry is not None:
                 await entry.close()
-            if not await provisioner.deprovision_tenant(tenant, force=True):
+            result = await provisioner.deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
+            if not result.database_dropped:
                 raise RuntimeError(f"Disposable processing database was not dropped: {tenant}")
 
 
