@@ -10,6 +10,7 @@ import threading
 
 from fastapi import APIRouter
 
+from framework.base_client import BaseClientSingleton, register_client
 from framework.security.redaction import redact_text
 
 ExtensionReadinessCheck = Callable[[], None]
@@ -19,6 +20,7 @@ _ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
+_CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 class ExtensionContributionError(ValueError):
@@ -53,6 +55,7 @@ class ExtensionContributionSnapshot:
     new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
+    client_overrides: Mapping[str, BaseClientSingleton]
 
 
 class ExtensionContributionRegistry:
@@ -65,6 +68,7 @@ class ExtensionContributionRegistry:
         self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
+        self._client_overrides: dict[str, BaseClientSingleton] = {}
         self._lock = threading.RLock()
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
@@ -173,6 +177,30 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"readiness check {check_id!r} is already registered")
             self._readiness_checks[check_id] = check
 
+    def register_client_override(self, client_name: str, singleton: BaseClientSingleton) -> None:
+        if not isinstance(client_name, str) or not _CLIENT_NAME_RE.fullmatch(client_name):
+            raise ExtensionContributionError("client_name must be a lowercase identifier")
+        if not isinstance(singleton, BaseClientSingleton):
+            raise ExtensionContributionError("singleton must be a BaseClientSingleton")
+        with self._lock:
+            existing = self._client_overrides.get(client_name)
+            if existing is singleton:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension client {client_name!r} is already registered")
+            self._client_overrides[client_name] = singleton
+
+    def apply_client_overrides(self) -> None:
+        """Install extension clients after built-in import-time discovery completes."""
+        with self._lock:
+            overrides = tuple(sorted(self._client_overrides.items()))
+        for client_name, singleton in overrides:
+            register_client(client_name, singleton, replace=True)
+
+    def client_overrides(self) -> Mapping[str, BaseClientSingleton]:
+        with self._lock:
+            return dict(self._client_overrides)
+
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
             return dict(self._agent_tool_defaults)
@@ -268,6 +296,7 @@ class ExtensionContributionRegistry:
                 new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
+                client_overrides=dict(self._client_overrides),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -284,6 +313,8 @@ class ExtensionContributionRegistry:
             self._new_agent_skill_defaults.extend(snapshot.new_agent_skill_defaults)
             self._readiness_checks.clear()
             self._readiness_checks.update(snapshot.readiness_checks)
+            self._client_overrides.clear()
+            self._client_overrides.update(snapshot.client_overrides)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -324,6 +355,11 @@ def register_extension_readiness_check(check_id: str, check: ExtensionReadinessC
     extension_contribution_registry.register_readiness_check(check_id, check)
 
 
+def register_extension_client(client_name: str, singleton: BaseClientSingleton) -> None:
+    """Contribute a client that takes ownership after built-in discovery."""
+    extension_contribution_registry.register_client_override(client_name, singleton)
+
+
 __all__ = [
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
@@ -334,6 +370,7 @@ __all__ = [
     "register_agent_artifact_defaults",
     "register_agent_tool_defaults",
     "register_extension_api_router",
+    "register_extension_client",
     "register_extension_readiness_check",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",

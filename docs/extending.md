@@ -463,6 +463,7 @@ Supported extension capabilities are:
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
+| Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
@@ -483,6 +484,13 @@ Recommended tools affect only the preselected catalog shown by new-agent
 creation UIs. They do not assign a tool or change its source/eligibility, and
 startup rejects recommendations for tools the composed runtime did not
 register.
+
+Extensions that own a client used by `@depends_on_client(...)` contribute its
+`BaseClientSingleton` through `register_extension_client(...)`. AgentFlow
+records that ownership during extension registration and applies it only after
+all built-in tool modules have loaded, so a later import cannot silently
+reclaim the client name. Re-registering the same object is idempotent; two
+extension owners for one client name fail startup deterministically.
 
 Database migrations and lifecycle hooks remain intentionally unsupported
 extension capabilities because they change host-owned schema and process
@@ -530,9 +538,8 @@ Only one workflow-event provider may be registered, and a second provider fails
 startup deterministically. The provider owns three remote operations: fetch the
 event catalog, arm an external event wait, and cancel that wait. Timer- and
 date-backed goal waits do not require a provider; attempts to list or arm
-external event waits fail explicitly when no provider is configured. The
-current built-in implementation preserves the existing GraphQL transport until
-that implementation moves into its customer extension.
+external event waits fail explicitly when no provider is configured. Syncly
+supplies these implementations through its configured extension.
 
 ### External content
 

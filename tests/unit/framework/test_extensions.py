@@ -6,8 +6,9 @@ from types import ModuleType
 
 import pytest
 
-from framework import content_paths
+from framework import base_client as base_client_module, content_paths
 from framework.agents.agent_factory import AgentFactory
+from framework.base_client import BaseClientSingleton, get_client, register_client
 from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
@@ -27,6 +28,7 @@ from framework.extensions import (
     load_configured_extensions,
     load_extensions,
     register_extension_api_router,
+    register_extension_client,
     register_new_agent_tool_recommendations,
     register_shared_integration_provider,
     register_workflow_event_provider,
@@ -62,6 +64,7 @@ def restore_extension_contributions():
     shared_integration_provider_snapshot = shared_integration_provider_registry.snapshot()
     workflow_event_provider_snapshot = workflow_event_provider_registry.snapshot()
     provider_snapshot = plugin_registry.snapshot()
+    client_snapshot = dict(base_client_module._client_registry)
     try:
         yield
     finally:
@@ -70,6 +73,8 @@ def restore_extension_contributions():
         shared_integration_provider_registry.restore(shared_integration_provider_snapshot)
         workflow_event_provider_registry.restore(workflow_event_provider_snapshot)
         plugin_registry.restore(provider_snapshot)
+        base_client_module._client_registry.clear()
+        base_client_module._client_registry.update(client_snapshot)
 
 
 class _SharedIntegrationProvider:
@@ -95,6 +100,16 @@ class _WorkflowEventProvider:
 
     async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
         return None
+
+
+class _NamedClientSingleton(BaseClientSingleton[str]):
+    def __init__(self, value: str) -> None:
+        super().__init__(str, name="customer_runtime")
+        self._value = value
+
+    async def _initialize(self) -> None:
+        self._instance = self._value
+        self._is_initialized = True
 
 
 def test_configured_extension_providers_own_optional_runtime_contracts() -> None:
@@ -526,6 +541,34 @@ def test_extension_api_router_and_tool_recommendations_are_idempotent():
         "customer_lookup",
         "customer_update",
     )
+
+
+@pytest.mark.asyncio
+async def test_extension_client_override_applies_after_builtin_registration() -> None:
+    built_in = _NamedClientSingleton("built-in")
+    extension = _NamedClientSingleton("extension")
+
+    register_extension_client("customer_runtime", extension)
+    register_extension_client("customer_runtime", extension)
+    register_client("customer_runtime", built_in, replace=True)
+
+    assert await get_client("customer_runtime") == "built-in"
+    assert extension_contribution_registry.client_overrides() == {"customer_runtime": extension}
+
+    extension_contribution_registry.apply_client_overrides()
+
+    assert await get_client("customer_runtime") == "extension"
+
+
+def test_extension_client_override_rejects_invalid_or_duplicate_ownership() -> None:
+    register_extension_client("customer_runtime", _NamedClientSingleton("first"))
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_client("customer_runtime", _NamedClientSingleton("second"))
+    with pytest.raises(ExtensionContributionError, match="client_name"):
+        register_extension_client("Customer Runtime", _NamedClientSingleton("invalid"))
+    with pytest.raises(ExtensionContributionError, match="BaseClientSingleton"):
+        register_extension_client("other_runtime", object())  # type: ignore[arg-type]
 
 
 def test_extension_api_router_rejects_implicit_or_malformed_registration() -> None:

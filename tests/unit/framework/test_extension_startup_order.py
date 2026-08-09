@@ -143,3 +143,65 @@ def test_startup_refreshes_extension_prompts_after_early_prompt_import(tmp_path:
         """
     )
     _run_startup_script(tmp_path, module_name="lifespan_refresh_extension", script=script)
+
+
+def test_startup_applies_extension_client_after_builtin_tool_imports(tmp_path: Path) -> None:
+    (tmp_path / "client_owner_extension.py").write_text(
+        textwrap.dedent(
+            """\
+            from framework.base_client import BaseClientSingleton
+            from framework.extensions import AgentFlowExtension, register_extension_client
+
+            class ExtensionClient(BaseClientSingleton[str]):
+                def __init__(self):
+                    super().__init__(str, name="shared_runtime")
+
+                async def _initialize(self):
+                    self._instance = "extension"
+                    self._is_initialized = True
+
+            extension_client = ExtensionClient()
+
+            def register():
+                register_extension_client("shared_runtime", extension_client)
+
+            extension = AgentFlowExtension(id="client-owner", version="1.0.0", register=register)
+            """
+        ),
+        encoding="utf-8",
+    )
+    script = textwrap.dedent(
+        """\
+        import asyncio
+
+        from framework.base_client import BaseClientSingleton, get_client, register_client
+        from framework.bootstrap.startup import Application
+
+        class BuiltInClient(BaseClientSingleton[str]):
+            def __init__(self):
+                super().__init__(str, name="shared_runtime")
+
+            async def _initialize(self):
+                self._instance = "built-in"
+                self._is_initialized = True
+
+        async def no_op():
+            return None
+
+        async def load_tools():
+            register_client("shared_runtime", BuiltInClient(), replace=True)
+            assert await get_client("shared_runtime") == "built-in"
+
+        async def verify():
+            application = Application()
+            application._create_litellm_service = no_op
+            application._load_application_tools = load_tools
+            application._validate_composed_registries = lambda registered: None
+            application._startup_tenant_names = lambda: ()
+            await application.startup()
+            assert await get_client("shared_runtime") == "extension"
+
+        asyncio.run(verify())
+        """
+    )
+    _run_startup_script(tmp_path, module_name="client_owner_extension", script=script)

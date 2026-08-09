@@ -159,6 +159,13 @@ class Application:
         await self._create_litellm_service()
         await self._load_application_tools()
 
+        # Built-in clients register through import-time decorators while tool
+        # modules load. Apply explicit extension ownership only after those
+        # imports complete so module order cannot silently reclaim a client.
+        from framework.extensions.contributions import extension_contribution_registry
+
+        extension_contribution_registry.apply_client_overrides()
+
         self._validate_composed_registries(registered)
 
         # Step 3b: Validate every registered content item's agent targeting
