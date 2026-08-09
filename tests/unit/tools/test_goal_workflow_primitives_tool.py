@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 import json
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -11,12 +10,18 @@ from pydantic import ValidationError
 import pytest
 
 from framework.evals.context import fixture_scope
+from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.exceptions import ToolError, ToolValidationError
+from framework.extensions.workflow_events import (
+    WorkflowEventWaitCancellation,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    workflow_event_provider_registry,
+)
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services import workflow_event_catalog_api_client
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils import graphql_helper
 from tools.goals import primitives
 from tools.goals.primitives import WaitBranchInput, delay, list_goal_wait_events, wait_for_any, wait_until
 
@@ -277,34 +282,51 @@ async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_c
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     live_response = primitives.fetch_workflow_event_catalog.return_value
-    execute = AsyncMock(return_value=live_response)
-    get_graphql_client = AsyncMock(return_value=SimpleNamespace(execute=execute))
-    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
+
+    class _Provider:
+        def __init__(self) -> None:
+            self.live_catalog_calls = 0
+
+        async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
+            fixture_payload = await maybe_serve_fixture_graphql("WorkflowEventCatalog", None, tool_name=tool_name)
+            if fixture_payload is not None:
+                return fixture_payload
+            self.live_catalog_calls += 1
+            return live_response
+
+        async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
+            raise NotImplementedError("catalog tests do not start external waits")
+
+        async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
+            raise NotImplementedError("catalog tests do not cancel external waits")
+
+    provider = _Provider()
+    snapshot = workflow_event_provider_registry.snapshot()
+    workflow_event_provider_registry.restore(provider)
     monkeypatch.setattr(
         primitives,
         "fetch_workflow_event_catalog",
         workflow_event_catalog_api_client.fetch_workflow_event_catalog,
     )
+    try:
+        with fixture_scope("core"):
+            fixture_result = await list_goal_wait_events()
 
-    with fixture_scope("core"):
-        fixture_result = await list_goal_wait_events()
+        assert fixture_result["event_ids"] == ["mail.email_received"]
+        fixture_result["sources"][0]["events"][0]["object_types"].append("polluted")
 
-    get_graphql_client.assert_not_awaited()
-    assert fixture_result["event_ids"] == ["mail.email_received"]
-    fixture_result["sources"][0]["events"][0]["object_types"].append("polluted")
+        live_result = await list_goal_wait_events()
 
-    live_result = await list_goal_wait_events()
+        assert "calendar.event_updated" in live_result["event_ids"]
 
-    get_graphql_client.assert_awaited_once()
-    execute.assert_awaited_once()
-    assert "calendar.event_updated" in live_result["event_ids"]
-
-    with fixture_scope("core"):
-        fixture_result_after_live_cache = await list_goal_wait_events()
+        with fixture_scope("core"):
+            fixture_result_after_live_cache = await list_goal_wait_events()
+    finally:
+        workflow_event_provider_registry.restore(snapshot)
 
     assert fixture_result_after_live_cache["event_ids"] == ["mail.email_received"]
     assert fixture_result_after_live_cache["sources"][0]["events"][0]["object_types"] == ["emails"]
-    assert get_graphql_client.await_count == 1
+    assert provider.live_catalog_calls == 1
 
 
 async def test_goal_wait_event_catalog_cache_single_flights_and_expires(

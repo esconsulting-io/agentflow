@@ -37,16 +37,6 @@ def test_registry_exposes_one_provider_and_rejects_a_different_duplicate() -> No
         registry.register(_Provider())
 
 
-def test_explicit_provider_wins_over_builtin_default() -> None:
-    registry = WorkflowEventProviderRegistry()
-    extension_provider = _Provider()
-
-    registry.register(extension_provider)
-    registry.register_default(_Provider())
-
-    assert registry.require() is extension_provider
-
-
 def test_registry_reports_absent_provider_explicitly() -> None:
     registry = WorkflowEventProviderRegistry()
 

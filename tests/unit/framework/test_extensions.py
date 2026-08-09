@@ -19,6 +19,8 @@ from framework.extensions import (
     SharedIntegrationActionResult,
     SharedIntegrationGrantRequest,
     SharedIntegrationGrantResult,
+    SharedIntegrationProviderUnavailableError,
+    WorkflowEventProviderUnavailableError,
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
@@ -40,11 +42,9 @@ from framework.extensions.contributions import (
 )
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
-from framework.integrations.shared_graphql_provider import graphql_shared_integration_provider
 from framework.integrations.shared_provider import shared_integration_provider_registry
 from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
-from framework.services.workflow_event_graphql_provider import graphql_workflow_event_provider
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -97,7 +97,7 @@ class _WorkflowEventProvider:
         return None
 
 
-def test_configured_extension_providers_take_precedence_over_core_graphql_fallbacks() -> None:
+def test_configured_extension_providers_own_optional_runtime_contracts() -> None:
     shared_provider = _SharedIntegrationProvider()
     workflow_provider = _WorkflowEventProvider()
     shared_integration_provider_registry.restore(None)
@@ -125,7 +125,7 @@ def test_configured_extension_providers_take_precedence_over_core_graphql_fallba
         _remove_modules(module_name)
 
 
-def test_core_graphql_providers_remain_standalone_fallbacks() -> None:
+def test_core_does_not_install_shared_integration_or_workflow_event_providers() -> None:
     shared_integration_provider_registry.restore(None)
     workflow_event_provider_registry.restore(None)
 
@@ -136,8 +136,12 @@ def test_core_graphql_providers_remain_standalone_fallbacks() -> None:
         provider_registry=PluginRegistry(),
     )
 
-    assert shared_integration_provider_registry.require() is graphql_shared_integration_provider
-    assert workflow_event_provider_registry.require() is graphql_workflow_event_provider
+    assert shared_integration_provider_registry.snapshot() is None
+    assert workflow_event_provider_registry.snapshot() is None
+    with pytest.raises(SharedIntegrationProviderUnavailableError, match="no shared integration provider"):
+        shared_integration_provider_registry.require()
+    with pytest.raises(WorkflowEventProviderUnavailableError, match="external event waits are unavailable"):
+        workflow_event_provider_registry.require()
 
 
 @pytest.mark.parametrize(

@@ -9,10 +9,16 @@ import pytest
 
 from framework.context.tool_context import set_conversation_id
 from framework.evals.context import fixture_scope
+from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.exceptions import ToolError
-from framework.extensions.workflow_events import WorkflowEventWaitHandle, workflow_event_provider_registry
+from framework.extensions.workflow_events import (
+    WorkflowEventWaitCancellation,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    workflow_event_provider_registry,
+)
 from framework.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.services import goal_workflow_primitives, workflow_event_graphql_provider
+from framework.services import goal_workflow_primitives
 from framework.services.goal_service import GoalServiceError
 from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
@@ -23,13 +29,39 @@ from framework.utils import graphql_helper
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+class _WorkflowEventProvider:
+    def __init__(self) -> None:
+        self.wait_requests: list[WorkflowEventWaitRequest] = []
+
+    async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
+        return {"tool_name": tool_name}
+
+    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
+        self.wait_requests.append(request)
+        fixture_payload = await maybe_serve_fixture_graphql(
+            "RequestAgentflowGoalWorkflowPrimitive",
+            {"input": {"continuationId": request.continuation_id}},
+            tool_name="goal_runtime_primitive",
+        )
+        if fixture_payload is not None:
+            payload = fixture_payload["requestAgentflowGoalWorkflowPrimitive"]
+            return WorkflowEventWaitHandle(
+                workflow_id=payload["journeyUuid"],
+                workflow_run_id=payload["instanceUuid"],
+            )
+        return WorkflowEventWaitHandle(workflow_id="journey_1", workflow_run_id="inst_1")
+
+    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
+        return None
+
+
 @pytest.fixture(autouse=True)
-def _built_in_workflow_event_provider():
+def workflow_event_provider() -> _WorkflowEventProvider:
     snapshot = workflow_event_provider_registry.snapshot()
-    workflow_event_provider_registry.restore(None)
-    workflow_event_graphql_provider.register_default_workflow_event_provider()
+    provider = _WorkflowEventProvider()
+    workflow_event_provider_registry.restore(provider)
     try:
-        yield
+        yield provider
     finally:
         workflow_event_provider_registry.restore(snapshot)
 
@@ -91,25 +123,9 @@ def _continuation_create() -> GoalContinuationCreate:
     )
 
 
-async def test_start_goal_external_wait_builds_graphql_payload(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_start_goal_external_wait_builds_provider_request(
+    workflow_event_provider: _WorkflowEventProvider,
 ) -> None:
-    captured: dict[str, Any] = {}
-
-    async def _execute_graphql(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        captured["args"] = args
-        captured["kwargs"] = kwargs
-        return {
-            "requestAgentflowGoalWorkflowPrimitive": {
-                "entered": True,
-                "reason": "entry_success",
-                "instanceUuid": "inst_1",
-                "journeyUuid": "journey_1",
-            }
-        }
-
-    monkeypatch.setattr(workflow_event_graphql_provider, "execute_graphql", _execute_graphql)
-
     result = await start_goal_external_wait(
         _continuation(),
         primitive="wait_until",
@@ -118,25 +134,24 @@ async def test_start_goal_external_wait_builds_graphql_payload(
     )
 
     assert result.workflow_run_id == "inst_1"
-    assert captured["args"][0] == "RequestAgentflowGoalWorkflowPrimitive"
-    assert captured["args"][1] == workflow_event_graphql_provider.REQUEST_GOAL_WORKFLOW_PRIMITIVE_MUTATION
-    assert captured["kwargs"] == {"tool_name": "goal_runtime_primitive", "prefer_internal_auth": True}
-    assert captured["args"][2]["input"] == {
-        "primitive": "wait_until",
-        "continuationId": "gcont_1",
-        "idempotencyKey": "goal_runtime:wait_until:abc",
-        "userId": "auth0|user_1",
-        "summary": "Waiting for Justin to accept the meeting",
-        "config": _event_wait_config(),
-        "metadata": {
-            "conversationId": "conv_1",
-            "expectedEvent": {"waitType": "event"},
-            "goalId": "goal_1",
-            "goalVersion": 3,
-            "meetingId": "meeting_1",
-            "primitive": "wait_until",
-        },
-    }
+    assert workflow_event_provider.wait_requests == [
+        WorkflowEventWaitRequest(
+            primitive="wait_until",
+            continuation_id="gcont_1",
+            idempotency_key="goal_runtime:wait_until:abc",
+            user_id="auth0|user_1",
+            summary="Waiting for Justin to accept the meeting",
+            config=_event_wait_config(),
+            metadata={
+                "conversationId": "conv_1",
+                "expectedEvent": {"waitType": "event"},
+                "goalId": "goal_1",
+                "goalVersion": 3,
+                "meetingId": "meeting_1",
+                "primitive": "wait_until",
+            },
+        )
+    ]
 
 
 async def test_eval_wait_compile_uses_boundary_fixture_without_graphql(

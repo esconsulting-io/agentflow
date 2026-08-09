@@ -2,7 +2,13 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_bearer_token
 from framework.exceptions import ToolError
-from framework.integrations import shared_graphql_provider
+from framework.integrations.shared_provider import (
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    shared_integration_provider_registry,
+)
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.slack import slack_tools
 
@@ -235,25 +241,19 @@ async def test_list_slack_channels_query_matches_title_only(monkeypatch: pytest.
 async def test_list_slack_channels_can_route_through_shared_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
+    action_requests: list[SharedIntegrationActionRequest] = []
     set_full_context_fixture(
         bearer_token="test-bearer",
         tenant_id="tenant-1",
         user_id=canonical_test_user_id("user-1"),
     )
 
-    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        captured["operation_name"] = operation_name
-        captured["query"] = query
-        captured["variables"] = variables
-        captured["kwargs"] = kwargs
-        return {
-            "integrationActionExecute": {
-                "providerId": "slack",
-                "action": "slack.conversations.list",
-                "ownerPlatform": "syncly",
-                "ok": True,
-                "data": {
+    class _Provider:
+        async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
+            action_requests.append(request)
+            return SharedIntegrationActionResult(
+                ok=True,
+                data={
                     "slackConversations": [
                         {
                             "id": "C123",
@@ -264,34 +264,33 @@ async def test_list_slack_channels_can_route_through_shared_action(
                         }
                     ]
                 },
-                "error": None,
-                "reasonCode": None,
-            }
-        }
+                owner_platform="customer-platform",
+                error=None,
+                reason_code=None,
+            )
+
+        async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+            return SharedIntegrationGrantResult(grants=())
 
     monkeypatch.setattr(slack_tools, "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED", True)
-    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+    snapshot = shared_integration_provider_registry.snapshot()
+    shared_integration_provider_registry.restore(_Provider())
+    try:
+        result = await slack_tools.list_slack_channels(query="general")
+    finally:
+        shared_integration_provider_registry.restore(snapshot)
 
-    result = await slack_tools.list_slack_channels(query="general")
-
-    assert captured["operation_name"] == "IntegrationActionExecute"
-    assert "integrationActionExecute" in captured["query"]
-    assert captured["variables"] == {
-        "input": {
-            "providerId": "slack",
-            "capability": "channels_read",
-            "action": "slack.conversations.list",
-            "payload": {"includeDirectMessages": True},
-            "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
-        }
-    }
-    assert captured["kwargs"] == {
-        "tool_name": "list_slack_channels",
-        "timeout": 30.0,
-        "max_attempts": 1,
-    }
+    assert len(action_requests) == 1
+    request = action_requests[0]
+    assert (request.provider_id, request.capability, request.action) == (
+        "slack",
+        "channels_read",
+        "slack.conversations.list",
+    )
+    assert request.payload == {"includeDirectMessages": True}
+    assert (request.consumer.platform, request.consumer.surface) == ("agentflow", "tool_runtime")
+    assert (request.subject.tenant_id, request.subject.user_id) == ("tenant-1", "user-1")
+    assert request.tool_name == "list_slack_channels"
     assert result == {
         "channels": [
             {

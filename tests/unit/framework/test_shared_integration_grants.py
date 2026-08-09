@@ -5,46 +5,77 @@ from typing import Any
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.integrations import shared_graphql_provider
 from framework.integrations.shared_grants import (
     SharedIntegrationGrantRequirement,
     resolve_shared_integration_grants,
+)
+from framework.integrations.shared_provider import (
+    SharedIntegrationActionRequest,
+    SharedIntegrationActionResult,
+    SharedIntegrationCapabilityGrant,
+    SharedIntegrationConsumer,
+    SharedIntegrationGrant,
+    SharedIntegrationGrantRequest,
+    SharedIntegrationGrantResult,
+    SharedIntegrationSubject,
+    shared_integration_provider_registry,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-async def test_resolve_shared_integration_grants_calls_graphql_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
+class _Provider:
+    def __init__(self) -> None:
+        self.grant_requests: list[SharedIntegrationGrantRequest] = []
+        self.grant_error: Exception | None = None
 
-    async def fake_execute_graphql(operation_name, query, variables, **kwargs):  # noqa: ARG001
-        captured["operation_name"] = operation_name
-        captured["variables"] = variables
-        captured["kwargs"] = kwargs
-        return {
-            "integrationGrantAvailability": {
-                "grants": [
-                    {
-                        "providerId": "slack",
-                        "scope": "user",
-                        "ownerPlatform": "syncly",
-                        "available": True,
-                        "grantRef": "syncly:integration:123",
-                        "managementUrl": None,
-                        "reasonCode": None,
-                        "capabilities": [
-                            {"capability": "channels_read", "available": True, "reasonCode": None},
-                            {"capability": "message_send", "available": True, "reasonCode": None},
-                        ],
-                    }
-                ]
-            }
-        }
+    async def execute_action(self, request: SharedIntegrationActionRequest) -> SharedIntegrationActionResult:
+        raise NotImplementedError("grant tests do not execute shared actions")
 
-    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fake_execute_graphql)
+    async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult:
+        self.grant_requests.append(request)
+        if self.grant_error is not None:
+            raise self.grant_error
+        return SharedIntegrationGrantResult(
+            grants=(
+                SharedIntegrationGrant(
+                    provider_id="slack",
+                    scope="user",
+                    owner_platform="customer-platform",
+                    available=True,
+                    capabilities=(
+                        SharedIntegrationCapabilityGrant(
+                            capability="channels_read",
+                            available=True,
+                            reason_code=None,
+                        ),
+                        SharedIntegrationCapabilityGrant(
+                            capability="message_send",
+                            available=True,
+                            reason_code=None,
+                        ),
+                    ),
+                    grant_ref="customer-platform:integration:123",
+                    management_url=None,
+                    reason_code=None,
+                ),
+            )
+        )
+
+
+@pytest.fixture(autouse=True)
+def shared_provider() -> _Provider:
+    snapshot = shared_integration_provider_registry.snapshot()
+    provider = _Provider()
+    shared_integration_provider_registry.restore(provider)
+    try:
+        yield provider
+    finally:
+        shared_integration_provider_registry.restore(snapshot)
+
+
+async def test_resolve_shared_integration_grants_calls_provider_once(shared_provider: _Provider) -> None:
     set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
@@ -59,21 +90,22 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
     finally:
         clear_context()
 
-    assert captured["operation_name"] == "IntegrationGrantAvailability"
-    assert captured["variables"] == {
-        "input": {
-            "requirements": [
-                {"providerId": "slack", "capabilities": ["channels_read", "message_send"]},
-            ],
-            "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
-            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
-        }
-    }
-    assert captured["kwargs"]["tool_name"] == "integration_availability"
+    assert shared_provider.grant_requests == [
+        SharedIntegrationGrantRequest(
+            requirements=(
+                SharedIntegrationGrantRequirement(
+                    provider_id="slack",
+                    capabilities=("channels_read", "message_send"),
+                ),
+            ),
+            consumer=SharedIntegrationConsumer(platform="agentflow", surface="slack_tool_catalog"),
+            subject=SharedIntegrationSubject(tenant_id="tenant-a", user_id="user-1"),
+        )
+    ]
     assert grants[0].provider_id == "slack"
-    assert grants[0].owner_platform == "syncly"
+    assert grants[0].owner_platform == "customer-platform"
     assert grants[0].available is True
-    assert grants[0].grant_ref == "syncly:integration:123"
+    assert grants[0].grant_ref == "customer-platform:integration:123"
     assert grants[0].capabilities[0].capability == "channels_read"
 
 
@@ -136,12 +168,8 @@ async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
 
 
 async def test_resolve_shared_integration_grants_skips_without_verified_human_identity(
-    monkeypatch: pytest.MonkeyPatch,
+    shared_provider: _Provider,
 ) -> None:
-    async def fail_execute_graphql(*_args, **_kwargs):
-        raise AssertionError("GraphQL should not be called without a user bearer token")
-
-    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fail_execute_graphql)
     clear_context()
 
     grants = await resolve_shared_integration_grants(
@@ -155,15 +183,13 @@ async def test_resolve_shared_integration_grants_skips_without_verified_human_id
     )
 
     assert grants == ()
+    assert shared_provider.grant_requests == []
 
 
 async def test_resolve_shared_integration_grants_propagates_lookup_error(
-    monkeypatch: pytest.MonkeyPatch,
+    shared_provider: _Provider,
 ) -> None:
-    async def fail_execute_graphql(*_args, **_kwargs):
-        raise RuntimeError("upstream unavailable")
-
-    monkeypatch.setattr(shared_graphql_provider, "execute_graphql", fail_execute_graphql)
+    shared_provider.grant_error = RuntimeError("upstream unavailable")
     set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         with pytest.raises(RuntimeError, match="upstream unavailable"):
@@ -177,3 +203,5 @@ async def test_resolve_shared_integration_grants_propagates_lookup_error(
             )
     finally:
         clear_context()
+
+    assert len(shared_provider.grant_requests) == 1

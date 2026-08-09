@@ -9,48 +9,62 @@ from framework.context.tool_context import set_conversation_id
 from framework.evals.context import fixture_scope
 from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.exceptions import ToolError
-from framework.extensions.workflow_events import workflow_event_provider_registry
-from framework.services import goal_workflow_cancellation, workflow_event_graphql_provider
+from framework.extensions.workflow_events import (
+    WorkflowEventWaitCancellation,
+    WorkflowEventWaitHandle,
+    WorkflowEventWaitRequest,
+    workflow_event_provider_registry,
+)
+from framework.services import goal_workflow_cancellation
 from framework.utils import graphql_helper
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+class _WorkflowEventProvider:
+    def __init__(self) -> None:
+        self.cancellation_requests: list[WorkflowEventWaitCancellation] = []
+
+    async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
+        return {"tool_name": tool_name}
+
+    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
+        raise NotImplementedError("cancellation tests do not start external waits")
+
+    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
+        self.cancellation_requests.append(request)
+        await maybe_serve_fixture_graphql(
+            "CancelJourneyInstance",
+            {"id": request.workflow_run_id, "reason": request.reason},
+            tool_name="goal_runtime_primitive",
+        )
+
+
 @pytest.fixture(autouse=True)
-def _built_in_workflow_event_provider():
+def workflow_event_provider() -> _WorkflowEventProvider:
     snapshot = workflow_event_provider_registry.snapshot()
-    workflow_event_provider_registry.restore(None)
-    workflow_event_graphql_provider.register_default_workflow_event_provider()
+    provider = _WorkflowEventProvider()
+    workflow_event_provider_registry.restore(provider)
     try:
-        yield
+        yield provider
     finally:
         workflow_event_provider_registry.restore(snapshot)
 
 
-async def test_cancel_goal_external_wait_uses_internal_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-
-    async def _execute_graphql(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        captured["args"] = args
-        captured["kwargs"] = kwargs
-        return {"cancelJourneyInstance": {"uuid": "inst_1", "state": "CANCELED"}}
-
-    monkeypatch.setattr(workflow_event_graphql_provider, "execute_graphql", _execute_graphql)
-
+async def test_cancel_goal_external_wait_builds_provider_request(
+    workflow_event_provider: _WorkflowEventProvider,
+) -> None:
     await goal_workflow_cancellation.cancel_goal_external_wait(
         workflow_run_id="inst_1",
         reason="AgentFlow goal continuation failed.",
     )
 
-    assert captured["args"] == (
-        "CancelJourneyInstance",
-        workflow_event_graphql_provider.CANCEL_JOURNEY_INSTANCE_MUTATION,
-        {"id": "inst_1", "reason": "AgentFlow goal continuation failed."},
-    )
-    assert captured["kwargs"] == {
-        "tool_name": "goal_runtime_primitive",
-        "prefer_internal_auth": True,
-    }
+    assert workflow_event_provider.cancellation_requests == [
+        WorkflowEventWaitCancellation(
+            workflow_run_id="inst_1",
+            reason="AgentFlow goal continuation failed.",
+        )
+    ]
 
 
 async def test_eval_cancel_uses_boundary_fixture_without_graphql(monkeypatch: pytest.MonkeyPatch) -> None:

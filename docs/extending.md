@@ -494,10 +494,17 @@ continues with empty profile enrichment when no provider is registered or when
 the provider fails.
 
 Workflow-event and shared-integration providers are also single-owner runtime
-contracts. Configured extensions register first; only when no extension owns a
-contract does startup install the built-in GraphQL fallback. A second extension
-provider remains a startup error, so module ordering never silently selects an
-owner.
+contracts. AgentFlow core does not install implementations for either contract;
+an installation that needs these capabilities must register providers through a
+configured extension. A second extension provider remains a startup error, so
+module ordering never silently selects an owner.
+
+This is a breaking ownership change for installations that previously relied on
+the built-in GraphQL fallbacks. Such installations must deploy an extension that
+registers both providers before invoking shared-integration or external-event
+operations; otherwise the runtime raises the corresponding explicit
+provider-unavailable error. Syncly installations satisfy this requirement through
+`syncly-agentflow` version 0.2.0 or later.
 
 A managed key-pair integration can also own its provisioning behavior. Register
 its `IntegrationManifest` first, then register exactly one

@@ -77,13 +77,6 @@ class WorkflowEventProviderRegistry:
                 raise DuplicateWorkflowEventProviderError("a workflow event provider is already registered")
             self._provider = provider
 
-    def register_default(self, provider: WorkflowEventProvider) -> None:
-        """Install a built-in fallback only when no extension owns the capability."""
-        self._validate_provider(provider)
-        with self._lock:
-            if self._provider is None:
-                self._provider = provider
-
     @staticmethod
     def _validate_provider(provider: WorkflowEventProvider) -> None:
         if not isinstance(provider, WorkflowEventProvider):
