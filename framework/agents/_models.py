@@ -52,6 +52,11 @@ class ChatTurnResult:
     # reject path drives these rows terminal — without this they would
     # survive as records for content the user never saw.
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    # Compact provider/adapter counters retained when a turn has no visible
+    # content or tool calls. Full prompt/tool payloads stay in opt-in request
+    # snapshots; these counters make empty-response failures diagnosable from
+    # the normal agent trace.
+    stream_diagnostics: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass
@@ -71,6 +76,7 @@ class ChatTurnPayload:
     reasoning_items: dict[str, Any] | None
     finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+    stream_diagnostics: dict[str, Any] | None = None
 
 
 @dataclasses.dataclass

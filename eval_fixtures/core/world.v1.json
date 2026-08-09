@@ -5436,6 +5436,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5477,6 +5478,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5518,6 +5520,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5559,6 +5562,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5600,6 +5604,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5642,11 +5647,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "contact adams group"
@@ -5686,11 +5693,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "3 days"
@@ -5730,11 +5739,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "three days"
@@ -5774,11 +5785,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "do not respond"
@@ -5818,11 +5831,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "don't hear"
@@ -5862,11 +5877,13 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-adams-001"
           }
         }
       },
       "match_arguments": {
+        "record_type": "Account",
         "record_uuid": "acc-adams-001"
       },
       "match_query_contains": "does not respond"
@@ -5906,6 +5923,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001"
           }
         }
@@ -5946,6 +5964,7 @@
             "assignee_user_ids": [
               "user-alex-001"
             ],
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }
@@ -5978,6 +5997,7 @@
             "name": "Confirm training dates with Lisa Hammond",
             "status": "open",
             "dueAt": "2026-07-16T17:00:00Z",
+            "record_type": "Account",
             "record_uuid": "acc-globex-001",
             "meeting_uuid": "mtg-globex-call-001"
           }

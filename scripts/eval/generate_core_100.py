@@ -993,7 +993,7 @@ def build_scenarios() -> list[dict]:
             "core_tasks_followup_01",
             "Create a task to contact Adams Group if I don't hear from them in 3 days.",
             REF_TASK_ADAMS_3DAY,
-            ["TasksAgent", "create_task"],
+            ["RecordsAgent", "search_records", "TasksAgent", "create_task"],
         ),
     ]
     for sid, msg, ref, tools in task_scenarios:

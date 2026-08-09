@@ -37,3 +37,11 @@ def test_list_views_is_scoped_to_records_agent() -> None:
     owners = {agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "list_views" in tool_names}
 
     assert owners == {"RecordsAgent"}
+
+
+def test_create_task_is_scoped_to_tasks_agent() -> None:
+    owners = {
+        agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "create_task" in tool_names
+    }
+
+    assert owners == {"TasksAgent"}

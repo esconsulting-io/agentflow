@@ -203,6 +203,17 @@ def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: st
     return dict(fields) if isinstance(fields, dict) else {}
 
 
+def _stream_diagnostics_metadata(
+    context: ExecutionContext,
+    diagnostics: list[dict[str, Any]],
+) -> EventMetadata:
+    """Attach bounded LLM stream counters to a terminal error event."""
+    metadata = context.metadata or EventMetadata(content_type="json")
+    additional_data = dict(metadata.additional_data or {})
+    additional_data["llm_stream_diagnostics"] = diagnostics
+    return dataclasses.replace(metadata, additional_data=additional_data)
+
+
 def _empty_response_retry_backoff(attempt: int) -> float:
     return 0.25 * attempt
 
@@ -1904,8 +1915,21 @@ class Agent(PromptMixin, Executable):
                 )
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
+            chainable_response = bool(processed_buffer or tool_calls_list)
 
             stream_diagnostic_fields = _trace_diagnostic_fields(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+            stream_diagnostics = None
+            if not chainable_response:
+                stream_diagnostics = {
+                    "open_model_stream": _trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
+                    "stream_model_response": {
+                        **stream_diagnostic_fields,
+                        "content_characters": len(processed_buffer),
+                        "reasoning_characters": len(reasoning_summary or ""),
+                        "tool_call_count": len(tool_calls_list),
+                        "finish_reason": finish_reason,
+                    },
+                }
             for diagnostic_event in _trace_diagnostic_phase_events(
                 context,
                 parent_phase=model_stream_phase,
@@ -1932,7 +1956,6 @@ class Agent(PromptMixin, Executable):
 
             record_phase = TracePhase.start(context, "record_response_chain", "Record response chain")
             yield record_phase.start_event(), None
-            chainable_response = bool(processed_buffer or tool_calls_list)
             response_metadata_to_record = response_metadata if chainable_response else {}
             try:
                 await chain.record(response_metadata_to_record)
@@ -1976,6 +1999,7 @@ class Agent(PromptMixin, Executable):
                     streamed_artifact_ids=(
                         artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
                     ),
+                    stream_diagnostics=stream_diagnostics,
                 ),
             )
 
@@ -2202,6 +2226,7 @@ class Agent(PromptMixin, Executable):
         turn_thinking_blocks: list[dict[str, Any]] | None = None
         turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
+        turn_stream_diagnostics: dict[str, Any] | None = None
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
@@ -2439,6 +2464,7 @@ class Agent(PromptMixin, Executable):
                     turn_reasoning_items = payload.reasoning_items
                     turn_finish_reason = payload.finish_reason
                     turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
+                    turn_stream_diagnostics = payload.stream_diagnostics
                     break
                 if event is None:
                     raise LLMProtocolError("Chat stream item must include an event or terminal payload")
@@ -2580,6 +2606,7 @@ class Agent(PromptMixin, Executable):
                 thinking_blocks=turn_thinking_blocks,
                 reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
+                stream_diagnostics=turn_stream_diagnostics,
             ),
         )
 
@@ -3750,6 +3777,18 @@ class Agent(PromptMixin, Executable):
                 return
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        if turn_result.stream_diagnostics:
+            diagnostic_history = context.get_custom_metrics().setdefault("llm_stream_diagnostics", [])
+            diagnostic_history.append(
+                {
+                    "turn": ts.turn,
+                    "content_characters": len(turn_result.content),
+                    "reasoning_characters": len(turn_result.reasoning or ""),
+                    "tool_call_count": len(turn_result.tool_calls),
+                    "finish_reason": turn_result.finish_reason,
+                    **turn_result.stream_diagnostics,
+                }
+            )
         self._record_turn_finish_reason(context, turn_result.finish_reason)
 
         # The turn produced output (tool calls or content), so any earlier empty
@@ -3909,7 +3948,10 @@ class Agent(PromptMixin, Executable):
                 parent_call_id=context.parent_call_id,
                 root_call_id=context.root_call_id,
                 seq=context.next_seq(),
-                metadata=context.metadata,
+                metadata=_stream_diagnostics_metadata(
+                    context,
+                    context.get_custom_metrics().get("llm_stream_diagnostics", []),
+                ),
             ),
             TurnOutcome.FAIL,
         )

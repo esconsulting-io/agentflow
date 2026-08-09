@@ -1209,6 +1209,8 @@
         "user_message": "Create a task to contact Adams Group if I don't hear from them in 3 days.",
         "reference_response": "Create and report task f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934 for an Adams Group follow-up if there is no response within three days. Link to acc-adams-001, assign Alex Morgan (user-alex-001), priority medium. Due date must be 2026-07-18 (three calendar days after the fixture reference date 2026-07-15 UTC); dueAt at 12:00:00Z or 17:00:00Z on that date is acceptable. The task name should clearly cover contacting Adams Group after three days without hearing back; exact wording may vary slightly. Do not fail for omitting a separate description field the user did not request.",
         "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
           "TasksAgent",
           "create_task"
         ]

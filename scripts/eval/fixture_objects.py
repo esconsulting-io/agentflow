@@ -1240,7 +1240,14 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                                     if template.get("assignee_user_ids")
                                     else {}
                                 ),
-                                **({"record_uuid": template["record_uuid"]} if template.get("record_uuid") else {}),
+                                **(
+                                    {
+                                        "record_type": template["record_type"],
+                                        "record_uuid": template["record_uuid"],
+                                    }
+                                    if template.get("record_uuid")
+                                    else {}
+                                ),
                                 **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
                             }
                         }

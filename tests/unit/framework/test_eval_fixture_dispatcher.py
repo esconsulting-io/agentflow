@@ -1067,6 +1067,23 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_create_task_followup_without_linkage_fails_instead_of_using_default():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-missing-crm-linkage-001",
+            tool_name="create_task",
+            arguments={
+                "name": "Contact Adams Group if I don't hear from them in 3 days",
+                "due_at": "2026-07-18T17:00:00Z",
+            },
+        )
+
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+    assert exc_info.value.details["required_match_arguments"] == ["record_type", "record_uuid"]
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_get_task_rejects_unknown_uuid():
     with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
         await dispatcher.dispatch_fixture_tool(

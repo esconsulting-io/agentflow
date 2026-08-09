@@ -360,17 +360,36 @@ def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]
     )
 
 
-def _default_matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
+def _matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
     if interaction.match_arguments is None:
         return True
     return all(arguments.get(key) == value for key, value in interaction.match_arguments.items())
+
+
+def _blocked_lookup_matches(
+    interactions: list[FixtureInteraction],
+    arguments: dict[str, Any],
+) -> list[FixtureInteraction]:
+    """Find known lookup intents whose required match arguments do not match."""
+    blocked: list[FixtureInteraction] = []
+    query = _query_value(arguments)
+    for interaction in interactions:
+        if interaction.is_default or interaction.match_arguments is None:
+            continue
+        if interaction.match_query_contains is None:
+            continue
+        if interaction.match_query_contains.lower() not in query:
+            continue
+        if not _matches_arguments(interaction, arguments):
+            blocked.append(interaction)
+    return blocked
 
 
 def _select_default_interaction(
     defaults: list[FixtureInteraction],
     arguments: dict[str, Any],
 ) -> FixtureInteraction | None:
-    matching = [interaction for interaction in defaults if _default_matches_arguments(interaction, arguments)]
+    matching = [interaction for interaction in defaults if _matches_arguments(interaction, arguments)]
     if not matching:
         return None
     return max(
@@ -387,9 +406,8 @@ def _lookup_interaction(
     exact: FixtureInteraction | None = None
     partial_matches: list[FixtureInteraction] = []
     defaults: list[FixtureInteraction] = []
-    for interaction in world.interactions:
-        if interaction.tool != tool_name:
-            continue
+    tool_interactions = [interaction for interaction in world.interactions if interaction.tool == tool_name]
+    for interaction in tool_interactions:
         if _is_literal_exact_argument_match(interaction, arguments):
             exact = interaction
             break
@@ -418,6 +436,24 @@ def _lookup_interaction(
             tool_name=tool_name,
             error_type="EVAL_FIXTURE_AMBIGUOUS_MATCH",
             details={"actual_arguments": arguments, "match_count": len(partial_matches)},
+        )
+    blocked_matches = _blocked_lookup_matches(
+        tool_interactions,
+        arguments,
+    )
+    if blocked_matches:
+        required_arguments = sorted(
+            {key for interaction in blocked_matches for key in (interaction.match_arguments or {})}
+        )
+        raise FixtureDispatchError(
+            f"Fixture interaction matched tool {tool_name!r} but required match arguments were missing or incorrect.",
+            tool_name=tool_name,
+            error_type="EVAL_FIXTURE_ARGUMENT_MISMATCH",
+            details={
+                "actual_arguments": arguments,
+                "required_match_arguments": required_arguments,
+                "blocked_match_count": len(blocked_matches),
+            },
         )
     return _select_default_interaction(defaults, arguments)
 

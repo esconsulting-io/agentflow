@@ -804,8 +804,9 @@ def _completion_result(task: dict[str, Any], *, tool_name: str) -> dict[str, Any
     name="create_task",
     label="Create Task",
     description=(
-        "Create a new task in Syncly with optional details like description, due date, "
-        "and assignees. Returns the created task object with uuid, name, completedAt, and other fields."
+        "Create a task in Syncly. For a CRM-linked task, pass the exact record_type and record_uuid together; "
+        "leave both unset only for a genuinely unlinked task. Returns the created task object with uuid, name, "
+        "completedAt, and other fields."
     ),
     tags=["tasks", "create", "graphql"],
     group="Tasks",
@@ -833,8 +834,9 @@ async def create_task(
         due_at: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
         priority: Priority level for the task (high, medium, low).
         assignee_user_ids: User IDs to assign the task to.
-        record_type: CRM record type to link. Use together with record_uuid.
-        record_uuid: CRM record UUID to link. Use together with record_type.
+        record_type: CRM record type to link. Provide together with record_uuid, or leave both unset.
+        record_uuid: Exact CRM record ID from authoritative results. Provide together with record_type, or leave
+            both unset.
         meeting_uuid: Link task to a meeting (e.g. for action items from a meeting).
         is_agenda: Mark as an agenda item for a linked meeting.
         is_follow_up: Mark as a follow-up task for a linked meeting.

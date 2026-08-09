@@ -28,6 +28,7 @@ import pytest
 
 from framework.agents import agent as agent_module
 from framework.agents._models import (
+    ChatTurnPayload,
     ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
@@ -2428,6 +2429,49 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     assert error_events[0].content["error_type"] == "MaxTurnsExhaustedError"
     assert captured_persist == []
     assert run_state.turn_state.completed is False
+
+
+@pytest.mark.asyncio
+async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
+    """Provider counters remain available when an empty turn reaches the terminal error."""
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    diagnostics = {
+        "open_model_stream": {"attempts": 1},
+        "stream_model_response": {
+            "provider_chunk_count": 1,
+            "emitted_chunk_count": 1,
+            "content_characters": 0,
+            "reasoning_characters": 0,
+            "tool_call_count": 0,
+            "finish_reason": "stop",
+        },
+    }
+
+    async def _always_empty(**_kwargs):
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response="",
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+                stream_diagnostics=diagnostics,
+            ),
+        )
+
+    monkeypatch.setattr(agent, "chat", _always_empty)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    errors = [event for event in events if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0].content["error_type"] == "LLMEmptyResponseError"
+    history = errors[0].metadata.additional_data["llm_stream_diagnostics"]
+    assert len(history) == 2
+    assert all(item["stream_model_response"]["provider_chunk_count"] == 1 for item in history)
 
 
 @pytest.mark.asyncio

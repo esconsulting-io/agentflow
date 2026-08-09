@@ -43,6 +43,7 @@ def _terminal_payload(
     thinking_blocks: list | None = None,
     reasoning_items: dict | None = None,
     streamed_artifact_ids: list | None = None,
+    stream_diagnostics: dict | None = None,
 ) -> ChatTurnPayload:
     return ChatTurnPayload(
         final_response=final_response,
@@ -51,6 +52,7 @@ def _terminal_payload(
         thinking_blocks=thinking_blocks,
         reasoning_items=reasoning_items,
         streamed_artifact_ids=streamed_artifact_ids or [],
+        stream_diagnostics=stream_diagnostics,
     )
 
 
@@ -794,6 +796,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     tool_calls = [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
     thinking_blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
     reasoning_items = {"items": [{"id": "ri_1"}]}
+    stream_diagnostics = {"stream_model_response": {"provider_chunk_count": 1}}
 
     async def fake_chat(**_kwargs):
         yield Event.delta(call_id="call_1", content="Ans", root_call_id="call_1", seq=2), None
@@ -806,6 +809,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
                 thinking_blocks=thinking_blocks,
                 reasoning_items=reasoning_items,
                 streamed_artifact_ids=["art_1", "art_2"],
+                stream_diagnostics=stream_diagnostics,
             ),
         )
 
@@ -833,6 +837,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     assert result.thinking_blocks == thinking_blocks
     assert result.reasoning_items == reasoning_items
     assert result.streamed_artifact_ids == ["art_1", "art_2"]
+    assert result.stream_diagnostics == stream_diagnostics
     # Divergence repair appended the missing suffix ("Ans" streamed, "Answer." final).
     assert result.content == "Answer."
     assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
