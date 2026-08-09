@@ -38,6 +38,7 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -70,6 +71,8 @@ DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 DEFAULT_CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "1"))
 DEFAULT_TURN_TIMEOUT_S = float(os.environ.get("EVAL_TURN_TIMEOUT_S", "600"))
+DEFAULT_SERVER_WAIT_S = float(os.environ.get("EVAL_SERVER_WAIT_SECONDS", "120"))
+SERVER_CHECK_INTERVAL_S = 2.0
 DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
@@ -579,9 +582,38 @@ async def _check_server(client: httpx.AsyncClient, base_url: str) -> bool:
     except httpx.ConnectError:
         print(f"  {_FAIL} Agentflow server: connection refused at {base_url}")
         return False
+    except httpx.TimeoutException:
+        print(f"  {_FAIL} Agentflow server: health check timed out at {base_url}")
+        return False
+    except httpx.HTTPError as exc:
+        print(f"  {_FAIL} Agentflow server: {exc}")
+        return False
     except (OSError, ValueError) as exc:
         print(f"  {_FAIL} Agentflow server: {exc}")
         return False
+
+
+async def _wait_for_server(
+    client: httpx.AsyncClient,
+    base_url: str,
+    *,
+    timeout_s: float,
+    print_lock: asyncio.Lock | None = None,
+) -> bool:
+    """Poll /health until the server recovers or timeout_s elapses."""
+    deadline = time.monotonic() + max(timeout_s, 0.0)
+    while time.monotonic() < deadline:
+        if await _check_server(client, base_url):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep_for = min(SERVER_CHECK_INTERVAL_S, remaining)
+        if print_lock is not None:
+            async with print_lock:
+                print(f"  {_WARN} Waiting for AgentFlow at {base_url} ({remaining:.0f}s left)...")
+        await asyncio.sleep(sleep_for)
+    return False
 
 
 async def _check_graphql(auth: EvalRequestAuth) -> bool:
@@ -750,6 +782,52 @@ def _write_tsv_header(path: str) -> None:
             "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
             "root_agent_name\tturn_target_agent_name\tsub_agents_invoked\ttasks_invoked\n"
         )
+
+
+def _eval_run_id_for_item(item: _ReplayWorkItem) -> str:
+    root_slug = _slugify(item.root_target.name)
+    return f"{item.dataset.id}__root_{root_slug}"
+
+
+def _completed_turn_counts(results_path: str) -> dict[str, int]:
+    path = Path(results_path)
+    if not path.is_file():
+        return {}
+    counts: dict[str, int] = {}
+    with path.open("r", encoding="utf-8") as handle:
+        header = handle.readline()
+        if not header:
+            return {}
+        for line in handle:
+            eval_id = line.split("\t", 1)[0].strip()
+            if not eval_id:
+                continue
+            base_id = re.sub(r"_t\d+$", "", eval_id)
+            counts[base_id] = counts.get(base_id, 0) + 1
+    return counts
+
+
+def _work_item_is_complete(item: _ReplayWorkItem, completed_turns: dict[str, int]) -> bool:
+    eval_run_id = _eval_run_id_for_item(item)
+    return completed_turns.get(eval_run_id, 0) >= len(item.dataset.turns)
+
+
+def _prepare_output_files(
+    *,
+    results_path: str,
+    run_log_path: str,
+    trace_jsonl_path: str,
+    resume: bool,
+) -> None:
+    if resume and Path(results_path).is_file() and Path(results_path).stat().st_size > 0:
+        Path(run_log_path).touch(exist_ok=True)
+        Path(trace_jsonl_path).touch(exist_ok=True)
+        return
+    _write_tsv_header(results_path)
+    with open(run_log_path, "w", encoding="utf-8"):
+        pass
+    with open(trace_jsonl_path, "w", encoding="utf-8"):
+        pass
 
 
 def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
@@ -1606,10 +1684,26 @@ async def _replay_work_item(
             return _ReplayWorkResult(skipped=True)
 
         if not await _check_server(client, args.base_url):
-            abort_event.set()
             async with print_lock:
-                print(f"\n  {_FAIL} Server unreachable — aborting remaining scenarios.")
-            return _ReplayWorkResult(skipped=True)
+                print(
+                    f"\n  {_WARN} Server unreachable — waiting up to "
+                    f"{args.server_wait_seconds:.0f}s for AgentFlow to recover..."
+                )
+            if not await _wait_for_server(
+                client,
+                args.base_url,
+                timeout_s=args.server_wait_seconds,
+                print_lock=print_lock,
+            ):
+                abort_event.set()
+                async with print_lock:
+                    print(
+                        f"\n  {_FAIL} Server still unreachable after "
+                        f"{args.server_wait_seconds:.0f}s — aborting remaining scenarios."
+                    )
+                return _ReplayWorkResult(skipped=True)
+            async with print_lock:
+                print(f"  {_PASS} Server recovered — resuming replay.")
 
         async with abort_state.lock:
             abort_state.consecutive_instant_failures = 0
@@ -1849,6 +1943,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TURN_TIMEOUT_S,
         help=(f"Per-turn SSE timeout in seconds (default: EVAL_TURN_TIMEOUT_S env or {DEFAULT_TURN_TIMEOUT_S:g})"),
     )
+    parser.add_argument(
+        "--server-wait-seconds",
+        type=float,
+        default=DEFAULT_SERVER_WAIT_S,
+        help=(
+            "When AgentFlow restarts mid-replay, wait this long for /health to recover "
+            f"(default: EVAL_SERVER_WAIT_SECONDS env or {DEFAULT_SERVER_WAIT_S:g})"
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip scenarios already present in --output and append new rows (for retry after partial runs)",
+    )
     return parser
 
 
@@ -1906,11 +2014,12 @@ async def main():
 
     run_log_path = _run_log_path_for_results(args.output)
     trace_jsonl_path = _trace_path_for_results(args.output)
-    _write_tsv_header(args.output)
-    with open(run_log_path, "w", encoding="utf-8"):
-        pass
-    with open(trace_jsonl_path, "w", encoding="utf-8"):
-        pass
+    _prepare_output_files(
+        results_path=args.output,
+        run_log_path=run_log_path,
+        trace_jsonl_path=trace_jsonl_path,
+        resume=args.resume,
+    )
 
     async with httpx.AsyncClient() as client:
         try:
@@ -1978,13 +2087,26 @@ async def main():
                         )
                     )
 
+        completed_turns = _completed_turn_counts(args.output) if args.resume else {}
+        if completed_turns:
+            before = len(work_items)
+            work_items = [item for item in work_items if not _work_item_is_complete(item, completed_turns)]
+            skipped = before - len(work_items)
+            if skipped:
+                print(f"Resume: skipping {skipped} scenario(s) already in {args.output}")
+
+        if not work_items:
+            print(f"\nDone: 0 turns (all scenarios already present in {args.output})")
+            print(f"Results: {args.output}")
+            return
+
         semaphore = asyncio.Semaphore(args.concurrency)
         write_lock = asyncio.Lock()
         print_lock = asyncio.Lock()
         abort_event = asyncio.Event()
         abort_state = _RunAbortState()
 
-        work_results = await asyncio.gather(
+        raw_results = await asyncio.gather(
             *[
                 _replay_work_item(
                     client=client,
@@ -2002,8 +2124,17 @@ async def main():
                     abort_state=abort_state,
                 )
                 for item in work_items
-            ]
+            ],
+            return_exceptions=True,
         )
+
+        work_results: list[_ReplayWorkResult] = []
+        for item, result in zip(work_items, raw_results, strict=True):
+            if isinstance(result, BaseException):
+                print(f"  {_FAIL} Replay failed for {item.dataset.id}: {result}")
+                work_results.append(_ReplayWorkResult(total_errors=1))
+                continue
+            work_results.append(result)
 
         total_turns = sum(result.total_turns for result in work_results)
         total_errors = sum(result.total_errors for result in work_results)

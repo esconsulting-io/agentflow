@@ -357,9 +357,14 @@ def _extract_error_message(output: str, fallback: str) -> str:
             return stripped.lstrip("✗ ").strip()
     if "ConnectError" in output or "connection refused" in output.lower():
         return "Cannot reach AgentFlow API. Start it with: make dev-db (expected at http://localhost:8001)"
-    if "ReadError" in output:
+    if "ReadError" in output or "ReadTimeout" in output:
         return (
             "AgentFlow API connection dropped. Ensure `make dev-db` is running and healthy at the configured base URL."
+        )
+    if "health check timed out" in output.lower():
+        return (
+            "AgentFlow health check timed out. For eval runs use `make dev-db-eval` (no hot reload) "
+            "and run pending migrations with `make db-migrate-docker`."
         )
     return fallback
 
@@ -533,6 +538,17 @@ def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> 
     concurrency = config.get("concurrency")
     if isinstance(concurrency, int) and concurrency > 1:
         cmd.extend(["--concurrency", str(concurrency)])
+
+    server_wait = config.get("server_wait_seconds")
+    if isinstance(server_wait, (int, float)) and server_wait >= 0:
+        cmd.extend(["--server-wait-seconds", str(server_wait)])
+    elif os.environ.get("EVAL_SERVER_WAIT_SECONDS"):
+        cmd.extend(["--server-wait-seconds", os.environ["EVAL_SERVER_WAIT_SECONDS"]])
+    else:
+        cmd.extend(["--server-wait-seconds", "120"])
+
+    if results_path.is_file() and results_path.stat().st_size > 0:
+        cmd.append("--resume")
 
     return cmd
 
@@ -767,6 +783,10 @@ def run_daemon(
 ) -> int:
     client = DashboardClient(api_base=api_base, runner_id=runner_id)
     print(f"Eval runner started (poll={poll_seconds}s, dashboard={client.base}, id={runner_id})")
+    print(
+        "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
+        file=sys.stderr,
+    )
     if "syncly-prod.workers.dev" in client.base:
         print(
             "WARNING: Using production dashboard. Eval-runner APIs may 404 until deployed. "

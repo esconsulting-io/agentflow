@@ -115,6 +115,17 @@ services:
       - DD_LLMOBS_CAPTURE_CONTENT=${DD_LLMOBS_CAPTURE_CONTENT:-false}
       - DD_LLMOBS_AGENTLESS_ENABLED=${DD_LLMOBS_AGENTLESS_ENABLED:-false}
       - DD_RUNTIME_METRICS_ENABLED=true
+      # Set UVICORN_RELOAD=false for long eval runs (make dev-db-eval)
+      - UVICORN_RELOAD=${UVICORN_RELOAD:-true}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$$UVICORN_RELOAD" = "false" ]; then
+          exec python -m uvicorn main:app --host 0.0.0.0 --port 8000
+        else
+          exec python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+        fi
     volumes:
       # Mount source code for hot reload
       - .:/app

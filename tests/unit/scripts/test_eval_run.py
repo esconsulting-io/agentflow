@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from scripts.eval import run as eval_run, upload as eval_upload
@@ -775,3 +776,59 @@ async def test_fetch_artifact_summaries_falls_back_to_stream_events() -> None:
     assert "Draft ready." in summarized
     assert body in summarized
     assert "[Email Draft] (empty)" not in summarized
+
+
+@pytest.mark.asyncio
+async def test_check_server_treats_read_timeout_as_unreachable() -> None:
+    client = AsyncMock()
+    client.get = AsyncMock(side_effect=httpx.ReadTimeout("timed out"))
+
+    assert await eval_run._check_server(client, "http://localhost:8001") is False
+
+
+@pytest.mark.asyncio
+async def test_wait_for_server_recovers_after_transient_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = AsyncMock()
+    responses = [False, False, True]
+    monkeypatch.setattr(eval_run, "_check_server", AsyncMock(side_effect=responses))
+    monkeypatch.setattr(eval_run.asyncio, "sleep", AsyncMock())
+
+    assert await eval_run._wait_for_server(client, "http://localhost:8001", timeout_s=10) is True
+    assert eval_run._check_server.await_count == 3
+
+
+def test_resume_skips_completed_scenarios(tmp_path: Path) -> None:
+    dataset = eval_run.load_local_eval_scenarios(str(PROJECT_ROOT / "eval_datasets" / "local" / "demo_smoke.json"))[0]
+    root = eval_run.AgentTarget(id="agent-123", name="MainAgent")
+    item = eval_run._ReplayWorkItem(dataset=dataset, root_target=root, run_index=0)
+    eval_run_id = eval_run._eval_run_id_for_item(item)
+
+    results_path = tmp_path / "results.tsv"
+    eval_run._write_tsv_header(str(results_path))
+    with results_path.open("a", encoding="utf-8") as handle:
+        for turn_index in range(len(dataset.turns)):
+            handle.write(
+                f"{eval_run_id}_t{turn_index}\t0\tagent-123\tMainAgent\t0\t1\t0\tok\tdesc\tMainAgent\tMainAgent\t-\t-\n"
+            )
+
+    completed = eval_run._completed_turn_counts(str(results_path))
+    assert eval_run._work_item_is_complete(item, completed) is True
+
+
+def test_prepare_output_files_resume_preserves_existing_results(tmp_path: Path) -> None:
+    results_path = tmp_path / "results.tsv"
+    run_log_path = tmp_path / "results.log"
+    trace_path = tmp_path / "results.traces.jsonl"
+    eval_run._write_tsv_header(str(results_path))
+    results_path.write_text(results_path.read_text(encoding="utf-8") + "existing-row\n", encoding="utf-8")
+
+    eval_run._prepare_output_files(
+        results_path=str(results_path),
+        run_log_path=str(run_log_path),
+        trace_jsonl_path=str(trace_path),
+        resume=True,
+    )
+
+    assert "existing-row" in results_path.read_text(encoding="utf-8")
+    assert run_log_path.exists()
+    assert trace_path.exists()

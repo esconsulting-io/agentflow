@@ -60,6 +60,10 @@ dev-db: ## Start development environment with database
 	@echo -e "$(BLUE)Starting AgentFlow development with database...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh dev --with-db
 
+dev-db-eval: ## Start dev environment with database, no hot reload (for eval runs)
+	@echo -e "$(BLUE)Starting AgentFlow for evals (hot reload disabled)...$(NC)"
+	@UVICORN_RELOAD=false $(SCRIPT_DIR)/docker-start.sh dev --with-db --no-reload
+
 prod-full: ## Start production with bundled database
 	@echo -e "$(BLUE)Starting full production stack...$(NC)"
 	@$(SCRIPT_DIR)/docker-start.sh start
