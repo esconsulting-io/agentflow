@@ -336,6 +336,7 @@ from framework.extensions import (
     register_integration_manifest,
     register_integration_probe,
     register_request_user_profile_provider,
+    register_workflow_event_provider,
 )
 from framework.plugins import register_runtime_auth_provider
 
@@ -370,10 +371,12 @@ def require_configuration() -> None:
 def register() -> None:
     from customer_agentflow.agents import CustomerAgent
     from customer_agentflow.auth import CustomerRuntimeAuthProvider
+    from customer_agentflow.workflow_events import CustomerWorkflowEventProvider
     from customer_agentflow import tools as _tools  # imports @tool definitions
 
     AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
     register_runtime_auth_provider("customer", CustomerRuntimeAuthProvider())
+    register_workflow_event_provider(CustomerWorkflowEventProvider())
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
     register_new_agent_tool_recommendations(["customer_lookup"])
     register_new_agent_skill_defaults(["customer-playbook"])
@@ -437,6 +440,7 @@ Supported extension capabilities are:
 | Tools | `@tool` modules imported by `register()` |
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
+| Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
@@ -476,6 +480,14 @@ already-validated extension routers before serving. Duplicate agent, tool,
 provider, integration, probe, router, or readiness identifiers fail startup.
 Readiness checks must be synchronous, side-effect-free configuration checks;
 failures are redacted before they reach startup diagnostics.
+
+Only one workflow-event provider may be registered, and a second provider fails
+startup deterministically. The provider owns three remote operations: fetch the
+event catalog, arm an external event wait, and cancel that wait. Timer- and
+date-backed goal waits do not require a provider; attempts to list or arm
+external event waits fail explicitly when no provider is configured. The
+current built-in implementation preserves the existing GraphQL transport until
+that implementation moves into its customer extension.
 
 ### External content
 

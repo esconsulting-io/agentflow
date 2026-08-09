@@ -113,7 +113,7 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(primitives, "_wait_event_catalog_lock", asyncio.Lock(), raising=False)
     monkeypatch.setattr(
         primitives,
-        "fetch_workflow_event_catalog_via_api",
+        "fetch_workflow_event_catalog",
         AsyncMock(
             return_value={
                 "journeyEventCatalog": {
@@ -246,7 +246,7 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
             }
         }
     )
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
 
     result = await list_goal_wait_events()
 
@@ -276,14 +276,14 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
 async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    live_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    live_response = primitives.fetch_workflow_event_catalog.return_value
     execute = AsyncMock(return_value=live_response)
     get_graphql_client = AsyncMock(return_value=SimpleNamespace(execute=execute))
     monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
     monkeypatch.setattr(
         primitives,
-        "fetch_workflow_event_catalog_via_api",
-        workflow_event_catalog_api_client.fetch_workflow_event_catalog_via_api,
+        "fetch_workflow_event_catalog",
+        workflow_event_catalog_api_client.fetch_workflow_event_catalog,
     )
 
     with fixture_scope("core"):
@@ -310,7 +310,7 @@ async def test_list_goal_wait_events_uses_eval_boundary_without_polluting_live_c
 async def test_goal_wait_event_catalog_cache_single_flights_and_expires(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    catalog_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    catalog_response = primitives.fetch_workflow_event_catalog.return_value
     fetch_started = asyncio.Event()
     release_fetch = asyncio.Event()
 
@@ -322,7 +322,7 @@ async def test_goal_wait_event_catalog_cache_single_flights_and_expires(
 
     fetch_catalog = AsyncMock(side_effect=_fetch_catalog)
     clock = [100.0]
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "monotonic", lambda: clock[0], raising=False)
 
     config = {
@@ -378,11 +378,11 @@ async def test_goal_wait_event_catalog_cache_does_not_store_invalid_responses(
     invalid_field: dict[str, Any],
     expected_error: str,
 ) -> None:
-    valid_response = primitives.fetch_workflow_event_catalog_via_api.return_value
+    valid_response = primitives.fetch_workflow_event_catalog.return_value
     invalid_response = json.loads(json.dumps(valid_response))
     invalid_response["journeyEventCatalog"]["sources"][0]["events"][0]["waitFilterFields"] = [invalid_field]
     fetch_catalog = AsyncMock(side_effect=[invalid_response, valid_response])
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
 
     with pytest.raises(ToolError, match=expected_error) as exc_info:
         await list_goal_wait_events()
@@ -449,7 +449,7 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
             }
         }
     )
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
 
     result = await list_goal_wait_events(event_id="mail.email_received")
 
@@ -731,7 +731,7 @@ async def test_wait_until_event_rejects_malformed_filter_entry(monkeypatch: pyte
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=r"event_filter\.filters\[1\] must be a JSON object"):
@@ -783,7 +783,7 @@ async def test_wait_until_event_rejects_ambiguous_filter_groups(
     fetch_catalog = AsyncMock()
     request_primitive = AsyncMock()
     monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog", fetch_catalog)
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     with pytest.raises(ToolError, match=expected_error):

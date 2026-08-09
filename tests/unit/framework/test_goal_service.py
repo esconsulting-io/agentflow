@@ -2110,14 +2110,14 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         assert _session is session
         projection_calls.append(kwargs)
 
-    async def _cancel_goal_workflow_instance_best_effort(**kwargs: str) -> None:
+    async def _cancel_goal_external_wait_best_effort(**kwargs: str) -> None:
         cancel_calls.append(kwargs)
 
     monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        "framework.services.goal_workflow_cancellation.cancel_goal_workflow_instance_best_effort",
-        _cancel_goal_workflow_instance_best_effort,
+        "framework.services.goal_workflow_cancellation.cancel_goal_external_wait_best_effort",
+        _cancel_goal_external_wait_best_effort,
     )
     monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
     monkeypatch.setattr(GoalService, "_close_continuation", staticmethod(_close_continuation))

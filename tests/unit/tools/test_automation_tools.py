@@ -181,7 +181,7 @@ async def test_list_automation_events_filters_to_entry_trigger_surface(monkeypat
             }
         }
     )
-    monkeypatch.setattr(automation_tools, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+    monkeypatch.setattr(automation_tools, "fetch_workflow_event_catalog", fetch_catalog)
 
     result = await list_automation_events(event_id="mail.automation_started")
 

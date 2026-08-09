@@ -40,7 +40,7 @@ from framework.services.automation_artifacts import (
     update_automation_artifact,
 )
 from framework.services.goal_service import GoalService
-from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
+from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
@@ -197,7 +197,7 @@ async def list_automation_events(event_id: AutomationEventId = None) -> dict[str
         parts = exact_event_id.split(".")
         if len(parts) != 2 or any(not part or part == "*" for part in parts):
             raise _tool_error(tool_name, "event_id must be an exact catalog event id like calendar.event_updated")
-    response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
+    response = await fetch_workflow_event_catalog(tool_name=tool_name)
     return _automation_event_catalog_response(response, event_id_filter=exact_event_id, tool_name=tool_name)
 
 

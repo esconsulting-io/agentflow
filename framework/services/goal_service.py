@@ -2655,7 +2655,7 @@ class GoalService:
             return
         from framework.batch.job_store import mark_cancelled
         from framework.services.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
-        from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance_best_effort
+        from framework.services.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
 
         seen_workflow_runs: set[str] = set()
         seen_timer_jobs: set[str] = set()
@@ -2682,7 +2682,7 @@ class GoalService:
             if workflow_run_id is None or workflow_run_id in seen_workflow_runs:
                 continue
             seen_workflow_runs.add(workflow_run_id)
-            await cancel_goal_workflow_instance_best_effort(workflow_run_id=workflow_run_id, reason=reason)
+            await cancel_goal_external_wait_best_effort(workflow_run_id=workflow_run_id, reason=reason)
 
     @staticmethod
     async def _fetch_criteria_for_update(session: Any, goal_id: str) -> list[GoalCriterionData]:

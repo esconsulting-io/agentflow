@@ -26,7 +26,7 @@ from framework.services.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
-from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
+from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.validation import validate_exact_string
 from tools.goals._tool_helpers import _runtime_id, _tool_error
@@ -291,7 +291,7 @@ async def _wait_event_catalog(
     if exact_event_id is not None:
         _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name, required=True)
     catalog = (
-        _wait_event_catalog_response(await fetch_workflow_event_catalog_via_api(tool_name=tool_name))
+        _wait_event_catalog_response(await fetch_workflow_event_catalog(tool_name=tool_name))
         if active_fixture_set() is not None
         else await _cached_wait_event_catalog(tool_name)
     )
@@ -312,7 +312,7 @@ async def _cached_wait_event_catalog(tool_name: str) -> dict[str, Any]:
             and now - _wait_event_catalog_cache[0] < _WAIT_EVENT_CATALOG_TTL_SECONDS
         ):
             return _wait_event_catalog_cache[1]
-        response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
+        response = await fetch_workflow_event_catalog(tool_name=tool_name)
         catalog = _wait_event_catalog_response(response)
         _wait_event_catalog_cache = (monotonic(), catalog)
         return catalog
