@@ -1107,7 +1107,7 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
@@ -1149,7 +1149,7 @@ class TestTenantAgnosticStartup:
                 {"ENVIRONMENT": "prod", "AGENTFLOW_ALLOW_NO_DATABASE": "true"},
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
@@ -1182,7 +1182,7 @@ class TestTenantAgnosticStartup:
                 },
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
             patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
@@ -1221,7 +1221,7 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations", side_effect=_track_register),
             patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),

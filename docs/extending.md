@@ -445,6 +445,12 @@ their existing registries. The callback imports/registers those code capabilitie
 explicitly. The content root supplies prompts, artifacts, skills, knowledge
 bases, mentions, and entity resolvers through the same discovery code as core.
 
+Registration callbacks are a fail-stop startup boundary. Perform fallible
+configuration validation before importing modules or mutating registries. If a
+callback raises, AgentFlow rejects startup even when loose content discovery is
+enabled; arbitrary decorator/import side effects are not transactionally rolled
+back, so the failed process must terminate and restart after the problem is fixed.
+
 Supported extension capabilities are:
 
 | Capability | Registration path |

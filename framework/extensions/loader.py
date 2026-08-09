@@ -132,26 +132,38 @@ def load_extensions(
         details = "; ".join(f"{name}: {error}" for name, error in sorted(failures.items()))
         raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {details}")
 
+    registry_snapshot = registry.snapshot()
+    pending_registration_ids: set[str] = set()
+    for loaded in candidates:
+        if loaded.module_name in failures:
+            continue
+        existing = registry.get(loaded.descriptor.id)
+        if existing is None:
+            registry.register(loaded)
+            pending_registration_ids.add(loaded.descriptor.id)
+
     loaded_extensions: list[LoadedExtension] = []
     for loaded in candidates:
         if loaded.module_name in failures:
             continue
         existing = registry.get(loaded.descriptor.id)
-        if existing is not None and existing == loaded:
-            loaded_extensions.append(existing)
+        if loaded.descriptor.id not in pending_registration_ids:
+            if existing is not None:
+                loaded_extensions.append(existing)
             continue
         try:
             if loaded.descriptor.register is not None:
                 result = loaded.descriptor.register()
                 if result is not None:
                     raise TypeError("extension register callbacks must return None")
-            registry.register(loaded)
             loaded_extensions.append(loaded)
         except Exception as exc:  # noqa: BLE001 - customer registration can raise arbitrary errors
+            registry.restore(registry_snapshot)
             failures[loaded.module_name] = redact_text(f"{type(exc).__name__}: {exc}")
             # Registration can touch several existing process-wide registries.
-            # Never continue startup after a partial callback, even when loose
-            # content discovery is enabled.
+            # Those arbitrary import/decorator side effects are not
+            # transactionally reversible, so only the descriptor registry is
+            # restored and the process must not continue startup.
             raise ExtensionLoadError(
                 f"Failed to register AgentFlow extension {loaded.descriptor.id!r} "
                 f"from {loaded.module_name!r}: {failures[loaded.module_name]}"

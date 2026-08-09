@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from types import ModuleType
 
 import pytest
 
@@ -116,6 +117,34 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
     finally:
         sys.path.remove(str(tmp_path))
         _remove_modules("full_surface_extension")
+
+
+def test_extension_descriptors_expose_all_content_roots_before_registration_callbacks(tmp_path: Path):
+    registry = ExtensionRegistry()
+    observed_roots: list[tuple[Path, ...]] = []
+    module_names = ("first_content_extension", "second_content_extension")
+
+    for index, module_name in enumerate(module_names, start=1):
+        content_root = tmp_path / f"content-{index}"
+        (content_root / "prompts").mkdir(parents=True)
+        module = ModuleType(module_name)
+        module.extension = AgentFlowExtension(
+            id=f"content-{index}",
+            version="1.0.0",
+            register=lambda: observed_roots.append(registry.content_roots()),
+            content_root=content_root.resolve(),
+        )
+        sys.modules[module_name] = module
+
+    try:
+        result = load_extensions(module_names, registry=registry)
+
+        expected_roots = tuple((tmp_path / f"content-{index}").resolve() for index in (1, 2))
+        assert result.loaded_count == 2
+        assert observed_roots == [expected_roots, expected_roots]
+    finally:
+        for module_name in module_names:
+            sys.modules.pop(module_name, None)
 
 
 @pytest.mark.asyncio
@@ -347,6 +376,7 @@ def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict
     tmp_path: Path,
     monkeypatch,
 ):
+    registry = ExtensionRegistry()
     (tmp_path / "broken_registration.py").write_text(
         "from framework.extensions import AgentFlowExtension\n"
         "def register():\n"
@@ -358,9 +388,10 @@ def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict
 
     try:
         with pytest.raises(ExtensionLoadError) as exc_info:
-            load_extensions(["broken_registration"], registry=ExtensionRegistry(), raise_on_failure=False)
+            load_extensions(["broken_registration"], registry=registry, raise_on_failure=False)
         assert "broken" in str(exc_info.value)
         assert "customer-secret-token" not in str(exc_info.value)
+        assert registry.list() == ()
     finally:
         _remove_modules("broken_registration")
 

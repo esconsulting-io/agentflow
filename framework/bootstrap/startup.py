@@ -23,9 +23,6 @@ from config.settings import (
     MAIN_AGENT_NAME,
     NON_PRODUCTION_ENVIRONMENTS,
 )
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.database_registry import DatabaseBackedRegistry
-from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -129,10 +126,6 @@ class Application:
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
-        from agents import register_agent_implementations
-
-        register_agent_implementations()
-
         from framework.extensions import load_configured_extensions
 
         extension_discovery = load_configured_extensions()
@@ -143,6 +136,15 @@ class Application:
             f"Loaded {extension_discovery.loaded_count} AgentFlow extensions",
             data={"extensions": loaded_extensions},
         )
+
+        # Extension descriptors must be registered before importing agent
+        # implementations. Agent imports initialize prompt and artifact
+        # discovery, which resolves descriptor-owned content roots.
+        from agents import register_agent_implementations
+        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.database_registry import DatabaseBackedRegistry
+
+        register_agent_implementations()
 
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
@@ -280,6 +282,8 @@ class Application:
         ``asyncio.create_task(...)``; a leaked tenant here pollutes every
         background loop that asserts a clean baseline between iterations.
         """
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:
