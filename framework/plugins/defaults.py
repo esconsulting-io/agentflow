@@ -93,9 +93,9 @@ def register_default_providers(registry: PluginRegistry = plugin_registry) -> No
         registry.register_scope_directory_provider(provider_id, directory_provider, replace=True)
         registry.register_scope_resolver(provider_id, resolver, replace=True)
         registry.register_tenant_mapping_provider(provider_id, mapping_provider, replace=True)
-    # Syncly users are already authenticated by the Auth0 middleware. This
-    # provider selection declares that tenant-admin authorization comes from
-    # Syncly Core's user row; the endpoint guard performs that lookup.
+    # Deprecated startup compatibility alias. Tenant-admin authorization is
+    # token-authoritative; selecting this provider never performs a Syncly
+    # control-plane lookup. Remove after all deployments stop selecting it.
     registry.register_admin_auth_provider(SYNCLY_ADMIN_PROVIDER_ID, admin_provider, replace=True)
 
 

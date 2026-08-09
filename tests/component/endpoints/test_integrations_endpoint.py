@@ -73,13 +73,6 @@ async def _non_admin_user_principal() -> AuthenticatedPrincipal:
     )
 
 
-def _allow_user_admin(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="admin"),
-    )
-
-
 def _status_for(
     integration_id: str,
     *,
@@ -267,11 +260,7 @@ def _stub_managed_oauth_availability(monkeypatch: pytest.MonkeyPatch):
 # ---------------------------------------------------------------------------
 
 
-def test_list_integrations_rejects_non_admin_user(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="member"),
-    )
+def test_list_integrations_rejects_non_admin_user():
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _non_admin_user_principal
     client = TestClient(app)
@@ -288,7 +277,6 @@ def test_list_integrations_rejects_non_admin_user(monkeypatch):
 
 
 def test_list_integrations_returns_per_tenant_status(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -420,7 +408,6 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
 
 
 def test_list_integrations_appends_custom_api_catalog_entries(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     first_party_service = AsyncMock()
@@ -444,7 +431,6 @@ def test_list_integrations_appends_custom_api_catalog_entries(monkeypatch):
 
 
 def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignments(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     custom_service = get_custom_api_integration_service()
@@ -490,7 +476,6 @@ def test_create_custom_api_keeps_secret_out_of_response_and_materializes_assignm
 
 
 def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
 
@@ -514,7 +499,6 @@ def test_create_custom_api_requires_header_for_api_key_auth(monkeypatch):
 
 
 def test_list_integrations_treats_optional_default_as_configured(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -549,7 +533,6 @@ def test_list_integrations_treats_optional_default_as_configured(monkeypatch):
 
 
 def test_list_integrations_reports_platform_source_with_optional_default(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -583,7 +566,6 @@ def test_list_integrations_reports_platform_source_with_optional_default(monkeyp
 
 
 def test_get_integration_returns_single(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -602,7 +584,6 @@ def test_get_integration_returns_single(monkeypatch):
 
 
 def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -628,7 +609,6 @@ def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch
 
 
 def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -662,7 +642,6 @@ def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
 
 
 def test_get_integration_unknown_id_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -682,7 +661,6 @@ def test_get_integration_unknown_id_returns_404(monkeypatch):
 
 
 def test_save_single_field_integration(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -717,7 +695,6 @@ def test_save_single_field_integration(monkeypatch):
 
 
 def test_save_reddit_requires_secret_but_not_user_agent(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -740,7 +717,6 @@ def test_save_reddit_requires_secret_but_not_user_agent(monkeypatch):
 
 
 def test_save_reddit_without_user_agent_succeeds(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -778,7 +754,6 @@ def test_save_reddit_without_user_agent_succeeds(monkeypatch):
 
 
 def test_save_reddit_rejects_blank_user_agent(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -797,7 +772,6 @@ def test_save_reddit_rejects_blank_user_agent(monkeypatch):
 
 
 def test_save_reddit_with_all_fields(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -840,7 +814,6 @@ def test_save_reddit_with_all_fields(monkeypatch):
 
 
 def test_save_rejects_unknown_field(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -859,7 +832,6 @@ def test_save_rejects_unknown_field(monkeypatch):
 
 
 def test_save_rejects_empty_value(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -885,7 +857,6 @@ def test_save_rejects_empty_value(monkeypatch):
     ],
 )
 def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypatch, body):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -906,7 +877,6 @@ def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypat
 
 
 def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -926,7 +896,6 @@ def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch)
 
 
 def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -946,7 +915,6 @@ def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
 
 
 def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -966,7 +934,6 @@ def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch
 
 
 def test_save_redacts_service_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -985,7 +952,6 @@ def test_save_redacts_service_error(monkeypatch):
 
 
 def test_save_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1000,7 +966,6 @@ def test_save_unknown_integration_returns_404(monkeypatch):
 
 
 def test_save_snowflake_rejects_external_key_storage(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1023,7 +988,6 @@ def test_save_snowflake_rejects_external_key_storage(monkeypatch):
 
 
 def test_test_integration_ok_when_probe_succeeds(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1050,7 +1014,6 @@ def test_test_integration_ok_when_probe_succeeds(monkeypatch):
 
 
 def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1075,7 +1038,6 @@ def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):
 
 
 def test_test_integration_does_not_probe_when_required_credential_missing(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1097,7 +1059,6 @@ def test_test_integration_does_not_probe_when_required_credential_missing(monkey
 
 
 def test_test_integration_error_when_credential_missing(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1119,7 +1080,6 @@ def test_test_integration_error_when_credential_missing(monkeypatch):
 
 def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
     """Optional user_agent missing must not fail the probe (spec supplies a default)."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1166,7 +1126,6 @@ def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
 
 def test_test_integration_logs_when_probe_not_persisted(monkeypatch):
     """ok=True but no tenant row to persist on (platform-only) is logged, not silent."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1196,7 +1155,6 @@ def test_test_integration_logs_when_probe_not_persisted(monkeypatch):
 def test_test_integration_probe_drift_fails_closed(monkeypatch):
     """A probe that raises (registry/field drift) must fail closed with ok=False
     and a sanitized error, not surface as a raw 500."""
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1223,7 +1181,6 @@ def test_test_integration_probe_drift_fails_closed(monkeypatch):
 
 
 def test_test_integration_probe_drift_does_not_echo_exception_value(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1248,7 +1205,6 @@ def test_test_integration_probe_drift_does_not_echo_exception_value(monkeypatch)
 
 
 def test_test_integration_resolver_error_is_redacted(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1275,7 +1231,6 @@ def test_test_integration_resolver_error_is_redacted(monkeypatch):
 
 
 def test_test_integration_unknown_id_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1290,7 +1245,6 @@ def test_test_integration_unknown_id_returns_404(monkeypatch):
 
 
 def test_test_snowflake_uses_native_read_only_connection_probe(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1313,7 +1267,6 @@ def test_test_snowflake_uses_native_read_only_connection_probe(monkeypatch, _stu
 
 
 def test_test_snowflake_reports_missing_managed_secret(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1335,7 +1288,6 @@ def test_test_snowflake_reports_missing_managed_secret(monkeypatch, _stub_native
 
 
 def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1372,7 +1324,6 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
 
 
 def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1419,7 +1370,6 @@ def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
 
 
 def test_test_slack_reports_unconfigured_availability(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1436,7 +1386,6 @@ def test_test_slack_reports_unconfigured_availability(monkeypatch):
 
 
 def test_install_snowflake_converges_native_catalog_bindings(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1468,7 +1417,6 @@ def test_install_snowflake_reports_already_installed_when_no_bindings_changed(
     monkeypatch,
     _stub_native_integration_service,
 ):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1498,7 +1446,6 @@ def test_install_snowflake_reports_already_installed_when_no_bindings_changed(
 
 
 def test_install_snowflake_unexpected_failure_returns_safe_500(monkeypatch, _stub_native_integration_service):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1522,7 +1469,6 @@ def test_install_snowflake_failure_keeps_safe_response_when_cache_invalidation_f
     monkeypatch,
     _stub_native_integration_service,
 ):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1541,7 +1487,6 @@ def test_install_snowflake_failure_keeps_safe_response_when_cache_invalidation_f
 
 
 def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1555,7 +1500,6 @@ def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
 
 
 def test_install_slack_rejects_catalog_install(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1567,7 +1511,6 @@ def test_install_slack_rejects_catalog_install(monkeypatch):
 
 
 def test_install_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1584,7 +1527,6 @@ def test_install_unknown_integration_returns_404(monkeypatch):
 
 
 def test_delete_integration_soft_deletes(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1605,7 +1547,6 @@ def test_delete_integration_soft_deletes(monkeypatch):
 
 
 def test_delete_unknown_integration_returns_404(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1621,7 +1562,6 @@ def test_delete_unknown_integration_returns_404(monkeypatch):
 
 
 def test_delete_snowflake_rejects_external_key_storage(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)

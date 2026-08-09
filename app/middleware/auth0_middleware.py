@@ -1,10 +1,9 @@
 """
 Auth0 JWT authentication middleware for FastAPI.
 
-This middleware verifies Auth0 JWTs and resolves request principals without
-sharing Syncly Core API's user cache. User and machine principals are fully
-resolved from verified JWT claims; machine principals also require explicit
-tenant/user headers.
+This middleware verifies Auth0 JWTs and resolves request principals from
+verified JWT claims. Machine principals also require explicit tenant/user
+headers.
 """
 
 from __future__ import annotations
@@ -548,9 +547,16 @@ def _extract_token_scopes(claims: dict) -> list[str]:
     raw_scope = claims.get("scope")
     if isinstance(raw_scope, str):
         scopes.extend(scope for scope in raw_scope.split() if scope)
-    raw_permissions = claims.get("permissions")
-    if isinstance(raw_permissions, list):
-        scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
+
+    permission_claims = [claims.get("permissions")]
+    permission_claims.extend(claims.get(f"{prefix}permissions") for prefix in _claim_prefixes())
+    custom_claims = claims.get(AUTH0_CLAIM_KEY)
+    if isinstance(custom_claims, dict):
+        permission_claims.append(custom_claims.get("permissions"))
+
+    for raw_permissions in permission_claims:
+        if isinstance(raw_permissions, list):
+            scopes.extend(str(scope).strip() for scope in raw_permissions if str(scope).strip())
     return list(dict.fromkeys(scopes))
 
 

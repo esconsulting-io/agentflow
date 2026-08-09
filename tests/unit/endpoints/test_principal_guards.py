@@ -1,15 +1,6 @@
-"""Tests for the principal guards.
-
-Auth-service user-exchange admin tokens authorize from signed scopes. Legacy
-user principals still flow through Syncly Core API's ``permissionType`` field;
-the tests below mock ``framework.services.syncly_user_service`` so they remain
-hermetic.
-"""
+"""Tests for token-authoritative principal guards."""
 
 from __future__ import annotations
-
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 import pytest
@@ -27,8 +18,8 @@ from app.endpoints.principal_guards import (
     require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.identity.principal import DelegatedActor, PrincipalRef
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from framework.identity.principal import PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture
 
 
 def _principal(
@@ -37,10 +28,7 @@ def _principal(
     scopes: list[str] | None = None,
     auth0_user_id: str = "auth0|test",
     raw_token: str | None = "fake-jwt",
-    token_use: str | None = None,
     tenant_name: str = "test-tenant",
-    admin_tenant_name: str | None = None,
-    delegated: bool = False,
 ) -> AuthenticatedPrincipal:
     kind = "service" if principal_type == "machine" else "human"
     identity = PrincipalRef(
@@ -49,26 +37,13 @@ def _principal(
         subject=auth0_user_id,
         kind=kind,
     )
-    credential_identity = identity
-    delegated_actor = None
-    if delegated:
-        credential_identity = PrincipalRef(
-            provider="agentflow-auth",
-            issuer="https://auth.example.com",
-            subject="agentflow_backend",
-            kind="service",
-        )
-        delegated_actor = DelegatedActor(identity=identity)
     return authenticated_principal_fixture(
         identity=identity,
-        credential_identity=credential_identity,
-        delegated_actor=delegated_actor,
+        credential_identity=identity,
         email="test@example.com",
         tenant_name=tenant_name,
         token_scopes=scopes or [],
-        token_use=token_use,
         raw_token=raw_token,
-        admin_tenant_name=admin_tenant_name,
     )
 
 
@@ -82,73 +57,13 @@ def _system_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(identity=identity, credential_identity=identity, tenant_name="test-tenant")
 
 
-@pytest.fixture(autouse=True)
-def _configure_syncly_admin_provider(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
-
-
 # ---------------------------------------------------------------------------
-# User principals — Syncly users-table lookup
+# User principals — signed permissions
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_admin_user_via_core_api_permission_type():
-    current_principal = _principal()
-    assert current_principal.user_id != current_principal.identity.subject
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ) as mock_lookup:
-        await require_tenant_admin_principal(current_principal, detail="Tenant admin required.")
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
-
-
-@pytest.mark.asyncio
-async def test_auth_service_user_exchange_admin_scope_accepted_without_core_lookup():
-    mock_lookup = AsyncMock()
-    with patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup):
-        await require_tenant_admin_principal(
-            _principal(scopes=["agentflow:admin"], token_use="user_exchange"),
-            detail="Tenant admin required.",
-        )
-    mock_lookup.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_direct_user_admin_scope_is_installation_authoritative():
-    mock_lookup = AsyncMock(return_value="default")
-    with patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup):
-        await require_tenant_admin_principal(
-            _principal(scopes=["agentflow:admin"]),
-            detail="Tenant admin required.",
-        )
-    mock_lookup.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_plain_user_principal_without_token_use_honors_signed_scope():
-    current_principal = SimpleNamespace(
-        principal_type="user",
-        user_id=canonical_test_user_id("auth0|plain"),
-        tenant_name="test-tenant",
-        token_scopes=["agentflow:admin"],
-    )
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ) as mock_lookup:
-        await require_tenant_admin_principal(current_principal, detail="Tenant admin required.")
-    mock_lookup.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_standalone_direct_user_requires_signed_admin_scope(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
-    with pytest.raises(HTTPException) as exc_info:
-        await require_tenant_admin_principal(_principal(scopes=[]), detail="Tenant admin required.")
-    assert exc_info.value.status_code == 403
-
+async def test_user_with_signed_admin_permission_is_accepted():
     await require_tenant_admin_principal(
         _principal(scopes=["agentflow:admin"]),
         detail="Tenant admin required.",
@@ -156,112 +71,20 @@ async def test_standalone_direct_user_requires_signed_admin_scope(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_auth_service_user_exchange_without_admin_scope_falls_back_to_core_lookup():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ) as mock_lookup,
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await require_tenant_admin_principal(
-            _principal(scopes=["agentflow:conversations"], token_use="user_exchange"),
-            detail="Tenant admin required.",
-        )
-    assert exc_info.value.status_code == 403
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
-
-
-@pytest.mark.asyncio
-async def test_delegated_user_exchange_without_admin_scope_never_uses_core_lookup():
-    mock_lookup = AsyncMock(return_value="admin")
-    with (
-        patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await require_tenant_admin_principal(
-            _principal(
-                scopes=["agentflow:conversations"],
-                token_use="user_exchange",
-                delegated=True,
-            ),
-            detail="Tenant admin required.",
-        )
-    assert exc_info.value.status_code == 403
-    mock_lookup.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_default_user_rejected():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ),
-        pytest.raises(HTTPException) as exc_info,
-    ):
+async def test_user_without_signed_admin_permission_is_rejected():
+    with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_lookup_failure_fails_closed():
-    """Network / 5xx / malformed Core API response → not admin."""
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value=None),
-        ),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
-    assert exc_info.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_user_without_raw_token_uses_core_permission_lookup():
-    """Tenant-admin lookup uses Syncly internal auth, not the caller JWT."""
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ) as mock_lookup:
-        await require_tenant_admin_principal(
-            _principal(raw_token=None),
-            detail="Tenant admin required.",
-        )
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
-
-
-@pytest.mark.asyncio
-async def test_scoped_user_uses_admin_tenant_for_core_permission_lookup():
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ) as mock_lookup:
-        await require_tenant_admin_principal(
-            _principal(
-                admin_tenant_name="xplor",
-                tenant_name="xplor_xas_sandbox_bms",
-            ),
-            detail="Tenant admin required.",
-        )
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="xplor")
 
 
 @pytest.mark.asyncio
 async def test_dev_bypass_user_treated_as_admin(monkeypatch):
-    """``DEV_AUTH_BYPASS`` users get admin without a Core API call."""
+    """``DEV_AUTH_BYPASS`` users get admin without a signed token."""
     monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
-    mock = AsyncMock()
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=mock,
-    ):
-        await require_tenant_admin_principal(
-            _principal(auth0_user_id="dev|local-dev-user", raw_token=None),
-            detail="Tenant admin required.",
-        )
-    mock.assert_not_called()
+    await require_tenant_admin_principal(
+        _principal(auth0_user_id="dev|local-dev-user", raw_token=None),
+        detail="Tenant admin required.",
+    )
 
 
 @pytest.mark.asyncio
@@ -270,18 +93,12 @@ async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
 
     Bugbot called this out as a prod escalation risk: an Auth0 user whose
     ``sub`` is coincidentally ``dev|local-dev-user`` (e.g. via a custom DB
-    connection) would skip the Core API lookup and inherit tenant-admin.
+    connection) would otherwise inherit tenant-admin.
     Gate the short-circuit on ``DEV_AUTH_BYPASS`` so it only fires in
     explicitly-flagged dev / test environments.
     """
     monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", False)
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ),
-        pytest.raises(HTTPException) as exc_info,
-    ):
+    with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(
             _principal(auth0_user_id="dev|local-dev-user", raw_token="real-jwt"),
             detail="Tenant admin required.",
@@ -348,21 +165,6 @@ async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(princ
 
 
 @pytest.mark.asyncio
-async def test_tenant_setting_guard_preserves_legacy_admin_fallback():
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ) as mock_lookup:
-        await require_tenant_scope_or_admin_principal(
-            _principal(scopes=[]),
-            required_scope=AGENT_IDENTITY_WRITE_SCOPE,
-            detail="Agent identity permission required.",
-        )
-
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
-
-
-@pytest.mark.asyncio
 async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
     await require_tenant_scope_or_admin_principal(
         _principal(scopes=["agentflow:admin"]),
@@ -383,13 +185,7 @@ async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
 
 @pytest.mark.asyncio
 async def test_tenant_setting_guard_rejects_ordinary_user():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ),
-        pytest.raises(HTTPException) as exc_info,
-    ):
+    with pytest.raises(HTTPException) as exc_info:
         await require_tenant_scope_or_admin_principal(
             _principal(scopes=["agentflow:conversations"]),
             required_scope=BRANDING_WRITE_SCOPE,
@@ -420,11 +216,10 @@ async def test_tenant_setting_guard_rejects_unknown_principal_even_with_wildcard
 
 @pytest.mark.asyncio
 async def test_is_tenant_admin_principal_accepts_admin_user():
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ):
-        assert await is_tenant_admin_principal(_principal(), detail="Tenant admin required.")
+    assert await is_tenant_admin_principal(
+        _principal(scopes=["agentflow:admin"]),
+        detail="Tenant admin required.",
+    )
 
 
 @pytest.mark.asyncio

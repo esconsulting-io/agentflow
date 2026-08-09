@@ -42,11 +42,7 @@ def _prompt_blocks_payload_size(request: BaseAgentRequest) -> int:
 
 
 async def test_unscoped_request_system_prompt_block_is_downgraded_to_user_context():
-    # Non-admin user (no admin scope, no raw_token, not the dev-bypass id):
-    # ``require_tenant_admin_principal`` short-circuits to 403 because the
-    # user can't be looked up against Syncly Core API → the wrapper in
-    # ``_principal_can_submit_system_prompt_blocks`` swallows it and
-    # returns False, triggering the system→user downgrade.
+    # A user without an admin permission is downgraded to untrusted context.
     payloads = await prompt_block_payloads_for_principal(
         [
             InlinePromptBlock(
@@ -66,9 +62,7 @@ async def test_unscoped_request_system_prompt_block_is_downgraded_to_user_contex
 
 
 async def test_scoped_request_system_prompt_block_keeps_system_role():
-    # The machine-token scope path is hierarchical-wildcard friendly and
-    # short-circuits BEFORE the Syncly admin lookup, so it doesn't need the
-    # dev-bypass user-id trick.
+    # The machine-token scope path is hierarchical-wildcard friendly.
     payloads = await prompt_block_payloads_for_principal(
         [
             InlinePromptBlock(

@@ -98,9 +98,7 @@ async def _wipe_state() -> None:
 
 @pytest.fixture
 def admin_client():
-    # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
-    # to admin without hitting the Syncly Core API. CI doesn't run Core, so a
-    # real lookup would fail closed and break every admin-gated assertion.
+    # Exercise the existing development-only admin bypass.
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",

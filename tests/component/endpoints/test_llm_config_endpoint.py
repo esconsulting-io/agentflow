@@ -86,13 +86,6 @@ def test_resolve_llm_api_key_requires_authentication(monkeypatch):
     assert response.json() == {"detail": "Authentication required"}
 
 
-def _allow_user_admin(monkeypatch):
-    monkeypatch.setattr(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        AsyncMock(return_value="admin"),
-    )
-
-
 def test_resolve_llm_api_key_uses_principal_tenant_scope(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
@@ -287,7 +280,6 @@ def test_save_llm_configuration_rejects_non_admin_user_principal():
 
 
 def test_save_llm_configuration_rejects_default_models(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -306,7 +298,6 @@ def test_save_llm_configuration_rejects_default_models(monkeypatch):
 
 
 def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -358,7 +349,6 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
 
 
 def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -423,7 +413,6 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
 
 
 def test_save_llm_configuration_rejects_bedrock_region_update_without_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -466,7 +455,6 @@ def test_save_llm_configuration_rejects_bedrock_region_update_without_credential
 
 
 def test_save_llm_configuration_updates_existing_config_case_insensitive_provider(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -531,7 +519,6 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
 def test_save_llm_configuration_rejects_external_provider(monkeypatch):
     # External providers are decoupled: they are now configured via
     # /api/v1/integrations and must be rejected on the LLM-config endpoint.
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -559,7 +546,6 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
     # Even with model_preferences present, an external provider is rejected with
     # the integrations-decoupling error (external providers never reach the
     # LLM-provider model-preference path).
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -581,7 +567,6 @@ def test_save_llm_configuration_rejects_external_provider_before_model_preferenc
 
 
 def test_set_llm_key_mode_for_admin_user(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -602,7 +587,6 @@ def test_set_llm_key_mode_for_admin_user(monkeypatch):
 
 
 def test_set_llm_key_mode_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -729,7 +713,6 @@ def test_set_llm_model_availability_rejects_disabled_model_payload():
 
 
 def test_set_llm_model_availability_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -781,7 +764,6 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
 
 
 def test_delete_llm_configuration_returns_validation_error(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -802,7 +784,6 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
 
 def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -828,7 +809,6 @@ def test_test_api_key_uses_current_grok_default_for_xai(monkeypatch):
 
 
 def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -896,7 +876,6 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
 
 
 def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -933,7 +912,6 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
 
 
 def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -965,7 +943,6 @@ def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):
 
 
 def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -983,7 +960,6 @@ def test_model_options_refresh_surfaces_saved_bedrock_discovery_failure(monkeypa
 
 
 def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1025,7 +1001,6 @@ def test_discover_model_options_uses_unsaved_bedrock_credentials(monkeypatch):
 
 
 def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1067,7 +1042,6 @@ def test_test_api_key_validates_requested_chat_and_embedding_models(monkeypatch)
 
 
 def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1121,7 +1095,6 @@ def test_test_api_key_validates_bedrock_aws_credentials(monkeypatch):
 
 
 def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1152,7 +1125,6 @@ def test_test_api_key_rejects_bedrock_model_not_returned_by_discovery(monkeypatc
 
 
 def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1183,7 +1155,6 @@ def test_test_api_key_rejects_bedrock_model_outside_supported_catalog(monkeypatc
 
 
 def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1210,7 +1181,6 @@ def test_test_api_key_requires_priced_bedrock_model_for_default_test(monkeypatch
 
 
 def test_test_api_key_limits_requested_model_count(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1244,7 +1214,6 @@ def test_test_api_key_limits_requested_model_count(monkeypatch):
 
 
 def test_test_api_key_rejects_model_outside_provider(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1268,7 +1237,6 @@ def test_test_api_key_rejects_model_outside_provider(monkeypatch):
 
 
 def test_test_api_key_rejects_legacy_singular_model_field(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1286,7 +1254,6 @@ def test_test_api_key_rejects_legacy_singular_model_field(monkeypatch):
 
 
 def test_test_api_key_rejects_blank_requested_model(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1305,7 +1272,6 @@ def test_test_api_key_rejects_blank_requested_model(monkeypatch):
 
 
 def test_test_api_key_rejects_duplicate_requested_model(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1327,7 +1293,6 @@ def test_test_api_key_rejects_duplicate_requested_model(monkeypatch):
 
 
 def test_test_api_key_rejects_blank_api_key(monkeypatch):
-    _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)

@@ -40,6 +40,29 @@ def _principal(
     )
 
 
+def test_extract_token_scopes_combines_standard_and_namespaced_permissions():
+    claims = {
+        "scope": "agentflow:chat shared",
+        "permissions": ["agentflow:conversations", "shared"],
+        "https://useagentflow.co/permissions": ["agentflow:admin"],
+        "https://syncly.us/permissions": ["agentflow:branding:write"],
+    }
+
+    assert auth0_middleware._extract_token_scopes(claims) == [
+        "agentflow:chat",
+        "shared",
+        "agentflow:conversations",
+        "agentflow:admin",
+        "agentflow:branding:write",
+    ]
+
+
+def test_extract_token_scopes_accepts_nested_agentflow_permissions():
+    assert auth0_middleware._extract_token_scopes(
+        {"agentflow": {"permissions": ["agentflow:agent-identity:write"]}}
+    ) == ["agentflow:agent-identity:write"]
+
+
 def test_authenticated_principal_requires_provider_neutral_user_id():
     principal = _principal(user_id="oidc|user-1")
 
@@ -537,13 +560,14 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(monkeypatch):
+async def test_get_current_user_sets_tenant_context_and_permissions_from_verified_jwt_claims(monkeypatch):
     async def fake_verify_user_token(_token: str) -> dict:
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
             f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}permissions": ["agentflow:admin"],
         }
 
     seen: list[str | None] = []
@@ -559,6 +583,7 @@ async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(mon
     assert user.identity.subject == canonical_test_user_id("auth0|user-1")
     assert user.email == "user@example.com"
     assert user.tenant_name == "tenant-good"
+    assert user.token_scopes == ("agentflow:admin",)
     assert seen == ["tenant-good"]
 
 

@@ -230,7 +230,7 @@ def _stub_attachment_authz_seam(monkeypatch):
     (``build_llm_input_with_context_tags`` / ``build_user_content``) exercised:
     the returned row carries ``uploaded_by_user_id`` matching the test user and
     no ``conversation_id``, so authorization resolves through the uploader-match
-    branch without a DB round-trip or a Core-API admin lookup.
+    branch without a DB round-trip or tenant-admin lookup.
     """
     from app.endpoints import attachment_access as authz_mod
 

@@ -281,9 +281,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   validation; external API key entries do not appear in BYO model option responses.
 - Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`,
   `/api/v1/agents/{id}/skills`, and `/api/v1/agents/{id}/artifact-types` use the
-  consistent detail string `"Tenant admin permission required"` (the gate is a Syncly users-table
-  `permissionType` lookup, not a JWT scope). The lookup endpoint is
-  `GRAPHQL_DEFAULT_URL`; `SYNCLY_CORE_GRAPHQL_URL` is no longer read.
+  consistent detail string `"Tenant admin permission required"`. User and machine
+  principals must carry the signed `agentflow:admin` permission; the gate performs
+  no request-time integrator control-plane lookup.
 
 ## Cancellation
 - Cooperative cancellation with `call_id` propagation

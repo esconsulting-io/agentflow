@@ -37,8 +37,8 @@ _ARTIFACT_DEFAULTS_BASELINE = None
 
 # Enable the dev-auth bypass for the test process. Admin-gated tests use
 # the ``dev|local-dev-user`` short-circuit in
-# ``require_tenant_admin_principal`` so they don't need a live Syncly Core
-# API mock. The principal_guards gate makes that short-circuit conditional
+# ``require_tenant_admin_principal`` so they don't need a signed Auth0 token.
+# The principal_guards gate makes that short-circuit conditional
 # on this env var being truthy in production. Individual tests covering
 # the production-gated behaviour monkey-patch
 # ``settings.DEV_AUTH_BYPASS`` back to False locally.
@@ -208,7 +208,6 @@ def _prepare_clean_test_environment() -> None:
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
-    _reset_syncly_user_service_state()
 
 
 def _finish_clean_test_environment() -> None:
@@ -222,7 +221,6 @@ def _finish_clean_test_environment() -> None:
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
-    _reset_syncly_user_service_state()
 
 
 async def _close_loop_bound_test_clients() -> None:
@@ -276,25 +274,6 @@ else:
         yield
         _finish_clean_test_environment()
         _db_connection._reset_tenant_registry_for_testing()
-
-
-def _reset_syncly_user_service_state() -> None:
-    """Drop mocked Core-API state between tests.
-
-    ``syncly_user_service`` reuses a module-level ``httpx.AsyncClient``. The
-    client is dropped (not awaited) because tests install in-memory
-    ``MockTransport`` clients with no sockets to drain. Warning throttles are
-    reset so one test cannot suppress another test's log path.
-
-    Imported lazily so loading this conftest doesn't pull the service (and its
-    transitive ``httpx`` / graphql-client imports) into the process before the
-    first test runs, which would perturb artifact-discovery import ordering.
-    """
-    from framework.services import syncly_user_service
-
-    syncly_user_service._http_client = None
-    syncly_user_service._missing_endpoint_last_log = 0.0
-    syncly_user_service._missing_internal_token_last_log = 0.0
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:

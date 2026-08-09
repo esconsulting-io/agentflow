@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -12,30 +12,12 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _stub_core_permission_lookup():
-    """Resolve non-admin principals deterministically.
-
-    The non-admin ``_user()`` reaches ``require_tenant_admin_principal``, which
-    resolves ``permissionType`` through the Syncly Core API. Stubbing the lookup
-    to ``default`` keeps these tests hermetic and order-independent instead of
-    relying on an unset ``GRAPHQL_DEFAULT_URL`` plus a clean cross-test cache.
-    The dev-bypass admin ``_user(admin=True)`` short-circuits before the lookup.
-    """
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="default"),
-    ):
-        yield
-
-
 def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
-    """Admin path uses the dev-bypass user ID so the guard skips the Core API."""
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|kb-user"),
+        user_id=canonical_test_user_id("auth0|kb-user"),
         email="kb-user@example.com",
         tenant_name="test-tenant",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"] if admin else [],
         raw_token=None,
     )
 

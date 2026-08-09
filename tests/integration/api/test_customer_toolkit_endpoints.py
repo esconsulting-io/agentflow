@@ -145,9 +145,7 @@ async def _wipe_test_toolkit_rows() -> None:
 
 @pytest.fixture
 def admin_client():
-    # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
-    # to admin without hitting the Syncly Core API, matching the pattern in
-    # tests/integration/api/test_brand_profile_endpoints.py.
+    # Exercise the existing development-only admin bypass.
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",

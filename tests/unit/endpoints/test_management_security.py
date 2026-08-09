@@ -112,7 +112,7 @@ async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.
 
     monkeypatch.setattr(settings, "ENVIRONMENT", "prod")
     monkeypatch.setattr(settings, "LOCAL_DEVELOPMENT", False)
-    # Local-dev bypass user ID short-circuits the Syncly Core API admin lookup.
+    # Local-dev bypass user ID satisfies the admin guard.
     # The test exercises the prod-environment gate that runs *after* the admin
     # check, so the user has to clear admin-guard before that gate fires.
     current_user = authenticated_principal_fixture(

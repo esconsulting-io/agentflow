@@ -1,10 +1,9 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
-from app.endpoints import execution, principal_guards
+from app.endpoints import execution
 from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
@@ -15,8 +14,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def reset_tool_context(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
+def reset_tool_context():
     clear_context()
     yield
     clear_context()
@@ -45,15 +43,10 @@ def _principal(
 
 
 async def test_request_tool_context_marks_tenant_admin_user():
-    """User with ``permissionType=admin`` from the Syncly users table is admin."""
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="admin"),
-    ):
-        await set_request_tool_context(
-            current_user=_principal(),
-            credentials=SimpleNamespace(credentials="token"),
-        )
+    await set_request_tool_context(
+        current_user=_principal(scopes=["agentflow:admin"]),
+        credentials=SimpleNamespace(credentials="token"),
+    )
 
     assert get_is_tenant_admin() is True
 
@@ -77,15 +70,10 @@ async def test_request_tool_context_marks_scoped_machine_principal_as_tenant_adm
 
 
 async def test_request_tool_context_leaves_non_admin_user_unprivileged():
-    """User with ``permissionType=default`` from the Syncly users table is not admin."""
-    with patch(
-        "app.endpoints.principal_guards.get_user_permission_type",
-        new=AsyncMock(return_value="default"),
-    ):
-        await set_request_tool_context(
-            current_user=_principal(),
-            credentials=SimpleNamespace(credentials="token"),
-        )
+    await set_request_tool_context(
+        current_user=_principal(),
+        credentials=SimpleNamespace(credentials="token"),
+    )
 
     assert get_is_tenant_admin() is False
 

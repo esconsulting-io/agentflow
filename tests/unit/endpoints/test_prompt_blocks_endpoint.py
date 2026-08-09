@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -155,31 +155,18 @@ def fake_db(monkeypatch):
 
 
 def _user(*, admin: bool = True):
-    """Build a stand-in principal.
-
-    Admin path uses the local-dev bypass user ID so ``require_tenant_admin_principal``
-    short-circuits without hitting the Syncly Core API. Non-admin path uses a
-    regular Auth0 ID; the guard resolves its ``permissionType`` through the Core
-    API (the caller JWT is never forwarded — the lookup uses Syncly internal
-    auth), so tests exercising the non-admin path must stub that lookup.
-    """
+    """Build a stand-in principal with token-owned admin authorization."""
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|non-admin"),
+        user_id=canonical_test_user_id("auth0|prompt-block-user"),
         tenant_name="tenant-a",
         principal_type="user",
-        token_scopes=[],
+        token_scopes=["agentflow:admin"] if admin else [],
     )
 
 
 @pytest.mark.asyncio
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ),
-        pytest.raises(HTTPException) as exc,
-    ):
+    with pytest.raises(HTTPException) as exc:
         await _require_prompt_block_admin(_user(admin=False))
 
     assert exc.value.status_code == 403

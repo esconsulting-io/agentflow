@@ -74,7 +74,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
     assert await registry.get_tenant_mapping_provider("default").resolve_tenant_mapping(principal=principal) is None
 
 
-def test_syncly_admin_authority_is_a_valid_provider_selection():
+def test_deprecated_syncly_admin_provider_is_a_noop_compatibility_selection():
     registry = PluginRegistry()
 
     load_configured_plugins(

@@ -7,11 +7,9 @@ timestamp.
 override; a positive value sets a hard cap. The cache is busted on write so
 the new value is live on the next LLM call, not after the 60s TTL.
 
-All routes are gated by ``get_current_user`` **and** ``require_tenant_admin_principal``:
-the latter accepts trusted auth-service user-exchange tokens with
-``agentflow:admin``, checks the Syncly product ``users`` table
-(``permissionType == "admin"``) for human user principals, and uses the
-explicit ``agentflow:admin`` scope for machine principals.
+All routes are gated by ``get_current_user`` **and**
+``require_tenant_admin_principal``. Both human and machine principals must
+carry the explicit ``agentflow:admin`` permission in their verified token.
 """
 
 from __future__ import annotations

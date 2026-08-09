@@ -1086,8 +1086,7 @@ ALLOWED_ORIGINS = "https://app.example.com"
 def _user_principal(
     *, user_id: str = canonical_test_user_id("auth0|user"), admin: bool = False
 ) -> AuthenticatedPrincipal:
-    """A user-token principal. ``admin=True`` uses the AgentFlow user-exchange
-    path so the tenant-admin gate passes without a Core API lookup."""
+    """A user-token principal with an optional signed tenant-admin permission."""
     return authenticated_principal_fixture(
         user_id=user_id,
         email="user@example.com",
