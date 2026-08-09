@@ -1,10 +1,4 @@
-"""Small registries for contributions owned by configured extension modules.
-
-Extension modules are explicitly imported from ``AGENTFLOW_EXTENSION_MODULES``.
-They use the helpers in this module only for the two contribution types that
-cannot already register themselves through AgentFlow's existing decorators or
-provider registries: bundled tool defaults and configuration readiness checks.
-"""
+"""Registries for extension contributions without an existing decorator seam."""
 
 from __future__ import annotations
 
@@ -18,11 +12,12 @@ from framework.security.redaction import redact_text
 ExtensionReadinessCheck = Callable[[], None]
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 
 
 class ExtensionContributionError(ValueError):
-    """Raised when a configured module declares an invalid contribution."""
+    """Raised when an extension declares an invalid contribution."""
 
 
 class ExtensionReadinessError(RuntimeError):
@@ -32,14 +27,16 @@ class ExtensionReadinessError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
+    new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
 
 
 class ExtensionContributionRegistry:
-    """Process-wide contributions from the explicitly configured modules."""
+    """Process-wide contributions from explicitly configured extensions."""
 
     def __init__(self) -> None:
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
+        self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._lock = threading.RLock()
 
@@ -59,6 +56,22 @@ class ExtensionContributionRegistry:
         with self._lock:
             self._agent_tool_defaults[agent_name] = self._agent_tool_defaults.get(agent_name, frozenset()) | additions
 
+    def register_new_agent_skill_defaults(self, skill_names: Iterable[str]) -> None:
+        additions = tuple(skill_names)
+        if not additions:
+            raise ExtensionContributionError("skill_names must not be empty")
+        invalid_names = sorted(
+            repr(name) for name in additions if not isinstance(name, str) or not _SKILL_NAME_RE.fullmatch(name)
+        )
+        if invalid_names:
+            raise ExtensionContributionError(f"skill_names must contain kebab-case skill names: {invalid_names}")
+        if len(set(additions)) != len(additions):
+            raise ExtensionContributionError("skill_names must not contain duplicates")
+        with self._lock:
+            for skill_name in additions:
+                if skill_name not in self._new_agent_skill_defaults:
+                    self._new_agent_skill_defaults.append(skill_name)
+
     def register_readiness_check(self, check_id: str, check: ExtensionReadinessCheck) -> None:
         if not isinstance(check_id, str) or not _CHECK_ID_RE.fullmatch(check_id):
             raise ExtensionContributionError("check_id must be a lowercase identifier using dots or dashes")
@@ -75,6 +88,10 @@ class ExtensionContributionRegistry:
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
             return dict(self._agent_tool_defaults)
+
+    def new_agent_skill_defaults(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._new_agent_skill_defaults)
 
     def validate_agent_tool_defaults(
         self,
@@ -105,7 +122,7 @@ class ExtensionContributionRegistry:
                 result = check()
                 if result is not None:
                     raise TypeError("readiness checks must return None")
-            except Exception as exc:  # noqa: BLE001 - configured checks can raise arbitrary configuration errors
+            except Exception as exc:  # noqa: BLE001 - customer checks can raise arbitrary configuration errors
                 safe_error = redact_text(str(exc))
                 raise ExtensionReadinessError(f"Extension readiness check {check_id!r} failed: {safe_error}") from exc
 
@@ -113,6 +130,7 @@ class ExtensionContributionRegistry:
         with self._lock:
             return ExtensionContributionSnapshot(
                 agent_tool_defaults=dict(self._agent_tool_defaults),
+                new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
             )
 
@@ -120,6 +138,8 @@ class ExtensionContributionRegistry:
         with self._lock:
             self._agent_tool_defaults.clear()
             self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
+            self._new_agent_skill_defaults.clear()
+            self._new_agent_skill_defaults.extend(snapshot.new_agent_skill_defaults)
             self._readiness_checks.clear()
             self._readiness_checks.update(snapshot.readiness_checks)
 
@@ -128,8 +148,13 @@ extension_contribution_registry = ExtensionContributionRegistry()
 
 
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
-    """Add default tool assignments for a code-registered customer agent."""
+    """Add default tool assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+
+
+def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
+    """Add extension skills to the ordered default selection for new agents."""
+    extension_contribution_registry.register_new_agent_skill_defaults(skill_names)
 
 
 def register_extension_readiness_check(check_id: str, check: ExtensionReadinessCheck) -> None:
@@ -144,4 +169,5 @@ __all__ = [
     "extension_contribution_registry",
     "register_agent_tool_defaults",
     "register_extension_readiness_check",
+    "register_new_agent_skill_defaults",
 ]

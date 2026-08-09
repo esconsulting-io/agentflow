@@ -1,14 +1,5 @@
-"""Public AgentFlow plugin extension contracts and registration helpers."""
+"""Public contracts and registries for replaceable AgentFlow providers."""
 
-from framework.integrations.manifests import (
-    IntegrationAgentBinding,
-    IntegrationField,
-    IntegrationManifest,
-    IntegrationProbeBinding,
-    IntegrationToolBinding,
-    register_integration_manifest,
-)
-from framework.integrations.probes import ProbeResult, register_integration_probe
 from framework.plugins.contracts import (
     AdminAuthProvider,
     AuthPrincipal,
@@ -21,19 +12,6 @@ from framework.plugins.contracts import (
     ScopeResolver,
     TenantMapping,
     TenantMappingProvider,
-)
-from framework.plugins.contributions import (
-    ExtensionContributionError,
-    ExtensionReadinessCheck,
-    ExtensionReadinessError,
-    register_agent_tool_defaults,
-    register_extension_readiness_check,
-)
-from framework.plugins.loader import (
-    PluginLoadResult,
-    PluginModuleLoadError,
-    import_plugin_modules,
-    load_configured_plugins,
 )
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
@@ -59,22 +37,11 @@ __all__ = [
     "AdminAuthProvider",
     "AuthPrincipal",
     "DuplicatePluginProviderError",
-    "ExtensionContributionError",
-    "ExtensionReadinessCheck",
-    "ExtensionReadinessError",
-    "IntegrationAgentBinding",
-    "IntegrationField",
-    "IntegrationManifest",
-    "IntegrationProbeBinding",
-    "IntegrationToolBinding",
     "InvalidPluginProviderError",
-    "PluginLoadResult",
-    "PluginModuleLoadError",
     "PluginProviderNotFoundError",
     "PluginProviderSelection",
     "PluginRegistry",
     "PluginRegistryError",
-    "ProbeResult",
     "PrincipalType",
     "ProviderKind",
     "RuntimeAuthProvider",
@@ -85,14 +52,8 @@ __all__ = [
     "ScopeResolver",
     "TenantMapping",
     "TenantMappingProvider",
-    "import_plugin_modules",
-    "load_configured_plugins",
     "plugin_registry",
     "register_admin_auth_provider",
-    "register_agent_tool_defaults",
-    "register_extension_readiness_check",
-    "register_integration_manifest",
-    "register_integration_probe",
     "register_runtime_auth_provider",
     "register_scope_directory_provider",
     "register_scope_resolver",

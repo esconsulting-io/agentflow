@@ -74,7 +74,7 @@ def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
 
 def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> None:
     import agents.tool_defaults as tool_defaults
-    from framework.plugins.contributions import extension_contribution_registry
+    from framework.extensions.contributions import extension_contribution_registry
 
     snapshot = extension_contribution_registry.snapshot()
     try:
@@ -87,7 +87,7 @@ def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> Non
 
 
 def test_extension_defaults_are_validated_after_agents_and_tools_are_composed() -> None:
-    from framework.plugins.contributions import ExtensionContributionError, ExtensionContributionRegistry
+    from framework.extensions.contributions import ExtensionContributionError, ExtensionContributionRegistry
 
     registry = ExtensionContributionRegistry()
     registry.register_agent_tool_defaults("DemoAgent", {"known_tool", "missing_tool"})

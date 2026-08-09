@@ -44,7 +44,7 @@ def test_duplicate_entity_resolver_fails_loudly():
             return refs
 
 
-def test_extension_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch):
+def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
     content_root = tmp_path / "content"
     resolver_root = content_root / "entity_resolvers"
     resolver_root.mkdir(parents=True)
@@ -56,13 +56,23 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path, monkeypatch
         encoding="utf-8",
     )
 
-    from framework import content_paths
     from framework.context.discovery import import_context_modules
+    from framework.extensions import AgentFlowExtension
+    from framework.extensions.registry import LoadedExtension, extension_registry
 
-    monkeypatch.setattr(content_paths, "AGENTFLOW_EXTENSION_CONTENT_PATHS", [str(content_root)])
+    snapshot = extension_registry.snapshot()
+    extension_registry.register(
+        LoadedExtension(
+            module_name="custom.extension",
+            descriptor=AgentFlowExtension(id="custom", version="1.0.0", content_root=content_root.resolve()),
+        )
+    )
 
-    first = import_context_modules()
-    second = import_context_modules()
+    try:
+        first = import_context_modules()
+        second = import_context_modules()
+    finally:
+        extension_registry.restore(snapshot)
 
     assert not first.failed_modules
     assert not second.failed_modules

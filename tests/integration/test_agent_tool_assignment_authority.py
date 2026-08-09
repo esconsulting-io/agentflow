@@ -227,7 +227,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
     tool_name = f"assignment_authority_tool_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Assignment authority probe", func=lambda: {"ok": True})
     state = TenantToolState()
-    from framework.plugins.contributions import extension_contribution_registry
+    from framework.extensions.contributions import extension_contribution_registry
 
     contribution_snapshot = extension_contribution_registry.snapshot()
 

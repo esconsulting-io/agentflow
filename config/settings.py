@@ -423,8 +423,8 @@ if not AUTH0_CLAIM_KEY.strip():
 
 # ============ CONTENT PACKS ============
 # Base content defines this installation's default agent behavior and loads
-# before framework-shipped generic content. Extension content loads after the
-# effective base and can add content without replacing existing names.
+# before framework-shipped generic content. Loaded extension descriptors own
+# additive content roots that load after the effective base.
 def _env_path_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
@@ -442,7 +442,6 @@ def _env_bool(name: str, *, default: bool) -> bool:
 
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
-AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
@@ -788,7 +787,6 @@ __all__ = [
     "DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG",
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
-    "AGENTFLOW_EXTENSION_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "MODEL_CATALOG_SNAPSHOT_PATH",

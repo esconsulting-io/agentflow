@@ -124,7 +124,7 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 - Never commit credentials or API keys
 - `config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
-- `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; `AGENTFLOW_EXTENSION_CONTENT_PATHS` adds content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
+- `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; configured `AgentFlowExtension.content_root` directories add content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
   fail startup on discovery errors instead of logging and continuing.
 
 ## Security Notes

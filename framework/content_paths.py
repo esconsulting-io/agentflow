@@ -13,8 +13,8 @@ directory has the same shape as the framework's top-level layout:
       knowledge_bases/<name>/KB.yaml
       mentions/MENTIONS.py
 
-``AGENTFLOW_EXTENSION_CONTENT_PATHS`` uses the same layout for additive
-content loaded after the effective base.
+Configured ``AgentFlowExtension.content_root`` directories use the same layout
+for additive content loaded after the effective base.
 
 Bundled content packs live under ``content_packs/`` in the repo. Every pack
 directory has the same layout as a content root and contributes its mention
@@ -22,8 +22,8 @@ definitions, entity resolvers, and prompt blocks unless
 ``AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED`` is explicitly false. A fork with no
 ``content_packs/`` directory loads nothing. The framework hardcodes no pack name.
 
-This module is the single source of truth for converting the env-var settings
-into ``Path`` objects for each content kind.
+This module is the single source of truth for resolving installation base and
+loaded extension paths for each content kind.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from pathlib import Path
 from config.settings import (
     AGENTFLOW_BASE_CONTENT_PATHS,
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
-    AGENTFLOW_EXTENSION_CONTENT_PATHS,
 )
 
 _SUPPORTED_CONTENT_SUBDIRS = (
@@ -103,11 +102,10 @@ def resolve_base_content_roots() -> ContentRoots:
 
 
 def resolve_extension_content_roots() -> ContentRoots:
-    """Resolve configured ``AGENTFLOW_EXTENSION_CONTENT_PATHS`` entries."""
-    return _resolve_content_roots(
-        AGENTFLOW_EXTENSION_CONTENT_PATHS,
-        env_var="AGENTFLOW_EXTENSION_CONTENT_PATHS",
-    )
+    """Resolve content roots owned by loaded extension descriptors."""
+    from framework.extensions import extension_registry
+
+    return ContentRoots(roots=extension_registry.content_roots(), warnings=())
 
 
 def _base_dirs() -> list[Path]:
@@ -141,7 +139,7 @@ def _roots(dirs: list[Path], subdir: str) -> list[Path]:
 
 
 def validate_content_paths() -> list[str]:
-    """Return author-facing warnings for configured extension content roots."""
+    """Return extension content warnings (descriptors fail earlier at load time)."""
     return list(resolve_extension_content_roots().warnings)
 
 

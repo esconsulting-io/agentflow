@@ -19,6 +19,8 @@ from framework.mentions.models import (
 class MentionDataObjectCatalogProvider(Protocol):
     """Optional provider capability for installation-owned data-object catalogs."""
 
+    key: str
+
     async def list_data_objects(self) -> list[MentionDataObject]: ...
 
 
@@ -284,6 +286,17 @@ def get_provider(provider_key: str) -> MentionSearchProvider:
     if provider is None:
         raise MentionProviderError(f"Mention provider '{provider_key}' is not registered.")
     return provider
+
+
+def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
+    """Return the one configured data-object catalog provider."""
+    providers = [provider for provider in _PROVIDERS.values() if isinstance(provider, MentionDataObjectCatalogProvider)]
+    if not providers:
+        raise MentionProviderError("No data-object mention catalog provider is registered.")
+    if len(providers) > 1:
+        provider_keys = ", ".join(sorted(provider.key for provider in providers))
+        raise MentionProviderError(f"Multiple data-object mention catalog providers are registered: {provider_keys}.")
+    return providers[0]
 
 
 async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:

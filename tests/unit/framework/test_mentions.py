@@ -44,6 +44,7 @@ from framework.mentions.models import (
 from framework.mentions.providers import (
     MentionProviderError,
     MentionSearchProvider,
+    get_data_object_catalog_provider,
     get_provider,
     hydrate_mention_context,
     search_mentions,
@@ -879,10 +880,9 @@ async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monke
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
-    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_catalog_provider",
+        "_get_data_object_provider",
         lambda: SimpleNamespace(list_data_objects=lambda: _async_value(catalog)),
     )
 
@@ -915,10 +915,9 @@ async def test_data_object_routes_report_missing_optional_provider_without_claim
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_catalog_provider",
+        "_get_data_object_provider",
         missing_provider,
     )
-    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: False)
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", capture_warning)
 
     catalog = await get_mention_data_object_catalog(SimpleNamespace(), None)
@@ -926,15 +925,12 @@ async def test_data_object_routes_report_missing_optional_provider_without_claim
 
     assert [item.model_dump(mode="json") for item in catalog] == [
         {
-            "slug": "_syncly_data_object_provider",
-            "name": "Syncly data-object provider",
+            "slug": "_data_object_catalog_provider",
+            "name": "Data-object mention provider",
             "object_type": "managed",
             "mention_supported": False,
-            "mention_unsupported_reason_code": "provider_not_registered",
-            "mention_unsupported_reason": (
-                "The Syncly data-object mention provider is not registered in this deployment. "
-                "Load SynclyUS/agentflow-extensions only when its GraphQL companion is available."
-            ),
+            "mention_unsupported_reason_code": "provider_not_available",
+            "mention_unsupported_reason": "provider is not registered",
             "primary_key_fields": [],
             "fields": [],
             "warnings": [],
@@ -943,7 +939,7 @@ async def test_data_object_routes_report_missing_optional_provider_without_claim
     assert selectable == []
     assert len(log_calls) == 2
     assert {call[1] for call in log_calls} == {"mention.data_object_catalog.unavailable"}
-    assert {call[2]["reason_code"] for call in log_calls if call[2] is not None} == {"provider_not_registered"}
+    assert {call[2]["reason_code"] for call in log_calls if call[2] is not None} == {"provider_not_available"}
 
 
 @pytest.mark.asyncio
@@ -959,10 +955,9 @@ async def test_data_object_catalog_reports_redacted_provider_runtime_error(monke
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
-    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_catalog_provider",
+        "_get_data_object_provider",
         lambda: SimpleNamespace(list_data_objects=fail_catalog),
     )
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
@@ -973,7 +968,7 @@ async def test_data_object_catalog_reports_redacted_provider_runtime_error(monke
     assert result[0].mention_supported is False
     assert result[0].mention_unsupported_reason_code == "provider_runtime_error"
     assert result[0].mention_unsupported_reason == (
-        "The Syncly data-object catalog request failed: GraphQL failed with authorization: [REDACTED]"
+        "The data-object catalog request failed: GraphQL failed with authorization: [REDACTED]"
     )
     assert "super-secret-token-value" not in result[0].mention_unsupported_reason
 
@@ -991,18 +986,14 @@ async def test_data_object_catalog_distinguishes_invalid_registered_provider(mon
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
-    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
-    monkeypatch.setattr(mention_types_endpoint, "_get_data_object_catalog_provider", invalid_provider)
+    monkeypatch.setattr(mention_types_endpoint, "_get_data_object_provider", invalid_provider)
     monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
 
     result = await get_mention_data_object_catalog(SimpleNamespace(), None)
 
     assert len(result) == 1
-    assert result[0].mention_unsupported_reason_code == "provider_contract_error"
-    assert result[0].mention_unsupported_reason == (
-        "The registered Syncly data-object mention provider is invalid: "
-        "Registered provider has an incompatible implementation."
-    )
+    assert result[0].mention_unsupported_reason_code == "provider_not_available"
+    assert result[0].mention_unsupported_reason == "Registered provider has an incompatible implementation."
 
 
 @pytest.mark.asyncio
@@ -1021,10 +1012,9 @@ async def test_legacy_data_object_route_returns_only_selectable_objects_and_fiel
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
-    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
     monkeypatch.setattr(
         mention_types_endpoint,
-        "_get_data_object_catalog_provider",
+        "_get_data_object_provider",
         lambda: SimpleNamespace(list_data_objects=lambda: _async_value(catalog)),
     )
 
@@ -1163,6 +1153,10 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
 
     monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr(
+        "app.endpoints.mention_types._get_data_object_provider",
+        lambda: SimpleNamespace(key="syncly_data_object"),
+    )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
     monkeypatch.setattr("app.endpoints.mention_types.hydrate_mention_context", hydrate)
 
@@ -1215,6 +1209,10 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
 
     monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr(
+        "app.endpoints.mention_types._get_data_object_provider",
+        lambda: SimpleNamespace(key="syncly_data_object"),
+    )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -1589,6 +1587,37 @@ def test_standalone_agentflow_has_generic_mention_providers():
     assert get_provider("http").custom_config_available is False
     assert get_provider("knowledge_base").custom_config_available is False
     assert get_provider("file").custom_config_available is False
+
+
+def test_data_object_catalog_provider_selection_requires_one_explicit_capability(monkeypatch):
+    class _CatalogProvider(MentionSearchProvider):
+        label = "Catalog"
+        description = ""
+
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        async def list_data_objects(self) -> list[MentionDataObject]:
+            return []
+
+    first = _CatalogProvider("first")
+    monkeypatch.setattr("framework.mentions.providers._PROVIDERS", {"first": first})
+
+    assert get_data_object_catalog_provider() is first
+
+    monkeypatch.setattr(
+        "framework.mentions.providers._PROVIDERS",
+        {"second": _CatalogProvider("second"), "first": first},
+    )
+    with pytest.raises(
+        MentionProviderError,
+        match="Multiple data-object mention catalog providers are registered: first, second",
+    ):
+        get_data_object_catalog_provider()
+
+    monkeypatch.setattr("framework.mentions.providers._PROVIDERS", {})
+    with pytest.raises(MentionProviderError, match="No data-object mention catalog provider is registered"):
+        get_data_object_catalog_provider()
 
 
 def test_mention_discovery_logs_unregistered_required_provider(monkeypatch):

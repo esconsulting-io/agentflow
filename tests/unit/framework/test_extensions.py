@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+import pytest
+
+from framework import content_paths
+from framework.agents.agent_factory import AgentFactory
+from framework.extensions import (
+    AgentFlowExtension,
+    ExtensionLoadError,
+    ExtensionRegistry,
+    InvalidExtensionError,
+    load_configured_extensions,
+    load_extensions,
+)
+from framework.extensions.contributions import (
+    ExtensionContributionError,
+    ExtensionReadinessError,
+    extension_contribution_registry,
+    register_agent_tool_defaults,
+    register_extension_readiness_check,
+    register_new_agent_skill_defaults,
+)
+from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
+from framework.registry import tool_registry
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _remove_modules(module_prefix: str) -> None:
+    for name in list(sys.modules):
+        if name == module_prefix or name.startswith(f"{module_prefix}."):
+            sys.modules.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
+def restore_extension_contributions():
+    contribution_snapshot = extension_contribution_registry.snapshot()
+    provider_snapshot = plugin_registry.snapshot()
+    try:
+        yield
+    finally:
+        extension_contribution_registry.restore(contribution_snapshot)
+        plugin_registry.restore(provider_snapshot)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    (
+        ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
+        ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
+        ({"id": "syncly", "version": "1.0.0"}, "register, content_root, or both"),
+    ),
+)
+def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):
+    with pytest.raises(InvalidExtensionError, match=message):
+        AgentFlowExtension(**kwargs)
+
+
+def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
+    content_root = tmp_path / "content"
+    for subdir in (
+        "prompts",
+        "artifacts",
+        "skills",
+        "knowledge_bases",
+        "mentions",
+        "entity_resolvers",
+    ):
+        (content_root / subdir).mkdir(parents=True)
+
+    registry = ExtensionRegistry()
+    descriptor = AgentFlowExtension(id="full-surface", version="1.0.0", content_root=content_root.resolve())
+    module_path = tmp_path / "full_surface_extension.py"
+    module_path.write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "from pathlib import Path\n"
+        "extension = AgentFlowExtension(\n"
+        "    id='full-surface',\n"
+        "    version='1.0.0',\n"
+        f"    content_root=Path({str(content_root)!r}),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        result = load_extensions(["full_surface_extension"], registry=registry)
+        assert result.loaded_extensions[0].descriptor == descriptor
+
+        global_snapshot = content_paths.resolve_extension_content_roots()
+        from framework.extensions import extension_registry
+
+        registry_snapshot = extension_registry.snapshot()
+        extension_registry.restore(registry.snapshot())
+        try:
+            assert content_paths.extension_prompt_roots() == [content_root / "prompts"]
+            assert content_paths.extension_artifact_roots() == [content_root / "artifacts"]
+            assert content_paths.extension_skill_roots() == [content_root / "skills"]
+            assert content_paths.extension_knowledge_base_roots() == [content_root / "knowledge_bases"]
+            assert content_paths.extension_mention_roots() == [content_root / "mentions"]
+            assert content_paths.extension_entity_resolver_roots() == [content_root / "entity_resolvers"]
+        finally:
+            extension_registry.restore(registry_snapshot)
+        assert global_snapshot.warnings == ()
+    finally:
+        sys.path.remove(str(tmp_path))
+        _remove_modules("full_surface_extension")
+
+
+@pytest.mark.asyncio
+async def test_configured_extension_registers_auth_and_composition_contributions(tmp_path: Path, monkeypatch):
+    package_root = tmp_path / "customer_extension"
+    package_root.mkdir()
+    (package_root / "__init__.py").write_text("", encoding="utf-8")
+    (package_root / "agent.py").write_text(
+        """
+from framework import Agent, agent
+
+
+@agent(name="CustomerAgent", description="Customer-owned agent")
+class CustomerAgent(Agent):
+    pass
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (package_root / "tools.py").write_text(
+        """
+from framework import tool
+
+
+@tool(name="customer_lookup", description="Look up a customer record")
+def customer_lookup(record_id: str) -> dict:
+    return {"record_id": record_id}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (package_root / "extension.py").write_text(
+        """
+from framework.extensions import (
+    AgentFlowExtension,
+    IntegrationField,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+)
+
+
+async def probe(credentials):
+    return ProbeResult(ok=True)
+
+
+def register():
+    from customer_extension.agent import CustomerAgent
+    from customer_extension import tools as _tools
+    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions import (
+        register_agent_tool_defaults,
+        register_extension_readiness_check,
+        register_integration_manifest,
+        register_integration_probe,
+    )
+    from framework.plugins import AuthPrincipal, register_runtime_auth_provider
+
+    class RuntimeAuthProvider:
+        async def authenticate(self, *, token, headers=None, metadata=None):
+            return AuthPrincipal(provider="customer", issuer="https://issuer.example", subject=token or "anonymous")
+
+    register_runtime_auth_provider("customer", RuntimeAuthProvider())
+    AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_integration_probe("customer_system", probe)
+    register_integration_manifest(
+        IntegrationManifest(
+            provider_id="customer_system",
+            display_name="Customer system",
+            category="records",
+            description="Customer record system.",
+            auth_scheme="api_key",
+            fields=(IntegrationField(
+                field_id="api_key",
+                key_id="customer_system_api_key",
+                display_name="API key",
+                env_vars=("CUSTOMER_SYSTEM_API_KEY",),
+                description="Customer system key.",
+            ),),
+            docs_url="https://customer.example/docs",
+            probe=IntegrationProbeBinding(probe_id="customer_system"),
+            capabilities=("records",),
+        )
+    )
+    register_extension_readiness_check("customer.configuration", lambda: None)
+
+
+extension = AgentFlowExtension(id="customer", version="1.2.3", register=register)
+""".lstrip(),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    registry = ExtensionRegistry()
+    agent_snapshot = AgentFactory.list_implementations()
+    tool_snapshot = tool_registry.list_all_tools()
+    from framework.integrations import manifests, probes
+
+    manifest_snapshot = dict(manifests.INTEGRATION_MANIFESTS)
+    external_key_snapshot = dict(manifests.EXTERNAL_API_KEY_PROVIDERS)
+    key_location_snapshot = dict(manifests._KEY_ID_TO_LOCATION)
+    probe_snapshot = dict(probes.INTEGRATION_PROBES)
+
+    try:
+        result = load_configured_extensions(
+            module_names=["customer_extension.extension"],
+            provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
+            registry=registry,
+            provider_registry=plugin_registry,
+            raise_on_failure=True,
+        )
+
+        loaded = result.loaded_extensions[0]
+        assert (loaded.descriptor.id, loaded.descriptor.version) == ("customer", "1.2.3")
+        principal = await plugin_registry.get_runtime_auth_provider("customer").authenticate(token="subject")
+        assert principal == AuthPrincipal(provider="customer", issuer="https://issuer.example", subject="subject")
+        assert extension_contribution_registry.agent_tool_defaults() == {
+            "CustomerAgent": frozenset({"customer_lookup"})
+        }
+        assert AgentFactory.is_registered("CustomerAgent")
+        assert tool_registry.get_tool("customer_lookup") is not None
+        assert manifests.get_integration_manifest("customer_system").probe.probe_id == "customer_system"
+        assert "customer_system" in probes.INTEGRATION_PROBES
+
+        repeated = load_configured_extensions(
+            module_names=["customer_extension.extension"],
+            provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
+            registry=registry,
+            provider_registry=plugin_registry,
+            raise_on_failure=True,
+        )
+        assert repeated.loaded_extensions == result.loaded_extensions
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in agent_snapshot.items():
+            AgentFactory.register_implementation(name, implementation)
+        tool_registry.clear()
+        for registered_tool in tool_snapshot:
+            tool_registry.register_tool(registered_tool)
+        manifests.INTEGRATION_MANIFESTS.clear()
+        manifests.INTEGRATION_MANIFESTS.update(manifest_snapshot)
+        manifests.EXTERNAL_API_KEY_PROVIDERS.clear()
+        manifests.EXTERNAL_API_KEY_PROVIDERS.update(external_key_snapshot)
+        manifests._KEY_ID_TO_LOCATION.clear()
+        manifests._KEY_ID_TO_LOCATION.update(key_location_snapshot)
+        probes.INTEGRATION_PROBES.clear()
+        probes.INTEGRATION_PROBES.update(probe_snapshot)
+        _remove_modules("customer_extension")
+
+
+def test_extension_loader_rejects_missing_export_and_duplicate_ids(tmp_path: Path, monkeypatch):
+    (tmp_path / "missing_export.py").write_text("VALUE = 1\n", encoding="utf-8")
+    for name in ("one", "two"):
+        (tmp_path / f"{name}.py").write_text(
+            "from framework.extensions import AgentFlowExtension\n"
+            "extension = AgentFlowExtension(id='duplicate', version='1.0.0', register=lambda: None)\n",
+            encoding="utf-8",
+        )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError, match="must export 'extension'"):
+            load_extensions(["missing_export"], registry=ExtensionRegistry())
+        with pytest.raises(ExtensionLoadError, match="extension id 'duplicate'.*one"):
+            load_extensions(["one", "two"], registry=ExtensionRegistry())
+    finally:
+        _remove_modules("missing_export")
+        _remove_modules("one")
+        _remove_modules("two")
+
+
+def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path: Path, monkeypatch):
+    (tmp_path / "future_extension.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "extension = AgentFlowExtension(id='future', version='1.0.0', api_version=99, register=lambda: None)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "missing_content.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "from pathlib import Path\n"
+        "extension = AgentFlowExtension(\n"
+        "    id='missing',\n"
+        "    version='1.0.0',\n"
+        f"    content_root=Path({str(tmp_path / 'absent')!r}),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError, match="supports api_version=1"):
+            load_extensions(["future_extension"], registry=ExtensionRegistry())
+        with pytest.raises(ExtensionLoadError, match="content_root does not exist"):
+            load_extensions(["missing_content"], registry=ExtensionRegistry())
+    finally:
+        _remove_modules("future_extension")
+        _remove_modules("missing_content")
+
+
+def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict_mode(
+    tmp_path: Path,
+    monkeypatch,
+):
+    (tmp_path / "broken_registration.py").write_text(
+        "from framework.extensions import AgentFlowExtension\n"
+        "def register():\n"
+        "    raise RuntimeError('Authorization: Bearer customer-secret-token')\n"
+        "extension = AgentFlowExtension(id='broken', version='1.0.0', register=register)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        with pytest.raises(ExtensionLoadError) as exc_info:
+            load_extensions(["broken_registration"], registry=ExtensionRegistry(), raise_on_failure=False)
+        assert "broken" in str(exc_info.value)
+        assert "customer-secret-token" not in str(exc_info.value)
+    finally:
+        _remove_modules("broken_registration")
+
+
+def test_extension_readiness_failure_is_redacted():
+    def fail_readiness() -> None:
+        raise RuntimeError("Authorization: Bearer customer-secret-token")
+
+    register_extension_readiness_check("customer.credentials", fail_readiness)
+
+    with pytest.raises(ExtensionReadinessError) as exc_info:
+        load_configured_extensions(
+            module_names=[],
+            provider_selection=PluginProviderSelection(),
+            registry=ExtensionRegistry(),
+            provider_registry=PluginRegistry(),
+        )
+
+    assert "customer.credentials" in str(exc_info.value)
+    assert "customer-secret-token" not in str(exc_info.value)
+
+
+def test_extension_default_registration_is_idempotent():
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+
+    assert extension_contribution_registry.agent_tool_defaults() == {"CustomerAgent": frozenset({"customer_lookup"})}
+
+
+def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():
+    register_new_agent_skill_defaults(["customer-brief", "customer-playbook"])
+    register_new_agent_skill_defaults(["customer-brief"])
+
+    assert extension_contribution_registry.new_agent_skill_defaults() == (
+        "customer-brief",
+        "customer-playbook",
+    )
+
+
+@pytest.mark.parametrize("skill_names", [[], ["Bad Skill"], ["duplicate", "duplicate"]])
+def test_extension_new_agent_skill_defaults_reject_invalid_values(skill_names: list[str]):
+    with pytest.raises(ExtensionContributionError):
+        register_new_agent_skill_defaults(skill_names)

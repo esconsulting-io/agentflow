@@ -40,9 +40,9 @@ from framework.mentions.providers import (
     MentionProviderError,
     MentionSourceUnavailableError,
     filter_available_mention_definitions,
+    get_data_object_catalog_provider,
     get_provider,
     hydrate_mention_context,
-    is_mention_provider_registered,
     list_provider_metadata,
     require_mention_provider_available,
     search_mentions,
@@ -53,8 +53,7 @@ from framework.security.redaction import redact_text
 router = APIRouter(tags=["mention-types"])
 logger = get_logger()
 
-_SYNCLY_DATA_OBJECT_PROVIDER_KEY = "syncly_data_object"
-_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG = "_syncly_data_object_provider"
+_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG = "_data_object_catalog_provider"
 
 
 async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -193,28 +192,24 @@ async def _require_source_available(definition: MentionDefinition) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
+def _get_data_object_provider() -> MentionDataObjectCatalogProvider:
     get_builtin_mention_definitions()
-    provider = get_provider(_SYNCLY_DATA_OBJECT_PROVIDER_KEY)
-    if not isinstance(provider, MentionDataObjectCatalogProvider):
-        raise MentionProviderError("Registered provider has an incompatible data-object catalog implementation.")
-    return provider
+    return get_data_object_catalog_provider()
 
 
 def _data_object_catalog_diagnostic(*, code: str, reason: str) -> MentionDataObject:
     safe_reason = redact_text(reason, max_chars=400)
     logger.warning(
-        f"Syncly data-object mention catalog is unavailable: {safe_reason}",
+        f"Data-object mention catalog is unavailable: {safe_reason}",
         event="mention.data_object_catalog.unavailable",
         data={
-            "provider_key": _SYNCLY_DATA_OBJECT_PROVIDER_KEY,
             "reason_code": code,
             "reason": safe_reason,
         },
     )
     return MentionDataObject(
-        slug=_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG,
-        name="Syncly data-object provider",
+        slug=_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG,
+        name="Data-object mention provider",
         object_type="managed",
         mention_supported=False,
         mention_unsupported_reason_code=code,
@@ -347,22 +342,12 @@ async def _list_mention_data_object_catalog(
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
-        provider = _get_data_object_catalog_provider()
+        provider = _get_data_object_provider()
     except MentionProviderError as exc:
-        if not is_mention_provider_registered(_SYNCLY_DATA_OBJECT_PROVIDER_KEY):
-            return [
-                _data_object_catalog_diagnostic(
-                    code="provider_not_registered",
-                    reason=(
-                        "The Syncly data-object mention provider is not registered in this deployment. "
-                        "Load SynclyUS/agentflow-extensions only when its GraphQL companion is available."
-                    ),
-                )
-            ]
         return [
             _data_object_catalog_diagnostic(
-                code="provider_contract_error",
-                reason=f"The registered Syncly data-object mention provider is invalid: {exc}",
+                code="provider_not_available",
+                reason=str(exc),
             )
         ]
     try:
@@ -371,7 +356,7 @@ async def _list_mention_data_object_catalog(
         return [
             _data_object_catalog_diagnostic(
                 code="provider_runtime_error",
-                reason=f"The Syncly data-object catalog request failed: {exc}",
+                reason=f"The data-object catalog request failed: {exc}",
             )
         ]
 
@@ -413,13 +398,17 @@ async def preview_mention_data_object(
 ) -> MentionDataObjectPreviewResponse:
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
+    try:
+        provider = _get_data_object_provider()
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     definition = MentionDefinition(
         id="preview",
         key=request.mention_key,
         label="Preview",
         icon=request.icon,
         icon_color=request.icon_color,
-        provider_key="syncly_data_object",
+        provider_key=provider.key,
         source_config=request.source_config.model_dump(mode="python", exclude_none=True),
     )
     try:

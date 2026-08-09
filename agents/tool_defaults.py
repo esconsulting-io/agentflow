@@ -12,7 +12,7 @@ agents with narrower contracts declare their exact tools instead.
 """
 
 from config.settings import MAIN_AGENT_NAME
-from framework.plugins.contributions import extension_contribution_registry
+from framework.extensions.contributions import extension_contribution_registry
 from framework.tools.catalog import PLANNING_TOOL_NAMES
 from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES

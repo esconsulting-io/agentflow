@@ -133,10 +133,16 @@ class Application:
 
         register_agent_implementations()
 
-        from framework.plugins.loader import load_configured_plugins
+        from framework.extensions import load_configured_extensions
 
-        plugin_discovery = load_configured_plugins()
-        logger.info(f"Loaded {plugin_discovery.loaded_count} AgentFlow plugin extension modules")
+        extension_discovery = load_configured_extensions()
+        loaded_extensions = [
+            f"{loaded.descriptor.id}@{loaded.descriptor.version}" for loaded in extension_discovery.loaded_extensions
+        ]
+        logger.info(
+            f"Loaded {extension_discovery.loaded_count} AgentFlow extensions",
+            data={"extensions": loaded_extensions},
+        )
 
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
@@ -194,9 +200,9 @@ class Application:
     def _validate_composed_registries(registered_agents: dict[str, type]) -> None:
         """Validate built-in and customer registrations as one startup composition."""
         from agents.tool_defaults import validate_system_agent_tool_defaults
+        from framework.extensions.contributions import extension_contribution_registry
         from framework.integrations.manifests import validate_integration_manifest_agent_bindings
         from framework.integrations.probes import validate_integration_probe_bindings
-        from framework.plugins.contributions import extension_contribution_registry
         from framework.registry import tool_registry
 
         registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
