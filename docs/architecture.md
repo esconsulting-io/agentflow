@@ -312,6 +312,14 @@ typed `AgentFlowExtension` descriptor. During Phase 1 startup
 its explicit code registration callback once, and then discovers its content
 root through the same registries used by core.
 
+Migration tasks use descriptor-only discovery and never invoke runtime
+registration callbacks. Core owns a deterministic migration plan: the core
+lineage first, followed by each configured extension lineage sorted by id.
+Extension revisions run in a derived private PostgreSQL schema with their own
+`alembic_version` table; readiness verifies every configured lineage. Deployment
+and tenant provisioning share the same runner, and a failed lineage blocks later
+lineages and catalog bootstrap.
+
 - **Content primitives.** `prompts/`, `artifacts/`, `skills/`, and
   `knowledge_bases/` are folder-per-item; external entity resolvers are
   Python modules under `entity_resolvers/` or `context/resolvers/`. New

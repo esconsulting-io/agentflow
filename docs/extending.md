@@ -334,6 +334,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
+    ExtensionMigrationSet,
     IntegrationField,
     IntegrationManifest,
     IntegrationProbeBinding,
@@ -430,6 +431,9 @@ extension = AgentFlowExtension(
     version="1.0.0",
     register=register,
     content_root=Path(__file__).resolve().parent / "content",
+    migrations=ExtensionMigrationSet(
+        versions_root=Path(__file__).resolve().parent / "migrations" / "versions",
+    ),
 )
 ```
 
@@ -468,6 +472,37 @@ Supported extension capabilities are:
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
+| Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Extension database migrations
+
+An extension contributes only a packaged Alembic `versions/` directory. AgentFlow
+owns the migration environment, database connection, ordering, version tables,
+deployment runner, and tenant-provisioning runner; an extension cannot provide an
+`env.py` or an arbitrary migration hook. Keep the descriptor module thin and
+side-effect-free because migration tasks discover descriptors without invoking
+their runtime `register()` callbacks.
+
+Each extension is an independent, single-head lineage. Revision ids must start
+with the descriptor id converted to snake case (for example,
+`customer_agentflow_0001`). AgentFlow applies core first, then configured
+extensions sorted by descriptor id. A failure stops the plan before later
+extensions, catalog synchronization, and readiness verification. Deployment
+and new-tenant provisioning call this same plan.
+
+AgentFlow derives a private PostgreSQL schema and version table for each
+extension. Unqualified Alembic DDL is scoped into that schema. Extension
+migrations must not alter core-owned `public` DDL; a documented data transform
+may update extension-owned rows in a generic public table. Never move, edit, or
+delete historical core migrations when extracting an extension.
+
+Removing an extension stops checking and advancing its lineage but preserves
+its schema, version row, and data so reinstalling can resume safely. Deployment
+does not automatically downgrade. Rollback code must tolerate forward schema;
+irreversible data downgrades should fail explicitly and use a backup restore.
+Run migrations in strict maintenance mode because a failure can leave core or
+an earlier extension advanced while a later lineage remains pending. Readiness
+requires the exact core head and every configured extension head.
 
 Extension routers are mounted during application lifespan startup, after every
 configured extension has registered and before the server accepts requests.

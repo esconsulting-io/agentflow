@@ -130,6 +130,10 @@ Installation base content lives under any path in `AGENTFLOW_BASE_CONTENT_PATHS`
 it can replace prompt, skill, artifact, and KB-template defaults by using the
 same folder names. Configured `AgentFlowExtension` descriptors own additive
 content roots; they load last, and name collisions are skipped with a WARN log.
+Descriptors may also contribute a packaged, single-head Alembic versions root.
+Core migrates its lineage first, then extension lineages in deterministic order;
+each extension has an isolated PostgreSQL schema and version table, and all
+configured heads participate in readiness.
 
 Inspect what a given agent has registered:
 

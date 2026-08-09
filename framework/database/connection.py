@@ -9,13 +9,11 @@ import asyncio
 import contextlib
 from contextvars import ContextVar, Token
 import os
-from pathlib import Path
 import re
 from typing import cast
 
-from alembic.config import Config as AlembicConfig
-from alembic.script import ScriptDirectory
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
@@ -23,6 +21,7 @@ from config.settings import local_development_features_enabled
 from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled, parse_env_bool
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from framework.extensions.migrations import ExtensionMigrationError, build_migration_plan
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -46,10 +45,8 @@ MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "
 # to the unscoped fallback via ``_is_missing_tenant_error``.
 DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
 _MISSING_TENANT_MESSAGE = "Tenant is required"
-_EXPECTED_ALEMBIC_HEADS: frozenset[str] | None = None
-
-
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_POSTGRESQL_IDENTIFIER_PREPARER = postgresql.dialect().identifier_preparer
 
 
 def _int_env(name: str, default: int, *, minimum: int) -> int:
@@ -372,16 +369,6 @@ async def health_check_database() -> bool:
         return False
 
 
-def _expected_alembic_heads() -> frozenset[str]:
-    global _EXPECTED_ALEMBIC_HEADS
-    if _EXPECTED_ALEMBIC_HEADS is None:
-        repo_root = Path(__file__).resolve().parents[2]
-        config = AlembicConfig(str(repo_root / "alembic.ini"))
-        script = ScriptDirectory.from_config(config)
-        _EXPECTED_ALEMBIC_HEADS = frozenset(script.get_heads())
-    return _EXPECTED_ALEMBIC_HEADS
-
-
 async def _readiness_database() -> PostgreSQLDatabase:
     try:
         return await get_database()
@@ -395,18 +382,29 @@ async def _readiness_database() -> PostgreSQLDatabase:
 
 
 async def check_migrations_current() -> bool:
-    """Return whether the connected database has all Alembic heads applied."""
+    """Return whether core and every configured extension are at their exact heads."""
     try:
-        expected_heads = _expected_alembic_heads()
-        if not expected_heads:
-            logger.warning("Alembic script directory has no heads")
-            return False
+        plan = build_migration_plan()
+        selects: list[str] = []
+        for index, target in enumerate(plan.targets):
+            if target.version_table_schema is None:
+                version_table = "alembic_version"
+            else:
+                schema_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier(target.version_table_schema)
+                table_identifier = _POSTGRESQL_IDENTIFIER_PREPARER.quote_identifier("alembic_version")
+                version_table = f"{schema_identifier}.{table_identifier}"
+            selects.append(f"SELECT {index} AS target_index, version_num FROM {version_table}")
 
         db = await _readiness_database()
         async with db.async_session_factory() as session:
-            result = await session.execute(sa.text("SELECT version_num FROM alembic_version"))
-            applied_heads = frozenset(str(row.version_num) for row in result.fetchall())
-        return applied_heads == expected_heads
+            result = await session.execute(sa.text(" UNION ALL ".join(selects)))
+            applied_by_target: dict[int, set[str]] = {}
+            for row in result.fetchall():
+                applied_by_target.setdefault(int(row.target_index), set()).add(str(row.version_num))
+        return all(applied_by_target.get(index, set()) == {target.head} for index, target in enumerate(plan.targets))
+    except ExtensionMigrationError as exc:
+        logger.error(f"Migration readiness configuration is invalid: {exc}")
+        return False
     except DATABASE_CONNECTIVITY_ERRORS as exc:
         logger.warning(f"Migration readiness check failed: {exc}")
         return False

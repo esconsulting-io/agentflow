@@ -168,15 +168,13 @@ class TenantProvisioner:
 
     async def run_migrations(self, tenant: str) -> None:
         """
-        Run Alembic migrations on the tenant's database.
+        Run the same core-first migration plan used by deployment tasks.
 
         Args:
             tenant: The tenant name (database name)
         """
         tenant = validate_tenant_name(tenant)
-        # Get the path to alembic.ini (relative to agentflow directory)
         agentflow_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        alembic_ini = os.path.join(agentflow_dir, "alembic.ini")
 
         # Alembic uses a sync driver, so swap drivername via URL.set rather
         # than string-replacing the scheme prefix on the asyncpg DSN.
@@ -187,12 +185,8 @@ class TenantProvisioner:
 
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
-            "-m",
-            "alembic",
-            "-c",
-            alembic_ini,
-            "upgrade",
-            "head",
+            "scripts/db_migrate.py",
+            "--migrations-only",
             cwd=agentflow_dir,
             env=env,
             stdout=asyncio.subprocess.PIPE,
@@ -202,7 +196,7 @@ class TenantProvisioner:
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         if proc.returncode != 0:
-            logger.error(f"Alembic migration failed for tenant '{tenant}': {stderr}")
+            logger.error(f"Migration plan failed for tenant '{tenant}': {stderr}")
             raise RuntimeError(f"Migration failed: {redact_text(stderr)}")
         logger.debug(f"Ran migrations for tenant '{tenant}': {stdout.strip()}")
 

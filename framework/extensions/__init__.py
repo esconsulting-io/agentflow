@@ -1,6 +1,11 @@
 """Public AgentFlow extension composition contract."""
 
-from framework.extensions.contracts import EXTENSION_API_VERSION, AgentFlowExtension, InvalidExtensionError
+from framework.extensions.contracts import (
+    EXTENSION_API_VERSION,
+    AgentFlowExtension,
+    ExtensionMigrationSet,
+    InvalidExtensionError,
+)
 from framework.extensions.contributions import (
     ExtensionApiRouterContribution,
     ExtensionApiRouterMount,
@@ -18,8 +23,17 @@ from framework.extensions.contributions import (
 from framework.extensions.loader import (
     ExtensionLoadError,
     ExtensionLoadResult,
+    discover_extensions,
     load_configured_extensions,
     load_extensions,
+)
+from framework.extensions.migrations import (
+    ExtensionMigrationError,
+    MigrationPlan,
+    MigrationTarget,
+    build_migration_plan,
+    extension_migration_schema,
+    run_migration_plan,
 )
 from framework.extensions.registry import (
     DuplicateExtensionError,
@@ -90,6 +104,8 @@ __all__ = [
     "ExtensionContributionError",
     "ExtensionLoadError",
     "ExtensionLoadResult",
+    "ExtensionMigrationSet",
+    "ExtensionMigrationError",
     "ExtensionReadinessCheck",
     "ExtensionReadinessError",
     "ExtensionRegistry",
@@ -100,6 +116,8 @@ __all__ = [
     "IntegrationToolBinding",
     "InvalidExtensionError",
     "LoadedExtension",
+    "MigrationPlan",
+    "MigrationTarget",
     "NativeAgentBindingState",
     "NativeIntegrationAvailability",
     "NativeIntegrationInstallResult",
@@ -130,6 +148,9 @@ __all__ = [
     "WorkflowEventWaitHandle",
     "WorkflowEventWaitRequest",
     "extension_registry",
+    "discover_extensions",
+    "build_migration_plan",
+    "extension_migration_schema",
     "load_configured_extensions",
     "load_extensions",
     "register_agent_artifact_defaults",
@@ -145,4 +166,5 @@ __all__ = [
     "register_native_integration_provisioner",
     "register_shared_integration_provider",
     "register_workflow_event_provider",
+    "run_migration_plan",
 ]

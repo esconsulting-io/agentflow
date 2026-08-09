@@ -164,7 +164,7 @@ def test_core_does_not_install_shared_integration_or_workflow_event_providers() 
     (
         ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
         ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
-        ({"id": "syncly", "version": "1.0.0"}, "register, content_root, or both"),
+        ({"id": "syncly", "version": "1.0.0"}, "register, content_root, migrations"),
     ),
 )
 def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):

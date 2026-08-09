@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote_plus
@@ -31,6 +32,7 @@ import pytest
 from sqlalchemy.engine.url import make_url
 
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+from framework.database import tenant_provisioning as tenant_provisioning_module
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.s3_service import S3Service, get_tenant_s3_bucket_name
@@ -429,6 +431,40 @@ def test_run_migrations_uses_sync_driver_in_database_url(monkeypatch):
     # Round-trip the password through the parsed URL — a hand-built f-string
     # DSN would mangle the slash, since ``/`` is the database separator.
     assert parsed.password == "secret/ish"
+
+
+@pytest.mark.asyncio
+async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch):
+    monkeypatch.setenv("POSTGRES_HOST", "db.internal")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_USER", "admin")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "secret/ish")
+    monkeypatch.setenv("POSTGRES_ADMIN_DB", "postgres")
+    calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self):
+            return b"migrated", b""
+
+    async def create_subprocess_exec(*args: str, **kwargs):
+        calls.append((args, kwargs))
+        return Process()
+
+    monkeypatch.setattr(tenant_provisioning_module.asyncio, "create_subprocess_exec", create_subprocess_exec)
+    provisioner = TenantProvisioner()
+
+    await provisioner.run_migrations("acme")
+
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[1:] == ("scripts/db_migrate.py", "--migrations-only")
+    assert Path(str(kwargs["cwd"]), "scripts", "db_migrate.py").is_file()
+    child_env = kwargs["env"]
+    assert isinstance(child_env, dict)
+    assert make_url(child_env["DATABASE_URL"]).drivername == "postgresql"
+    assert make_url(child_env["DATABASE_URL"]).database == "acme"
 
 
 @pytest.mark.asyncio

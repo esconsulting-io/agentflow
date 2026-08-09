@@ -28,13 +28,30 @@ class InvalidExtensionError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ExtensionMigrationSet:
+    """Packaged Alembic revisions owned by one extension.
+
+    AgentFlow owns the Alembic environment and runner. Extensions contribute
+    only a versions directory so they cannot replace deployment orchestration
+    or migration connection handling.
+    """
+
+    versions_root: Path
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.versions_root, Path):
+            raise InvalidExtensionError("extension migrations versions_root must be a pathlib.Path")
+
+
+@dataclass(frozen=True, slots=True)
 class AgentFlowExtension:
     """One explicitly configured unit of customer code and content.
 
     ``register`` composes code-backed capabilities through AgentFlow's existing
     decorators and registries. ``content_root`` contributes prompts, artifacts,
     skills, knowledge bases, mentions, and entity resolvers through the existing
-    content discovery pipeline.
+    content discovery pipeline. ``migrations`` contributes only packaged revision
+    files; AgentFlow owns their environment and execution.
     """
 
     id: str
@@ -42,6 +59,7 @@ class AgentFlowExtension:
     register: Callable[[], None] | None = None
     content_root: Path | None = None
     api_version: int = EXTENSION_API_VERSION
+    migrations: ExtensionMigrationSet | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not _EXTENSION_ID_RE.fullmatch(self.id):
@@ -54,8 +72,10 @@ class AgentFlowExtension:
             raise InvalidExtensionError("extension register must be callable")
         if self.content_root is not None and not isinstance(self.content_root, Path):
             raise InvalidExtensionError("extension content_root must be a pathlib.Path")
-        if self.register is None and self.content_root is None:
-            raise InvalidExtensionError("extension must define register, content_root, or both")
+        if self.migrations is not None and not isinstance(self.migrations, ExtensionMigrationSet):
+            raise InvalidExtensionError("extension migrations must be an ExtensionMigrationSet")
+        if self.register is None and self.content_root is None and self.migrations is None:
+            raise InvalidExtensionError("extension must define register, content_root, migrations, or a combination")
 
 
 __all__ = [
@@ -63,5 +83,6 @@ __all__ = [
     "EXTENSION_EXPORT_NAME",
     "SUPPORTED_EXTENSION_CONTENT_SUBDIRS",
     "AgentFlowExtension",
+    "ExtensionMigrationSet",
     "InvalidExtensionError",
 ]

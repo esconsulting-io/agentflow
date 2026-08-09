@@ -80,6 +80,22 @@ def _validate_content_root(module_name: str, descriptor: AgentFlowExtension) -> 
         )
 
 
+def _validate_migrations_root(module_name: str, descriptor: AgentFlowExtension) -> None:
+    migrations = descriptor.migrations
+    if migrations is None:
+        return
+    versions_root = migrations.versions_root
+    if not versions_root.is_absolute():
+        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root must be an absolute path")
+    resolved = versions_root.resolve()
+    if not resolved.exists():
+        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root does not exist: {resolved}")
+    if not resolved.is_dir():
+        raise ValueError(
+            f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root is not a directory: {resolved}"
+        )
+
+
 def _load_descriptors(
     module_names: tuple[str, ...],
 ) -> tuple[list[LoadedExtension], dict[str, str]]:
@@ -101,11 +117,26 @@ def _load_descriptors(
             if other_module is not None:
                 raise ValueError(f"extension id {descriptor.id!r} is also declared by {other_module!r}")
             _validate_content_root(module_name, descriptor)
+            _validate_migrations_root(module_name, descriptor)
             ids[descriptor.id] = module_name
             candidates.append(LoadedExtension(module_name=module_name, descriptor=descriptor))
         except Exception as exc:  # noqa: BLE001 - importing customer code can raise arbitrary errors
             failures[module_name] = redact_text(f"{type(exc).__name__}: {exc}")
     return candidates, failures
+
+
+def discover_extensions(
+    module_names: list[str] | tuple[str, ...],
+    *,
+    raise_on_failure: bool = True,
+) -> ExtensionLoadResult:
+    """Load and validate descriptors without invoking registration callbacks."""
+    candidates, failures = _load_descriptors(_normalize_module_names(module_names))
+    if failures and raise_on_failure:
+        details = "; ".join(f"{name}: {error}" for name, error in sorted(failures.items()))
+        raise ExtensionLoadError(f"Failed to discover AgentFlow extensions: {details}")
+    loaded = tuple(candidate for candidate in candidates if candidate.module_name not in failures)
+    return ExtensionLoadResult(loaded_extensions=loaded, failed_modules=failures)
 
 
 def load_extensions(
@@ -211,6 +242,7 @@ def load_configured_extensions(
 __all__ = [
     "ExtensionLoadError",
     "ExtensionLoadResult",
+    "discover_extensions",
     "load_configured_extensions",
     "load_extensions",
 ]

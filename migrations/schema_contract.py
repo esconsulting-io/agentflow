@@ -166,7 +166,10 @@ def load_target_metadata() -> MetaData:
 
 def get_database_url(config: Config, *, require_environment: bool = False) -> str:
     """Resolve a synchronous PostgreSQL URL for Alembic and parity inspection."""
-    url = os.getenv("DATABASE_URL")
+    configured_url = config.attributes.get("database_url")
+    if configured_url is not None and not isinstance(configured_url, str):
+        raise RuntimeError("Alembic database_url attribute must be a string")
+    url = configured_url or os.getenv("DATABASE_URL")
     if require_environment and not url:
         raise RuntimeError("DATABASE_URL must be set explicitly for the read-only schema drift check")
     url = url or config.get_main_option("sqlalchemy.url")
