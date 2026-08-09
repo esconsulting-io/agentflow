@@ -101,6 +101,7 @@ def describe_user_linear_issue_edit(previous: dict[str, Any], updated: dict[str,
     in_progress_status="Drafting",
     supports_streaming=False,
     auto_open="on_output",
+    server_managed_state_keys=("created", "created_at", "issue_id", "issue_identifier", "issue_url"),
     description=(
         "A reviewable Linear issue draft with editable title, description, team, assignee, priority, project, "
         "status, labels, cycle, due date, and estimate. Emit it when the user wants to draft a Linear ticket "

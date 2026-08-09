@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
+from framework.artifacts.attachment_formats import artifact_export_formats
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.services.system_events import (
@@ -46,7 +46,7 @@ def _artifact_id_hint(artifact_id: str, artifact_type: str) -> str:
     ``get_cached_result``, with an explicit reuse-not-regenerate directive.
     For everything else, fall back to the generic ``get_cached_result`` line.
     """
-    formats = ARTIFACT_FORMATS.get(artifact_type)
+    formats = artifact_export_formats(artifact_type)
     if not formats:
         return f'[artifact_id={artifact_id} - call get_cached_result(cache_id="{artifact_id}") for full content]'
 

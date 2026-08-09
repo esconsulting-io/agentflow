@@ -15,6 +15,7 @@ from framework.security.redaction import redact_text
 ExtensionReadinessCheck = Callable[[], None]
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
@@ -47,6 +48,7 @@ class ExtensionApiRouterContribution:
 @dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
+    agent_artifact_defaults: Mapping[str, frozenset[str]]
     api_routers: Mapping[str, ExtensionApiRouterContribution]
     new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
@@ -58,6 +60,7 @@ class ExtensionContributionRegistry:
 
     def __init__(self) -> None:
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
+        self._agent_artifact_defaults: dict[str, frozenset[str]] = {}
         self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
         self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
@@ -136,6 +139,27 @@ class ExtensionContributionRegistry:
                 if skill_name not in self._new_agent_skill_defaults:
                     self._new_agent_skill_defaults.append(skill_name)
 
+    def register_agent_artifact_defaults(self, agent_name: str, artifact_names: Iterable[str]) -> None:
+        if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
+            raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
+        values = tuple(artifact_names)
+        if not values:
+            raise ExtensionContributionError("artifact_names must not be empty")
+        if len(values) != len(set(values)):
+            raise ExtensionContributionError("artifact_names must not contain duplicates")
+        invalid_names = sorted(
+            repr(name) for name in values if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name)
+        )
+        if invalid_names:
+            raise ExtensionContributionError(
+                f"artifact_names must contain lowercase snake_case artifact names: {invalid_names}"
+            )
+        with self._lock:
+            additions = frozenset(values)
+            self._agent_artifact_defaults[agent_name] = (
+                self._agent_artifact_defaults.get(agent_name, frozenset()) | additions
+            )
+
     def register_readiness_check(self, check_id: str, check: ExtensionReadinessCheck) -> None:
         if not isinstance(check_id, str) or not _CHECK_ID_RE.fullmatch(check_id):
             raise ExtensionContributionError("check_id must be a lowercase identifier using dots or dashes")
@@ -164,6 +188,10 @@ class ExtensionContributionRegistry:
     def new_agent_skill_defaults(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(self._new_agent_skill_defaults)
+
+    def agent_artifact_defaults(self) -> dict[str, frozenset[str]]:
+        with self._lock:
+            return dict(self._agent_artifact_defaults)
 
     def validate_agent_tool_defaults(
         self,
@@ -196,6 +224,29 @@ class ExtensionContributionRegistry:
                 f"Extension new-agent tool recommendations reference unregistered tools: {unknown_tools}"
             )
 
+    def validate_agent_artifact_defaults(
+        self,
+        *,
+        registered_agent_names: Collection[str],
+        registered_artifact_names: Collection[str],
+    ) -> None:
+        agents = frozenset(registered_agent_names)
+        artifacts = frozenset(registered_artifact_names)
+        with self._lock:
+            defaults = dict(self._agent_artifact_defaults)
+
+        unknown_agents = sorted(set(defaults) - agents)
+        unknown_artifacts_by_agent = {
+            agent_name: sorted(artifact_names - artifacts)
+            for agent_name, artifact_names in defaults.items()
+            if artifact_names - artifacts
+        }
+        if unknown_agents or unknown_artifacts_by_agent:
+            raise ExtensionContributionError(
+                "Extension artifact defaults reference unregistered resources: "
+                f"unknown_agents={unknown_agents}, unknown_artifacts_by_agent={unknown_artifacts_by_agent}"
+            )
+
     def validate_readiness(self) -> None:
         with self._lock:
             checks = tuple(sorted(self._readiness_checks.items()))
@@ -212,6 +263,7 @@ class ExtensionContributionRegistry:
         with self._lock:
             return ExtensionContributionSnapshot(
                 agent_tool_defaults=dict(self._agent_tool_defaults),
+                agent_artifact_defaults=dict(self._agent_artifact_defaults),
                 api_routers=dict(self._api_routers),
                 new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
@@ -222,6 +274,8 @@ class ExtensionContributionRegistry:
         with self._lock:
             self._agent_tool_defaults.clear()
             self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
+            self._agent_artifact_defaults.clear()
+            self._agent_artifact_defaults.update(snapshot.agent_artifact_defaults)
             self._api_routers.clear()
             self._api_routers.update(snapshot.api_routers)
             self._new_agent_tool_recommendations.clear()
@@ -260,6 +314,11 @@ def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
     extension_contribution_registry.register_new_agent_skill_defaults(skill_names)
 
 
+def register_agent_artifact_defaults(agent_name: str, artifact_names: Iterable[str]) -> None:
+    """Add default artifact assignments for a code-registered extension agent."""
+    extension_contribution_registry.register_agent_artifact_defaults(agent_name, artifact_names)
+
+
 def register_extension_readiness_check(check_id: str, check: ExtensionReadinessCheck) -> None:
     """Register a synchronous, side-effect-free configuration check."""
     extension_contribution_registry.register_readiness_check(check_id, check)
@@ -272,6 +331,7 @@ __all__ = [
     "ExtensionReadinessCheck",
     "ExtensionReadinessError",
     "extension_contribution_registry",
+    "register_agent_artifact_defaults",
     "register_agent_tool_defaults",
     "register_extension_api_router",
     "register_extension_readiness_check",

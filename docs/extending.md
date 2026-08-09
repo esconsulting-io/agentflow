@@ -78,7 +78,7 @@ artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.artifacts import ProgressPhrase, StateAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
 
 
 @artifact(
@@ -87,6 +87,15 @@ from framework.artifacts import ProgressPhrase, StateAction, artifact
     icon="clock",
     agent=["MainAgent"],
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
+    backend_actions=("send",),
+    backend_action_routes={
+        "send": ArtifactBackendActionRoute(
+            method="POST",
+            path="/artifacts/{artifact_id}/schedule-followup/send",
+        ),
+    },
+    server_managed_state_keys=("delivery_id",),
+    new_agent_order=200,
     auto_open="on_complete",
     stream_progress=True,
     progress_updates=(
@@ -104,6 +113,7 @@ def summarize(content):
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
 - **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
+- **Runtime policy** — backend action route metadata, server-managed fields, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Invalid or duplicate declarations fail discovery.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 
@@ -112,7 +122,8 @@ The framework wires the rest: the streaming middleware auto-parses the new XML t
 Presentation is agent-owned. `display_mode` selects inline versus panel rendering only after an agent emits an artifact reference, while `auto_open` controls when that presented surface may open. Neither setting presents tool output. A tool that creates or updates durable artifacts returns ordinary JSON with every exact ID it wants the receiving agent to consider, for example `{"artifact_ids": ["art_xxx"]}`; the agent may inspect those artifacts and chooses which references to include in its response.
 
 What stays manual (by design — domain business logic):
-- HTTP handlers for user-initiated actions (e.g. `POST /api/v1/artifacts/{id}/action`) live in `app/endpoints/artifacts.py`.
+- HTTP handler implementation for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route metadata clients use.
+- Export formats may be declared only when the core attachment tool already has a materializer for that artifact shape; the declaration is policy, not an arbitrary file-conversion hook.
 - Frontend UI rendering.
 
 ## Adding a skill
@@ -328,6 +339,7 @@ from framework.extensions import (
     IntegrationProbeBinding,
     ProbeResult,
     RequestUserProfile,
+    register_agent_artifact_defaults,
     register_agent_tool_defaults,
     register_extension_api_router,
     register_extension_readiness_check,
@@ -379,6 +391,7 @@ def register() -> None:
     register_workflow_event_provider(CustomerWorkflowEventProvider())
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
     register_new_agent_tool_recommendations(["customer_lookup"])
+    register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
     register_new_agent_skill_defaults(["customer-playbook"])
     register_extension_api_router(
         "customer.api",

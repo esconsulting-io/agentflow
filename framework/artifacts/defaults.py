@@ -38,21 +38,6 @@ logger = get_logger()
 # across processes and tenants.
 _ARTIFACT_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000002")
 
-DEFAULT_NEW_AGENT_ARTIFACT_NAMES: tuple[str, ...] = (
-    "automation",
-    "draft_artifact_renderer",
-    "draft_plan",
-    "draft_skill",
-    "draft_slack_message",
-    "draft_task",
-    "html_canvas",
-    "magazine",
-    "model_council",
-    "model_election",
-    "motion_html_canvas",
-    "report",
-)
-
 
 def artifact_id_for(name: str) -> str:
     """Deterministic UUID for a framework-shipped artifact, keyed on name."""
@@ -109,6 +94,22 @@ def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -
 
 
 ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
+ArtifactExportFormat = Literal["csv", "docx", "html", "mp3", "pdf", "xlsx"]
+ArtifactBackendActionMethod = Literal["DELETE", "GET", "PATCH", "POST", "PUT"]
+
+
+@dataclass(slots=True, frozen=True)
+class ArtifactBackendActionRoute:
+    """Client-facing route metadata owned by one backend artifact action."""
+
+    method: ArtifactBackendActionMethod
+    path: str
+
+    def __post_init__(self) -> None:
+        if self.method not in {"DELETE", "GET", "PATCH", "POST", "PUT"}:
+            raise ValueError(f"Unsupported artifact backend action method: {self.method!r}")
+        if not isinstance(self.path, str) or not self.path.startswith("/artifacts/{artifact_id}/"):
+            raise ValueError("Artifact backend action paths must start with '/artifacts/{artifact_id}/'")
 
 
 @dataclass(slots=True)
@@ -139,6 +140,13 @@ class ArtifactDefault:
     summarizer_name: str | None = None
     default_agents: list[str] = field(default_factory=list)
     backend_actions: tuple[str, ...] = field(default_factory=tuple)
+    backend_action_routes: dict[str, ArtifactBackendActionRoute] = field(default_factory=dict)
+    server_managed_state_keys: frozenset[str] = field(default_factory=frozenset)
+    server_managed_content_keys: frozenset[str] = field(default_factory=frozenset)
+    llm_authored: bool = True
+    export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
+    default_export_format: ArtifactExportFormat | None = None
+    new_agent_order: int | None = None
 
     @property
     def id(self) -> str:
@@ -233,11 +241,15 @@ def load_artifact_defaults(
 
 def default_artifact_ids_for_new_agents() -> list[str]:
     """Return the ordered artifact selection shown when creating an agent."""
-    defaults_by_name = {default.name: default for default in load_artifact_defaults()}
-    missing = [name for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES if name not in defaults_by_name]
-    if missing:
-        raise RuntimeError(f"Unknown new-agent artifact defaults: {missing}")
-    return [defaults_by_name[name].id for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES]
+    ordered = sorted(
+        (default for default in load_artifact_defaults() if default.new_agent_order is not None),
+        key=lambda default: default.new_agent_order or 0,
+    )
+    orders = [default.new_agent_order for default in ordered]
+    if len(orders) != len(set(orders)):
+        duplicates = sorted(order for order in set(orders) if orders.count(order) > 1)
+        raise RuntimeError(f"Duplicate artifact new_agent_order values: {duplicates}")
+    return [default.id for default in ordered]
 
 
 def get_artifact_default(name: str) -> ArtifactDefault | None:
@@ -255,6 +267,24 @@ def get_artifact_runtime_config(name: str, *, supports_streaming: bool = True) -
         "stream_progress": bool(default and default.stream_progress),
         "stream_result": bool(supports_streaming and (default.stream_result if default else True)),
     }
+
+
+def artifact_server_managed_state_keys(name: str) -> frozenset[str]:
+    """Return artifact-owned state keys that user edits may not overwrite."""
+    default = get_artifact_default(name)
+    return default.server_managed_state_keys if default else frozenset()
+
+
+def artifact_server_managed_content_keys(name: str) -> frozenset[str]:
+    """Return artifact-owned content keys that user edits may not overwrite."""
+    default = get_artifact_default(name)
+    return default.server_managed_content_keys if default else frozenset()
+
+
+def is_llm_authored_artifact_type(name: str) -> bool:
+    """Whether the model may author this registered artifact type."""
+    default = get_artifact_default(name)
+    return default.llm_authored if default else True
 
 
 def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -> None:
@@ -332,13 +362,18 @@ def register_default(default: ArtifactDefault) -> None:
 
 __all__ = [
     "ArtifactAutoOpen",
+    "ArtifactBackendActionMethod",
+    "ArtifactBackendActionRoute",
     "ArtifactDefault",
+    "ArtifactExportFormat",
     "ProgressPhrase",
     "artifact_id_for",
-    "DEFAULT_NEW_AGENT_ARTIFACT_NAMES",
+    "artifact_server_managed_content_keys",
+    "artifact_server_managed_state_keys",
     "default_artifact_ids_for_new_agents",
     "get_artifact_default",
     "get_artifact_runtime_config",
+    "is_llm_authored_artifact_type",
     "load_artifact_defaults",
     "normalize_progress_phrases",
     "register_default",

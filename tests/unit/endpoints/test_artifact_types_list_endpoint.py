@@ -23,7 +23,6 @@ from app.endpoints import (
 )
 from framework.artifacts import Artifact
 from framework.artifacts.defaults import (
-    DEFAULT_NEW_AGENT_ARTIFACT_NAMES,
     artifact_id_for,
     default_artifact_ids_for_new_agents,
 )
@@ -139,7 +138,7 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
-    assert DEFAULT_NEW_AGENT_ARTIFACT_NAMES == (
+    expected_names = (
         "automation",
         "draft_artifact_renderer",
         "draft_plan",
@@ -153,7 +152,7 @@ def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
         "motion_html_canvas",
         "report",
     )
-    assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in DEFAULT_NEW_AGENT_ARTIFACT_NAMES]
+    assert default_artifact_ids_for_new_agents() == [artifact_id_for(name) for name in expected_names]
 
 
 def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:

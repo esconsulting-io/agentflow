@@ -58,7 +58,7 @@ from framework.agents.trace_phases import (
     persist_trace_phase_completion,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact, list_artifacts
+from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifacts
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
@@ -1026,9 +1026,7 @@ class Agent(PromptMixin, Executable):
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
-        return frozenset(
-            artifact.name for artifact in artifacts if artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES
-        )
+        return frozenset(artifact.name for artifact in artifacts if is_llm_authored_artifact_type(artifact.name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""

@@ -30,7 +30,7 @@ Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import inspect
 from pathlib import Path
 import re
@@ -50,7 +50,9 @@ from framework.artifacts.action_specs import (
 )
 from framework.artifacts.defaults import (
     ArtifactAutoOpen,
+    ArtifactBackendActionRoute,
     ArtifactDefault,
+    ArtifactExportFormat,
     ProgressPhrase,
     normalize_progress_phrases,
     register_default,
@@ -66,6 +68,7 @@ if TYPE_CHECKING:
 # uses clean; hyphens would force tag quoting + block Python identifier pairing.
 ARTIFACT_TYPE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 _ACTION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
+_POLICY_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ARTIFACT_TYPE_MAX_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
@@ -259,7 +262,14 @@ def artifact(
     progress_updates: Sequence[ProgressPhrase | tuple[str, str] | dict[str, str]] = (),
     progress_update_interval_bytes: int = 1600,
     backend_actions: Sequence[str] = (),
+    backend_action_routes: Mapping[str, ArtifactBackendActionRoute] | None = None,
     tool_actions: dict[str, ToolAction] | None = None,
+    server_managed_state_keys: Sequence[str] = (),
+    server_managed_content_keys: Sequence[str] = (),
+    llm_authored: bool = True,
+    export_formats: Sequence[ArtifactExportFormat] = (),
+    default_export_format: ArtifactExportFormat | None = None,
+    new_agent_order: int | None = None,
     description: str,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -309,6 +319,8 @@ def artifact(
     ``backend_actions`` names actions handled by specialized backend routes
     rather than the generic state/event endpoints. They appear in generated
     manifests so dev docs reflect the complete action surface.
+    ``backend_action_routes`` owns the corresponding client-facing HTTP route
+    metadata; every backend action must declare exactly one route.
 
     ``tool_actions`` declares which backend actions execute tools after an
     authenticated user reviews and confirms the artifact. The declared tools
@@ -322,6 +334,14 @@ def artifact(
     during XML streaming. After an agent presents an artifact marker,
     ``auto_open`` tells the frontend when its registered renderer may open;
     it does not present tool output by itself.
+
+    ``server_managed_state_keys`` and ``server_managed_content_keys`` reserve
+    artifact-specific fields from user edits. ``llm_authored=False`` keeps
+    backend-produced artifacts out of model-authored catalogs.
+
+    ``export_formats`` and ``default_export_format`` declare the formats the
+    core attachment materializer supports for this artifact. ``new_agent_order``
+    opts the type into the ordered default selection for newly created agents.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -418,6 +438,28 @@ def artifact(
     )
     if len(validated_backend_actions) != len(set(validated_backend_actions)):
         raise ValueError(f"@artifact(artifact_type={type_name!r}) backend_actions cannot contain duplicates.")
+    validated_backend_action_routes = _validate_backend_action_routes(
+        type_name,
+        validated_backend_actions,
+        backend_action_routes,
+    )
+    validated_managed_state_keys = _validate_policy_keys(
+        type_name,
+        server_managed_state_keys,
+        field_name="server_managed_state_keys",
+    )
+    validated_managed_content_keys = _validate_policy_keys(
+        type_name,
+        server_managed_content_keys,
+        field_name="server_managed_content_keys",
+    )
+    if not isinstance(llm_authored, bool):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) llm_authored must be bool.")
+    validated_export_formats = _validate_export_formats(type_name, export_formats, default_export_format)
+    if new_agent_order is not None and (
+        isinstance(new_agent_order, bool) or not isinstance(new_agent_order, int) or new_agent_order < 0
+    ):
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) new_agent_order must be a non-negative integer.")
     validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
     managed_state_owners: dict[str, str] = {}
     for action_name, tool_action in (tool_actions or {}).items():
@@ -572,6 +614,13 @@ def artifact(
                 summarizer_name=type_name,
                 default_agents=default_agents,
                 backend_actions=validated_backend_actions,
+                backend_action_routes=validated_backend_action_routes,
+                server_managed_state_keys=validated_managed_state_keys,
+                server_managed_content_keys=validated_managed_content_keys,
+                llm_authored=llm_authored,
+                export_formats=validated_export_formats,
+                default_export_format=default_export_format,
+                new_agent_order=new_agent_order,
             )
         )
         return fn
@@ -586,6 +635,72 @@ def _validate_action_name(type_name: str, action_name: str, *, field_name: str) 
             f"{_ACTION_NAME_PATTERN.pattern}."
         )
     return action_name
+
+
+def _validate_backend_action_routes(
+    type_name: str,
+    backend_actions: tuple[str, ...],
+    routes: Mapping[str, ArtifactBackendActionRoute] | None,
+) -> dict[str, ArtifactBackendActionRoute]:
+    if routes is None:
+        routes = {}
+    if not isinstance(routes, Mapping):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) backend_action_routes must be a mapping.")
+    action_names = set(backend_actions)
+    route_names = set(routes)
+    if route_names != action_names:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) backend_action_routes must exactly match backend_actions; "
+            f"missing={sorted(action_names - route_names)}, unknown={sorted(route_names - action_names)}."
+        )
+    validated: dict[str, ArtifactBackendActionRoute] = {}
+    for action_name, route in routes.items():
+        _validate_action_name(type_name, action_name, field_name="backend_action_routes")
+        if not isinstance(route, ArtifactBackendActionRoute):
+            raise TypeError(
+                f"@artifact(artifact_type={type_name!r}) backend_action_routes[{action_name!r}] must be "
+                "ArtifactBackendActionRoute(...)."
+            )
+        validated[action_name] = route
+    return validated
+
+
+def _validate_policy_keys(type_name: str, keys: Sequence[str], *, field_name: str) -> frozenset[str]:
+    if isinstance(keys, str):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) {field_name} must be a sequence of field names.")
+    values = tuple(keys)
+    if len(values) != len(set(values)):
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) {field_name} cannot contain duplicates.")
+    for key in values:
+        if not isinstance(key, str) or not _POLICY_KEY_PATTERN.fullmatch(key):
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) {field_name} entry {key!r} must match "
+                f"{_POLICY_KEY_PATTERN.pattern}."
+            )
+    return frozenset(values)
+
+
+def _validate_export_formats(
+    type_name: str,
+    formats: Sequence[ArtifactExportFormat],
+    default_format: ArtifactExportFormat | None,
+) -> frozenset[ArtifactExportFormat]:
+    supported = {"csv", "docx", "html", "mp3", "pdf", "xlsx"}
+    if isinstance(formats, str):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) export_formats must be a sequence of formats.")
+    values = tuple(formats)
+    if len(values) != len(set(values)):
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) export_formats cannot contain duplicates.")
+    invalid = sorted(format for format in values if format not in supported)
+    if invalid:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) export_formats contains unsupported formats: {invalid}."
+        )
+    if default_format is not None and default_format not in values:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) default_export_format must be declared in export_formats."
+        )
+    return frozenset(values)
 
 
 def _validate_default_agents(type_name: str, agent: str | list[str] | None) -> list[str]:

@@ -51,7 +51,14 @@ async def test_resolve_allowed_artifact_types_uses_agent_catalog_and_request_sco
 
 @pytest.mark.asyncio
 async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(monkeypatch):
-    from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES
+    non_llm_authored_types = {
+        "automation",
+        "draft_plan",
+        "model_council",
+        "model_election",
+        "podcast_episode",
+        "python_execution_result",
+    }
 
     agent = Agent(name="ScopedAgent")
     agent._db_agent_id = "agent-db-123"
@@ -62,7 +69,7 @@ async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(mo
     async def fake_list_artifacts(*, db, agent_id: str, scope: list[str] | None):
         return [
             _artifact("artifact-report", "report"),
-            *(_artifact(f"artifact-{name}", name) for name in sorted(NON_LLM_AUTHORED_ARTIFACT_TYPES)),
+            *(_artifact(f"artifact-{name}", name) for name in sorted(non_llm_authored_types)),
         ]
 
     monkeypatch.setattr("framework.agents.agent.get_database", fake_get_database)
@@ -71,7 +78,7 @@ async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(mo
     allowed = await agent._resolve_allowed_artifact_types(RuntimeContext())
 
     assert allowed == frozenset({"report"})
-    assert not (allowed & NON_LLM_AUTHORED_ARTIFACT_TYPES)
+    assert not (allowed & non_llm_authored_types)
 
 
 @pytest.mark.asyncio

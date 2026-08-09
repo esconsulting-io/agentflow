@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact
+from framework.artifacts import Artifact, is_llm_authored_artifact_type
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.skills import Skill
@@ -46,7 +46,7 @@ def render_skill_catalog(skills: Sequence[Skill]) -> str:
 
 
 def render_artifact_catalog(artifacts: Sequence[Artifact]) -> str:
-    visible = [artifact for artifact in artifacts if artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES]
+    visible = [artifact for artifact in artifacts if is_llm_authored_artifact_type(artifact.name)]
     if not visible:
         raise PromptBlockEmpty()
     lines = ["<available_artifacts>", f"  <instructions>{escape(_ARTIFACT_INSTRUCTION)}</instructions>"]

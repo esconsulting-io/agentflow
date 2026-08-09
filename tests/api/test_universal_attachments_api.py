@@ -258,6 +258,33 @@ async def test_upload_universal_attachment_with_chart_png_source_pipes_through(
     assert call["source"] == "chart_png"
 
 
+async def test_upload_universal_attachment_accepts_registered_artifact_export_source(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
+        data={"source": "warehouse_query_result_csv"},
+    )
+
+    assert response.status_code == 200
+    assert universal_attachments_harness["ingest_calls"][0]["source"] == "warehouse_query_result_csv"
+
+
+async def test_upload_universal_attachment_rejects_padded_registered_artifact_source(
+    api_client: AsyncClient, universal_attachments_harness
+):
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("query.csv", b"id,name\n1,Acme\n", "text/csv")},
+        data={"source": " warehouse_query_result_csv"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "source cannot include leading or trailing whitespace"
+    assert universal_attachments_harness["ingest_calls"] == []
+
+
 async def test_upload_universal_attachment_chart_png_requires_png_extension(
     api_client: AsyncClient, universal_attachments_harness
 ):

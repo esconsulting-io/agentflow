@@ -200,6 +200,8 @@ class Application:
     def _validate_composed_registries(registered_agents: dict[str, type]) -> None:
         """Validate built-in and customer registrations as one startup composition."""
         from agents.tool_defaults import validate_system_agent_tool_defaults
+        from config.settings import AGENTFLOW_STRICT_DISCOVERY
+        from framework.artifacts.defaults import load_artifact_defaults
         from framework.extensions.contributions import extension_contribution_registry
         from framework.integrations.manifests import validate_integration_manifest_agent_bindings
         from framework.integrations.probes import validate_integration_probe_bindings
@@ -214,6 +216,12 @@ class Application:
         )
         extension_contribution_registry.validate_new_agent_tool_recommendations(
             registered_tool_names=registered_tool_names,
+        )
+        extension_contribution_registry.validate_agent_artifact_defaults(
+            registered_agent_names=registered_agents,
+            registered_artifact_names={
+                default.name for default in load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
+            },
         )
         validate_integration_probe_bindings()
 

@@ -1,7 +1,7 @@
 from typing import Any
 
 from artifacts.draft_custom_field.schema import DraftCustomFieldContent
-from framework.artifacts import StateAction, ToolAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, ToolAction, artifact
 
 
 @artifact(
@@ -18,6 +18,11 @@ from framework.artifacts import StateAction, ToolAction, artifact
         "discarded": StateAction(timestamp_key="discarded_at"),
     },
     backend_actions=("create", "discard"),
+    backend_action_routes={
+        "create": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/custom-field/create"),
+        "discard": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/review/discard"),
+    },
+    server_managed_state_keys=("created_field_id", "created_field_name", "warehouse_synced"),
     tool_actions={
         "create": ToolAction(
             tool_names=("create_custom_field",),

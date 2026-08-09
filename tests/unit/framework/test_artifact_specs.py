@@ -4,7 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
+from framework.artifacts.defaults import (
+    ArtifactBackendActionRoute,
+    ProgressPhrase,
+    get_artifact_default,
+    load_artifact_defaults,
+)
 from framework.artifacts.progress import (
     MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
     ArtifactProgressContractError,
@@ -69,6 +74,60 @@ def test_artifact_decorator_rejects_retired_canvas_display_mode():
         )
         def _summarize(_content: dict) -> dict:
             return {}
+
+
+def test_artifact_decorator_requires_exact_backend_route_ownership():
+    with pytest.raises(ValueError, match="must exactly match backend_actions"):
+
+        @artifact(
+            artifact_type="missing_backend_route",
+            label="Missing backend route",
+            description="Invalid backend route ownership contract.",
+            backend_actions=("apply",),
+        )
+        def _summarize(_content: dict) -> dict:
+            return {}
+
+
+def test_artifact_decorator_rejects_invalid_policy_metadata():
+    with pytest.raises(ValueError, match="server_managed_content_keys"):
+
+        @artifact(
+            artifact_type="invalid_managed_key",
+            label="Invalid managed key",
+            description="Invalid managed content policy contract.",
+            server_managed_content_keys=("bad key",),
+        )
+        def _summarize(_content: dict) -> dict:
+            return {}
+
+    with pytest.raises(ValueError, match="default_export_format"):
+
+        @artifact(
+            artifact_type="invalid_export_default",
+            label="Invalid export default",
+            description="Invalid export format policy contract.",
+            export_formats=("csv",),
+            default_export_format="xlsx",
+        )
+        def _summarize(_content: dict) -> dict:
+            return {}
+
+
+def test_artifact_owned_policy_preserves_current_runtime_contracts():
+    defaults = _by_name()
+
+    automation = defaults["automation"]
+    assert automation.llm_authored is False
+    assert automation.backend_action_routes["delete"] == ArtifactBackendActionRoute(
+        method="DELETE", path="/artifacts/{artifact_id}/automation"
+    )
+    assert "journeyUuid" in automation.server_managed_content_keys
+    assert "sync_status" in automation.server_managed_state_keys
+
+    warehouse = defaults["warehouse_query_result"]
+    assert warehouse.export_formats == frozenset({"csv", "xlsx"})
+    assert warehouse.default_export_format == "xlsx"
 
 
 def test_model_council_is_tool_driven_not_xml_streamed():

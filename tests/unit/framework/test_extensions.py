@@ -23,6 +23,7 @@ from framework.extensions.contributions import (
     ExtensionContributionError,
     ExtensionReadinessError,
     extension_contribution_registry,
+    register_agent_artifact_defaults,
     register_agent_tool_defaults,
     register_extension_readiness_check,
     register_new_agent_skill_defaults,
@@ -423,6 +424,31 @@ def test_extension_api_router_rejects_implicit_or_malformed_registration() -> No
 def test_extension_new_agent_tool_recommendations_reject_invalid_values(tool_names: list[str]):
     with pytest.raises(ExtensionContributionError):
         register_new_agent_tool_recommendations(tool_names)
+
+
+def test_extension_agent_artifact_defaults_are_typed_and_idempotent():
+    register_agent_artifact_defaults("CustomerAgent", ["warehouse_query_result"])
+    register_agent_artifact_defaults("CustomerAgent", ["warehouse_query_result"])
+
+    assert extension_contribution_registry.agent_artifact_defaults() == {
+        "CustomerAgent": frozenset({"warehouse_query_result"})
+    }
+
+
+@pytest.mark.parametrize("artifact_names", [[], ["Bad Artifact"], ["report", "report"]])
+def test_extension_agent_artifact_defaults_reject_invalid_values(artifact_names: list[str]):
+    with pytest.raises(ExtensionContributionError):
+        register_agent_artifact_defaults("CustomerAgent", artifact_names)
+
+
+def test_extension_agent_artifact_defaults_reject_unknown_resources():
+    register_agent_artifact_defaults("CustomerAgent", ["missing_artifact"])
+
+    with pytest.raises(ExtensionContributionError, match="unknown_artifacts_by_agent"):
+        extension_contribution_registry.validate_agent_artifact_defaults(
+            registered_agent_names={"CustomerAgent"},
+            registered_artifact_names={"report"},
+        )
 
 
 def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():

@@ -1,7 +1,7 @@
 from typing import Any
 
 from artifacts.crm_change.schema import CrmChangeContent
-from framework.artifacts import StateAction, ToolAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, ToolAction, artifact
 
 
 @artifact(
@@ -21,6 +21,11 @@ from framework.artifacts import StateAction, ToolAction, artifact
         "discarded": StateAction(timestamp_key="discarded_at"),
     },
     backend_actions=("apply", "discard"),
+    backend_action_routes={
+        "apply": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/crm-change/apply"),
+        "discard": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/review/discard"),
+    },
+    server_managed_state_keys=("applied_record_id", "writeback_status", "writeback_target_crms"),
     tool_actions={
         "apply": ToolAction(
             tool_names=("get_record", "create_record", "update_record", "delete_record"),

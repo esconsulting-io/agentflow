@@ -9,7 +9,6 @@ from framework.artifacts.action_specs import (
     ToolAction as ToolAction,
 )
 from framework.artifacts.catalog import (
-    NON_LLM_AUTHORED_ARTIFACT_TYPES as NON_LLM_AUTHORED_ARTIFACT_TYPES,
     Artifact as Artifact,
     derive_status as derive_status,
     get_artifact as get_artifact,
@@ -17,7 +16,10 @@ from framework.artifacts.catalog import (
 )
 from framework.artifacts.defaults import (
     ArtifactAutoOpen as ArtifactAutoOpen,
+    ArtifactBackendActionRoute as ArtifactBackendActionRoute,
+    ArtifactExportFormat as ArtifactExportFormat,
     ProgressPhrase as ProgressPhrase,
+    is_llm_authored_artifact_type as is_llm_authored_artifact_type,
 )
 from framework.artifacts.preview import (
     compute_artifact_preview as compute_artifact_preview,

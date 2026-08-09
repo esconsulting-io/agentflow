@@ -42,6 +42,7 @@ class DraftTaskContent(BaseModel):
     requires_review=True,
     review_resolves_on=["created"],
     in_progress_status="Composing",
+    new_agent_order=60,
     description="A single task draft the user can review, edit, and save. Emit <draft_task> for a normal trackable task, not for waking the conversation later or scheduling recurring work; load the spec for the field contract.",
     agent=["MainAgent"],
 )

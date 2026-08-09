@@ -360,7 +360,7 @@ class TestMiddlewareBasics:
         """A non-LLM-authored type the model hand-writes in prose is never parsed.
 
         ``Agent._resolve_allowed_artifact_types`` strips
-        ``NON_LLM_AUTHORED_ARTIFACT_TYPES`` (podcast_episode, model_council, ...)
+        artifact types declared with ``llm_authored=False`` (podcast_episode, model_council, ...)
         from the allowed set, so such a type is a known artifact yet absent from
         ``allowed_artifact_types``. A fabricated body the model emits in prose
         must pass through as plain text rather than becoming a rendered artifact.

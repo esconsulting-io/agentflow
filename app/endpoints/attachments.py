@@ -24,7 +24,7 @@ from app.endpoints.attachment_access import (
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.artifacts.attachment_formats import ATTACHMENT_SOURCE_TAGS
+from framework.artifacts.attachment_formats import attachment_source_tags
 from framework.attachments import (
     build_attachment_excerpt,
     delete_attachment,
@@ -115,10 +115,11 @@ def _validate_upload_source(source: object) -> str | None:
         raise HTTPException(status_code=400, detail="source must be a string")
     if source != source.strip():
         raise HTTPException(status_code=400, detail="source cannot include leading or trailing whitespace")
-    if source not in _ALLOWED_UPLOAD_SOURCES:
+    allowed_sources = _allowed_upload_sources()
+    if source not in allowed_sources:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported source: {source}. Allowed: {sorted(_ALLOWED_UPLOAD_SOURCES)}",
+            detail=f"Unsupported source: {source}. Allowed: {sorted(allowed_sources)}",
         )
     return source
 
@@ -445,7 +446,8 @@ universal_router = APIRouter(
 # ``(artifact_type, fmt)`` pair lights up here without a hand edit.
 # ``chart_png`` is the one upload-only tag — browser-rendered chart screenshots
 # bypass vision-LLM parsing and never originate from save_as_file.
-_ALLOWED_UPLOAD_SOURCES = ATTACHMENT_SOURCE_TAGS | frozenset({"chart_png"})
+def _allowed_upload_sources() -> frozenset[str]:
+    return attachment_source_tags() | frozenset({"chart_png"})
 
 
 # Universal attachment upload (no agent requirement)
@@ -458,8 +460,7 @@ async def upload_universal_attachment(
         description=(
             "Optional provenance tag persisted in attachment metadata. Recognized values: "
             "'chart_png' (browser-rendered chart screenshots — skips vision-LLM parsing); "
-            f"{', '.join(repr(tag) for tag in sorted(ATTACHMENT_SOURCE_TAGS))} "
-            "(set by the save_as_file tool)."
+            "artifact export tags set by the save_as_file tool."
         ),
     ),
     file: UploadFile = _FILE_UPLOAD,

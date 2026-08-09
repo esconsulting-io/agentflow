@@ -12,6 +12,8 @@ from framework.tools.result_summarizers import infer_record_object_type, summari
     in_progress_status="Loading",
     supports_streaming=False,
     display_mode="panel",
+    export_formats=("csv", "xlsx"),
+    default_export_format="xlsx",
     description="A clickable, editable CRM records table for cached Records-tool rows. Surface it by emitting the ref tag after a Records tool returns a cache_id; use for CRM record lists that need table UX — not for arbitrary SQL or aggregate rows.",
     agent=["MainAgent", "RecordsAgent"],
 )

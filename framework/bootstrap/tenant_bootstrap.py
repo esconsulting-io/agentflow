@@ -468,6 +468,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
 
     from config.settings import AGENTFLOW_STRICT_DISCOVERY
     from framework.artifacts.defaults import load_artifact_defaults
+    from framework.extensions.contributions import extension_contribution_registry
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
@@ -494,6 +495,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
 
     needed = {n for d in skill_defaults for n in d.default_agents}
     needed |= {n for d in artifact_defaults for n in d.default_agents}
+    extension_artifact_defaults = extension_contribution_registry.agent_artifact_defaults()
+    needed |= set(extension_artifact_defaults)
     name_to_agent_id: dict[str, str] = {}
     if needed:
         async with db.async_session_factory() as session:
@@ -585,15 +588,26 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 logger.warning(
                     f"Skipping default skill grant for '{default.name}': system agent '{agent_name}' not found"
                 )
-    for default in synced_artifact_defaults:
-        for agent_name in default.default_agents:
-            agent_id = name_to_agent_id.get(agent_name)
-            if agent_id:
-                grants.append(db.assign_artifact_if_absent(agent_id, default.id))
-            else:
-                logger.warning(
-                    f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
-                )
+    artifact_grants = {
+        (agent_name, default.id) for default in synced_artifact_defaults for agent_name in default.default_agents
+    }
+    artifacts_by_name = {default.name: default for default in synced_artifact_defaults}
+    artifacts_by_id = {default.id: default for default in synced_artifact_defaults}
+    for agent_name, artifact_names in extension_artifact_defaults.items():
+        for artifact_name in artifact_names:
+            default = artifacts_by_name.get(artifact_name)
+            if default is not None:
+                artifact_grants.add((agent_name, default.id))
+
+    for agent_name, artifact_id in sorted(artifact_grants):
+        default = artifacts_by_id[artifact_id]
+        agent_id = name_to_agent_id.get(agent_name)
+        if agent_id:
+            grants.append(db.assign_artifact_if_absent(agent_id, artifact_id))
+        else:
+            logger.warning(
+                f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
+            )
     if grants:
         await asyncio.gather(*grants)
 

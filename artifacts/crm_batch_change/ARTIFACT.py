@@ -1,7 +1,7 @@
 from typing import Any
 
 from artifacts.crm_batch_change.schema import CrmBatchChangeContent
-from framework.artifacts import StateAction, ToolAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, ToolAction, artifact
 from tools.records.batch_contract import BATCH_APPLY_LEASE_TIMEOUT_SECONDS, BATCH_MIN_ITEMS
 
 
@@ -22,6 +22,11 @@ from tools.records.batch_contract import BATCH_APPLY_LEASE_TIMEOUT_SECONDS, BATC
         "discarded": StateAction(timestamp_key="discarded_at"),
     },
     backend_actions=("apply", "discard"),
+    backend_action_routes={
+        "apply": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/crm-batch-change/apply"),
+        "discard": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/review/discard"),
+    },
+    server_managed_state_keys=("batch_result",),
     tool_actions={
         "apply": ToolAction(
             tool_names=("get_record", "batch_update_records"),

@@ -1,7 +1,7 @@
 from typing import Any
 
 from artifacts.draft_meeting_invite.schema import DraftMeetingInviteContent
-from framework.artifacts import StateAction, ToolAction, artifact
+from framework.artifacts import ArtifactBackendActionRoute, StateAction, ToolAction, artifact
 
 
 @artifact(
@@ -10,6 +10,9 @@ from framework.artifacts import StateAction, ToolAction, artifact
     icon="calendar",
     actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
     backend_actions=("schedule",),
+    backend_action_routes={
+        "schedule": ArtifactBackendActionRoute(method="POST", path="/artifacts/{artifact_id}/schedule-meeting")
+    },
     tool_actions={
         "schedule": ToolAction(
             tool_names=("create_meeting",),

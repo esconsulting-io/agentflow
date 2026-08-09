@@ -947,6 +947,45 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
 
 
 @pytest.mark.asyncio
+async def test_sync_resource_catalog_applies_extension_agent_artifact_default(monkeypatch):
+    from framework.extensions.contributions import extension_contribution_registry
+
+    fake_session = _FakeResourceCatalogSession()
+    fake_db = _FakeResourceCatalogDb(fake_session)
+    artifact_default = SimpleNamespace(
+        id="artifact-warehouse",
+        name="warehouse_query_result",
+        description="Warehouse query result",
+        body="Render query rows",
+        label="Query result",
+        icon="table_cells",
+        default_status="loaded",
+        in_progress_status="querying",
+        actions=[],
+        requires_review=False,
+        review_resolves_on=(),
+        supports_streaming=False,
+        display_mode="panel",
+        summarizer_name="warehouse_query_result",
+        default_agents=[],
+    )
+    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: [])
+    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: [artifact_default])
+
+    snapshot = extension_contribution_registry.snapshot()
+    extension_contribution_registry.register_agent_artifact_defaults("MainAgent", ["warehouse_query_result"])
+    set_current_tenant("tenant-a")
+    try:
+        synced = await _sync_resource_catalog(fake_db)
+    finally:
+        set_current_tenant(None)
+        extension_contribution_registry.restore(snapshot)
+
+    assert synced == (0, 1)
+    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-warehouse")]
+
+
+@pytest.mark.asyncio
 async def test_retire_removed_system_skills_deactivates_only_bootstrap_owned_rows():
     fake_session = _FakeRetireSystemSkillsSession()
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))

@@ -11,6 +11,8 @@ from framework.artifacts import artifact
     in_progress_status="Voting",
     auto_open="on_complete",
     supports_streaming=False,
+    llm_authored=False,
+    new_agent_order=100,
     description="A deliberated multi-LLM vote with a final tally, produced by the Model Election tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

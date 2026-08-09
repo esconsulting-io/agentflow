@@ -26,6 +26,8 @@ from framework.artifacts.custom_renderer import (
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
+    server_managed_state_keys=("saved", "saved_at", "saved_artifact_id"),
+    new_agent_order=20,
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
