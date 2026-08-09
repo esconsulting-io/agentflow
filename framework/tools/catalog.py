@@ -2,6 +2,7 @@
 
 from typing import Literal, cast
 
+from framework.extensions.contributions import extension_contribution_registry
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -74,7 +75,10 @@ def validate_tool_source(value: object) -> ToolSource:
 
 
 def is_default_for_new_agent(tool_name: str) -> bool:
-    return tool_name in NEW_AGENT_DEFAULT_TOOL_NAMES
+    return (
+        tool_name in NEW_AGENT_DEFAULT_TOOL_NAMES
+        or tool_name in extension_contribution_registry.new_agent_tool_recommendations()
+    )
 
 
 def required_for_resource_labels(tool_name: str) -> tuple[str, ...]:

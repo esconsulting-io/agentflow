@@ -212,6 +212,9 @@ class Application:
             registered_agent_names=registered_agents,
             registered_tool_names=registered_tool_names,
         )
+        extension_contribution_registry.validate_new_agent_tool_recommendations(
+            registered_tool_names=registered_tool_names,
+        )
         validate_integration_probe_bindings()
 
     @staticmethod

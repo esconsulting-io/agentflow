@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 import re
 import threading
+
+from fastapi import APIRouter
 
 from framework.security.redaction import redact_text
 
@@ -14,6 +17,7 @@ ExtensionReadinessCheck = Callable[[], None]
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
+_ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 
 
 class ExtensionContributionError(ValueError):
@@ -24,9 +28,27 @@ class ExtensionReadinessError(RuntimeError):
     """Raised when required extension configuration is unavailable."""
 
 
+class ExtensionApiRouterMount(StrEnum):
+    """The two supported HTTP namespaces for extension routers."""
+
+    API_V1 = "api_v1"
+    FIXED_PATH = "fixed_path"
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionApiRouterContribution:
+    """One explicitly named extension router and its host namespace."""
+
+    router_id: str
+    router: APIRouter
+    mount: ExtensionApiRouterMount
+
+
 @dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
+    api_routers: Mapping[str, ExtensionApiRouterContribution]
+    new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
 
@@ -36,6 +58,8 @@ class ExtensionContributionRegistry:
 
     def __init__(self) -> None:
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
+        self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
+        self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._lock = threading.RLock()
@@ -55,6 +79,46 @@ class ExtensionContributionRegistry:
             )
         with self._lock:
             self._agent_tool_defaults[agent_name] = self._agent_tool_defaults.get(agent_name, frozenset()) | additions
+
+    def register_api_router(
+        self,
+        router_id: str,
+        router: APIRouter,
+        *,
+        mount: ExtensionApiRouterMount,
+    ) -> None:
+        if not isinstance(router_id, str) or not _ROUTER_ID_RE.fullmatch(router_id):
+            raise ExtensionContributionError("router_id must be a lowercase identifier using dots or dashes")
+        if not isinstance(router, APIRouter):
+            raise ExtensionContributionError("router must be a fastapi.APIRouter")
+        if not isinstance(mount, ExtensionApiRouterMount):
+            raise ExtensionContributionError("mount must be ExtensionApiRouterMount.API_V1 or FIXED_PATH")
+        contribution = ExtensionApiRouterContribution(router_id=router_id, router=router, mount=mount)
+        with self._lock:
+            existing = self._api_routers.get(router_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension API router {router_id!r} is already registered")
+            self._api_routers[router_id] = contribution
+
+    def register_new_agent_tool_recommendations(self, tool_names: Iterable[str]) -> None:
+        additions = tuple(tool_names)
+        if not additions:
+            raise ExtensionContributionError("tool_names must not be empty")
+        invalid_names = sorted(
+            repr(name) for name in additions if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
+        )
+        if invalid_names:
+            raise ExtensionContributionError(
+                f"tool_names must contain lowercase snake_case tool names: {invalid_names}"
+            )
+        if len(set(additions)) != len(additions):
+            raise ExtensionContributionError("tool_names must not contain duplicates")
+        with self._lock:
+            for tool_name in additions:
+                if tool_name not in self._new_agent_tool_recommendations:
+                    self._new_agent_tool_recommendations.append(tool_name)
 
     def register_new_agent_skill_defaults(self, skill_names: Iterable[str]) -> None:
         additions = tuple(skill_names)
@@ -89,6 +153,14 @@ class ExtensionContributionRegistry:
         with self._lock:
             return dict(self._agent_tool_defaults)
 
+    def api_routers(self) -> tuple[ExtensionApiRouterContribution, ...]:
+        with self._lock:
+            return tuple(self._api_routers[router_id] for router_id in sorted(self._api_routers))
+
+    def new_agent_tool_recommendations(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(self._new_agent_tool_recommendations)
+
     def new_agent_skill_defaults(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(self._new_agent_skill_defaults)
@@ -114,6 +186,16 @@ class ExtensionContributionRegistry:
                 f"unknown_agents={unknown_agents}, unknown_tools_by_agent={unknown_tools_by_agent}"
             )
 
+    def validate_new_agent_tool_recommendations(self, *, registered_tool_names: Collection[str]) -> None:
+        registered = frozenset(registered_tool_names)
+        with self._lock:
+            recommendations = tuple(self._new_agent_tool_recommendations)
+        unknown_tools = sorted(set(recommendations) - registered)
+        if unknown_tools:
+            raise ExtensionContributionError(
+                f"Extension new-agent tool recommendations reference unregistered tools: {unknown_tools}"
+            )
+
     def validate_readiness(self) -> None:
         with self._lock:
             checks = tuple(sorted(self._readiness_checks.items()))
@@ -130,6 +212,8 @@ class ExtensionContributionRegistry:
         with self._lock:
             return ExtensionContributionSnapshot(
                 agent_tool_defaults=dict(self._agent_tool_defaults),
+                api_routers=dict(self._api_routers),
+                new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
             )
@@ -138,6 +222,10 @@ class ExtensionContributionRegistry:
         with self._lock:
             self._agent_tool_defaults.clear()
             self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
+            self._api_routers.clear()
+            self._api_routers.update(snapshot.api_routers)
+            self._new_agent_tool_recommendations.clear()
+            self._new_agent_tool_recommendations.extend(snapshot.new_agent_tool_recommendations)
             self._new_agent_skill_defaults.clear()
             self._new_agent_skill_defaults.extend(snapshot.new_agent_skill_defaults)
             self._readiness_checks.clear()
@@ -152,6 +240,21 @@ def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> 
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
 
 
+def register_extension_api_router(
+    router_id: str,
+    router: APIRouter,
+    *,
+    mount: ExtensionApiRouterMount,
+) -> None:
+    """Register an extension router under the explicit API v1 or fixed-path namespace."""
+    extension_contribution_registry.register_api_router(router_id, router, mount=mount)
+
+
+def register_new_agent_tool_recommendations(tool_names: Iterable[str]) -> None:
+    """Recommend extension tools in new-agent creation UIs without assigning them."""
+    extension_contribution_registry.register_new_agent_tool_recommendations(tool_names)
+
+
 def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
     """Add extension skills to the ordered default selection for new agents."""
     extension_contribution_registry.register_new_agent_skill_defaults(skill_names)
@@ -163,11 +266,15 @@ def register_extension_readiness_check(check_id: str, check: ExtensionReadinessC
 
 
 __all__ = [
+    "ExtensionApiRouterContribution",
+    "ExtensionApiRouterMount",
     "ExtensionContributionError",
     "ExtensionReadinessCheck",
     "ExtensionReadinessError",
     "extension_contribution_registry",
     "register_agent_tool_defaults",
+    "register_extension_api_router",
     "register_extension_readiness_check",
     "register_new_agent_skill_defaults",
+    "register_new_agent_tool_recommendations",
 ]

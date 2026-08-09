@@ -2,12 +2,16 @@
 
 from framework.extensions.contracts import EXTENSION_API_VERSION, AgentFlowExtension, InvalidExtensionError
 from framework.extensions.contributions import (
+    ExtensionApiRouterContribution,
+    ExtensionApiRouterMount,
     ExtensionContributionError,
     ExtensionReadinessCheck,
     ExtensionReadinessError,
     register_agent_tool_defaults,
+    register_extension_api_router,
     register_extension_readiness_check,
     register_new_agent_skill_defaults,
+    register_new_agent_tool_recommendations,
 )
 from framework.extensions.loader import (
     ExtensionLoadError,
@@ -35,6 +39,8 @@ __all__ = [
     "EXTENSION_API_VERSION",
     "AgentFlowExtension",
     "DuplicateExtensionError",
+    "ExtensionApiRouterContribution",
+    "ExtensionApiRouterMount",
     "ExtensionContributionError",
     "ExtensionLoadError",
     "ExtensionLoadResult",
@@ -53,8 +59,10 @@ __all__ = [
     "load_configured_extensions",
     "load_extensions",
     "register_agent_tool_defaults",
+    "register_extension_api_router",
     "register_extension_readiness_check",
     "register_new_agent_skill_defaults",
+    "register_new_agent_tool_recommendations",
     "register_integration_manifest",
     "register_integration_probe",
 ]

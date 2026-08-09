@@ -348,9 +348,15 @@ root through the same registries used by core.
   scope resolution, and tenant mapping implementations register through the
   typed provider contracts in `framework.plugins`.
 - **Integrations and composition.** Integration manifests, probes, default
-  agent-tool assignments, new-agent skill selections, and readiness checks register through
-  `framework.extensions`; startup validates them against the composed agent and
-  tool catalogs.
+  agent-tool assignments, new-agent tool/skill selections, and readiness checks
+  register through `framework.extensions`; startup validates them against the
+  composed agent and tool catalogs.
+- **HTTP endpoints.** Trusted install-time extensions register `APIRouter`
+  instances through `register_extension_api_router`. Each contribution chooses
+  the customer-facing `/api/v1` namespace or a fixed machine/provider path
+  explicitly. Lifespan startup mounts routers after extension registration and
+  rejects duplicate or parameter-equivalent method/path contracts before
+  serving traffic.
 - **System knowledge bases.** `system_kb(id, name, agents=[...])` in
   `framework/knowledge/system_kbs.py`; populated into every tenant
   during `bootstrap_tenant`.
@@ -359,10 +365,10 @@ See `docs/extending.md` for worked examples and
 `.cursor/rules/02-agents-and-tools.mdc` for the full decorator
 reference.
 
-The extension contract deliberately does not expose arbitrary FastAPI routers,
-database migrations, or lifecycle hooks. Those alter the host application or
-schema rather than composing an existing AgentFlow primitive and remain core
-changes until a concrete cross-customer contract exists.
+The extension contract deliberately limits HTTP composition to validated,
+deterministically mounted FastAPI routers. It does not expose database
+migrations or lifecycle hooks; those alter host-owned schema and process
+lifecycle and remain core changes.
 
 ## 8. Further reading
 

@@ -70,6 +70,13 @@ async def lifespan(app: FastAPI):
 
     application = await get_application()
 
+    # Configured extensions register during Application.initialize(). Mount
+    # their validated HTTP surface before the lifespan yields and this replica
+    # can serve requests or OpenAPI.
+    from framework.extensions.api_routes import mount_extension_api_routers
+
+    mount_extension_api_routers(app)
+
     # Prewarm provider connections so the first real user request doesn't
     # pay the TCP+TLS handshake. Fire-and-forget with an internal timeout
     # budget — slow/unreachable providers must not block startup.

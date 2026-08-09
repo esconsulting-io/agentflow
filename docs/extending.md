@@ -317,20 +317,33 @@ Use one small composition module in the customer-owned package:
 ```python
 from pathlib import Path
 
+from fastapi import APIRouter
+
 from framework.agents.agent_factory import AgentFactory
 from framework.extensions import (
     AgentFlowExtension,
+    ExtensionApiRouterMount,
     IntegrationField,
     IntegrationManifest,
     IntegrationProbeBinding,
     ProbeResult,
     register_agent_tool_defaults,
+    register_extension_api_router,
     register_extension_readiness_check,
     register_new_agent_skill_defaults,
+    register_new_agent_tool_recommendations,
     register_integration_manifest,
     register_integration_probe,
 )
 from framework.plugins import register_runtime_auth_provider
+
+api_router = APIRouter(prefix="/customer", tags=["customer"])
+
+
+@api_router.get("/accounts/{account_id}")
+async def get_customer_account(account_id: str) -> dict[str, str]:
+    ...
+
 
 async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
     ...
@@ -349,7 +362,13 @@ def register() -> None:
     AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
     register_runtime_auth_provider("customer", CustomerRuntimeAuthProvider())
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_new_agent_tool_recommendations(["customer_lookup"])
     register_new_agent_skill_defaults(["customer-playbook"])
+    register_extension_api_router(
+        "customer.api",
+        api_router,
+        mount=ExtensionApiRouterMount.API_V1,
+    )
     register_integration_probe("customer_system", probe_customer_system)
     register_integration_manifest(
         IntegrationManifest(
@@ -404,22 +423,39 @@ Supported extension capabilities are:
 | Tools | `@tool` modules imported by `register()` |
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
-| Default agent-tool assignments, new-agent skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 
-This covers every existing AgentFlow composition primitive. Arbitrary FastAPI
-routers, database migrations, and lifecycle hooks are intentionally not
-extension capabilities: they change the host application or schema and require
-a core contract before customer code can own them safely.
+Extension routers are mounted during application lifespan startup, after every
+configured extension has registered and before the server accepts requests.
+Use `ExtensionApiRouterMount.API_V1` for customer-facing endpoints; AgentFlow
+adds the `/api/v1` prefix, so the router must not include it. Use
+`ExtensionApiRouterMount.FIXED_PATH` only when an upstream machine or webhook
+contract owns the exact path. Fixed-path routers may not smuggle routes under
+`/api/v1`. Router ids and mount order are deterministic, and startup rejects
+empty/non-HTTP routers plus duplicate or parameter-name-equivalent method/path
+contracts before mounting any extension route. The OpenAPI cache is invalidated
+after mounting so extension schemas appear in the served contract.
+
+Recommended tools affect only the preselected catalog shown by new-agent
+creation UIs. They do not assign a tool or change its source/eligibility, and
+startup rejects recommendations for tools the composed runtime did not
+register.
+
+Database migrations and lifecycle hooks remain intentionally unsupported
+extension capabilities because they change host-owned schema and process
+lifecycle contracts.
 
 At startup, AgentFlow registers built-in agents, validates all configured
 descriptors, calls each extension's registration callback once, validates the
 combined agent and provider registries, discovers tools and content, validates
-combined default assignments and integration probes, and then runs the existing
-tenant convergence. Duplicate agent, tool, provider, integration, probe, or
-readiness identifiers fail startup. Readiness checks must be synchronous,
-side-effect-free configuration checks; failures are redacted before they reach
-startup diagnostics.
+combined default assignments, tool recommendations, and integration probes,
+and then runs the existing tenant convergence. Lifespan startup mounts the
+already-validated extension routers before serving. Duplicate agent, tool,
+provider, integration, probe, router, or readiness identifiers fail startup.
+Readiness checks must be synchronous, side-effect-free configuration checks;
+failures are redacted before they reach startup diagnostics.
 
 ### External content
 
