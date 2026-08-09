@@ -137,6 +137,13 @@ class Application:
             data={"extensions": loaded_extensions},
         )
 
+        # ASGI endpoint imports can initialize prompt discovery before the
+        # lifespan starts. Refresh descriptor-owned roots now that every
+        # configured extension is registered; discovery is idempotent.
+        from framework.prompts.blocks import discover_extension_prompts
+
+        discover_extension_prompts()
+
         # Extension descriptors must be registered before importing agent
         # implementations. Agent imports initialize prompt and artifact
         # discovery, which resolves descriptor-owned content roots.
