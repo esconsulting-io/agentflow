@@ -454,6 +454,7 @@ Supported extension capabilities are:
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
+| Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
@@ -483,6 +484,16 @@ At most one extension may register a request user-profile provider. The async
 provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow
 continues with empty profile enrichment when no provider is registered or when
 the provider fails.
+
+A managed key-pair integration can also own its provisioning behavior. Register
+its `IntegrationManifest` first, then register exactly one
+`NativeIntegrationProvisioner` under the same exact integration id. The
+provisioner implements only `get_state(tenant_id)`, `install(tenant_id)`, and
+`test_connection(tenant_id)` and returns the corresponding typed result models
+exported by `framework.extensions`. Duplicate ownership fails registration;
+calling a known native manifest without a provisioner produces an explicit
+not-found error. Provisioners do not receive application lifecycle or arbitrary
+router hooks.
 
 At startup, AgentFlow registers built-in agents, validates all configured
 descriptors, calls each extension's registration callback once, validates the

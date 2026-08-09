@@ -6,16 +6,25 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import integrations as integrations_endpoint_module
+from framework.extensions import register_native_integration_provisioner
 from framework.integrations import native_provisioning as native_provisioning_module
-from framework.integrations.native_provisioning import (
+from framework.integrations.native_provisioners import (
+    DuplicateNativeIntegrationProvisionerError,
     NativeAgentBindingState,
     NativeIntegrationAvailability,
-    NativeIntegrationProvisioningService,
+    NativeIntegrationInstallResult,
+    NativeIntegrationProvisionerNotFoundError,
+    NativeIntegrationProvisionerRegistry,
     NativeIntegrationState,
     NativeIntegrationTestResult,
+    native_integration_provisioner_registry,
+    require_native_integration_manifest,
+)
+from framework.integrations.native_provisioning import (
+    NativeIntegrationProvisioningService,
     NativeToolBindingState,
+    SnowflakeNativeIntegrationProvisioner,
     _provisioning_state,
-    _require_native_manifest,
     get_native_integration_provisioning_service,
 )
 from framework.services.snowflake_service import SnowflakeReadOnlyConnectionStatus, SnowflakeTenantClient
@@ -87,15 +96,93 @@ def _native_state() -> NativeIntegrationState:
 
 
 def test_require_native_manifest_accepts_snowflake_and_rejects_external_key_provider() -> None:
-    manifest = _require_native_manifest("snowflake")
+    manifest = require_native_integration_manifest("snowflake")
 
     assert manifest.provider_id == "snowflake"
     assert manifest.credential_mode == "managed_key_pair"
 
     with pytest.raises(ValueError, match="not a native manifest-backed provider"):
-        _require_native_manifest("perplexity")
-    with pytest.raises(ValueError, match="not supported by this provisioning service"):
-        _require_native_manifest("slack_agent")
+        require_native_integration_manifest("perplexity")
+    with pytest.raises(ValueError, match="not a native manifest-backed provider"):
+        require_native_integration_manifest("slack_agent")
+
+
+def test_native_provisioner_registry_rejects_duplicate_ownership_and_reports_absent_provider() -> None:
+    registry = NativeIntegrationProvisionerRegistry()
+    first = SnowflakeNativeIntegrationProvisioner()
+    registry.register("snowflake", first)
+    registry.register("snowflake", first)
+
+    with pytest.raises(DuplicateNativeIntegrationProvisionerError, match="snowflake.*already registered"):
+        registry.register("snowflake", SnowflakeNativeIntegrationProvisioner())
+
+    empty_registry = NativeIntegrationProvisionerRegistry()
+    with pytest.raises(NativeIntegrationProvisionerNotFoundError, match="snowflake.*no registered provisioner.*none"):
+        empty_registry.require("snowflake")
+
+    with pytest.raises(ValueError, match="Unknown integration provider id 'unknown'"):
+        registry.require("unknown")
+
+
+@pytest.mark.asyncio
+async def test_native_provisioning_service_dispatches_each_operation_once_without_additional_io() -> None:
+    state = _native_state()
+    install_result = NativeIntegrationInstallResult(
+        provider_id="snowflake",
+        state=state,
+        provisioned_tool_names=("list_schemas",),
+        provisioned_agent_names=("SnowflakeAgent",),
+    )
+    calls: list[tuple[str, str]] = []
+
+    class FakeProvisioner:
+        async def get_state(self, tenant_id: str) -> NativeIntegrationState:
+            calls.append(("get_state", tenant_id))
+            return state
+
+        async def install(self, tenant_id: str) -> NativeIntegrationInstallResult:
+            calls.append(("install", tenant_id))
+            return install_result
+
+        async def test_connection(self, tenant_id: str) -> NativeIntegrationTestResult:
+            calls.append(("test_connection", tenant_id))
+            return NativeIntegrationTestResult(ok=True)
+
+    snapshot = native_integration_provisioner_registry.snapshot()
+    native_integration_provisioner_registry.restore({})
+    try:
+        register_native_integration_provisioner("snowflake", FakeProvisioner())
+        service = get_native_integration_provisioning_service()
+
+        assert await service.get_state("snowflake", "tenant-a") is state
+        assert await service.install("snowflake", "tenant-a") is install_result
+        assert await service.test_connection("snowflake", "tenant-a") == NativeIntegrationTestResult(ok=True)
+        assert calls == [
+            ("get_state", "tenant-a"),
+            ("install", "tenant-a"),
+            ("test_connection", "tenant-a"),
+        ]
+    finally:
+        native_integration_provisioner_registry.restore(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_native_provisioning_service_rejects_non_contract_result() -> None:
+    class InvalidProvisioner:
+        async def get_state(self, tenant_id: str) -> dict[str, str]:
+            return {"tenant_id": tenant_id}
+
+        async def install(self, tenant_id: str) -> NativeIntegrationInstallResult:
+            raise AssertionError(tenant_id)
+
+        async def test_connection(self, tenant_id: str) -> NativeIntegrationTestResult:
+            raise AssertionError(tenant_id)
+
+    registry = NativeIntegrationProvisionerRegistry()
+    registry.register("snowflake", InvalidProvisioner())
+
+    with pytest.raises(TypeError, match="must return NativeIntegrationState"):
+        await NativeIntegrationProvisioningService(registry).get_state("snowflake", "tenant-a")
 
 
 def test_provisioning_state_reports_enabled_when_every_binding_is_enabled() -> None:
@@ -242,8 +329,8 @@ async def test_insert_missing_tool_assignments_batches_manifest_bindings() -> No
             return [SimpleNamespace(tool_name="list_schemas"), SimpleNamespace(tool_name="execute_sql")]
 
     session = FakeSession()
-    service = NativeIntegrationProvisioningService()
-    manifest = _require_native_manifest("snowflake")
+    service = SnowflakeNativeIntegrationProvisioner()
+    manifest = require_native_integration_manifest("snowflake")
 
     provisioned = await service._insert_missing_tool_assignments(session, manifest)
 
@@ -304,7 +391,7 @@ async def test_install_rolls_back_manifest_binding_transaction_on_relationship_f
         def async_session_factory(self) -> FakeSessionContext:
             return FakeSessionContext(self.session)
 
-    service = NativeIntegrationProvisioningService()
+    service = SnowflakeNativeIntegrationProvisioner()
     session = FakeSession()
     calls: list[str] = []
 
@@ -325,7 +412,7 @@ async def test_install_rolls_back_manifest_binding_transaction_on_relationship_f
     monkeypatch.setattr(service, "_insert_missing_agent_relationships", insert_relationships)
 
     with pytest.raises(RuntimeError, match="relationship insert failed"):
-        await service.install("snowflake", "tenant-a")
+        await service.install("tenant-a")
 
     assert calls == ["tools", "relationships"]
     assert session.transaction.rolled_back is True

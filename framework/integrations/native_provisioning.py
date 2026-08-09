@@ -8,13 +8,25 @@ overwrite explicit admin disables.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
-
 from sqlalchemy import text
 
 from framework.database.connection import get_database
-from framework.integrations.manifests import IntegrationManifest, get_integration_manifest
+from framework.integrations.manifests import IntegrationManifest
+from framework.integrations.native_provisioners import (
+    NativeAgentBindingState,
+    NativeIntegrationAvailability,
+    NativeIntegrationInstallResult,
+    NativeIntegrationProvisionerRegistry,
+    NativeIntegrationState,
+    NativeIntegrationTestResult,
+    NativeProvisioningState,
+    NativeProvisioningStateValue,
+    NativeToolBindingState,
+    native_integration_provisioner_registry,
+    register_native_integration_provisioner,
+    require_native_integration_manifest,
+    validate_native_integration_state_result,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
@@ -22,120 +34,6 @@ from framework.services.snowflake_service import SnowflakeTenantClient
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 
 logger = get_logger()
-
-NativeAvailabilitySource = Literal["managed_secret", "none"]
-NativeAvailabilityState = Literal["available", "not_configured"]
-NativeProvisioningStateValue = Literal["not_installed", "enabled", "disabled", "partial"]
-
-
-@dataclass(frozen=True, slots=True)
-class NativeIntegrationAvailability:
-    configured: bool
-    state: NativeAvailabilityState
-    source: NativeAvailabilitySource
-    message: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class NativeToolBindingState:
-    tool_name: str
-    agent_name: str | None
-    capability: str | None
-    tool_exists: bool
-    tool_enabled: bool
-    assignment_exists: bool
-    assignment_enabled: bool
-
-    @property
-    def installed(self) -> bool:
-        return self.tool_exists and (self.agent_name is None or self.assignment_exists)
-
-    @property
-    def enabled(self) -> bool:
-        return self.tool_enabled and (self.agent_name is None or self.assignment_enabled)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeAgentBindingState:
-    agent_name: str
-    binding_type: str
-    parent_agent_name: str | None
-    agent_exists: bool
-    relationship_exists: bool
-    relationship_enabled: bool
-
-    @property
-    def installed(self) -> bool:
-        return self.agent_exists and (self.parent_agent_name is None or self.relationship_exists)
-
-    @property
-    def enabled(self) -> bool:
-        return self.agent_exists and (self.parent_agent_name is None or self.relationship_enabled)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeProvisioningState:
-    provider_id: str
-    state: NativeProvisioningStateValue
-    installed: bool
-    enabled: bool
-    disabled: bool
-    tool_bindings: tuple[NativeToolBindingState, ...]
-    agent_bindings: tuple[NativeAgentBindingState, ...]
-
-    @property
-    def enabled_tool_names(self) -> tuple[str, ...]:
-        return tuple(binding.tool_name for binding in self.tool_bindings if binding.installed and binding.enabled)
-
-    @property
-    def disabled_tool_names(self) -> tuple[str, ...]:
-        return tuple(binding.tool_name for binding in self.tool_bindings if binding.installed and not binding.enabled)
-
-    @property
-    def missing_tool_names(self) -> tuple[str, ...]:
-        return tuple(binding.tool_name for binding in self.tool_bindings if not binding.installed)
-
-    @property
-    def enabled_agent_names(self) -> tuple[str, ...]:
-        return tuple(binding.agent_name for binding in self.agent_bindings if binding.installed and binding.enabled)
-
-    @property
-    def disabled_agent_names(self) -> tuple[str, ...]:
-        return tuple(binding.agent_name for binding in self.agent_bindings if binding.installed and not binding.enabled)
-
-    @property
-    def missing_agent_names(self) -> tuple[str, ...]:
-        return tuple(binding.agent_name for binding in self.agent_bindings if not binding.installed)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeIntegrationState:
-    provider_id: str
-    availability: NativeIntegrationAvailability
-    provisioning: NativeProvisioningState
-
-
-@dataclass(frozen=True, slots=True)
-class NativeIntegrationInstallResult:
-    provider_id: str
-    state: NativeIntegrationState
-    provisioned_tool_names: tuple[str, ...]
-    provisioned_agent_names: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class NativeIntegrationTestResult:
-    ok: bool
-    error: str | None = None
-
-
-def _require_native_manifest(provider_id: str) -> IntegrationManifest:
-    manifest = get_integration_manifest(provider_id)
-    if manifest.uses_external_api_keys:
-        raise ValueError(f"Integration {provider_id!r} is not a native manifest-backed provider.")
-    if manifest.provider_id != "snowflake":
-        raise ValueError(f"Native integration {provider_id!r} is not supported by this provisioning service.")
-    return manifest
 
 
 def _provisioning_state(
@@ -166,11 +64,18 @@ def _provisioning_state(
     )
 
 
-class NativeIntegrationProvisioningService:
-    """Converges native manifest bindings for the active tenant."""
+class SnowflakeNativeIntegrationProvisioner:
+    """Current built-in Snowflake provisioning implementation.
 
-    async def get_state(self, provider_id: str, tenant_id: str) -> NativeIntegrationState:
-        manifest = _require_native_manifest(provider_id)
+    Provider dispatch is in-memory and adds no I/O. For a manifest with ``T``
+    tool bindings and ``A`` parent-agent bindings, ``get_state`` performs one
+    credential-availability lookup plus ``T + A`` database statements. Install
+    performs ``3 + 2A`` transactional statements, then the same state read.
+    Both cardinalities are fixed by trusted code, not request input.
+    """
+
+    async def get_state(self, tenant_id: str) -> NativeIntegrationState:
+        manifest = require_native_integration_manifest("snowflake")
         availability = await self._snowflake_availability(tenant_id)
         provisioning = await self._get_provisioning_state(manifest)
         return NativeIntegrationState(
@@ -179,8 +84,8 @@ class NativeIntegrationProvisioningService:
             provisioning=provisioning,
         )
 
-    async def install(self, provider_id: str, tenant_id: str) -> NativeIntegrationInstallResult:
-        manifest = _require_native_manifest(provider_id)
+    async def install(self, tenant_id: str) -> NativeIntegrationInstallResult:
+        manifest = require_native_integration_manifest("snowflake")
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
             agent_names = {
@@ -206,7 +111,7 @@ class NativeIntegrationProvisioningService:
             )
             provisioned_tool_names = await self._insert_missing_tool_assignments(session, manifest)
             provisioned_agent_names = await self._insert_missing_agent_relationships(session, manifest)
-        state = await self.get_state(provider_id, tenant_id)
+        state = await self.get_state(tenant_id)
         logger.info(
             f"Native integration installed for {tenant_id}/{manifest.provider_id} "
             f"with state '{state.provisioning.state}'",
@@ -226,8 +131,7 @@ class NativeIntegrationProvisioningService:
             provisioned_agent_names=tuple(provisioned_agent_names),
         )
 
-    async def test_connection(self, provider_id: str, tenant_id: str) -> NativeIntegrationTestResult:
-        _require_native_manifest(provider_id)
+    async def test_connection(self, tenant_id: str) -> NativeIntegrationTestResult:
         # Do not preflight availability here; the guarded connection probe already resolves the managed secret.
         try:
             status = await SnowflakeTenantClient.get_instance().test_read_only_connection(tenant_id)
@@ -236,7 +140,7 @@ class NativeIntegrationProvisioningService:
             logger.warning(
                 f"Snowflake native integration test failed for tenant '{tenant_id}': {error}",
                 event="native_integration.snowflake_test_failed",
-                data={"provider_id": provider_id, "error_type": type(exc).__name__},
+                data={"provider_id": "snowflake", "error_type": type(exc).__name__},
             )
             return NativeIntegrationTestResult(ok=False, error=error)
         return NativeIntegrationTestResult(ok=status.configured, error=status.error)
@@ -405,6 +309,42 @@ class NativeIntegrationProvisioningService:
             )
         return provisioned
 
+
+class NativeIntegrationProvisioningService:
+    """Dispatch native integration operations to their registered owner."""
+
+    def __init__(self, registry: NativeIntegrationProvisionerRegistry | None = None) -> None:
+        self._registry = registry if registry is not None else native_integration_provisioner_registry
+
+    async def get_state(self, provider_id: str, tenant_id: str) -> NativeIntegrationState:
+        provisioner = self._registry.require(provider_id)
+        return validate_native_integration_state_result(provider_id, await provisioner.get_state(tenant_id))
+
+    async def install(self, provider_id: str, tenant_id: str) -> NativeIntegrationInstallResult:
+        provisioner = self._registry.require(provider_id)
+        result = await provisioner.install(tenant_id)
+        if not isinstance(result, NativeIntegrationInstallResult):
+            raise TypeError(
+                f"Native integration provisioner {provider_id!r} must return NativeIntegrationInstallResult"
+            )
+        if result.provider_id != provider_id:
+            raise ValueError(
+                f"Native integration provisioner {provider_id!r} returned install result for "
+                f"provider {result.provider_id!r}"
+            )
+        validate_native_integration_state_result(provider_id, result.state)
+        return result
+
+    async def test_connection(self, provider_id: str, tenant_id: str) -> NativeIntegrationTestResult:
+        provisioner = self._registry.require(provider_id)
+        result = await provisioner.test_connection(tenant_id)
+        if not isinstance(result, NativeIntegrationTestResult):
+            raise TypeError(f"Native integration provisioner {provider_id!r} must return NativeIntegrationTestResult")
+        return result
+
+
+_snowflake_native_integration_provisioner = SnowflakeNativeIntegrationProvisioner()
+register_native_integration_provisioner("snowflake", _snowflake_native_integration_provisioner)
 
 _native_integration_provisioning_service = NativeIntegrationProvisioningService()
 

@@ -348,9 +348,12 @@ root through the same registries used by core.
   scope resolution, and tenant mapping implementations register through the
   typed provider contracts in `framework.plugins`.
 - **Integrations and composition.** Integration manifests, probes, default
-  agent-tool assignments, new-agent tool/skill selections, and readiness checks
-  register through `framework.extensions`; startup validates them against the
-  composed agent and tool catalogs.
+  agent-tool and agent-artifact assignments, new-agent tool/skill selections,
+  native integration provisioners, and readiness checks register through
+  `framework.extensions`; startup validates them against the composed agent,
+  tool, and artifact catalogs. A native provisioner has one exact owner per
+  integration id and exposes only state, install, and connection-test
+  operations.
 - **HTTP endpoints.** Trusted install-time extensions register `APIRouter`
   instances through `register_extension_api_router`. Each contribution chooses
   the customer-facing `/api/v1` namespace or a fixed machine/provider path

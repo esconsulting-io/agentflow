@@ -50,6 +50,17 @@ from framework.integrations.manifests import (
     IntegrationToolBinding,
     register_integration_manifest,
 )
+from framework.integrations.native_provisioners import (
+    NativeAgentBindingState,
+    NativeIntegrationAvailability,
+    NativeIntegrationInstallResult,
+    NativeIntegrationProvisioner,
+    NativeIntegrationState,
+    NativeIntegrationTestResult,
+    NativeProvisioningState,
+    NativeToolBindingState,
+    register_native_integration_provisioner,
+)
 from framework.integrations.probes import ProbeResult, register_integration_probe
 from framework.integrations.shared_provider import (
     DuplicateSharedIntegrationProviderError,
@@ -88,6 +99,14 @@ __all__ = [
     "IntegrationToolBinding",
     "InvalidExtensionError",
     "LoadedExtension",
+    "NativeAgentBindingState",
+    "NativeIntegrationAvailability",
+    "NativeIntegrationInstallResult",
+    "NativeIntegrationProvisioner",
+    "NativeIntegrationState",
+    "NativeIntegrationTestResult",
+    "NativeProvisioningState",
+    "NativeToolBindingState",
     "ProbeResult",
     "GoalWorkflowPrimitiveType",
     "RequestUserProfile",
@@ -121,6 +140,7 @@ __all__ = [
     "register_request_user_profile_provider",
     "register_integration_manifest",
     "register_integration_probe",
+    "register_native_integration_provisioner",
     "register_shared_integration_provider",
     "register_workflow_event_provider",
 ]
