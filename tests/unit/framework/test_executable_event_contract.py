@@ -676,6 +676,10 @@ def test_trace_diagnostic_phase_events_nest_under_parent_phase():
                             "input": {"model": "openai/gpt-5.4"},
                             "result": {"chunk_received": True},
                             "success": True,
+                            # Every span carries these; a span with no open
+                            # parent belongs directly to the container phase.
+                            "span_id": 1,
+                            "parent_span_id": None,
                         }
                     ]
                 }

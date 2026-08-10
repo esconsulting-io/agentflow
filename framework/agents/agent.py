@@ -237,30 +237,66 @@ def _trace_diagnostic_phase_events(
     starts itself. Spans reach the list only through ``_finish_diagnostic_span``,
     so every field read below is present by construction.
     """
+    spans = _trace_diagnostic_section(response_metadata, section_name).get("spans")
+    if not isinstance(spans, list):
+        return []
+
+    # Spans nest — ``credential_capacity_reservation`` wraps ``credential_lookup``
+    # — but they arrive as one flat list, and a span finishes after its children,
+    # so a child appears earlier in the list than its parent. Resolving the call
+    # id from ``span_id`` rather than from emission order is what lets a child
+    # name a parent it has not reached yet.
+    container_call_id = context.call_id if parent_phase is None else parent_phase.call_id
+    segment = "phase" if parent_phase is None else "detail"
+
+    def _span_call_id(span_id: int, name: str) -> str:
+        return f"{container_call_id}:{segment}:{span_id}:{name.replace(' ', '_')}"
+
+    names_by_span_id = {
+        item["span_id"]: item["name"]
+        for item in spans
+        if isinstance(item, dict) and isinstance(item.get("span_id"), int) and isinstance(item.get("name"), str)
+    }
+
     events: list[Event] = []
-    for span in _trace_diagnostic_section(response_metadata, section_name).get("spans", []):
+    for item in spans:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        label = item.get("label")
+        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
+            continue
+        started_at = datetime.fromisoformat(item["started_at"])
+        completed_at = datetime.fromisoformat(item["completed_at"])
+        span_id = item.get("span_id")
+        if not isinstance(span_id, int):
+            continue
+        parent_span_id = item.get("parent_span_id")
+        parent_name = names_by_span_id.get(parent_span_id)
+        input_data = item.get("input")
+        parent_call_id = _span_call_id(parent_span_id, parent_name) if parent_name is not None else container_call_id
         start_seq = context.next_seq()
-        parent_call_id = context.call_id if parent_phase is None else parent_phase.call_id
-        segment = "phase" if parent_phase is None else "detail"
         phase = TracePhase(
-            call_id=f"{parent_call_id}:{segment}:{start_seq}:{span['name'].replace(' ', '_')}",
-            name=span["name"],
-            label=span["label"],
+            call_id=_span_call_id(span_id, name),
+            name=name,
+            label=label,
+            # A span whose parent is not in this section belongs directly to the
+            # container phase — that is the outermost span, not an orphan.
             parent_call_id=parent_call_id,
             root_call_id=context.root_call_id,
-            started_at=datetime.fromisoformat(span["started_at"]),
+            started_at=started_at,
             start_seq=start_seq,
-            input_data=span["input"],
+            input_data=input_data if isinstance(input_data, dict) else {},
         )
         events.append(phase.start_event())
         events.append(
             phase.end_event(
                 context,
-                result=span["result"],
-                success=span["success"],
-                error_type=span.get("error_type"),
-                error_message=span.get("error_message"),
-                ended_at=datetime.fromisoformat(span["completed_at"]),
+                result=item.get("result") if isinstance(item.get("result"), dict) else {},
+                success=item.get("success") is not False,
+                error_type=item.get("error_type") if isinstance(item.get("error_type"), str) else None,
+                error_message=item.get("error_message") if isinstance(item.get("error_message"), str) else None,
+                ended_at=completed_at,
             )
         )
     return events

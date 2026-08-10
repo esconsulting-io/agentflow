@@ -39,11 +39,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import contextlib
+import contextvars
 import copy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import os
@@ -357,6 +359,23 @@ def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: st
             existing[key] = value
 
 
+# Diagnostic spans nest — ``credential_capacity_reservation`` wraps
+# ``credential_lookup``, ``budget_reservation`` wraps ``budget_policy_read`` —
+# but they are appended to one flat list, so without this every span reported
+# as a sibling of its own parent. A reader then sums a parent and its child and
+# doubles the cost: credential work reads as 807ms + 797ms of parallel effort
+# when it is 807ms total.
+#
+# Same shape as ``_OPEN_PHASE_CALL_IDS`` in ``framework/agents/trace_phases.py``
+# and a ContextVar for the same reason: concurrent LLM calls in one process must
+# not see each other's open spans. Kept local rather than shared because
+# ``framework.llm`` importing ``framework.agents`` would invert the layering.
+_OPEN_DIAGNOSTIC_SPAN_IDS: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "agentflow_open_diagnostic_span_ids", default=()
+)
+_diagnostic_span_ids = itertools.count(1)
+
+
 def _start_diagnostic_span(
     response_metadata: dict[str, Any] | None,
     section: str,
@@ -364,16 +383,32 @@ def _start_diagnostic_span(
     label: str,
     *,
     input_data: dict[str, Any] | None = None,
+    started_at: datetime | None = None,
+    started_perf: float | None = None,
 ) -> dict[str, Any] | None:
+    """Open a diagnostic span, defaulting to "starting now".
+
+    ``started_at`` / ``started_perf`` backdate it to a moment already past. Some
+    boundaries are only recognisable in hindsight — a chunk is not known to be
+    the *last* one until the stream ends — so the span for the work after it can
+    only be opened once that is known.
+    """
     section_payload = _diagnostics_section(response_metadata, section)
     if section_payload is None:
         return None
+    open_span_ids = _OPEN_DIAGNOSTIC_SPAN_IDS.get()
+    span_id = next(_diagnostic_span_ids)
+    _OPEN_DIAGNOSTIC_SPAN_IDS.set((*open_span_ids, span_id))
     return {
         "name": name,
         "label": label,
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": (started_at or datetime.now(timezone.utc)).isoformat(),
         "input": dict(input_data or {}),
-        "_started_perf": time.perf_counter(),
+        # Persisted, unlike the ``_``-prefixed keys, because the consumer that
+        # turns spans into phases needs them to rebuild the tree.
+        "span_id": span_id,
+        "parent_span_id": open_span_ids[-1] if open_span_ids else None,
+        "_started_perf": time.perf_counter() if started_perf is None else started_perf,
         "_section_payload": section_payload,
     }
 
@@ -388,6 +423,15 @@ def _finish_diagnostic_span(
     if span is None:
         return
     completed_at = datetime.now(timezone.utc)
+    # Removed by identity rather than popped: several spans are started and
+    # finished by hand (``provider_stream_open``, ``first_chunk_wait``,
+    # ``usage_cost_accounting``) and do not close in the order they opened, so
+    # a stack pop would detach the wrong span.
+    span_id = span.get("span_id")
+    if span_id is not None:
+        _OPEN_DIAGNOSTIC_SPAN_IDS.set(
+            tuple(open_id for open_id in _OPEN_DIAGNOSTIC_SPAN_IDS.get() if open_id != span_id)
+        )
     started_perf = span.pop("_started_perf", None)
     section_payload = span.pop("_section_payload", None)
     duration_seconds = time.perf_counter() - started_perf if isinstance(started_perf, float) else 0.0
@@ -4126,6 +4170,9 @@ class LiteLLMService:
         stream_start = request_start or time.perf_counter()
         stream_iteration_start = time.perf_counter()
         last_chunk_usage = None
+        last_content_chunk_perf: float | None = None
+        last_content_chunk_at: datetime | None = None
+        last_provider_chunk_perf: float | None = None
         collected_content: list[str] = []
         collected_reasoning: list[str] = []
         # Raw tool-call deltas accumulated by stream index (or id when the
@@ -4155,18 +4202,24 @@ class LiteLLMService:
         emitted_chunk_count = 0
         adapter_processing_seconds = 0.0
         stream_exception: BaseException | None = None
-        first_chunk_wait_span = _start_diagnostic_span(
-            response_metadata,
-            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-            "first_chunk_wait",
-            "First chunk wait",
-            input_data={"model": model, "operation": llmobs_operation},
-        )
+        # Opened before ``first_chunk_wait`` because it *contains* it: this span
+        # runs until the stream is drained and closed, while the first-chunk
+        # wait ends on the first chunk. Open order is what decides parentage, so
+        # opening them the other way round reports the whole stream as a child
+        # of the wait for its first chunk — backwards, and it makes the wait
+        # look like it covers work that happened long after it ended.
         provider_stream_span = _start_diagnostic_span(
             response_metadata,
             _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
             "provider_stream_duration",
             "Provider stream duration",
+            input_data={"model": model, "operation": llmobs_operation},
+        )
+        first_chunk_wait_span = _start_diagnostic_span(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            "first_chunk_wait",
+            "First chunk wait",
             input_data={"model": model, "operation": llmobs_operation},
         )
         _set_diagnostic_fields(
@@ -4218,6 +4271,7 @@ class LiteLLMService:
                 except StopAsyncIteration:
                     break
                 provider_chunk_count += 1
+                last_provider_chunk_perf = time.perf_counter()
                 adapter_processing_started = time.perf_counter()
                 if not seen_first_chunk:
                     _finish_diagnostic_span(
@@ -4237,10 +4291,17 @@ class LiteLLMService:
                 ):
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
-                if first_token_time is None and chunk and hasattr(chunk, "choices") and chunk.choices:
-                    first_token_time = time.perf_counter()
-                    ttft = first_token_time - stream_start
-                    logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
+                if chunk and hasattr(chunk, "choices") and chunk.choices:
+                    if first_token_time is None:
+                        first_token_time = time.perf_counter()
+                        ttft = first_token_time - stream_start
+                        logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
+                    # Overwritten by every content-bearing chunk, so it ends up
+                    # holding the last one. Whatever happens after it is the
+                    # provider finishing its stream rather than producing an
+                    # answer, and that distinction is invisible today.
+                    last_content_chunk_perf = time.perf_counter()
+                    last_content_chunk_at = datetime.now(timezone.utc)
 
                 usage = usage_field(chunk, "usage")
                 if usage:
@@ -4454,6 +4515,64 @@ class LiteLLMService:
                     success=stream_exception is None,
                     error=stream_exception,
                     result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
+                )
+            # Both recorded while ``provider_stream_span`` is still open so they
+            # land as its children, and both are backdated: neither boundary is
+            # recognisable until the stream ends.
+            #
+            # The split matters because the two halves have different owners. A
+            # real trace showed a model finish its visible answer in 127ms and
+            # the stream stay open 7.1s longer. That was not us being slow — the
+            # adapter was accumulating function-call argument deltas, which
+            # yield no adapted chunk (see _ResponsesEventHeartbeat), so the model
+            # was still working. Charging it to a drain would have blamed our
+            # teardown for the provider's generation.
+            if last_content_chunk_at is not None:
+                # Last raw provider activity, which on the Responses path keeps
+                # ticking through argument accumulation and summary-less
+                # reasoning; on the chat path adapted chunks are provider chunks,
+                # so the last chunk is the last activity.
+                if responses_event_heartbeat is not None:
+                    last_activity_perf = responses_event_heartbeat.last_event_at
+                else:
+                    last_activity_perf = last_provider_chunk_perf or last_content_chunk_perf
+                last_activity_perf = max(last_activity_perf or 0.0, last_content_chunk_perf or 0.0)
+                last_activity_at = datetime.now(timezone.utc) - timedelta(
+                    seconds=max(0.0, time.perf_counter() - last_activity_perf)
+                )
+
+                # The model still producing after the visible answer: tool-call
+                # arguments, reasoning that carries no summary text.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "post_answer_generation",
+                        "Post-answer generation",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_content_chunk_at,
+                        started_perf=last_content_chunk_perf,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
+                )
+                # Everything after the provider went quiet: its final chunk, the
+                # post-loop flushes, and closing the iterator. This one is ours,
+                # and it should be near zero.
+                _finish_diagnostic_span(
+                    _start_diagnostic_span(
+                        response_metadata,
+                        _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                        "stream_drain",
+                        "Stream drain",
+                        input_data={"model": model, "operation": llmobs_operation},
+                        started_at=last_activity_at,
+                        started_perf=last_activity_perf,
+                    ),
+                    success=completed,
+                    error=None if completed else stream_exception,
+                    result={"provider_chunk_count": provider_chunk_count},
                 )
             _finish_diagnostic_span(
                 provider_stream_span,
