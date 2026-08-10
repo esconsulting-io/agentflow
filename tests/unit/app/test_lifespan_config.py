@@ -125,7 +125,7 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
     monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_work)
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)
     monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_close_snowflake_connections", no_async_work)
+    monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_work)
     monkeypatch.setattr("config.settings.MODEL_CATALOG_AUTO_REFRESH", False)
     monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)

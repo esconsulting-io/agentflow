@@ -237,7 +237,7 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
     monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_cleanup)
-    monkeypatch.setattr(lifespan_module, "_close_snowflake_connections", no_async_cleanup)
+    monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_cleanup)
     monkeypatch.setattr("config.settings.MODEL_CATALOG_AUTO_REFRESH", False)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)

@@ -9,9 +9,10 @@ remains in ``framework.services.tenant_external_api_key_service``.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Literal
 
@@ -726,6 +727,58 @@ def register_integration_manifest(manifest: IntegrationManifest) -> None:
             description=field.description,
         )
         _KEY_ID_TO_LOCATION[field.key_id] = (manifest.provider_id, field.field_id)
+
+
+def register_integration_manifest_bindings(
+    provider_id: str,
+    *,
+    tool_bindings: tuple[IntegrationToolBinding, ...] = (),
+    agent_bindings: tuple[IntegrationAgentBinding, ...] = (),
+) -> None:
+    """Add extension-owned catalog bindings to an existing integration manifest."""
+    _validate_identifier("provider_id", provider_id)
+    if not isinstance(tool_bindings, tuple) or not all(
+        isinstance(binding, IntegrationToolBinding) for binding in tool_bindings
+    ):
+        raise TypeError("tool_bindings must be a tuple of IntegrationToolBinding values")
+    if not isinstance(agent_bindings, tuple) or not all(
+        isinstance(binding, IntegrationAgentBinding) for binding in agent_bindings
+    ):
+        raise TypeError("agent_bindings must be a tuple of IntegrationAgentBinding values")
+    if not tool_bindings and not agent_bindings:
+        raise ValueError("at least one integration tool or agent binding is required")
+
+    manifest = INTEGRATION_MANIFESTS.get(provider_id)
+    if manifest is None:
+        raise ValueError(f"Cannot add bindings to unregistered integration manifest {provider_id!r}")
+
+    existing_tool_names = {binding.tool_name for binding in manifest.tool_bindings}
+    requested_tool_names = [binding.tool_name for binding in tool_bindings]
+    duplicate_tool_names = sorted(
+        existing_tool_names.intersection(requested_tool_names)
+        | {name for name, count in Counter(requested_tool_names).items() if count > 1}
+    )
+    if duplicate_tool_names:
+        raise ValueError(f"Integration manifest {provider_id!r} has duplicate tool bindings: {duplicate_tool_names}")
+
+    existing_agent_edges = {
+        (binding.agent_name, binding.binding_type, binding.parent_agent_name) for binding in manifest.agent_bindings
+    }
+    requested_agent_edges = [
+        (binding.agent_name, binding.binding_type, binding.parent_agent_name) for binding in agent_bindings
+    ]
+    duplicate_agent_edges = sorted(
+        existing_agent_edges.intersection(requested_agent_edges)
+        | {edge for edge, count in Counter(requested_agent_edges).items() if count > 1}
+    )
+    if duplicate_agent_edges:
+        raise ValueError(f"Integration manifest {provider_id!r} has duplicate agent bindings: {duplicate_agent_edges}")
+
+    INTEGRATION_MANIFESTS[provider_id] = replace(
+        manifest,
+        tool_bindings=(*manifest.tool_bindings, *tool_bindings),
+        agent_bindings=(*manifest.agent_bindings, *agent_bindings),
+    )
 
 
 _PROVIDER_ALIASES = {

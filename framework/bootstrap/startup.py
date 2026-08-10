@@ -231,6 +231,9 @@ class Application:
             registered_agent_names=registered_agents,
             registered_tool_names=registered_tool_names,
         )
+        extension_contribution_registry.validate_agent_relationship_defaults(
+            registered_agent_names=registered_agents,
+        )
         extension_contribution_registry.validate_new_agent_tool_recommendations(
             registered_tool_names=registered_tool_names,
         )

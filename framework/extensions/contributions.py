@@ -20,6 +20,7 @@ from framework.security.redaction import redact_text
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
+ExtensionShutdownHook = Callable[[], Awaitable[None]]
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -28,6 +29,7 @@ _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _JOB_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_HOOK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 
 
 class ExtensionContributionError(ValueError):
@@ -68,12 +70,14 @@ class ExtensionScheduledJobContribution:
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
+    agent_relationship_defaults: Mapping[str, frozenset[str]]
     api_routers: Mapping[str, ExtensionApiRouterContribution]
     new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
     client_overrides: Mapping[str, BaseClientSingleton]
     scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
+    shutdown_hooks: Mapping[str, ExtensionShutdownHook]
 
 
 class ExtensionContributionRegistry:
@@ -82,12 +86,14 @@ class ExtensionContributionRegistry:
     def __init__(self) -> None:
         self._agent_tool_defaults: dict[str, frozenset[str]] = {}
         self._agent_artifact_defaults: dict[str, frozenset[str]] = {}
+        self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
         self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
         self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._client_overrides: dict[str, BaseClientSingleton] = {}
         self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
+        self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
         self._lock = threading.RLock()
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
@@ -105,6 +111,27 @@ class ExtensionContributionRegistry:
             )
         with self._lock:
             self._agent_tool_defaults[agent_name] = self._agent_tool_defaults.get(agent_name, frozenset()) | additions
+
+    def register_agent_relationship_defaults(self, parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
+        for field_name, value in (("parent_agent_name", parent_agent_name),):
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ExtensionContributionError(f"{field_name} must be a non-empty exact AgentFlow agent name")
+        children = frozenset(child_agent_names)
+        if not children:
+            raise ExtensionContributionError("child_agent_names must not be empty")
+        invalid_children = sorted(
+            repr(name) for name in children if not isinstance(name, str) or not name or name != name.strip()
+        )
+        if invalid_children:
+            raise ExtensionContributionError(
+                f"child_agent_names must contain non-empty exact AgentFlow agent names: {invalid_children}"
+            )
+        if parent_agent_name in children:
+            raise ExtensionContributionError("an agent relationship cannot make an agent its own child")
+        with self._lock:
+            self._agent_relationship_defaults[parent_agent_name] = (
+                self._agent_relationship_defaults.get(parent_agent_name, frozenset()) | children
+            )
 
     def register_api_router(
         self,
@@ -254,6 +281,19 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"extension scheduled job {job_type!r} is already registered")
             self._scheduled_jobs[job_type] = contribution
 
+    def register_shutdown_hook(self, hook_id: str, hook: ExtensionShutdownHook) -> None:
+        if not isinstance(hook_id, str) or not _HOOK_ID_RE.fullmatch(hook_id):
+            raise ExtensionContributionError("hook_id must be a lowercase identifier using dots or dashes")
+        if not callable(hook) or not inspect.iscoroutinefunction(hook):
+            raise ExtensionContributionError("shutdown hook must be an async callable")
+        with self._lock:
+            existing = self._shutdown_hooks.get(hook_id)
+            if existing is hook:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension shutdown hook {hook_id!r} is already registered")
+            self._shutdown_hooks[hook_id] = hook
+
     def apply_client_overrides(self) -> None:
         """Install extension clients after built-in import-time discovery completes."""
         with self._lock:
@@ -269,9 +309,17 @@ class ExtensionContributionRegistry:
         with self._lock:
             return tuple(self._scheduled_jobs[job_type] for job_type in sorted(self._scheduled_jobs))
 
+    def shutdown_hooks(self) -> tuple[tuple[str, ExtensionShutdownHook], ...]:
+        with self._lock:
+            return tuple(sorted(self._shutdown_hooks.items()))
+
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
             return dict(self._agent_tool_defaults)
+
+    def agent_relationship_defaults(self) -> dict[str, frozenset[str]]:
+        with self._lock:
+            return dict(self._agent_relationship_defaults)
 
     def api_routers(self) -> tuple[ExtensionApiRouterContribution, ...]:
         with self._lock:
@@ -308,6 +356,22 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError(
                 "Extension tool defaults reference unregistered resources: "
                 f"unknown_agents={unknown_agents}, unknown_tools_by_agent={unknown_tools_by_agent}"
+            )
+
+    def validate_agent_relationship_defaults(self, *, registered_agent_names: Collection[str]) -> None:
+        registered = frozenset(registered_agent_names)
+        with self._lock:
+            defaults = dict(self._agent_relationship_defaults)
+        unknown_parents = sorted(set(defaults) - registered)
+        unknown_children_by_parent = {
+            parent_name: sorted(child_names - registered)
+            for parent_name, child_names in defaults.items()
+            if child_names - registered
+        }
+        if unknown_parents or unknown_children_by_parent:
+            raise ExtensionContributionError(
+                "Extension agent relationship defaults reference unregistered agents: "
+                f"unknown_parents={unknown_parents}, unknown_children_by_parent={unknown_children_by_parent}"
             )
 
     def validate_new_agent_tool_recommendations(self, *, registered_tool_names: Collection[str]) -> None:
@@ -360,12 +424,14 @@ class ExtensionContributionRegistry:
             return ExtensionContributionSnapshot(
                 agent_tool_defaults=dict(self._agent_tool_defaults),
                 agent_artifact_defaults=dict(self._agent_artifact_defaults),
+                agent_relationship_defaults=dict(self._agent_relationship_defaults),
                 api_routers=dict(self._api_routers),
                 new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
                 client_overrides=dict(self._client_overrides),
                 scheduled_jobs=dict(self._scheduled_jobs),
+                shutdown_hooks=dict(self._shutdown_hooks),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -374,6 +440,8 @@ class ExtensionContributionRegistry:
             self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
             self._agent_artifact_defaults.clear()
             self._agent_artifact_defaults.update(snapshot.agent_artifact_defaults)
+            self._agent_relationship_defaults.clear()
+            self._agent_relationship_defaults.update(snapshot.agent_relationship_defaults)
             self._api_routers.clear()
             self._api_routers.update(snapshot.api_routers)
             self._new_agent_tool_recommendations.clear()
@@ -386,6 +454,8 @@ class ExtensionContributionRegistry:
             self._client_overrides.update(snapshot.client_overrides)
             self._scheduled_jobs.clear()
             self._scheduled_jobs.update(snapshot.scheduled_jobs)
+            self._shutdown_hooks.clear()
+            self._shutdown_hooks.update(snapshot.shutdown_hooks)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -394,6 +464,11 @@ extension_contribution_registry = ExtensionContributionRegistry()
 def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> None:
     """Add default tool assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
+
+
+def register_agent_relationship_defaults(parent_agent_name: str, child_agent_names: Iterable[str]) -> None:
+    """Add code-owned default child relationships for an extension agent."""
+    extension_contribution_registry.register_agent_relationship_defaults(parent_agent_name, child_agent_names)
 
 
 def register_extension_api_router(
@@ -447,6 +522,11 @@ def register_extension_scheduled_job(
     )
 
 
+def register_extension_shutdown_hook(hook_id: str, hook: ExtensionShutdownHook) -> None:
+    """Register one bounded async cleanup callback owned by an extension."""
+    extension_contribution_registry.register_shutdown_hook(hook_id, hook)
+
+
 __all__ = [
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
@@ -455,13 +535,16 @@ __all__ = [
     "ExtensionReadinessError",
     "ExtensionScheduledJobContribution",
     "ExtensionScheduledJobHandler",
+    "ExtensionShutdownHook",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",
+    "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",
     "register_extension_scheduled_job",
+    "register_extension_shutdown_hook",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",
 ]

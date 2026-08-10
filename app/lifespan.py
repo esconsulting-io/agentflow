@@ -247,13 +247,9 @@ async def lifespan(app: FastAPI):
                 exc_info=True,
             )
 
-        try:
-            await _close_snowflake_connections()
-        except Exception as snowflake_close_error:  # noqa: BLE001 — shutdown must not raise
-            logger.error(
-                f"Error closing Snowflake connections: {snowflake_close_error}",
-                exc_info=True,
-            )
+        from framework.extensions.shutdown import run_extension_shutdown_hooks
+
+        await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
 
         logger.info("Application shutdown cleanup complete.")
 
@@ -328,24 +324,6 @@ async def _close_shared_http_client() -> None:
         await close_perplexity_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared Perplexity HTTP client: {e}")
-
-
-async def _close_snowflake_connections() -> None:
-    """Close cached per-tenant Snowflake connections at shutdown.
-
-    Lazily imports the service so processes that never touch Snowflake don't
-    pay the boto3 / snowflake-connector import cost on shutdown.
-    """
-    try:
-        import sys
-
-        if "framework.services.snowflake_service" not in sys.modules:
-            return
-        from framework.services.snowflake_service import SnowflakeTenantClient
-
-        await SnowflakeTenantClient.get_instance().destroy_all()
-    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing Snowflake connections: {e}")
 
 
 def _get_all_tenant_names() -> set[str]:

@@ -39,6 +39,7 @@ from framework.extensions.contributions import (
     ExtensionReadinessError,
     extension_contribution_registry,
     register_agent_artifact_defaults,
+    register_agent_relationship_defaults,
     register_agent_tool_defaults,
     register_extension_readiness_check,
     register_new_agent_skill_defaults,
@@ -143,6 +144,23 @@ def test_configured_extension_providers_own_optional_runtime_contracts() -> None
         assert workflow_event_provider_registry.require() is workflow_provider
     finally:
         _remove_modules(module_name)
+
+
+def test_extension_agent_relationship_defaults_are_additive_and_strict() -> None:
+    register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
+    register_agent_relationship_defaults("CustomerAgent", {"ResearchAgent"})
+
+    assert extension_contribution_registry.agent_relationship_defaults() == {
+        "CustomerAgent": frozenset({"DefaultSubAgent", "ResearchAgent"})
+    }
+    extension_contribution_registry.validate_agent_relationship_defaults(
+        registered_agent_names={"CustomerAgent", "DefaultSubAgent", "ResearchAgent"}
+    )
+
+    with pytest.raises(ExtensionContributionError, match="unregistered agents"):
+        extension_contribution_registry.validate_agent_relationship_defaults(registered_agent_names={"CustomerAgent"})
+    with pytest.raises(ExtensionContributionError, match="own child"):
+        register_agent_relationship_defaults("CustomerAgent", {"CustomerAgent"})
 
 
 def test_core_does_not_install_shared_integration_or_workflow_event_providers() -> None:

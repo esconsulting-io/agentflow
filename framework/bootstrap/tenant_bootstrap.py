@@ -237,12 +237,17 @@ async def _sync_relationships(db: Any) -> int:
     if not implementations:
         return 0
 
-    parent_children: dict[str, list[str]] = {}
+    parent_children: dict[str, set[str]] = {}
     for child_name, cls in implementations.items():
         if not issubclass(cls, SubAgentBase):
             continue
         for parent_name in getattr(cls, "_parent_agent_names", []):
-            parent_children.setdefault(parent_name, []).append(child_name)
+            parent_children.setdefault(parent_name, set()).add(child_name)
+
+    from framework.extensions.contributions import extension_contribution_registry
+
+    for parent_name, child_names in extension_contribution_registry.agent_relationship_defaults().items():
+        parent_children.setdefault(parent_name, set()).update(child_names)
 
     all_names: set[str] = set(implementations)
     for parent_name, child_names in parent_children.items():

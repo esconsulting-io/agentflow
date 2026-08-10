@@ -347,13 +347,16 @@ from framework.extensions import (
     ProbeResult,
     RequestUserProfile,
     register_agent_artifact_defaults,
+    register_agent_relationship_defaults,
     register_agent_tool_defaults,
     register_extension_api_router,
     register_extension_readiness_check,
     register_extension_scheduled_job,
+    register_extension_shutdown_hook,
     register_new_agent_skill_defaults,
     register_new_agent_tool_recommendations,
     register_integration_manifest,
+    register_integration_manifest_bindings,
     register_integration_probe,
     register_request_user_profile_provider,
     register_shared_integration_provider,
@@ -374,6 +377,10 @@ async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
 
 
 async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]:
+    ...
+
+
+async def close_customer_connections() -> None:
     ...
 
 
@@ -403,6 +410,7 @@ def register() -> None:
     register_runtime_auth_provider("customer", CustomerRuntimeAuthProvider())
     register_workflow_event_provider(CustomerWorkflowEventProvider())
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
+    register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
     register_new_agent_tool_recommendations(["customer_lookup"])
     register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
     register_new_agent_skill_defaults(["customer-playbook"])
@@ -441,6 +449,7 @@ def register() -> None:
         timezone="UTC",
         handler=refresh_customer_accounts,
     )
+    register_extension_shutdown_hook("customer_system.connections", close_customer_connections)
 
 
 extension = AgentFlowExtension(
@@ -481,13 +490,15 @@ Supported extension capabilities are:
 | Tools | `@tool` modules imported by `register()` |
 | Admin/runtime auth, scope directory/resolution, tenant mapping | provider helpers in `framework.plugins` |
 | Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
+| Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
-| Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Default agent-tool and agent-relationship assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
+| Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |

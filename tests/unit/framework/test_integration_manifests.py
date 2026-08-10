@@ -19,6 +19,7 @@ from framework.integrations.manifests import (
     is_external_api_key_integration,
     key_id_for_field,
     register_integration_manifest,
+    register_integration_manifest_bindings,
     validate_integration_manifest_agent_bindings,
 )
 from framework.services import tenant_external_api_key_service as external_key_service
@@ -419,3 +420,40 @@ def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch
 
     with pytest.raises(ValueError, match="already registered"):
         register_integration_manifest(manifest)
+
+
+def test_extension_can_augment_existing_manifest_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+
+    register_integration_manifest_bindings(
+        "slack_agent",
+        tool_bindings=(
+            IntegrationToolBinding(
+                tool_name="customer_slack_search",
+                agent_name="SlackAgent",
+                capability="message_search",
+            ),
+        ),
+    )
+
+    manifest = manifests_module.INTEGRATION_MANIFESTS["slack_agent"]
+    assert manifest.tool_bindings[-1].tool_name == "customer_slack_search"
+
+
+def test_manifest_binding_augmentation_rejects_duplicates_and_unknown_manifests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.integrations.manifests as manifests_module
+
+    monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
+    existing = manifests_module.INTEGRATION_MANIFESTS["slack_agent"].tool_bindings[0]
+
+    with pytest.raises(ValueError, match="duplicate tool bindings"):
+        register_integration_manifest_bindings("slack_agent", tool_bindings=(existing,))
+    with pytest.raises(ValueError, match="unregistered integration manifest"):
+        register_integration_manifest_bindings(
+            "missing_provider",
+            tool_bindings=(IntegrationToolBinding(tool_name="missing_tool"),),
+        )

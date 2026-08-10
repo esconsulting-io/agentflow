@@ -879,6 +879,37 @@ async def test_sync_relationships_prunes_stale_edge_when_subagent_has_no_parents
     assert fake_session.commit_count == 1
 
 
+@pytest.mark.asyncio
+async def test_sync_relationships_includes_extension_defaults(monkeypatch):
+    from framework.agents.sub_agent import SubAgent
+    from framework.extensions import register_agent_relationship_defaults
+    from framework.extensions.contributions import extension_contribution_registry
+
+    class _MainAgent:
+        pass
+
+    class _ChildAgent(SubAgent):
+        _parent_agent_names: list[str] = []
+
+    fake_session = _FakeRelationshipSyncSession()
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+    snapshot = extension_contribution_registry.snapshot()
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _MainAgent, "ChildAgent": _ChildAgent},
+    )
+    try:
+        register_agent_relationship_defaults("MainAgent", {"ChildAgent"})
+        synced = await _sync_relationships(fake_db)
+    finally:
+        extension_contribution_registry.restore(snapshot)
+
+    assert synced == 1
+    assert fake_session.inserted_edges == [{"parent_id": "agent-main-1", "child_id": "agent-child-1"}]
+    assert fake_session.deleted_edges == []
+    assert fake_session.commit_count == 1
+
+
 def test_tenant_scoped_database_guard_rejects_mismatched_database():
     set_current_tenant("tenant-a")
     try:
