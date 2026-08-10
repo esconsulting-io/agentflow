@@ -11,6 +11,7 @@ which silently returned False in production.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -689,3 +690,52 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
     assert bound.tzinfo is not None
     assert bound.utcoffset() == timedelta(0)
     assert bound == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_forwards_the_executor_stamped_completion(monkeypatch) -> None:
+    """A tool's ``completed_at`` is when the tool finished, not when this worker applied the row.
+
+    The write is outboxed, so the gap between the two is queue lag. Letting
+    ``complete_execution_part`` stamp its own ``utc_now_naive()`` folded that lag
+    into the row's ``duration_ms``, making the one number a reader would trust
+    for "how long did this tool take" wrong by however backed up the outbox was.
+    """
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part(
+        {
+            "part_id": "call_1",
+            "output_data": {"ok": True},
+            "status": "completed",
+            "completed_at": "2026-08-08T12:00:00+00:00",
+        }
+    )
+
+    assert captured["completed_at"] == datetime(2026, 8, 8, 12, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_tolerates_a_payload_without_a_completion_time(monkeypatch) -> None:
+    """Rows already sitting in the outbox from before this field existed still apply."""
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part({"part_id": "call_1", "status": "completed"})
+
+    assert captured["completed_at"] is None

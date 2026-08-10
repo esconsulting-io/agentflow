@@ -283,6 +283,10 @@ async def _complete_execution_part(payload: dict[str, Any], *, session: Any | No
         error_info=payload.get("error_info"),
         status=payload.get("status", "completed"),
         extra_metadata=extra_metadata,
+        # Stamped by the executor when the tool finished, not by this worker
+        # when the row is applied — the gap between the two is outbox lag and
+        # does not belong in the tool's duration.
+        completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
         session=session,
     )
 

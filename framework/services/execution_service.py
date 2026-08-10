@@ -308,6 +308,7 @@ class ExecutionService:
         seq: int | None = None,
         extra_metadata: dict[str, Any] | None = None,
         *,
+        completed_at: datetime | None = None,
         session: Any | None = None,
     ) -> ConversationPartData | None:
         """Finalize an execution request row and persist a terminal response row.
@@ -316,12 +317,19 @@ class ExecutionService:
         transaction via ``db.complete_execution_part_atomic`` so a
         connection drop mid-completion can never leave a request marked
         ``completed`` without a matching response row.
+
+        ``completed_at`` is when the work actually finished. A caller that
+        completes inline finishes as it calls, so omitting it is correct there.
+        A caller that defers the write — the tool executor outboxes it — must
+        pass the real instant, or the row's ``duration_ms`` silently absorbs
+        however long the write sat in the outbox.
         """
         validate_execution_status(status)
         if not is_terminal_status(status):
             raise ValueError(f"Execution completion requires a terminal status, got {status!r}")
         db = await get_database()
-        completed_at = utc_now_naive()
+        if completed_at is None:
+            completed_at = utc_now_naive()
 
         response_part_id = build_execution_response_part_id(part_id)
         request_updates: dict[str, Any] = {

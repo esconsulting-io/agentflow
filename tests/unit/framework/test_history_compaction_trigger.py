@@ -128,9 +128,15 @@ class _ConfigThatFailsOnThresholdAccess:
 
 
 class _EchoTool:
+    # ``auth`` / ``supports_async`` / ``has_execution_timeout_override`` are not
+    # decoration: without them the executor raises before the tool runs, and
+    # every test here passed against the *failure* path — history management
+    # runs either way, so the assertions never noticed.
     id = "tool_echo"
     name = "echo"
     role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
 
     def get_display_metadata(self):
         return {}
@@ -154,6 +160,9 @@ class _EchoToolManager:
         return name
 
     def has_approval_override(self, _name: str) -> bool:
+        return False
+
+    def has_execution_timeout_override(self, _name: str) -> bool:
         return False
 
 
@@ -210,6 +219,8 @@ async def _drain_executor(
     events: list[Event] = []
     async for ev in executor.execute(tool_calls=[_tool_call()], context=context, params=LLMCallOverrides(model=model)):
         events.append(ev)
+    errors = [ev for ev in events if ev.type == EventType.ERROR]
+    assert not errors, f"the tool failed, so these assertions cover the error path: {[e.content for e in errors]}"
     return events
 
 

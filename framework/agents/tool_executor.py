@@ -115,6 +115,7 @@ from framework.tools.result_serialization import (
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import utc_now_naive
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -3214,6 +3215,11 @@ class ToolExecutor:
                         if result_cache_duration_ms is not None:
                             tool_timing_ms["result_cache"] = result_cache_duration_ms
                             tool_timing_ms["result_cache_written"] = cached_summary is not None
+                        # The same instant ``total_before_persistence`` measures
+                        # to, in wall clock. Sent so the row's ``completed_at``
+                        # is when the tool finished rather than when the outbox
+                        # worker got round to applying the write.
+                        tool_completed_at = utc_now_naive()
                         cached_meta = {"tool_timing_ms": tool_timing_ms}
                         if terminal_outcome is not None:
                             cached_meta["terminal_outcome"] = terminal_outcome
@@ -3239,6 +3245,7 @@ class ToolExecutor:
                                     "error_info": exec_error,
                                     "status": exec_status,
                                     "extra_metadata": cached_meta,
+                                    "completed_at": tool_completed_at.isoformat(),
                                 },
                             )
                         finally:
