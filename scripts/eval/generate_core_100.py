@@ -50,7 +50,6 @@ ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing-summary.txt"
 ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
 ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
 ARTIFACT_SPEC_TYPES = (
-    "draft_email",
     "report",
     "draft_slack_message",
 )

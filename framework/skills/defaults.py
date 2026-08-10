@@ -60,8 +60,6 @@ _SKILL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000001")
 DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "artifact-authoring",
     "brand",
-    "customer-communications-playbook",
-    "email-drafting",
     "goal-management",
     "html-canvas",
     "html-template-registry",

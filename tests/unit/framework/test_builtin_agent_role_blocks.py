@@ -25,7 +25,6 @@ def _register_framework_prompts() -> None:
     # blocks (registered at agent-module import time via ``static_block``).
     discover_prompts(default_prompt_root(), raise_on_failure=True)
     import agents.default_sub_agent  # noqa: F401
-    import agents.emails_agent  # noqa: F401
     import agents.records_agent  # noqa: F401
     import agents.slack_agent  # noqa: F401
 
@@ -41,7 +40,6 @@ def test_main_agent_role_renders_from_the_shared_role_block() -> None:
     [
         ("SlackAgent", "slack_role", "focused Slack assistant"),
         ("RecordsAgent", "records_role", "precise records assistant"),
-        ("EmailsAgent", "emails_role", "expert email assistant"),
         ("DefaultSubAgent", "default_sub_agent_role", "DefaultSubAgent"),
     ],
 )

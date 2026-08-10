@@ -37,7 +37,6 @@ class TestV1RoutesMounted:
             "/api/v1/attachments",
             "/api/v1/batches",
             "/api/v1/conversations/{conversation_id}",
-            "/api/v1/emails/send",
             "/api/v1/llm/chat",
             "/api/v1/questions/{question_id}/respond",
             "/api/v1/artifacts/{artifact_id}",

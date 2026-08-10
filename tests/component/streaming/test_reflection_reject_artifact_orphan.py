@@ -2,7 +2,7 @@
 
 When ``will_reflect`` is on, the draft turn streams through the real
 ``ArtifactMiddleware``, which persists artifact rows *immediately* as the
-``<draft_email>`` tag opens/closes. The draft's client-facing events are
+``<report>`` tag opens/closes. The report's client-facing events are
 buffered and discarded if reflection rejects the draft — but the artifact
 rows it wrote were not. That leaves a persisted artifact for content the
 user never received.
@@ -47,14 +47,13 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-# A complete, well-formed draft_email artifact. Streamed as the model's
+# A complete, well-formed report artifact. Streamed as the model's
 # turn-1 output so the real middleware creates + finalizes a real row.
 _DRAFT_XML = (
-    "Here is your draft: "
-    "<draft_email><to>boss@example.com</to>"
-    "<subject>Q3 numbers</subject>"
-    "<body>The Q3 figures are attached for your review.</body>"
-    "</draft_email>"
+    "Here is your report: "
+    "<report><title>Q3 numbers</title>"
+    "<content>The Q3 figures are attached for your review.</content>"
+    "</report>"
 )
 
 
@@ -394,7 +393,7 @@ async def test_accepted_draft_artifact_is_persisted_complete(fake_store):
         for e in events
         if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     )
-    assert "Here is your draft:" in root_delta_text
+    assert "Here is your report:" in root_delta_text
     assert "<artifact-marker" in root_delta_text
 
 
@@ -422,7 +421,7 @@ async def test_non_reflect_turn_artifact_unchanged(fake_store):
         for e in events
         if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     )
-    assert "Here is your draft:" in root_delta_text
+    assert "Here is your report:" in root_delta_text
     assert "<artifact-marker" in root_delta_text
 
 
@@ -448,10 +447,9 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
 
         async def create_stream(self, *_a, **_k):  # noqa: ANN002, ANN003
             for piece in (
-                "Here is your draft: ",
-                "<draft_email><to>boss@example.com</to>",
-                "<subject>Q3 numbers</subject>",
-                "<body>The Q3 figures",
+                "Here is your report: ",
+                "<report><title>Q3 numbers</title>",
+                "<content>The Q3 figures",
             ):
                 yield SimpleNamespace(
                     choices=[SimpleNamespace(delta=SimpleNamespace(content=piece), finish_reason=None)]

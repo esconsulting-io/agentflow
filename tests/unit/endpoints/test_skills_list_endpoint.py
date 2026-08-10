@@ -165,8 +165,6 @@ async def test_list_endpoint_marks_the_exact_new_agent_skill_defaults(monkeypatc
     expected = (
         "artifact-authoring",
         "brand",
-        "customer-communications-playbook",
-        "email-drafting",
         "goal-management",
         "html-canvas",
         "html-template-registry",

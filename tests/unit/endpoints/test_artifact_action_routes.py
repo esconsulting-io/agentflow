@@ -20,7 +20,6 @@ def test_artifact_action_route_registry_declares_specialized_action_families():
         ("crm_change", ("apply",), "POST", "/{artifact_id}/crm-change/apply"),
         ("crm_change", ("discard",), "POST", "/{artifact_id}/review/discard"),
         ("draft_custom_field", ("create",), "POST", "/{artifact_id}/custom-field/create"),
-        ("draft_meeting_invite", ("schedule",), "POST", "/{artifact_id}/schedule-meeting"),
         ("podcast_episode", ("regenerate",), "POST", "/{artifact_id}/podcast-episode/regenerate"),
     }
 
@@ -35,7 +34,6 @@ def test_artifacts_router_registers_declarative_action_routes():
     assert "/artifacts/{artifact_id}/crm-batch-change/apply" in registered_paths
     assert "/artifacts/{artifact_id}/custom-field/create" in registered_paths
     assert "/artifacts/{artifact_id}/review/discard" in registered_paths
-    assert "/artifacts/{artifact_id}/schedule-meeting" in registered_paths
     assert "/artifacts/{artifact_id}/podcast-episode/regenerate" in registered_paths
 
 

@@ -1700,9 +1700,6 @@ def test_core_100_generation_is_deterministic_and_retires_onboarding_contract() 
     scenario_ids = [scenario["id"] for scenario in first]
     assert len(set(scenario_ids)) == 100
     assert {"core_kb_catalog_product_01", "core_kb_catalog_legal_01"} <= set(scenario_ids)
-    cached_handoff = next(scenario for scenario in first if scenario["id"] == "core_emails_cached_handoff_01")
-    assert cached_handoff["agent"] == "EmailsAgent"
-
     serialized = json.dumps({"scenarios": first, "fixture": fixture})
     for retired_value in (
         "kb-cs-001",

@@ -12,11 +12,9 @@ from framework.database.connection import get_database
 
 EXPECTED_DEFAULT_AGENTS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "MeetingsAgent": "038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
     "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
-    "EmailsAgent": "a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
 }
 

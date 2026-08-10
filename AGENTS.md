@@ -155,7 +155,7 @@ make db-shell     # psql shell
 | `framework/artifacts/follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `framework/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
 | `framework/services/agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |
-| `agents/__init__.py` | Agent factory registration (10 agents) |
+| `agents/__init__.py` | Agent factory registration (8 agents) |
 | `framework/bootstrap/startup.py` | Application startup and tenant pre-warm orchestration |
 | `framework/bootstrap/tenant_bootstrap.py` | Tenant system-data convergence |
 | `framework/agents/agent.py` | Base Agent class (~4295 lines) |
@@ -191,7 +191,6 @@ make db-shell     # psql shell
 | `framework/knowledge/knowledge_base.py` | ~1928 |
 | `framework/knowledge/vectordb/pgvector_db.py` | ~1765 |
 | `app/endpoints/artifacts.py` | ~1406 |
-| `app/endpoints/email_ai_drafting.py` | ~1257 |
 | `tools/records/records_tools.py` | ~1153 |
 
 These files have grown organically and are the main candidates for refactoring

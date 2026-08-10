@@ -243,8 +243,6 @@ def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
         if name
         in {
             "DefaultSubAgent",
-            "EmailsAgent",
-            "MeetingsAgent",
             "RecordsAgent",
             "ResearchAgent",
             "SlackAgent",
@@ -254,11 +252,6 @@ def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
     }
 
     assert "more than two searches" in configs["ResearchAgent"].description
-    assert (
-        "Use direct meeting tools only for a single bounded lookup you can answer immediately"
-        in configs["MeetingsAgent"].description
-    )
-    assert "Use direct email tools only for one bounded lookup" in configs["EmailsAgent"].description
     assert "Use direct task tools only for one bounded lookup" in configs["TasksAgent"].description
     assert "Use direct Slack tools only for one bounded lookup" in configs["SlackAgent"].description
     assert "Use direct record tools only for one bounded lookup" in configs["RecordsAgent"].description

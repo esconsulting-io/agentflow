@@ -24,9 +24,6 @@ app/endpoints/
   attachments.py         # File attachment handling
   approval.py            # Tool approval workflows
   s3_management.py       # S3 storage operations
-  email_ai_drafting.py   # AI drafting endpoints under /emails (draft-reply, draft-email)
-  emails.py              # Email endpoints (send/draft/query + GraphQL helpers)
-  meetings.py            # Meeting endpoints
   tasks.py               # Task endpoints
   questions.py           # Question endpoints
   settings.py            # Settings endpoints
@@ -71,7 +68,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,emails,files,knowledge-bases,llm,meetings,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*`, `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts

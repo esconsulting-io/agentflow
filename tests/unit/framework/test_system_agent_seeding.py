@@ -18,8 +18,6 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
         child_names.append(agent_data["name"])
 
     assert "RecordsAgent" in child_names
-    assert "MeetingsAgent" in child_names
-    assert "EmailsAgent" in child_names
 
 
 def test_agent_bootstrap_persists_capability_flags():

@@ -95,9 +95,8 @@ check `context.cancellation_token`.
   `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
   must not import from `app/`; `framework/bootstrap/` is the composition-root
   exception that imports concrete `agents/` and extension modules at startup.
-- `agents/` — concrete classes (`MainAgent`, `EmailsAgent`,
-  `MeetingsAgent`, `TasksAgent`, `RecordsAgent`, `ResearchAgent`,
-  `ModelCouncilAgent`). `agents/__init__.py` registers them with
+- `agents/` — concrete classes (`MainAgent`, `DefaultSubAgent`, `ModelCouncilAgent`, `RecordsAgent`,
+  `ResearchAgent`, `SlackAgent`, `SnowflakeAgent`, `TasksAgent`). `agents/__init__.py` registers them with
   `AgentFactory.register_implementation(...)`.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `framework.tools.discovery` at Phase 1 startup.

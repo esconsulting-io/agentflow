@@ -211,11 +211,7 @@ def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
 
 @pytest.mark.parametrize(
     ("agent_path", "expected_icon"),
-    (
-        ("agents/emails_agent.py", "email"),
-        ("agents/meetings_agent.py", "calendar_today"),
-        ("agents/slack_agent.py", "slack-agent"),
-    ),
+    (("agents/slack_agent.py", "slack-agent"),),
 )
 def test_communication_agents_use_product_identity_icons(agent_path: str, expected_icon: str) -> None:
     tree = ast.parse((_ROOT / agent_path).read_text(encoding="utf-8"), filename=agent_path)

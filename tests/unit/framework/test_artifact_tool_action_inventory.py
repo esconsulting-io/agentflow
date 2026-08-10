@@ -11,8 +11,6 @@ from framework.artifacts.specs import artifact_tool_action_configs_for_type
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 _PUBLIC_MUTATION_TOOL_MODULES = (
-    "tools.emails",
-    "tools.meetings",
     "tools.records",
     "tools.slack",
 )
@@ -48,9 +46,6 @@ def test_bundled_reviewed_tool_action_inventory_is_declared() -> None:
         },
         "draft_custom_field": {
             "create": ("create_custom_field",),
-        },
-        "draft_meeting_invite": {
-            "schedule": ("create_meeting",),
         },
     }
 

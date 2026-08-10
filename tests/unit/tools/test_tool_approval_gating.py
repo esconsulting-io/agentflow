@@ -61,11 +61,9 @@ def approval_context():
 
 
 def test_side_effecting_product_tools_require_approval():
-    from tools.emails import emails_tools
-    from tools.meetings import meetings_tools
     from tools.slack import slack_tools
 
-    modules = [emails_tools, meetings_tools, slack_tools]
+    modules = [slack_tools]
     tool_approval_by_name = {
         tool.name: tool.requires_approval()
         for module in modules
@@ -74,36 +72,17 @@ def test_side_effecting_product_tools_require_approval():
     }
 
     approval_required = {
-        "create_meeting",
-        "delete_meeting",
-        "edit_meeting_purpose",
-        "manage_email",
-        "manage_recording_bot",
         "post_meeting_notes_to_slack",
-        "send_email",
         "send_slack_dm",
         "send_slack_message",
-        "update_meeting",
     }
     approval_not_required = {
         "add_slack_reaction",
-        "check_availability",
-        "email_threads",
-        "emails",
         "find_slack_users",
-        "get_email",
-        "get_email_attachment",
-        "get_meeting_note",
         "get_slack_channel_history",
         "get_slack_thread_replies",
-        "get_thread_participants",
-        "get_transcript",
-        "get_transcript_summary",
         "list_slack_channels",
-        "meeting_purposes",
-        "search_meetings",
         "search_slack_messages",
-        "search_transcripts",
     }
 
     assert approval_required.isdisjoint(approval_not_required)

@@ -47,7 +47,7 @@ def test_user_created_agent_defaults_include_user_context_blocks() -> None:
 
 def test_system_worker_defaults_exclude_user_context_blocks() -> None:
     """Code worker sub-agents are not default-assigned the user-context set."""
-    names = _default_names("EmailsAgent")
+    names = _default_names("ResearchAgent")
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name not in names
 

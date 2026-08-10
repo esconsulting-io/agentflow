@@ -23,8 +23,6 @@ app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public
 app/schemas/               # Shared API request/response schemas not owned by a single router
 agents/                    # Agent implementations
   main_agent.py            # MainAgent — central orchestrator
-  meetings_agent.py        # MeetingsAgent — scheduling
-  emails_agent.py          # EmailsAgent — email workflows
   records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
@@ -67,11 +65,9 @@ tools/                     # Tool implementations by domain
   calls/                   # Call management
   conversations/           # Conversation tools
   data/                    # Data analysis
-  emails/                  # Email tools
   graphql/                 # GraphQL tools
   internal/                # Reasoning, planning, retrieval
   memory/                  # User memory tools
-  meetings/                # Meeting tools
   records/                 # Record management
   reminders/               # Reminder tools
   research/                # Research tools

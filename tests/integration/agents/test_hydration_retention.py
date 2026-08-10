@@ -36,7 +36,6 @@ import tools.calls.call_tools  # noqa: F401
 import tools.conversations.read_conversation  # noqa: F401
 import tools.conversations.search_current_conversation  # noqa: F401
 import tools.conversations.search_past_conversations  # noqa: F401
-import tools.emails.emails_tools  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
@@ -67,9 +66,7 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
 
 NON_EVICTABLE_ACTION_TOOL_NAMES: tuple[str, ...] = (
     "make_call",
-    "manage_email",
     "post_meeting_notes_to_slack",
-    "send_email",
     "send_slack_dm",
     "send_slack_message",
 )

@@ -30,7 +30,6 @@ CACHED_RESULT_DESCRIPTION_HINT = (
     "use get_cached_result(cache_id=...) for the full set."
 )
 CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id=...) with the returned cache_id for the full set."
-MEETING_SUMMARY_ATTENDEE_LIMIT = 12
 DEEP_RESEARCH_SUMMARY_CHARS = 2400
 DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
 
@@ -121,33 +120,6 @@ def _format_count_label(total: int, singular: str) -> str:
     return f"{total} {singular}s"
 
 
-def _summarize_emails(result: dict) -> dict:
-    summary = summarize_record_list(result, "emails")
-    summary["usage"] = CACHED_RESULT_USAGE_HINT
-    return summary
-
-
-def _meeting_summary_preview(meeting: Any) -> Any:
-    if not isinstance(meeting, dict):
-        return meeting
-
-    preview = dict(meeting)
-    attendees = meeting.get("attendees")
-    if isinstance(attendees, list) and len(attendees) > MEETING_SUMMARY_ATTENDEE_LIMIT:
-        preview["attendees"] = attendees[:MEETING_SUMMARY_ATTENDEE_LIMIT]
-    return preview
-
-
-def _summarize_meetings(result: dict) -> dict:
-    items = result.get("meetings", [])
-    fields = list(items[0].keys()) if items else []
-    return {
-        "total": _get_total(result, items),
-        "fields": fields,
-        "preview": [_meeting_summary_preview(item) for item in items[:3]],
-    }
-
-
 def _summarize_deep_research(result: Any) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {
@@ -173,10 +145,6 @@ def _summarize_deep_research(result: Any) -> dict[str, Any]:
         if value is not None:
             summarized[key] = value
     return summarized
-
-
-def _summarize_threads(result: dict) -> dict:
-    return summarize_record_list(result, "threads")
 
 
 def _summarize_slack_messages(result: dict, *, title: str, item_label: str) -> dict:
@@ -244,9 +212,6 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
-    "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
-    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),

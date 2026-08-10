@@ -1780,15 +1780,13 @@ async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(m
 
     middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_finalize"
     middleware.current_artifact_stream_status = "executing"
 
     with pytest.raises(RuntimeError, match="db write failed"):
-        await middleware._finalize_streaming_artifact(
-            "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body></draft_email>"
-        )
+        await middleware._finalize_streaming_artifact("<report><title>Hi</title><content>Hello</content></report>")
 
     assert middleware.current_artifact_stream_status == "executing"
 
@@ -1816,12 +1814,12 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
 
     middleware = ArtifactMiddleware(conversation_id="conv_partial_parse", message_id="msg_partial_parse")
     middleware.in_tag = True
-    middleware.tag_type = "draft_email"
-    middleware.tag_start = "<draft_email>"
+    middleware.tag_type = "report"
+    middleware.tag_start = "<report>"
     middleware.active_artifact_id = "art_partial_parse"
     middleware.current_artifact_stream_status = "executing"
     middleware.artifact_execution_marked = True
-    middleware.buffer = "<draft_email><subject>Hi"
+    middleware.buffer = "<report><title>Hi"
 
     def fake_parse(_artifact_type: str, _artifact_xml: str) -> dict:
         nonlocal parse_calls

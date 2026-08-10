@@ -7,11 +7,38 @@ from pathlib import Path
 from typing import Any, Callable
 
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid
-from tools.emails.emails_tools import _same_thread_reply_goal_wait
 
 OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
 
 ReadInteraction = Callable[..., dict[str, Any]]
+
+
+def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
+    """Build the email-reply wait fixture without importing an extension-owned tool."""
+    event_filter = {
+        "filters": [
+            {"field": "direction", "operator": "eq", "value": "INBOUND"},
+            {"field": "threadId", "operator": "eq", "value": thread_id},
+        ]
+    }
+    return {
+        "kind": "same_thread_email_reply",
+        "event_id": "mail.email_received",
+        "event_filter": event_filter,
+        "catalog_lookup": {"tool": "list_goal_wait_events", "event_id": "mail.email_received"},
+        "wait_for_any_branch": {
+            "id": "reply_received",
+            "label": "Inbound reply on this email thread",
+            "wait_type": "event",
+            "event_id": "mail.email_received",
+            "event_filter": event_filter,
+        },
+        "contract": (
+            "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
+            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "mail.email_received."
+        ),
+    }
 
 
 def _load_json(name: str) -> dict[str, Any]:

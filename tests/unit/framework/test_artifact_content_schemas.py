@@ -13,92 +13,9 @@ load_artifact_defaults()
 
 
 class TestCommunicationContentSchemas:
-    @pytest.mark.parametrize("missing_field", ["to", "subject", "body"])
-    def test_draft_email_requires_renderer_fields(self, missing_field: str):
-        content = {
-            "to": "alice@example.com",
-            "subject": "Quarterly update",
-            "body": "Here is the latest update.",
-        }
-        content.pop(missing_field)
-
-        assert get_content_schema("draft_email") is not None
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content("draft_email", content)
-
-    def test_draft_email_accepts_agent_and_editor_shapes(self):
-        agent_content = {
-            "to": "alice@example.com, bob@example.com",
-            "cc": "carol@example.com",
-            "subject": "Quarterly update",
-            "body": "Here is the latest update.",
-            "attachments": [
-                {
-                    "file_id": "file-report",
-                    "name": "Quarterly-report.pdf",
-                    "size": 2048,
-                    "type": "",
-                    "content_type": "application/pdf",
-                }
-            ],
-            "reply_to_email_id": "email-1",
-            "thread_id": "thread-1",
-        }
-        editor_content = {
-            "to": ["alice@example.com", "bob@example.com"],
-            "cc": [],
-            "bcc": [],
-            "subject": "Quarterly update",
-            "body": "<p>Here is the edited update.</p>",
-            "attachments": [
-                {
-                    "file_id": "file-report",
-                    "name": "Quarterly-report.pdf",
-                    "size": 2048,
-                    "type": "application/pdf",
-                }
-            ],
-        }
-
-        assert normalize_artifact_content("draft_email", agent_content)["to"] == agent_content["to"]
-        assert normalize_artifact_content("draft_email", editor_content)["to"] == editor_content["to"]
-
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content("draft_email", {**agent_content, "unsupported": True})
-
-    def test_draft_email_accepts_unresolved_structured_attachment(self):
-        content = {
-            "to": "alice@example.com",
-            "subject": "Quarterly update",
-            "body": "Here is the latest update.",
-            "attachments": [{"file_id": None, "name": "missing.pdf"}],
-        }
-
-        normalized = normalize_artifact_content("draft_email", content)
-
-        assert normalized["attachments"] == [
-            {
-                "file_id": None,
-                "name": "missing.pdf",
-                "size": None,
-                "type": None,
-                "content_type": None,
-            }
-        ]
-
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "draft_email",
-                {**content, "attachments": [{"file_id": "", "name": "missing.pdf"}]},
-            )
-
     @pytest.mark.parametrize(
         ("artifact_type", "content"),
         [
-            (
-                "draft_email",
-                {"to": "alice@example.com", "subject": "Quarterly update", "body": "Latest update."},
-            ),
             ("draft_slack_message", {"channel": "C123", "text": "Latest update."}),
         ],
     )

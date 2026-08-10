@@ -31,8 +31,6 @@ from framework.artifacts.summarizers import get_summarizer
 # In production this runs during tenant_bootstrap; tests don't hit that path.
 load_artifact_defaults()
 
-_summarize_draft_email = get_summarizer("draft_email")
-_summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")
 _summarize_draft_slack_message = get_summarizer("draft_slack_message")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
@@ -283,124 +281,6 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
     ]
 
 
-# ---------------------------------------------------------------------------
-# _summarize_draft_email
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeDraftEmail:
-    def test_full_content(self):
-        body = "Please find attached the Q2 report." * 20
-        content = {
-            "to": "alice@example.com",
-            "cc": "bob@example.com",
-            "bcc": "eve@example.com",
-            "subject": "Q2 Report",
-            "body": body,
-        }
-        result = _summarize_draft_email(content)
-        assert result["to"] == "alice@example.com"
-        assert result["cc"] == "bob@example.com"
-        assert result["bcc"] == "eve@example.com"
-        assert result["subject"] == "Q2 Report"
-        # Full body flows through verbatim so the agent can ground
-        # revise-in-place turns against its own prior output.
-        assert result["body_preview"] == body
-
-    def test_minimal_content(self):
-        result = _summarize_draft_email({"to": "a@b.com", "subject": "Hi"})
-        assert result["to"] == "a@b.com"
-        assert result["subject"] == "Hi"
-        assert result["cc"] is None
-        assert result["bcc"] is None
-        assert result["body_preview"] == ""
-
-    def test_empty_content(self):
-        result = _summarize_draft_email({})
-        assert result["title"] == "Untitled email"
-        assert result["to"] == "?"
-        assert result["subject"] == "Untitled email"
-        assert result["cc"] is None
-        assert result["bcc"] is None
-        assert result["body_preview"] == ""
-
-    def test_pathological_body_capped(self):
-        # Discovery imports ARTIFACT.py under a synthetic module name; reuse
-        # that import so the @artifact decorator doesn't fire twice and raise
-        # a duplicate-registration error.
-        import sys
-
-        artifact_module = sys.modules["framework.artifacts._discovered.draft_email"]
-        cap = artifact_module._MAX_BODY_PREVIEW_CHARS
-
-        body = "A" * (cap + 5_000)
-        result = _summarize_draft_email({"to": "a@b.com", "subject": "Big", "body": body})
-        # Pathological bodies (e.g. streamed-bug overflow, huge quoted reply
-        # chain) get truncated to the cap so they don't replay verbatim into
-        # every subsequent turn.
-        assert len(result["body_preview"]) == cap
-        assert result["body_preview"] == body[:cap]
-
-
-# ---------------------------------------------------------------------------
-# _summarize_draft_meeting_invite
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeDraftMeetingInvite:
-    def test_full_content(self):
-        content = {
-            "name": "Sprint Planning",
-            "startDateTime": "2026-04-10T09:00:00Z",
-            "endDateTime": "2026-04-10T10:00:00Z",
-            "attendeeEmails": ["alice@example.com", "bob@example.com"],
-            "description": "Weekly sprint planning session" * 20,
-        }
-        result = _summarize_draft_meeting_invite(content)
-        assert result["name"] == "Sprint Planning"
-        assert result["start"] == "2026-04-10T09:00:00Z"
-        assert result["end"] == "2026-04-10T10:00:00Z"
-        assert result["attendeeEmails"] == ["alice@example.com", "bob@example.com"]
-        assert len(result["description_preview"]) <= 200
-
-    def test_minimal_content(self):
-        result = _summarize_draft_meeting_invite({"name": "Standup", "startDateTime": "2026-04-10T09:00:00Z"})
-        assert result["name"] == "Standup"
-        assert result["start"] == "2026-04-10T09:00:00Z"
-        assert result["end"] is None
-        assert result["attendeeEmails"] is None
-        assert result["description_preview"] is None
-
-    def test_empty_content(self):
-        result = _summarize_draft_meeting_invite({})
-        assert result["title"] == "Untitled meeting"
-        assert result["name"] == "Untitled meeting"
-        assert result["start"] == "?"
-        assert result["end"] is None
-        assert result["description_preview"] is None
-
-    def test_saved_attachment_shape_matches_reviewed_action_shape(self):
-        from artifacts.draft_meeting_invite.schema import (
-            DraftMeetingInviteContent,
-            ReviewedMeetingInviteContent,
-        )
-
-        content = {
-            "name": "Sprint Planning",
-            "startDateTime": "2026-04-10T09:00:00Z",
-            "endDateTime": "2026-04-10T10:00:00Z",
-            "timezone": None,
-            "attendeeEmails": ["alice@example.com"],
-            "description": None,
-            "attachments": [{"file_id": "file-1"}],
-        }
-
-        assert DraftMeetingInviteContent.model_validate(content).model_dump(mode="json") == (
-            ReviewedMeetingInviteContent.model_validate(content).model_dump(mode="json")
-        )
-
-
-# ---------------------------------------------------------------------------
 # _summarize_draft_slack_message
 # ---------------------------------------------------------------------------
 
@@ -695,27 +575,6 @@ class TestSummarizeMotionHtmlCanvas:
 
 
 EXPECTED_ARTIFACTS = {
-    "draft_email": {
-        "label": "Email",
-        "icon": "email",
-        "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"sent": "sent_at"},
-        "requires_review": True,
-        "review_resolves_on": ("sent",),
-        "default_agents": ["MainAgent", "EmailsAgent"],
-        "display_mode": "panel",
-    },
-    "draft_meeting_invite": {
-        "label": "Meeting Invitation",
-        "icon": "calendar",
-        "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"scheduled": "scheduled_at"},
-        "requires_review": True,
-        "review_resolves_on": ("scheduled",),
-        "default_agents": ["MainAgent", "MeetingsAgent"],
-    },
     "draft_slack_message": {
         "label": "Slack Message",
         "icon": "chat",
@@ -767,7 +626,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Loaded",
         "in_progress_status": "Loading",
         "supports_streaming": False,
-        "default_agents": ["MainAgent", "MeetingsAgent"],
+        "default_agents": ["MainAgent"],
     },
     "magazine": {
         "label": "Magazine",
@@ -858,9 +717,7 @@ class TestArtifactDefaults:
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()
 
-        assert defaults["draft_email"].default_agents == ["MainAgent", "EmailsAgent"]
-        assert defaults["draft_meeting_invite"].default_agents == ["MainAgent", "MeetingsAgent"]
-        assert defaults["calendar"].default_agents == ["MainAgent", "MeetingsAgent"]
+        assert defaults["calendar"].default_agents == ["MainAgent"]
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):
@@ -929,9 +786,9 @@ class TestArtifactDefaults:
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_state("draft_email", index=0)
+            require_artifact_progress_state("draft_slack_message", index=0)
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_payload("art_1", "draft_email", index=0)
+            require_artifact_progress_payload("art_1", "draft_slack_message", index=0)
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             require_artifact_progress_state("html_canvas", index=-1)
         with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):
@@ -1047,19 +904,6 @@ class TestGroupBContentSchemas:
         normalized = normalize_artifact_content("report", {"content": "# Body"})
         assert normalized["content"] == "# Body"
         assert normalized["title"] == "Report"
-
-    def test_draft_meeting_invite_attendee_emails_generation_type(self):
-        assert get_content_schema("draft_meeting_invite") is not None
-        as_list = normalize_artifact_content(
-            "draft_meeting_invite",
-            {"name": "Sync", "attendeeEmails": ["a@example.com", "b@example.com"]},
-        )
-        assert as_list["attendeeEmails"] == ["a@example.com", "b@example.com"]
-        as_str = normalize_artifact_content(
-            "draft_meeting_invite",
-            {"name": "Sync", "attendeeEmails": "a@example.com,b@example.com"},
-        )
-        assert as_str["attendeeEmails"] == "a@example.com,b@example.com"
 
     def test_warehouse_query_result_ignores_additive_tool_keys(self):
         """A drift-additive key in the raw execute_sql payload must not break rendering.

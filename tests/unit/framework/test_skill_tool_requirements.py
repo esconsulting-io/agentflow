@@ -42,10 +42,8 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
     skills = {skill.name: skill for skill in load_skill_defaults(strict=True)}
     expected = {
         "atscale-bmw-plant-health-check",
-        "emails-agent-playbook",
         "goal-management",
         "html-canvas",
-        "meetings-agent-playbook",
         "motion-html-canvas",
         "podcast-production",
         "records-agent-playbook",

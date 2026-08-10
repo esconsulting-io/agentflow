@@ -1065,7 +1065,18 @@ async def test_user_content_update_validates_against_content_schema(
 async def test_user_content_update_canonicalizes_legacy_message_attachment_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    get_artifact_default("draft_email")
+    from pydantic import BaseModel
+
+    from framework.artifacts import specs
+    from framework.artifacts.message_attachments import MessageAttachmentContent
+
+    class MessageContent(BaseModel):
+        subject: str
+        body: str
+        attachments: list[MessageAttachmentContent] | None = None
+
+    artifact_type = "test_message_attachment_content"
+    monkeypatch.setitem(specs._CONTENT_SCHEMAS, artifact_type, MessageContent)
     content = {
         "to": "alice@example.com",
         "subject": "Quarterly update",
@@ -1079,7 +1090,7 @@ async def test_user_content_update_canonicalizes_legacy_message_attachment_field
             }
         ],
     }
-    db = _FakeContentDatabase(_content_artifact("draft_email", content))
+    db = _FakeContentDatabase(_content_artifact(artifact_type, content))
     _patch_artifact_service_database(monkeypatch, db)
 
     await ArtifactService.update_artifact_content_for_user(

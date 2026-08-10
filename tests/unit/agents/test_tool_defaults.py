@@ -3,8 +3,6 @@ from config.settings import MAIN_AGENT_NAME
 
 _DOMAIN_AGENT_NAMES = frozenset(
     {
-        "EmailsAgent",
-        "MeetingsAgent",
         "RecordsAgent",
         "ResearchAgent",
         "SlackAgent",
@@ -49,3 +47,29 @@ def test_extension_owned_task_tools_are_not_core_defaults() -> None:
     }
 
     assert all(task_tool_names.isdisjoint(tool_names) for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
+
+
+def test_extension_owned_email_and_meeting_tools_are_not_core_defaults() -> None:
+    tool_names = {
+        "check_availability",
+        "create_meeting",
+        "delete_meeting",
+        "edit_meeting_purpose",
+        "email_threads",
+        "emails",
+        "get_email",
+        "get_email_attachment",
+        "get_meeting_note",
+        "get_thread_participants",
+        "get_transcript",
+        "get_transcript_summary",
+        "manage_email",
+        "manage_recording_bot",
+        "meeting_purposes",
+        "search_meetings",
+        "search_transcripts",
+        "send_email",
+        "update_meeting",
+    }
+
+    assert all(tool_names.isdisjoint(defaults) for defaults in SYSTEM_AGENT_TOOL_DEFAULTS.values())

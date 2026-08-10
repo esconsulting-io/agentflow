@@ -3,12 +3,6 @@
 from __future__ import annotations
 
 MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
-    "draft_email": {"to": "a@b.com", "subject": "Hi", "body": "body"},
-    "draft_meeting_invite": {
-        "name": "Kickoff",
-        "startDateTime": "2026-01-01T00:00:00Z",
-        "endDateTime": "2026-01-01T01:00:00Z",
-    },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
     "draft_skill": {

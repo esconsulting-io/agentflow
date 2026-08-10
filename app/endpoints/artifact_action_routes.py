@@ -12,7 +12,6 @@ from pydantic import BaseModel
 
 from app.endpoints import (
     _artifact_crm_drafts as _crm_drafts,
-    _artifact_meeting_invite as _meeting_invite,
     _artifact_podcast_episode as _podcast,
     _artifact_tool_actions as _tool_actions,
     _podcast_voice_catalog as _voice_catalog,
@@ -138,24 +137,6 @@ async def create_custom_field_from_artifact(
     )
 
 
-async def schedule_meeting_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _meeting_invite.ScheduleMeetingFromArtifactRequest = Body(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _meeting_invite.ScheduleMeetingFromArtifactResponse:
-    """Schedule the authenticated user's exact reviewed meeting draft."""
-    from app.endpoints import artifacts
-
-    return await _meeting_invite.schedule_meeting_from_artifact(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
 async def discard_reviewed_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _tool_actions.ArtifactReviewDiscardRequest = Body(...),
@@ -210,13 +191,6 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
         endpoint=create_custom_field_from_artifact,
         response_model=_crm_drafts.CustomFieldCreateResponse,
         summary="Create a reviewed CRM custom-field artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="draft_meeting_invite",
-        action_names=("schedule",),
-        endpoint=schedule_meeting_from_artifact,
-        response_model=_meeting_invite.ScheduleMeetingFromArtifactResponse,
-        summary="Schedule a reviewed meeting-invite artifact.",
     ),
     _route_from_metadata(
         artifact_type="crm_batch_change",

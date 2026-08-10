@@ -782,14 +782,6 @@ class TestShippedSkillsHaveTags:
         )
         assert "do not produce a partial report" in body
 
-    def test_email_drafting_skill_binds_to_main_and_emails_agents(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
-        by_name = {skill.name: skill for skill in skills}
-
-        assert by_name["email-drafting"].default_agents == ["MainAgent", "EmailsAgent"]
-
     def test_workflow_authoring_skill_metadata_and_references(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 
@@ -839,8 +831,6 @@ class TestShippedSkillsHaveTags:
 
         assert "tasks-agent-playbook" not in by_name
         assert sorted(name for name, skill in by_name.items() if "agent-playbook" in skill.tags) == [
-            "emails-agent-playbook",
-            "meetings-agent-playbook",
             "records-agent-playbook",
             "snowflake-agent-playbook",
         ]

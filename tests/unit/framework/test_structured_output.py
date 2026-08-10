@@ -8,7 +8,6 @@ Covers every call site converted to `strict_json_schema` response_format:
   - KB preview suggestions (app.endpoints.knowledge_bases.preview)
   - enrichment processor dynamic schema (framework.knowledge.enrichment.processor)
   - deep_research helper + 5 phases (tools.research.deep_research)
-  - transcript_summary (tools.meetings)
   - xplor_contracts pipeline dynamic schema (clients.xplor_contracts.pipeline)
   - labeling templates strictness (framework.prompts.labeling_templates)
 
@@ -455,11 +454,6 @@ class TestLLMRecommendSchema:
                 "kb_description",
                 "metadata_suggestions",
             },
-        ),
-        (
-            "tools.meetings.transcript_summary",
-            "_TRANSCRIPT_SUMMARY_SCHEMA",
-            {"summary", "action_items", "risks"},
         ),
     ],
 )

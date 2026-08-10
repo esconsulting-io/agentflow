@@ -25,8 +25,6 @@ from app.endpoints.conversations import (
     router as conversations_router,
 )
 from app.endpoints.document_viewer import router as document_viewer_router
-from app.endpoints.email_ai_drafting import router as email_ai_drafting_router
-from app.endpoints.emails import router as emails_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
@@ -79,8 +77,6 @@ __all__ = [
     "universal_attachments_router",
     "agent_conversations_router",
     "conversations_router",
-    "email_ai_drafting_router",
-    "emails_router",
     "prompts_router",
     "prompt_blocks_router",
     "runtime_auth_router",
