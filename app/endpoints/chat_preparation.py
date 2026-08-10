@@ -124,6 +124,7 @@ _GATHER_TIMEOUT_KB_SEARCH = 10.0
 
 
 _GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY = 5
 
 
 _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
@@ -287,9 +288,15 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     if not sub_agent_ids:
         return []
 
+    load_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _load_one(sub_agent_id: str) -> Any:
+        async with load_semaphore:
+            return await parent_agent.get_sub_agent(sub_agent_id)
+
     results = await _with_timeout(
         asyncio.gather(
-            *(parent_agent.get_sub_agent(sub_agent_id) for sub_agent_id in sub_agent_ids),
+            *(_load_one(sub_agent_id) for sub_agent_id in sub_agent_ids),
             return_exceptions=True,
         ),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
@@ -304,6 +311,64 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
         if result is not None:
             loaded.append((sub_agent_id, result))
     return loaded
+
+
+async def _warm_sub_agent_prompt_blocks(
+    parent_agent: Any,
+    db_prompt_blocks: list[dict[str, Any]],
+    *,
+    eval_fixture_set: str | None,
+) -> None:
+    """Warm the prompt-block registry for this agent's sub-agents.
+
+    A sub-agent cannot reuse the root's prepared blocks — ``for_child_agent``
+    strips them, because a sub-agent has its own assigned set — and nothing
+    prebuilds a context snapshot keyed for it. So the first delegated call
+    builds its blocks inline, serially, inside the tool-call loop. Cold, that
+    build is slow enough that ``_prepare_request_context`` already wraps it in
+    a two-second timeout.
+
+    This runs the preloadable subset of those builds ahead of time so the
+    registry and its Redis-backed invalidation markers are warm by the time the
+    sub-agent is reached. It is deliberately fire-and-forget, and deliberately
+    started *after* preparation has finished its own reads: each tenant has a
+    small connection pool by design, so warming alongside preparation would put
+    background block builders in the same five-slot queue as the reads on the
+    critical path to the first token. A sub-agent cannot be invoked until the
+    root model has returned a tool call, so there is ample time either way.
+
+    If warming has not finished — or fails — the sub-agent builds its blocks
+    exactly as it does today.
+
+    Warming the registry rather than prebuilding snapshots is what keeps that
+    fallback intact: ``_prepare_request_context`` treats a ``None`` snapshot as
+    "the endpoint tried and failed, do not retry", so publishing a snapshot for
+    a build that timed out would leave the sub-agent with *no* blocks at all.
+    """
+    sub_agents = await _load_child_sub_agents(parent_agent)
+    warmup_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
+
+    async def _warm_one(sub_agent: Any) -> tuple[Any, list[dict[str, Any]]]:
+        async with warmup_semaphore:
+            return await _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs={},
+                preload_only=True,
+                label=f"sub_agent_prompt_block_warm:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+                eval_fixture_set=eval_fixture_set,
+            )
+
+    # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
+    # does not stop its siblings. Report the failures here because gathered
+    # exceptions do not surface to ``fire_and_forget``.
+    results = await asyncio.gather(
+        *(_warm_one(sub_agent) for _sub_agent_id, sub_agent in sub_agents),
+        return_exceptions=True,
+    )
+    for (sub_agent_id, _sub_agent), result in zip(sub_agents, results, strict=False):
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+            logger.warning(f"Could not warm prompt blocks for sub-agent {sub_agent_id!r}: {result}")
 
 
 async def _build_prompt_block_sources_for_agent(
@@ -1542,6 +1607,10 @@ async def _prepare_agent_chat_run(
     ) = gathered[: len(fixed_tasks)]
     archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
+    fire_and_forget(
+        _warm_sub_agent_prompt_blocks(agent, all_db_prompt_blocks, eval_fixture_set=eval_fixture_set),  # type: ignore[arg-type]
+        description="sub_agent_prompt_block_warm",
+    )
 
     (
         conversation_history,

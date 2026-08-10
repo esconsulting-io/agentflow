@@ -23,15 +23,11 @@ from app.endpoints.chat_configuration_events import (
     validate_applied_chat_configuration_changes,
 )
 from app.endpoints.chat_preparation import (
-    _GATHER_TIMEOUT_CONTEXT_BLOCKS,
     ChatRunPreparation,
-    _build_prompt_block_sources_for_agent,
     _cancel_and_drain_tasks,
-    _load_child_sub_agents,
     _prepare_active_goal_review_target,
     _prepare_agent_chat_run,
     _PreparedActiveGoal,
-    _with_required_timeout,
     refresh_active_goal_runtime_prompt_block,
 )
 from app.endpoints.conversations import _generate_title_background
@@ -51,7 +47,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.request_context import (
     resolve_request_tool_context_admin as _resolve_request_tool_context_admin,
-    set_request_tool_context as _set_request_tool_context,
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
@@ -78,13 +73,11 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
     require_conversation_agent_scope,
-    require_main_agent,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     get_current_principal,
-    get_current_user,
     security,
 )
 
@@ -2136,63 +2129,6 @@ async def _execute_prepared_run(
         # completes, persists the run, and drains on shutdown.
         _adopt_execution(f"client-disconnected non-stream {surface} execution {conversation_id}")
         raise
-
-
-# --- Context preload ---
-
-
-@router.post("/context/preload", summary="Preload Current User Context", operation_id="preload_current_user_context")
-async def preload_context(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-):
-    """Preload cacheable dynamic blocks for the current user.
-
-    Frontend calls this when the chat page opens so CRM profile, tasks,
-    and knowledge-base context data are cached before the first message.
-    """
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.user_id)
-
-    personalization_data = _extract_personalization(user_settings)
-    if personalization_data is not None:
-        set_personalization(personalization_data)
-
-    # Required for available_<r>s blocks' junction-grant query — without
-    # it they short-circuit to "" and the warm cache is empty.
-    agent = await require_main_agent()
-    if agent._db_agent_id:
-        set_agent_id(agent._db_agent_id)
-    set_agent_name(agent.name)
-
-    all_db_prompt_blocks = await _with_required_timeout(
-        load_db_prompt_blocks(None, include_disabled=True),
-        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-        "preload_context_prompt_block_rows",
-    )
-    root_task = asyncio.create_task(
-        _build_prompt_block_sources_for_agent(
-            agent,
-            prompt_configs={},
-            preload_only=True,
-            label="preload_context_blocks:MainAgent",
-            db_prompt_blocks=all_db_prompt_blocks,
-        )
-    )
-    sub_agent_tasks = [
-        asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs={},
-                preload_only=True,
-                label=f"preload_context_blocks:{sub_agent.name}",
-                db_prompt_blocks=all_db_prompt_blocks,
-            )
-        )
-        for sub_agent_id, sub_agent in await _load_child_sub_agents(agent)
-    ]
-    await asyncio.gather(root_task, *sub_agent_tasks)
-    return {"status": "ok"}
 
 
 # =============================================================================

@@ -449,6 +449,7 @@ async def build_context_blocks(
     "/{id}/context/preload",
     summary="Preload Context Blocks",
     operation_id="preload_agent_context_blocks",
+    deprecated=True,
 )
 async def preload_context_blocks(
     id: str = Path(..., description="The agent ID"),
@@ -456,7 +457,12 @@ async def preload_context_blocks(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
-    """Preload cacheable conversation context blocks for an agent with per-block status."""
+    """Preload cacheable conversation context blocks for an agent with per-block status.
+
+    Deprecated: the chat path warms these itself now. No caller exists in the
+    SPA or the API, in either repo's history — but that is not proof no deployed
+    client calls it, so it is deprecated rather than deleted.
+    """
     return await _build_context_blocks_response(
         agent_id=id,
         current_user=current_user,

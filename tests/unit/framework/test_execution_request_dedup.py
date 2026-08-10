@@ -2621,7 +2621,21 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_chat_preloads_only_root_prompt_block_snapshot(monkeypatch):
+async def test_chat_keeps_sub_agent_prompt_block_work_off_the_response_path(monkeypatch):
+    """Sub-agent prompt blocks are warmed in the background, never inline.
+
+    Originally this asserted the chat path touched sub-agents at all (#451,
+    "reduce hidden agent latency"). Warming them is what stops the first
+    delegated call building its blocks inline mid-turn, so the guard that still
+    matters is *where* the work happens: scheduled through ``fire_and_forget``,
+    so nothing about the response waits on it. Closing the scheduled coroutine
+    here proves it — the sub-agents are never touched while the response is
+    produced.
+
+    Snapshots stay root-only: a snapshot published for a build that failed
+    would read as "the endpoint tried, do not retry" and leave the sub-agent
+    with no blocks at all.
+    """
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
@@ -2633,6 +2647,15 @@ async def test_chat_preloads_only_root_prompt_block_snapshot(monkeypatch):
     load_db_prompt_blocks = AsyncMock(return_value=[])
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", load_db_prompt_blocks)
 
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    monkeypatch.setattr(prep_mod, "fire_and_forget", _capture_fire_and_forget)
+
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod),
         id="AnyAgent",
@@ -2641,6 +2664,7 @@ async def test_chat_preloads_only_root_prompt_block_snapshot(monkeypatch):
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert "sub_agent_prompt_block_warm" in scheduled
     fake_agent.list_sub_agent_ids.assert_not_called()
     fake_agent.get_sub_agent.assert_not_awaited()
     load_db_prompt_blocks.assert_awaited_once_with(None, include_disabled=True, include_all_dynamic_overrides=False)

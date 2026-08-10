@@ -502,10 +502,10 @@ class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
     The block cache is **process-local**: it lives in ``self._cache`` as an
-    in-memory dict. This means preloads from ``POST /api/v1/agent/context/preload``
-    only benefit subsequent requests that land on the **same worker** — under a
-    round-robin load balancer, the first chat request on a different worker
-    pays the cold-build cost even if context preload already ran elsewhere.
+    in-memory dict. This means explicit context preloads only benefit subsequent
+    requests that land on the **same worker** — under a round-robin load balancer,
+    the first chat request on a different worker pays the cold-build cost even if
+    context preload already ran elsewhere.
 
     The trade-off is deliberate: backing this with Redis would cross-pollinate
     tenants' contextvar state (scope allowlists, agent_id bindings) and
