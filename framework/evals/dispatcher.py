@@ -59,6 +59,7 @@ class FixtureInteraction:
     match_arguments: dict[str, Any] | None = None
     match_query_contains: str | None = None
     is_default: bool = False
+    raises: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         "match_arguments",
         "match_query_contains",
         "is_default",
+        "raises",
     }
     if set(item) - allowed or not {"tool", "arguments", "result", "access"} <= set(item):
         raise ValueError(f"interactions[{index}] has an invalid shape")
@@ -120,6 +122,12 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         raise ValueError(f"interactions[{index}] read interaction cannot update state")
     if is_default and arguments.get("_default") is not True:
         arguments = {**arguments, "_default": True}
+    raises = item.get("raises")
+    if raises is not None:
+        if not isinstance(raises, dict) or not isinstance(raises.get("error_type"), str):
+            raise ValueError(f"interactions[{index}] raises must include error_type")
+        if not isinstance(raises.get("message"), str):
+            raise ValueError(f"interactions[{index}] raises must include message")
     return FixtureInteraction(
         tool=tool,
         arguments=copy.deepcopy(arguments),
@@ -129,6 +137,7 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
         match_arguments=copy.deepcopy(match_arguments) if match_arguments is not None else None,
         match_query_contains=match_query_contains,
         is_default=is_default or arguments.get("_default") is True,
+        raises=copy.deepcopy(raises) if raises is not None else None,
     )
 
 
@@ -743,6 +752,25 @@ def _apply_task_state_to_result(
     return merged
 
 
+def _maybe_raise_fixture_error(
+    expected: FixtureInteraction,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> None:
+    if expected.raises is None:
+        return
+    template = expected.raises["message"]
+    try:
+        message = template.format(**arguments)
+    except KeyError:
+        message = template
+    raise FixtureDispatchError(
+        message,
+        tool_name=tool_name,
+        error_type=expected.raises["error_type"],
+    )
+
+
 def _apply_interaction(
     session: _FixtureSession,
     expected: FixtureInteraction,
@@ -751,6 +779,7 @@ def _apply_interaction(
     world: FixtureWorld,
     arguments: dict[str, Any],
 ) -> Any:
+    _maybe_raise_fixture_error(expected, tool_name, arguments)
     if expected.access == "write" and not expected.state_updates:
         raise FixtureDispatchError(
             f"Write tool {tool_name!r} has no fixture state transition.",

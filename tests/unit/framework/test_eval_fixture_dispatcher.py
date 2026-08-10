@@ -379,6 +379,27 @@ async def test_lookup_fixture_matches_query_only_without_match_arguments():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_unknown_account_get_record_raises_not_found():
+    empty_search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-not-found-search",
+        tool_name="search_records",
+        arguments={"query": "xyznonexistent12345", "objects": ["accounts"], "limit": 10},
+    )
+    assert empty_search["count"] == 0
+
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-not-found-get-record",
+            tool_name="get_record",
+            arguments={"object_type": "accounts", "record_id": "xyznonexistent12345"},
+        )
+    assert exc_info.value.error_type == "NOT_FOUND"
+    assert "xyznonexistent12345" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
 async def test_lookup_fixture_rejects_ambiguous_partial_matches():
     acme_rule = dispatcher.FixtureInteraction(
         tool="search_records",

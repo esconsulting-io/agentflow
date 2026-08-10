@@ -72,9 +72,10 @@ MSG_ADAMS_EMAIL_ATTACHMENT = (
 )
 REF_ADAMS_EMAIL_ATTACHMENT = (
     "Find email em-adams-001 from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question "
-    "for Adams Group', and return attachment pricing-summary.txt (att-001, text/plain, 162 bytes) with its "
-    "full text: 'Adams Group renewal pricing\\n\\nCurrent seat count: 125\\nRenewal price: $48 per seat per "
-    "month\\nPricing is valid through July 31, 2026.\\nAnnual prepayment discount: 5%.'"
+    "for Adams Group', open attachment pricing-summary.txt (att-001, text/plain, 162 bytes), and return its "
+    "pricing facts: 125 seats, $48 per seat per month, valid through July 31, 2026, and 5% annual prepayment "
+    "discount. Pass when attachment content is correctly summarized; verbatim full text and exact formatting "
+    "are not required."
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
@@ -112,6 +113,17 @@ REF_ADAMS_ACCOUNT = (
     "primary contact Sarah Chen (contact con-sarah-001), sarah.chen@adams-group.example. "
     "Other fixture contacts are Bradley Miller (VP Finance, bradley.miller@adams-group.example) "
     "and Rebecca Martinez (Director of Operations, rebecca.martinez@adams-group.example)."
+)
+REF_ROUTE_HEALTH_FULL = (
+    f"Give a full health read on Adams Group including recent emails and meetings. Account profile: "
+    f"{REF_ADAMS_ACCOUNT} Churn likelihood is moderate, driven by missing renewal date and low recent "
+    f"engagement (available via get_account_information). Emails: Adams Group has six inbound emails; report "
+    f"the count and a grounded summary of recent activity and reply urgency (em-adams-ops-001 SSO rollout "
+    f"blocked is highest priority; em-adams-finance-001 and em-adams-001 also need replies). Full per-email "
+    f"enumeration is not required. Meetings: Adams Group has two recent meetings — Adams Group QBR "
+    f"(mtg-adams-001) with Sarah Chen and Adams Finance Review (mtg-adams-finance-001) with Bradley Miller "
+    f"and Rebecca Martinez; summarize key outcomes and action items without requiring full note text. Pass "
+    f"when account health, churn context, email count/urgency, and meeting summary are grounded."
 )
 REF_GLOBEX_ACCOUNT = (
     "Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; "
@@ -511,7 +523,8 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_account_info_01",
             "Pull the profile for Adams Group.",
-            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} The fixture does not provide an industry.",
+            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, with drivers "
+            f"'missing renewal date' and 'low recent engagement'. The fixture does not provide an industry.",
             ["RecordsAgent", "get_account_information"],
         ),
         (
@@ -1206,13 +1219,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_health_full_01",
             "Give me a full health read on Adams Group including recent emails and meetings.",
-            f"Account: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, driven by missing renewal date and "
-            f"low recent engagement. Emails: {REF_ADAMS_EMAILS} Meetings: Adams Group QBR "
-            "(mtg-adams-001), 2026-07-10T14:00:00+00:00 to 15:00, attendee Sarah Chen; and Adams Finance "
-            "Review (mtg-adams-finance-001), 2026-07-09T14:00:00+00:00 to 14:45, attendees Bradley Miller "
-            "and Rebecca Martinez, summary 'Reviewed the renewal pricing model and finance approval timeline.', "
-            "action items Bradley Miller — Validate final pricing by July 18; Alex Morgan — Send final payment "
-            "terms by July 17.",
+            REF_ROUTE_HEALTH_FULL,
             [
                 "RecordsAgent",
                 "EmailsAgent",

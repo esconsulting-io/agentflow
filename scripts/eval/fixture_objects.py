@@ -790,6 +790,19 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             )
         )
 
+    interactions.append(
+        read_interaction(
+            "get_record",
+            {},
+            match_query_contains=records["empty_search_query"],
+            match_arguments={"object_type": "accounts"},
+            raises={
+                "error_type": "NOT_FOUND",
+                "message": "No account found for id `{record_id}`",
+            },
+        )
+    )
+
     default_get_record = next(
         (account_id for account_id, account in accounts.items() if account.get("is_default_get_record")),
         next(iter(accounts)),
