@@ -108,12 +108,6 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "summary": {"requested": 1, "succeeded": 1, "failed": 0},
         "results": [{"index": 0, "ok": True, "id": "contact-123", "name": "Maria Chen"}],
     },
-    "automation": {
-        "journeyUuid": "journey-123",
-        "name": "Hourly check-in",
-        "status": "ACTIVE",
-        "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
-    },
     "draft_plan": {
         "version": 1,
         "title": "My plan",

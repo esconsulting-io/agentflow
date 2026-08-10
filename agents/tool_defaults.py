@@ -14,7 +14,6 @@ agents with narrower contracts declare their exact tools instead.
 from config.settings import MAIN_AGENT_NAME
 from framework.extensions.contributions import extension_contribution_registry
 from framework.tools.catalog import PLANNING_TOOL_NAMES
-from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 _DEFAULT_AGENT_TOOLS = frozenset(
@@ -62,7 +61,6 @@ _DOMAIN_AGENT_TOOLS = _DEFAULT_SUB_AGENT_TOOLS - _WEB_WIKI_TOOL_NAMES
 
 SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     MAIN_AGENT_NAME: _DEFAULT_AGENT_TOOLS
-    | AUTOMATION_TOOL_NAMES
     | frozenset(PLANNING_TOOL_NAMES)
     | GOAL_STATE_TOOL_NAMES
     | {

@@ -11,7 +11,6 @@ from framework.tools.catalog import (
     is_default_for_new_agent,
     validate_tool_source,
 )
-from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 pytestmark = pytest.mark.unit
@@ -40,7 +39,6 @@ def test_tool_source_is_one_exact_four_value_contract() -> None:
 def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
     assert {
         "ask_question",
-        *AUTOMATION_TOOL_NAMES,
         "delete_wiki",
         "edit_wiki",
         "forget_memory",

@@ -4,7 +4,6 @@ from typing import Literal, cast
 
 from framework.extensions.contributions import extension_contribution_registry
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
-from tools.automation import AUTOMATION_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 ToolSource = Literal["system", "mcp_server", "toolkit", "custom"]
@@ -31,7 +30,6 @@ ARTIFACT_LOADER_TOOL_NAME = "load_artifact_spec"
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
-        *AUTOMATION_TOOL_NAMES,
         "delete_wiki",
         "edit_wiki",
         "forget_memory",

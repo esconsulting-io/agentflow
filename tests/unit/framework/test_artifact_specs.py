@@ -4,12 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.defaults import (
-    ArtifactBackendActionRoute,
-    ProgressPhrase,
-    get_artifact_default,
-    load_artifact_defaults,
-)
+from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
 from framework.artifacts.progress import (
     MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
     ArtifactProgressContractError,
@@ -39,7 +34,6 @@ load_artifact_defaults()
 _summarize_draft_email = get_summarizer("draft_email")
 _summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")
 _summarize_draft_slack_message = get_summarizer("draft_slack_message")
-_summarize_automation = get_summarizer("automation")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
@@ -142,14 +136,6 @@ def test_artifact_decorator_requires_synchronous_cache_ref_normalizer():
 
 def test_artifact_owned_policy_preserves_current_runtime_contracts():
     defaults = _by_name()
-
-    automation = defaults["automation"]
-    assert automation.llm_authored is False
-    assert automation.backend_action_routes["delete"] == ArtifactBackendActionRoute(
-        method="DELETE", path="/artifacts/{artifact_id}/automation"
-    )
-    assert "journeyUuid" in automation.server_managed_content_keys
-    assert "sync_status" in automation.server_managed_state_keys
 
     warehouse = defaults["warehouse_query_result"]
     assert warehouse.export_formats == frozenset({"csv", "xlsx"})
@@ -454,35 +440,6 @@ class TestSummarizeDraftSlackMessage:
 
 
 # ---------------------------------------------------------------------------
-# _summarize_automation
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeAutomation:
-    def test_active_with_next_run(self):
-        content = {
-            "journeyUuid": "journey-123",
-            "name": "Hourly check-in",
-            "status": "ACTIVE",
-            "route": "/agentic-playbooks/journey-123",
-            "nextRun": "2026-06-05T14:00:00Z",
-        }
-
-        result = _summarize_automation(content)
-
-        assert result["title"] == "Hourly check-in"
-        assert result["journey_uuid"] == "journey-123"
-        assert result["status"] == "ACTIVE"
-        assert result["route"] == "/agentic-playbooks/journey-123"
-        assert result["next_run"] == "2026-06-05T14:00:00Z"
-
-    def test_empty_content(self):
-        result = _summarize_automation({})
-        assert result["title"] == "Untitled automation"
-        assert result["status"] == "Unknown"
-
-
-# ---------------------------------------------------------------------------
 # _summarize_draft_plan
 # ---------------------------------------------------------------------------
 
@@ -769,18 +726,6 @@ EXPECTED_ARTIFACTS = {
         "review_resolves_on": ("sent", "scheduled"),
         "default_agents": ["MainAgent"],
         "display_mode": "panel",
-    },
-    "automation": {
-        "label": "Automation",
-        "icon": "agentic-playbook",
-        "default_status": "Draft",
-        "in_progress_status": "",
-        "actions": {},
-        "requires_review": False,
-        "review_resolves_on": (),
-        "default_agents": ["MainAgent"],
-        "backend_actions": ("update", "launch", "pause", "resume", "delete", "run_now"),
-        "supports_streaming": False,
     },
     "draft_plan": {
         "label": "Plan",

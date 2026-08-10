@@ -60,7 +60,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
     rendered = render_artifact_catalog(
         [
             _artifact("report", "Use when the user needs a polished report."),
-            _artifact("automation", "Produced by automation tools."),
             _artifact("draft_plan", "Produced by the planning tool."),
             _artifact("model_council", "Produced by the Model Council tool."),
             _artifact("model_election", "Produced by the Model Election tool."),
@@ -71,7 +70,6 @@ def test_available_artifacts_omits_tool_imperative_and_dormant_artifacts() -> No
 
     assert "<name>report</name>" in rendered
     for hidden_name in (
-        "automation",
         "draft_plan",
         "model_council",
         "model_election",

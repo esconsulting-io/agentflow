@@ -232,11 +232,11 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 ) -> None:
     spec = Artifact(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
-        description="Automation",
+        name="podcast_episode",
+        description="Podcast episode",
         body="",
-        label="Automation",
-        icon="agentic-playbook",
+        label="Podcast Episode",
+        icon="waveform-lines",
         default_status="Ready",
         in_progress_status="Generating",
     )
@@ -248,15 +248,13 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 
     result = await artifacts(db=object(), agent_id="agent-1")
 
-    assert result[0]["actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert result[0]["action_metadata"]["update"] == {
+    assert result[0]["actions"] == ["regenerate"]
+    assert result[0]["action_metadata"]["regenerate"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/automation",
+        "path": "/artifacts/{artifact_id}/podcast-episode/regenerate",
     }
-    assert result[0]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
-    assert result[0]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:

@@ -139,7 +139,6 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
 
 def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
     expected_names = (
-        "automation",
         "draft_artifact_renderer",
         "draft_plan",
         "draft_skill",
@@ -308,7 +307,7 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
     event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="event_fixture")
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
+        name="podcast_episode",
     )
 
     async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
@@ -334,25 +333,23 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         "triggers_follow_up": False,
     }
 
-    assert by_name["automation"]["actions"] == {}
-    assert by_name["automation"]["state_actions"] == {}
-    assert by_name["automation"]["backend_actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert by_name["automation"]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
-    assert by_name["automation"]["action_metadata"]["update"] == {
+    assert by_name["podcast_episode"]["actions"] == {}
+    assert by_name["podcast_episode"]["state_actions"] == {}
+    assert by_name["podcast_episode"]["backend_actions"] == ["regenerate"]
+    assert by_name["podcast_episode"]["action_names"] == ["regenerate"]
+    assert by_name["podcast_episode"]["action_metadata"]["regenerate"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/automation",
+        "path": "/artifacts/{artifact_id}/podcast-episode/regenerate",
     }
-    assert by_name["automation"]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
-    assert by_name["automation"]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="automation",
+        name="podcast_episode",
     )
 
     async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
@@ -366,7 +363,7 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
 
     assert response[0]["actions"] == {}
     assert response[0]["state_actions"] == {}
-    assert response[0]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
+    assert response[0]["action_names"] == ["regenerate"]
 
 
 @pytest.mark.asyncio

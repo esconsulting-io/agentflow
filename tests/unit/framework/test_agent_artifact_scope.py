@@ -52,7 +52,6 @@ async def test_resolve_allowed_artifact_types_uses_agent_catalog_and_request_sco
 @pytest.mark.asyncio
 async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(monkeypatch):
     non_llm_authored_types = {
-        "automation",
         "draft_plan",
         "model_council",
         "model_election",

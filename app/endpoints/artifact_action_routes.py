@@ -11,7 +11,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints import (
-    _artifact_automation as _automation,
     _artifact_crm_drafts as _crm_drafts,
     _artifact_meeting_invite as _meeting_invite,
     _artifact_podcast_episode as _podcast,
@@ -66,106 +65,6 @@ def _route_from_metadata(
         endpoint=endpoint,
         response_model=response_model,
         summary=summary,
-    )
-
-
-async def update_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _automation.UpdateAutomationFromArtifactRequest = Body(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Update a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.update_automation(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def launch_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Launch a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.launch_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def pause_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Pause a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.pause_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def resume_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Resume a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.resume_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def run_automation_now_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _automation.RunAutomationNowFromArtifactRequest | None = Body(default=None),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Queue an immediate run for a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.run_automation_now(
-        artifact_id=artifact_id,
-        body=body if body is not None else _automation.RunAutomationNowFromArtifactRequest(),
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def delete_automation_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _automation.AutomationFromArtifactResponse:
-    """Delete a workflow-owned automation from its artifact."""
-    from app.endpoints import artifacts
-
-    return await _automation.delete_automation(
-        artifact_id=artifact_id,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
     )
 
 
@@ -332,48 +231,6 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
         endpoint=discard_reviewed_artifact,
         response_model=_tool_actions.ArtifactReviewDiscardResponse,
         summary="Discard a reviewed artifact before its attached tool executes.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("update",),
-        endpoint=update_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Update an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("launch",),
-        endpoint=launch_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Launch an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("pause",),
-        endpoint=pause_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Pause an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("resume",),
-        endpoint=resume_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Resume an automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("run_now",),
-        endpoint=run_automation_now_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Run an automation now from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="automation",
-        action_names=("delete",),
-        endpoint=delete_automation_from_artifact,
-        response_model=_automation.AutomationFromArtifactResponse,
-        summary="Delete an automation from an artifact.",
     ),
     _route_from_metadata(
         artifact_type="podcast_episode",
