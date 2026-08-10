@@ -195,6 +195,18 @@ def _agent_selection_multiplier(config: dict[str, Any]) -> int:
     return 1
 
 
+def _repeat_count(config: dict[str, Any]) -> int:
+    raw = config.get("repeat")
+    if isinstance(raw, int) and raw >= 1:
+        return raw
+    if isinstance(raw, float) and raw.is_integer() and raw >= 1:
+        return int(raw)
+    if isinstance(raw, str) and raw.strip().isdigit():
+        value = int(raw.strip())
+        return value if value >= 1 else 1
+    return 1
+
+
 def _local_dataset_path(dataset_id: str) -> Path | None:
     root = PROJECT_ROOT / "eval_datasets"
     for candidate in (
@@ -266,13 +278,17 @@ def _iter_results_eval_ids(results_path: Path):
 def _expected_turn_counts(dataset_id: str, config: dict[str, Any]) -> dict[str, int]:
     datasets = _load_replay_datasets(dataset_id, config)
     agent_multiplier = _agent_selection_multiplier(config)
+    repeat = _repeat_count(config)
     if datasets:
-        return {dashboard_scenario_id(dataset.id): len(dataset.turns) * agent_multiplier for dataset in datasets}
+        return {
+            dashboard_scenario_id(dataset.id): len(dataset.turns) * agent_multiplier * repeat for dataset in datasets
+        }
 
     local_counts = _local_turn_counts(dataset_id)
     if local_counts:
         return {
-            dashboard_scenario_id(scenario_id): turns * agent_multiplier for scenario_id, turns in local_counts.items()
+            dashboard_scenario_id(scenario_id): turns * agent_multiplier * repeat
+            for scenario_id, turns in local_counts.items()
         }
     return {}
 
@@ -538,6 +554,10 @@ def _build_run_cmd(job: EvalJob, results_path: Path, config: dict[str, Any]) -> 
     concurrency = config.get("concurrency")
     if isinstance(concurrency, int) and concurrency > 1:
         cmd.extend(["--concurrency", str(concurrency)])
+
+    repeat = _repeat_count(config)
+    if repeat > 1:
+        cmd.extend(["--repeat", str(repeat)])
 
     server_wait = config.get("server_wait_seconds")
     if isinstance(server_wait, (int, float)) and server_wait >= 0:
@@ -809,7 +829,12 @@ def run_daemon(
             job = None
 
         if job:
-            print(f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'} tag={job.tag}")
+            repeat = _repeat_count(job.config)
+            repeat_label = f" repeat={repeat}" if repeat > 1 else ""
+            print(
+                f"Running job {job.id}: dataset={job.dataset_id} model={job.model or 'default'}"
+                f"{repeat_label} tag={job.tag}"
+            )
             try:
                 execute_job(client, job)
                 print(f"Job {job.id} finished")
