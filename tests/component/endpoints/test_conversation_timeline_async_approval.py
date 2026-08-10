@@ -6,7 +6,7 @@ import types
 import pytest
 
 from app.endpoints.conversations import _build_timeline_from_parts
-from framework.database.base import ConversationPartData
+from framework.database.base import ConversationPartData, ConversationRunData
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -457,6 +457,67 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
     assert end_event.get("metadata", {}).get("display_name") == "Cancelled"
     assert end_event.get("metadata", {}).get("execution_status") == "cancelled"
     assert end_event.get("content", {}).get("cancelled") is True
+
+
+@pytest.mark.core
+@pytest.mark.parametrize("status", ["queued", "running", "waiting_for_user"])
+def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monkeypatch, status):
+    warnings: list[str] = []
+    started_at = utc_now_naive()
+    parts = [
+        _part("user", 0, part_id="message_open", content="Do the thing", started_at=started_at),
+        _part("agent_text", 1, content="Working on it.", call_id="agent_open", started_at=started_at),
+    ]
+    run = ConversationRunData(
+        id="run_open",
+        conversation_id="conv_test",
+        message_id="message_open",
+        root_call_id="agent_open",
+        status=status,
+        started_at=started_at,
+        updated_at=started_at,
+    )
+    monkeypatch.setattr(
+        "framework.services.timeline_service.logger.warning",
+        lambda message, **_kwargs: warnings.append(str(message)),
+    )
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
+
+    assistant_message = next(message for message in messages if message.get("role") == "assistant")
+    assert assistant_message["metadata"] == {"root_call_id": "agent_open"}
+    assert warnings == []
+
+
+@pytest.mark.core
+def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypatch):
+    warnings: list[str] = []
+    started_at = utc_now_naive()
+    parts = [
+        _part("user", 0, part_id="message_complete", content="Do the thing", started_at=started_at),
+        _part("agent_text", 1, content="Done.", call_id="agent_complete", started_at=started_at),
+    ]
+    run = ConversationRunData(
+        id="run_complete",
+        conversation_id="conv_test",
+        message_id="message_complete",
+        root_call_id="agent_complete",
+        status="completed",
+        started_at=started_at,
+        updated_at=started_at,
+        completed_at=started_at,
+    )
+    monkeypatch.setattr(
+        "framework.services.timeline_service.logger.warning",
+        lambda message, **_kwargs: warnings.append(str(message)),
+    )
+
+    _build_timeline_from_parts(parts=parts, metrics=[], runs=[run])
+
+    assert warnings == [
+        "Missing execution metric for assistant turn (call_id=agent_complete): "
+        "Missing execution metric for assistant message metadata (call_id=agent_complete)"
+    ]
 
 
 @pytest.mark.core

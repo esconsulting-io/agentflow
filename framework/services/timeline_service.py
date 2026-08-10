@@ -16,6 +16,7 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
+    CONVERSATION_RUN_OPEN_STATUSES,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
@@ -1054,6 +1055,10 @@ class TimelineBuilder:
         is_cancelled_root = any((ap.status or "") in {"cancelled", "cancelled_partial"} for ap in all_agent_parts)
         error_agent_parts = [ap for ap in agent_parts if bool(ap.extra_metadata.get("is_error"))]
         is_error_root = bool(error_agent_parts)
+        run = self._runs_by_message_id.get(user_part.id) if user_part is not None else None
+        is_open_root = bool(
+            run is not None and run.root_call_id == root_call_id and run.status in CONVERSATION_RUN_OPEN_STATUSES
+        )
 
         # Collect execution parts (skip for background completion turns)
         exec_parts: list[ConversationPartData] = []
@@ -1079,6 +1084,7 @@ class TimelineBuilder:
             root_call_id,
             has_background_agent,
             is_error_root,
+            is_open_root,
         )
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
@@ -1373,8 +1379,11 @@ class TimelineBuilder:
         root_call_id: str | None,
         has_background_agent: bool,
         is_error_root: bool,
+        is_open_root: bool,
     ) -> dict[str, Any]:
         """Build assistant metadata, handling missing metrics gracefully."""
+        if metric is None and is_open_root:
+            return {}
         if has_background_agent or is_error_root:
             if metric is not None:
                 try:
