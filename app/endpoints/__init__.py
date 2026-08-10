@@ -42,6 +42,7 @@ from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
+from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
@@ -80,6 +81,7 @@ __all__ = [
     "prompts_router",
     "prompt_blocks_router",
     "runtime_auth_router",
+    "scheduled_jobs_internal_router",
     "settings_router",
     "slack_admin_router",
     "slack_events_router",

@@ -26,7 +26,7 @@ async def test_extension_scheduled_job_seed_is_set_based_idempotent_and_exact(
     specs = ({"job_type": _JOB_TYPE, "schedule": "0 6 * * *", "timezone": "UTC"},)
     next_run = datetime(2026, 8, 11, 6, tzinfo=timezone.utc)
     monkeypatch.setattr("framework.workers.scheduled_job_handlers.get_scheduled_job_specs", lambda: specs)
-    monkeypatch.setattr("framework.workers.scheduled_job_worker._calculate_next_run", lambda *_args: next_run)
+    monkeypatch.setattr("framework.utils.scheduled_job_time.calculate_next_run", lambda *_args: next_run)
 
     async with tenant_context(processing_tenant):
         database = await get_database()

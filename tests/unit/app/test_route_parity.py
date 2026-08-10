@@ -162,6 +162,25 @@ def test_llm_helper_assignment_route_contract(
     ) in route_tuples
 
 
+def test_scheduled_job_routes_remain_on_internal_surface(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    """Machine-only scheduled-job routes must not inherit the customer API prefix."""
+    assert (
+        "GET",
+        "/internal/scheduled-jobs",
+        "list_scheduled_jobs_internal",
+        None,
+    ) in route_tuples
+    assert (
+        "POST",
+        "/internal/scheduled-jobs/{job_type}/activate",
+        "activate_scheduled_job_internal",
+        None,
+    ) in route_tuples
+    assert not any(path.startswith("/api/v1/internal/scheduled-jobs") for _, path, _, _ in route_tuples)
+
+
 def test_agent_execution_routes_match_frozen_set():
     """The agent-execution route surface must equal the frozen contract exactly.
 

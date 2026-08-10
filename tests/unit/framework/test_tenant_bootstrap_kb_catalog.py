@@ -124,7 +124,7 @@ async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pyte
     monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr("framework.workers.scheduled_job_handlers.get_scheduled_job_specs", lambda: specs)
     monkeypatch.setattr(
-        "framework.workers.scheduled_job_worker._calculate_next_run",
+        "framework.utils.scheduled_job_time.calculate_next_run",
         lambda schedule, _timezone_name: datetime(2026, 8, 10, int(schedule.split()[1]), tzinfo=timezone.utc),
     )
 

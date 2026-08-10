@@ -45,6 +45,7 @@ from app.endpoints import (
     prompt_blocks_router,
     prompts_router,
     runtime_auth_router,
+    scheduled_jobs_internal_router,
     settings_router,
     skills_router,
     slack_admin_router,
@@ -653,6 +654,7 @@ _INTERNAL_ROUTERS = (
     goal_continuations_internal_router,
     internal_execution_router,
     llm_internal_router,
+    scheduled_jobs_internal_router,
     vapi_webhook_router,
 )
 

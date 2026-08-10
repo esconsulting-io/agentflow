@@ -434,8 +434,8 @@ async def _seed_scheduled_jobs(db: Any) -> int:
     every job at once on deploy.
     """
     from framework.database.connection import get_current_tenant
+    from framework.utils.scheduled_job_time import calculate_next_run
     from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
-    from framework.workers.scheduled_job_worker import _calculate_next_run
 
     tenant_id = get_current_tenant()
     if not tenant_id:
@@ -447,7 +447,7 @@ async def _seed_scheduled_jobs(db: Any) -> int:
             "job_type": spec["job_type"],
             "schedule": spec["schedule"],
             "timezone": spec["timezone"],
-            "next_run_at": _calculate_next_run(spec["schedule"], spec["timezone"]).isoformat(),
+            "next_run_at": calculate_next_run(spec["schedule"], spec["timezone"]).isoformat(),
         }
         for spec in specs
     ]

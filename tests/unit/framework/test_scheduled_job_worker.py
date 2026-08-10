@@ -150,7 +150,7 @@ async def test_claim_due_jobs_locks_and_keys_execution_by_scheduled_occurrence(m
     )
 
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
+    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
 
     async def _handler(_tenant_id, _config):
         return None
@@ -230,7 +230,7 @@ async def test_claim_due_jobs_leaves_config_shape_validation_to_poll_tenant(monk
     )
 
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
+    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
 
     async def _handler(_tenant_id, _config):
         return None
@@ -274,7 +274,7 @@ async def test_claim_due_jobs_rolls_back_when_advance_update_does_not_match(monk
     )
 
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
+    monkeypatch.setattr(scheduled_job_worker, "calculate_next_run", lambda _schedule, _tz: next_run)
 
     async def _handler(_tenant_id, _config):
         return None
