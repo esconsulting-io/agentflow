@@ -108,7 +108,7 @@ async def test_body_only_similarity_equals_raw_cosine():
             embeddings=[doc_emb],
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
         )
 
         # Non-zero title/field alphas even though NO title/field column exists:
@@ -172,7 +172,7 @@ async def test_high_title_low_body_chunk_is_recalled():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
             title_embeddings=title_embs,
         )
 
@@ -225,7 +225,7 @@ async def test_inner_ann_probe_is_hnsw_eligible():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
         )
 
         await db._ensure_pool()
@@ -272,7 +272,7 @@ async def test_keyword_uses_websearch_to_tsquery_and_semantics():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
         )
 
         results = await db._keyword_search("alpha bravo", top_k=10)
@@ -301,7 +301,7 @@ async def _insert_null_body_row(
             f"INSERT INTO {db.table_name} "
             f"(id, kb_id, document_id, chunk_index, source_file, s3_key, content, chunk_metadata, "
             f"embedding, embedding_dim, title_embedding) "
-            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/test/source.txt', $4, $5, NULL, $6, $7::vector)",
+            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/{db.kb_id}/source.txt', $4, $5, NULL, $6, $7::vector)",
             chunk_id,
             db.kb_id,
             f"null_body_{chunk_id}",
@@ -354,7 +354,7 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
+            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
             title_embeddings=title_embs,
         )
 

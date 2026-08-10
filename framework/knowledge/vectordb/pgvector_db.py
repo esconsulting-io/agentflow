@@ -27,6 +27,7 @@ from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
+from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
 
@@ -618,6 +619,9 @@ class PGVectorDB(HybridSearchMixin):
             raise ValueError("s3_key must be a non-empty, trimmed string")
         if not self.kb_id:
             raise ValueError("kb_id is required for document ingestion (got None)")
+        # Refuse fabricated or cross-KB keys at the write boundary so a caller
+        # cannot persist a source object outside this database's KB prefix.
+        validate_kb_source_object_key(batch.s3_key, kb_id=self.kb_id)
 
         embedding_dim = len(batch.embeddings[0])
         if any(len(embedding) != embedding_dim for embedding in batch.embeddings):

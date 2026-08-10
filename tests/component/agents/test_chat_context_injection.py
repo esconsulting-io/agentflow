@@ -91,7 +91,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
     kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
     kb._embedder = embedder
-    kb._upload_local_source_object = AsyncMock(return_value=f"tests/{kb.id}/source")
+    kb._upload_local_source_object = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source")
     try:
         await kb_registry.register(kb, auto_initialize=True)
         yield kb

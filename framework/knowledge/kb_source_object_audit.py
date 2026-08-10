@@ -11,10 +11,20 @@ from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from framework.knowledge.kb_source_objects import validate_kb_source_object_key
+from framework.knowledge.kb_source_objects import (
+    InvalidKBSourceObjectKeyError,
+    validate_kb_source_object_key,
+)
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 
-KBSourceObjectAuditStatus = Literal["ok", "missing_key", "inconsistent_keys", "missing_object", "storage_unavailable"]
+KBSourceObjectAuditStatus = Literal[
+    "ok",
+    "missing_key",
+    "invalid_key",
+    "inconsistent_keys",
+    "missing_object",
+    "storage_unavailable",
+]
 KBSourceObjectRepairAction = Literal["none", "refresh", "reingest", "retry_audit"]
 
 
@@ -108,7 +118,10 @@ async def _inspect_source(source: _PersistedDocumentSource, *, tenant_id: str) -
         status = "inconsistent_keys"
     else:
         try:
-            source_key = validate_kb_source_object_key(source.s3_key)
+            source_key = validate_kb_source_object_key(source.s3_key, kb_id=source.kb_id)
+        except InvalidKBSourceObjectKeyError:
+            # Fabricated pre-upload keys (URL-/path-shaped) — detect without HeadObject.
+            status = "invalid_key"
         except ValueError:
             status = "missing_key"
         else:

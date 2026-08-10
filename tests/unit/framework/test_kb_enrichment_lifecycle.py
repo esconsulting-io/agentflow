@@ -1032,6 +1032,10 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
     assert fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"] == (
         "knowledge_bases/kb-id/website-document.txt"
     )
+    persisted_key = fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"]
+    assert "://" not in persisted_key
+    assert "https://" not in persisted_key
+    assert persisted_key == upload_source.return_value
 
 
 @pytest.mark.asyncio
@@ -1040,13 +1044,13 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
     kb = KnowledgeBase(name="kb", description="test", tenant="tenant-a")
     kb._db_backed = True
     fake_s3 = MagicMock()
-    fake_s3.upload_bytes = AsyncMock(return_value="knowledge_bases/kb-id/source.txt")
+    fake_s3.upload_bytes = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
 
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: fake_s3)
 
     s3_key = await kb._upload_source_bytes("source content", filename="source.txt", content_type="text/plain")
 
-    assert s3_key == "knowledge_bases/kb-id/source.txt"
+    assert s3_key == f"knowledge_bases/{kb.id}/source.txt"
     fake_s3.upload_bytes.assert_awaited_once_with(
         b"source content",
         "knowledge_bases",

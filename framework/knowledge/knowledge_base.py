@@ -342,7 +342,7 @@ class KnowledgeBase:
             original_filename=file_path.name,
         )
         try:
-            return validate_kb_source_object_key(s3_key)
+            return validate_kb_source_object_key(s3_key, kb_id=self.id)
         except ValueError as exc:
             raise RuntimeError(
                 f"KnowledgeBase '{self.id}' received an invalid source object key for '{file_path.name}'"
@@ -364,7 +364,7 @@ class KnowledgeBase:
             content_type=content_type,
         )
         try:
-            return validate_kb_source_object_key(s3_key)
+            return validate_kb_source_object_key(s3_key, kb_id=self.id)
         except ValueError as exc:
             raise RuntimeError(
                 f"KnowledgeBase '{self.id}' received an invalid source object key for '{filename}'"
