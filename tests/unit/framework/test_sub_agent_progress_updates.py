@@ -40,7 +40,6 @@ async def test_builtin_sub_agents_declare_progress_phrases() -> None:
     from agents.records_agent import RecordsAgent
     from agents.research_agent import ResearchAgent
     from agents.slack_agent import SlackAgent
-    from agents.snowflake_agent import SnowflakeAgent
     from agents.tasks_agent import TasksAgent
 
     sub_agent_classes = (
@@ -48,7 +47,6 @@ async def test_builtin_sub_agents_declare_progress_phrases() -> None:
         RecordsAgent,
         ResearchAgent,
         SlackAgent,
-        SnowflakeAgent,
         TasksAgent,
     )
 

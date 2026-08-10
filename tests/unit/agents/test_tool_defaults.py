@@ -6,7 +6,6 @@ _DOMAIN_AGENT_NAMES = frozenset(
         "RecordsAgent",
         "ResearchAgent",
         "SlackAgent",
-        "SnowflakeAgent",
         "TasksAgent",
     }
 )

@@ -100,8 +100,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_url_context",
     },
     "SlackAgent": _DOMAIN_AGENT_TOOLS,
-    "SnowflakeAgent": _DOMAIN_AGENT_TOOLS
-    | {"describe_table", "execute_sql", "list_schemas", "search_tables", "validate_sql"},
     "TasksAgent": _DOMAIN_AGENT_TOOLS,
 }
 

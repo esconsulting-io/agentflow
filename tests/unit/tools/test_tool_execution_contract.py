@@ -634,7 +634,6 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
 
     assert target_agents <= set(AgentFactory.list_implementations())
     assert MAIN_AGENT_NAME in target_agents
-    assert "SnowflakeAgent" in target_agents
     assert "ModelCouncilAgent" not in target_agents
 
 

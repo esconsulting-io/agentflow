@@ -37,7 +37,6 @@ static_block(
         "ResearchAgent",
         "RecordsAgent",
         "TasksAgent",
-        "SnowflakeAgent",
         "SlackAgent",
     ],
     description=(

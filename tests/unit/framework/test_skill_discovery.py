@@ -832,5 +832,4 @@ class TestShippedSkillsHaveTags:
         assert "tasks-agent-playbook" not in by_name
         assert sorted(name for name, skill in by_name.items() if "agent-playbook" in skill.tags) == [
             "records-agent-playbook",
-            "snowflake-agent-playbook",
         ]

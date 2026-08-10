@@ -126,8 +126,9 @@ static_block(
     description=(
         "Delegate object-shaped Syncly CRM work for Salesforce/HubSpot/CRM record lookup across accounts, "
         "opportunities, and contacts, plus fields, views, metrics attached to records, or approved record writes. "
-        "Use direct record tools only for one bounded lookup. Prefer SnowflakeAgent for analytical aggregations, time "
-        "series, ad-hoc joins, or schema exploration. Writes run through Syncly GraphQL/warehouse mutations, not a "
+        "Use direct record tools only for one bounded lookup. Prefer a configured analytical warehouse specialist for "
+        "aggregations, time series, ad-hoc joins, or schema exploration. Writes run through Syncly GraphQL/warehouse "
+        "mutations, not a "
         "direct CRM client, and include record creation, updates, mapped field updates, deletes, batch changes, "
         "custom-field creation, account-owner changes, and contact-account changes."
     ),

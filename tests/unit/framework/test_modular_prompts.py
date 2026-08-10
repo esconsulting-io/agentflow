@@ -101,7 +101,6 @@ class TestBuildPrompt:
             for agent_name, implementation in registered_implementations.items()
             if any(tool.name == ask_question_tool_name for tool in code_tools_for_agent(agent_name))
         }
-        assert "SnowflakeAgent" in question_agent_names
         assert explicit_agent_names <= question_agent_names
 
         for agent_name in sorted(question_agent_names):

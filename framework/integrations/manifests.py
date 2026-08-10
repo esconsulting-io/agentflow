@@ -478,58 +478,6 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             ),
         ),
     ),
-    "snowflake": IntegrationManifest(
-        provider_id="snowflake",
-        display_name="Snowflake",
-        category="warehouse_analytics",
-        description=("Tenant Snowflake warehouse analytics through the managed read-only key-pair connector."),
-        auth_scheme="key_pair",
-        credential_mode="managed_key_pair",
-        docs_url="https://docs.snowflake.com/en/user-guide/key-pair-auth",
-        probe=None,
-        capabilities=(
-            "warehouse_analytics",
-            "schema_discovery",
-            "schema_inspection",
-            "sql_validation",
-            "read_only_sql_execution",
-        ),
-        fields=(),
-        agent_bindings=(
-            IntegrationAgentBinding(
-                agent_name="SnowflakeAgent",
-                binding_type="sub_agent",
-                parent_agent_name="MainAgent",
-            ),
-        ),
-        tool_bindings=(
-            IntegrationToolBinding(
-                tool_name="list_schemas",
-                agent_name="SnowflakeAgent",
-                capability="schema_discovery",
-            ),
-            IntegrationToolBinding(
-                tool_name="search_tables",
-                agent_name="SnowflakeAgent",
-                capability="schema_discovery",
-            ),
-            IntegrationToolBinding(
-                tool_name="describe_table",
-                agent_name="SnowflakeAgent",
-                capability="schema_inspection",
-            ),
-            IntegrationToolBinding(
-                tool_name="validate_sql",
-                agent_name="SnowflakeAgent",
-                capability="sql_validation",
-            ),
-            IntegrationToolBinding(
-                tool_name="execute_sql",
-                agent_name="SnowflakeAgent",
-                capability="read_only_sql_execution",
-            ),
-        ),
-    ),
     "slack_agent": IntegrationManifest(
         provider_id="slack_agent",
         display_name="Slack",

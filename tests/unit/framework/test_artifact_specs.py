@@ -654,7 +654,7 @@ class TestArtifactDefaults:
         defaults = _by_name()
 
         assert defaults["calendar"].default_agents == ["MainAgent"]
-        assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
+        assert defaults["warehouse_query_result"].default_agents == ["MainAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):
         missing = sorted(name for name, spec in _by_name().items() if spec.default_agents and not spec.body.strip())
