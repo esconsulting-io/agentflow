@@ -1409,7 +1409,7 @@ def test_normalize_fixture_lookup_arguments_maps_contact_uuid():
     from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 
     world = dispatcher.FixtureWorld(
-        fixture_set="lookup-normalize-test",
+        fixture_set="core",
         format_version=2,
         initial_state={
             "accounts": {"acc-pinnacle-001": {"name": "Pinnacle Logistics"}},
@@ -1433,7 +1433,7 @@ def test_normalize_fixture_lookup_arguments_survives_malformed_record_maps():
     from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 
     world = dispatcher.FixtureWorld(
-        fixture_set="lookup-normalize-bad-state",
+        fixture_set="core",
         format_version=2,
         initial_state={"accounts": {"acc-1": {"name": "Broken"}}},
         interactions=(),

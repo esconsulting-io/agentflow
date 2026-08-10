@@ -1690,9 +1690,13 @@ class Tool(Executable):
             args.pop(param_name, None)
 
         if eval_fixture_set is not None:
-            from framework.evals.fixture_accounts import normalize_eval_tool_args
+            from framework.evals.dispatcher import resolve_fixture_tool_arguments
 
-            args = normalize_eval_tool_args(self.name, args)
+            args = resolve_fixture_tool_arguments(
+                fixture_set=eval_fixture_set,
+                tool_name=self.name,
+                arguments=args,
+            )
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)

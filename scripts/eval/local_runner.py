@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 from dataclasses import dataclass
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -54,25 +55,6 @@ UPLOAD_RUN_ID_RE = re.compile(r"Uploaded run ([^\s]+) to")
 # Matches dashboard ids (foo__root_mainagent_t0) and bundled local paths
 # (local/core_100/foo__root_mainagent_t0).
 _RESULTS_EVAL_ID_RE = re.compile(r"^.+__root_[a-zA-Z0-9-]+_t\d+$")
-
-# Fixture sets for hosted datasets when running locally (deterministic, no GraphQL).
-DATASET_FIXTURE_SETS: dict[str, str] = {
-    "core_100": "core",
-    "core_workflows": "core",
-    "misdirection_15": "misdirection",
-    "demo_smoke": "demo",
-    "local_demo_smoke": "demo",
-    "automated_evals": "core",
-}
-
-# Bundled datasets avoid live dashboard fetches during replay/judge (local .env often
-# points EVALS_DASHBOARD_URL at prod, which breaks unauthenticated scenario loads).
-LOCAL_DATASET_FILES: dict[str, str] = {
-    "core_100": "eval_datasets/local/core_100.json",
-    "misdirection_15": "eval_datasets/local/misdirection_15.json",
-    "demo_smoke": "eval_datasets/local/demo_smoke.json",
-    "local_demo_smoke": "eval_datasets/local/demo_smoke.json",
-}
 
 STALE_JOB_MINUTES = 10
 
@@ -189,6 +171,25 @@ def _hostname() -> str:
 DEFAULT_EVAL_AGENT_NAME = "MainAgent"
 
 
+@lru_cache(maxsize=1)
+def _load_registered_eval_fixture_sets() -> None:
+    """Load configured extension callbacks once so their fixture packs are visible."""
+    from config import settings as config_settings
+    from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+    from framework.extensions.loader import load_extensions
+
+    register_builtin_eval_fixture_sets()
+    if config_settings.AGENTFLOW_EXTENSION_MODULES:
+        load_extensions(config_settings.AGENTFLOW_EXTENSION_MODULES, raise_on_failure=True)
+
+
+def _registered_dataset(dataset_id: str) -> tuple[str, Path | None] | None:
+    from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+
+    _load_registered_eval_fixture_sets()
+    return eval_fixture_set_registry.resolve_dataset(dataset_id)
+
+
 def _agent_selection_multiplier(config: dict[str, Any]) -> int:
     """Dashboard eval jobs always replay MainAgent once per scenario."""
     _ = config
@@ -208,11 +209,12 @@ def _repeat_count(config: dict[str, Any]) -> int:
 
 
 def _local_dataset_path(dataset_id: str) -> Path | None:
-    root = PROJECT_ROOT / "eval_datasets"
-    for candidate in (
-        root / "local" / f"{dataset_id}.json",
-        root / "scheduled" / f"dataset_{dataset_id}.json",
-    ):
+    registered = _registered_dataset(dataset_id)
+    candidates = []
+    if registered is not None and registered[1] is not None:
+        candidates.append(registered[1])
+    candidates.append(PROJECT_ROOT / "eval_datasets" / "scheduled" / f"dataset_{dataset_id}.json")
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
@@ -244,11 +246,9 @@ def _load_replay_datasets(dataset_id: str, config: dict[str, Any]):
     if isinstance(dataset_file, str) and dataset_file.strip():
         return load_local_eval_scenarios(dataset_file.strip())
 
-    relative = LOCAL_DATASET_FILES.get(dataset_id)
-    if relative:
-        bundled = PROJECT_ROOT / relative
-        if bundled.is_file():
-            return load_local_eval_scenarios(str(bundled))
+    registered = _registered_dataset(dataset_id)
+    if registered is not None and registered[1] is not None:
+        return load_local_eval_scenarios(str(registered[1]))
 
     try:
         return load_eval_scenarios(dataset_id)
@@ -398,19 +398,24 @@ def _resolve_base_url(config: dict[str, Any]) -> str:
 def _resolve_fixture_set(job: EvalJob, config: dict[str, Any]) -> str | None:
     raw = config.get("fixture_set")
     if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return DATASET_FIXTURE_SETS.get(job.dataset_id)
+        fixture_set = raw.strip()
+        from framework.extensions.eval_fixture_sets import eval_fixture_set_registry
+
+        _load_registered_eval_fixture_sets()
+        eval_fixture_set_registry.require(fixture_set)
+        return fixture_set
+    registered = _registered_dataset(job.dataset_id)
+    return registered[0] if registered is not None else None
 
 
 def _resolve_dataset_file(job: EvalJob, config: dict[str, Any]) -> str | None:
     raw = config.get("dataset_file")
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
-    relative = LOCAL_DATASET_FILES.get(job.dataset_id)
-    if not relative:
+    registered = _registered_dataset(job.dataset_id)
+    if registered is None or registered[1] is None:
         return None
-    path = PROJECT_ROOT / relative
-    return str(path) if path.is_file() else None
+    return str(registered[1])
 
 
 def _subprocess_env(config: dict[str, Any]) -> dict[str, str]:

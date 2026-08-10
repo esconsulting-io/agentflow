@@ -500,8 +500,56 @@ Supported extension capabilities are:
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
+| Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Extension eval fixture packs
+
+Extensions can package named deterministic fixture worlds without adding their
+identifiers to the internal eval endpoint or local dashboard runner. Register
+the pack from the extension's explicit callback:
+
+```python
+from pathlib import Path
+
+from framework.extensions import (
+    EvalFixtureDataset,
+    EvalFixtureSetContribution,
+    register_eval_fixture_set,
+)
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def register() -> None:
+    register_eval_fixture_set(
+        EvalFixtureSetContribution(
+            name="customer",
+            fixture_root=PACKAGE_ROOT / "eval_fixtures" / "customer",
+            datasets=(
+                EvalFixtureDataset(
+                    id="customer_smoke",
+                    scenario_file=PACKAGE_ROOT / "eval_datasets" / "customer_smoke.json",
+                ),
+            ),
+        )
+    )
+```
+
+`fixture_root` is an absolute packaged directory containing `world.v1.json`.
+Dataset ids are optional aliases used by the local runner; a scenario file is
+optional when the dashboard remains the scenario source. Fixture-set names and
+dataset ids are globally unique, and duplicates fail deterministically.
+
+Customer-specific packs may additionally provide typed hooks for fixture-key
+resolution, reference clock/prompt guidance, live-versus-fixture tool policy,
+and provider-neutral external-operation dispatch. Hooks run in the eval process
+only, must be deterministic and bounded, and must not perform remote I/O. The
+external-operation hook returns `None` when it does not own an operation. Keep
+the descriptor module side-effect-free: migration discovery imports descriptors
+but never invokes `register()`, so it cannot install fixture packs or execute
+their hooks.
 
 ### Extension database migrations
 

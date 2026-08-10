@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from framework.context.tool_context import get_conversation_id
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
 from framework.evals.context import active_fixture_set, active_live_external_tool
 from framework.evals.dispatcher import (
     fixture_workflow_instance_exists,
@@ -15,6 +17,11 @@ from framework.evals.dispatcher import (
 )
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid
 from framework.exceptions import ToolError
+from framework.extensions.eval_fixture_sets import (
+    EvalFixtureExternalOperationRequest,
+    EvalFixtureSetError,
+    eval_fixture_set_registry,
+)
 
 _COMPANY_NEWS_GRAPHQL_OPERATIONS = frozenset(
     {
@@ -44,6 +51,34 @@ async def maybe_serve_fixture_graphql(
     fixture_set = active_fixture_set()
     if fixture_set is None:
         return None
+    register_builtin_eval_fixture_sets()
+    contribution = eval_fixture_set_registry.get(fixture_set)
+    if contribution is None or contribution.external_operation_dispatcher is None:
+        return None
+    result = await contribution.external_operation_dispatcher(
+        EvalFixtureExternalOperationRequest(
+            fixture_set=fixture_set,
+            transport="graphql",
+            operation_name=operation_name,
+            payload=variables,
+            tool_name=tool_name,
+        )
+    )
+    if result is not None and not isinstance(result, Mapping):
+        raise EvalFixtureSetError("eval fixture external_operation_dispatcher must return a mapping or None")
+    return dict(result) if result is not None else None
+
+
+async def serve_builtin_fixture_external_operation(
+    request: EvalFixtureExternalOperationRequest,
+) -> dict[str, Any] | None:
+    """Serve the current core packs through the provider-neutral extension hook."""
+    if request.transport != "graphql":
+        return None
+    fixture_set = request.fixture_set
+    operation_name = request.operation_name
+    variables = dict(request.payload) if request.payload is not None else None
+    tool_name = request.tool_name
 
     if operation_name in _GOAL_WORKFLOW_GRAPHQL_OPERATIONS:
         return await _serve_goal_workflow_operation(
@@ -250,4 +285,4 @@ def _serve_company_news_writeback(variables: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-__all__ = ["maybe_serve_fixture_graphql"]
+__all__ = ["maybe_serve_fixture_graphql", "serve_builtin_fixture_external_operation"]

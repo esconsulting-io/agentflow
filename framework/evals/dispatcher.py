@@ -7,6 +7,7 @@ format_version 2: lookup matching by tool + arguments (exact, partial, or defaul
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 import copy
 from dataclasses import dataclass, field
 import json
@@ -14,8 +15,15 @@ from pathlib import Path
 import time
 from typing import Any
 
-from framework.evals.fixture_accounts import resolve_fixture_account_key, resolve_fixture_record_key
+from framework.evals.builtin_fixture_sets import register_builtin_eval_fixture_sets
+from framework.evals.fixture_accounts import resolve_fixture_account_key
 from framework.exceptions import ToolExecutionError
+from framework.extensions.eval_fixture_sets import (
+    EvalFixtureArgumentPhase,
+    EvalFixtureArgumentRequest,
+    EvalFixtureSetError,
+    eval_fixture_set_registry,
+)
 
 _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
@@ -142,8 +150,11 @@ def _load_world(fixture_set: str) -> FixtureWorld:
     cached = _world_cache.get(fixture_set)
     if cached is not None:
         return cached
-    path = _FIXTURE_ROOT / fixture_set / "world.v1.json"
+    register_builtin_eval_fixture_sets()
     try:
+        contribution = eval_fixture_set_registry.get(fixture_set)
+        fixture_root = contribution.fixture_root if contribution is not None else _FIXTURE_ROOT / fixture_set
+        path = fixture_root / "world.v1.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ValueError(f"Unknown eval fixture set {fixture_set!r}") from exc
@@ -173,36 +184,48 @@ def fixture_set_includes_tool(fixture_set: str, tool_name: str) -> bool:
     return tool_name in _load_world(fixture_set).known_tools
 
 
+def resolve_fixture_tool_arguments(*, fixture_set: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Apply a fixture pack's pre-schema identifier mapping, when declared."""
+    world = _load_world(fixture_set)
+    contribution = eval_fixture_set_registry.require(fixture_set)
+    if contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=fixture_set,
+            phase=EvalFixtureArgumentPhase.PRE_VALIDATION,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
+
+
 def _normalize_fixture_lookup_arguments(
     world: FixtureWorld,
     arguments: dict[str, Any],
+    *,
+    tool_name: str = "",
 ) -> dict[str, Any]:
     """Map canonical eval UUIDs back to fixture keys for interaction lookup."""
-    args = dict(arguments)
-    state = world.initial_state
-    if not isinstance(state, dict):
-        return args
-
-    accounts = state.get("accounts")
-    contacts = state.get("contacts")
-    lookup_targets: list[tuple[str, dict[str, Any] | None]] = [
-        ("account_id", accounts if isinstance(accounts, dict) else None),
-        ("record_id", accounts if isinstance(accounts, dict) else None),
-        ("contact_id", contacts if isinstance(contacts, dict) else None),
-    ]
-    for key, records in lookup_targets:
-        if records is None:
-            continue
-        value = args.get(key)
-        if not isinstance(value, str):
-            continue
-        try:
-            resolved = resolve_fixture_record_key(value, records=records)
-        except Exception:  # noqa: BLE001 - skip normalization when fixture record map is malformed
-            continue
-        if resolved is not None:
-            args[key] = resolved
-    return args
+    contribution = eval_fixture_set_registry.get(world.fixture_set)
+    if contribution is None or contribution.key_resolver is None:
+        return dict(arguments)
+    resolved = contribution.key_resolver(
+        EvalFixtureArgumentRequest(
+            fixture_set=world.fixture_set,
+            phase=EvalFixtureArgumentPhase.LOOKUP,
+            tool_name=tool_name,
+            arguments=arguments,
+            initial_state=world.initial_state,
+        )
+    )
+    if not isinstance(resolved, Mapping):
+        raise EvalFixtureSetError("eval fixture key_resolver must return a mapping")
+    return dict(resolved)
 
 
 def _prune_sessions(now: float) -> None:
@@ -816,7 +839,7 @@ async def dispatch_fixture_tool(
         expected = _lookup_interaction(
             world,
             tool_name,
-            _normalize_fixture_lookup_arguments(world, arguments),
+            _normalize_fixture_lookup_arguments(world, arguments, tool_name=tool_name),
         )
         if expected is None and tool_name == "get_task":
             task_id = arguments.get("uuid")
@@ -861,6 +884,7 @@ __all__ = [
     "fixture_workflow_instance_exists",
     "get_fixture_initial_state_value",
     "register_fixture_workflow_instance",
+    "resolve_fixture_tool_arguments",
     "get_fixture_account_snapshot",
     "reset_fixture_runtime_for_testing",
 ]
