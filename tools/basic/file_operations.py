@@ -78,6 +78,7 @@ MAX_FILE_START_LINE = 2_147_483_647
 MAX_DIRECTORY_ENTRIES = int(os.getenv("AGENTFLOW_FILE_TOOL_MAX_DIRECTORY_ENTRIES", "200"))
 MAX_ATTACHMENT_SEARCH_CHARS = 200
 MAX_ATTACHMENT_CONVERSATION_ID_CHARS = 256
+MAX_ATTACHMENT_FILE_ID_CHARS = 36
 MAX_ATTACHMENT_SEARCH_LIMIT = 50
 ALLOWED_FILE_EXTENSIONS = frozenset(
     ext.strip().lower()
@@ -96,6 +97,7 @@ FileToolMaxLines = Annotated[int, Field(ge=0, le=MAX_FILE_MAX_LINES)]
 FileToolStartLine = Annotated[int, Field(ge=1, le=MAX_FILE_START_LINE)]
 AttachmentSearchText = Annotated[str, Field(max_length=MAX_ATTACHMENT_SEARCH_CHARS)]
 AttachmentConversationId = Annotated[str, Field(max_length=MAX_ATTACHMENT_CONVERSATION_ID_CHARS)]
+AttachmentFileId = Annotated[str, Field(max_length=MAX_ATTACHMENT_FILE_ID_CHARS)]
 AttachmentSearchLimit = Annotated[int, Field(ge=1, le=MAX_ATTACHMENT_SEARCH_LIMIT)]
 
 
@@ -933,8 +935,11 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
     name="search_attachments",
     label="Search Attachments",
     description=(
-        "Search uploaded file attachments by name, type, or conversation. "
-        "Shows rich metadata including file IDs, sizes, and summaries."
+        "Find uploaded attachments by filename substring (query), file_type, or conversation, "
+        "or look up one by file_id (UUID). "
+        "query is filename text only — never a file UUID (use file_id, or read_file for content). "
+        "Empty filters list up to `limit` attachments (default 10, max "
+        f"{MAX_ATTACHMENT_SEARCH_LIMIT}). Returns metadata; use read_file(file_id) for contents."
     ),
     tags=["file", "attachment", "search", "upload"],
     group="File Operations",
@@ -944,92 +949,129 @@ async def search_attachments(
     query: AttachmentSearchText = "",
     file_type: AttachmentSearchText = "",
     attachment_conversation_id: AttachmentConversationId = "",
+    file_id: AttachmentFileId = "",
     limit: AttachmentSearchLimit = 10,
 ) -> str:
-    """Search for uploaded file attachments matching the criteria.
+    """Search or look up uploaded file attachments.
 
     Args:
-        query: Search query for file names (optional)
-        file_type: Filter by file type (.pdf, .csv, .txt, .docx, etc.)
-        attachment_conversation_id: Filter by conversation ID
-        limit: Maximum number of results to return (default: 10)
+        query: Filename substring. Empty string lists up to ``limit`` (with other filters empty).
+            Do not pass a UUID here — use ``file_id`` or ``read_file``.
+        file_type: Filter by extension (.pdf, .csv, …). Empty = any.
+        attachment_conversation_id: Filter by conversation. Empty = any.
+        file_id: Exact attachment UUID. Do not combine with query/filters.
+        limit: Max results for list/search (default 10, max
+            ``MAX_ATTACHMENT_SEARCH_LIMIT``). Unused for ``file_id`` lookup.
 
     Returns:
-        List of matching attachments with metadata
-
-    Examples:
-        # Find all uploaded files
-        search_attachments()
-
-        # Search for files by name
-        search_attachments("sales")
-
-        # Filter by file type
-        search_attachments(file_type=".csv")
-
-        # Search in specific conversation
-        search_attachments(attachment_conversation_id="conv-123")
+        Matching attachment metadata as a formatted string.
     """
+    tool_name = "search_attachments"
     try:
         query = _validate_text_field(
             query,
             field_name="query",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
             reject_surrounding_whitespace=True,
         )
         file_type = _validate_text_field(
             file_type,
             field_name="file_type",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
             reject_surrounding_whitespace=True,
         )
         attachment_conversation_id = _validate_text_field(
             attachment_conversation_id,
             field_name="attachment_conversation_id",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
+            reject_surrounding_whitespace=True,
+        )
+        file_id = _validate_text_field(
+            file_id,
+            field_name="file_id",
+            tool_name=tool_name,
+            max_chars=MAX_ATTACHMENT_FILE_ID_CHARS,
             reject_surrounding_whitespace=True,
         )
         limit = validate_integer_range(
             limit,
             field_name="limit",
-            tool_name="search_attachments",
+            tool_name=tool_name,
             minimum=1,
             maximum=MAX_ATTACHMENT_SEARCH_LIMIT,
         )
+
         tenant_id = get_tenant_id()
         if not tenant_id:
-            raise ToolError(tool_name="search_attachments", message="Tenant context is required")
+            raise ToolError(tool_name=tool_name, message="Tenant context is required")
 
-        # Extract agent_id from context if available (will be passed by framework)
-        # For now, we'll search across all agents
-        results = await search_attachment_files(
-            query=query,
-            file_type=file_type,
-            conversation_id=attachment_conversation_id,
-            agent_id="",  # Empty means search all agents
-            limit=limit,
-            tenant=tenant_id,
-        )
-        results = await _filter_authorized_attachment_results(results)
+        if file_id:
+            if query or file_type or attachment_conversation_id:
+                raise ToolError(
+                    tool_name=tool_name,
+                    message="file_id cannot be combined with query, file_type, or attachment_conversation_id",
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            if not UUID_PATTERN.match(file_id):
+                raise ToolError(
+                    tool_name=tool_name,
+                    message="file_id must be an attachment UUID",
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            metadata = await get_attachment_metadata(file_id, tenant=tenant_id)
+            if not metadata:
+                raise ToolError(
+                    tool_name=tool_name,
+                    message=f"Attachment not found for file_id '{file_id}'",
+                    error_type="NOT_FOUND",
+                    is_retryable=False,
+                )
+            await _require_attachment_read_access(metadata, file_id=file_id, tool_name=tool_name)
+            results = [metadata]
+        else:
+            if query and UUID_PATTERN.match(query):
+                raise ToolError(
+                    tool_name=tool_name,
+                    message=(
+                        "query is filename-substring search only. "
+                        f"To look up attachment UUID '{query}', pass file_id='{query}'. "
+                        f"To read its contents, call read_file('{query}')."
+                    ),
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                )
+            results = await search_attachment_files(
+                query=query,
+                file_type=file_type,
+                conversation_id=attachment_conversation_id,
+                agent_id="",
+                limit=limit,
+                tenant=tenant_id,
+            )
+            results = await _filter_authorized_attachment_results(results)
 
         if not results:
-            if query or file_type or attachment_conversation_id:
+            if not query and not file_type and not attachment_conversation_id:
                 return (
-                    f"No attachments found matching your criteria. Search parameters: "
-                    f"query='{query}', file_type='{file_type}', "
-                    f"attachment_conversation_id='{attachment_conversation_id}'"
+                    f"No file attachments are visible (limit={limit}). "
+                    "Upload files first, or raise limit if more may exist."
                 )
-            else:
-                return "No file attachments have been uploaded yet. Upload files first to see them here."
+            return (
+                f"No attachments found matching your criteria (limit={limit}). "
+                f"Search parameters: query={query!r}, file_type={file_type!r}, "
+                f"attachment_conversation_id={attachment_conversation_id!r}"
+            )
 
-        # Format results with rich metadata
-        result_lines = [f"Found {len(results)} attachment(s):\n"]
-
+        if file_id:
+            result_lines = ["Found 1 attachment:\n"]
+        else:
+            result_lines = [f"Found {len(results)} attachment(s) (limit={limit}):\n"]
         for i, file_info in enumerate(results, 1):
-            # Format file size
             size = file_info["file_size"]
             estimated_tokens = file_info.get("estimated_tokens")
             tokens_display = f"{estimated_tokens:,}" if isinstance(estimated_tokens, int) else "unknown"
@@ -1042,26 +1084,22 @@ async def search_attachments(
             else:
                 size_str = f"{size / (1024 * 1024 * 1024):.1f}GB"
 
-            # Format upload date
             upload_date = file_info["uploaded_at"][:19].replace("T", " ")
-
             result_lines.append(
                 f"{i}. **{file_info['original_name']}** ({file_info['file_type']})\n"
-                f"   📄 File ID: `{file_info['file_id']}`\n"
-                f"   📊 Size: {size_str} (~{tokens_display} tokens)\n"
-                f"   📝 Summary: {file_info['summary']}\n"
-                f"   📅 Uploaded: {upload_date}\n"
+                f"   File ID: `{file_info['file_id']}`\n"
+                f"   Size: {size_str} (~{tokens_display} tokens)\n"
+                f"   Summary: {file_info['summary']}\n"
+                f"   Uploaded: {upload_date}\n"
             )
-
-        result_lines.append('\n💡 **Tip**: Use `read_file("<file_id>")` to read any of these files.')
-
+        result_lines.append('Use read_file("<file_id>") to read any of these files.')
         return "\n".join(result_lines)
 
     except ToolError:
         raise
     except Exception as e:
         logger.error(f"Error searching attachments: {e}")
-        raise ToolError(tool_name="search_attachments", message=f"Error searching attachments: {e}") from e
+        raise ToolError(tool_name=tool_name, message=f"Error searching attachments: {e}") from e
 
 
 async def _write_file(path: str, content: str) -> str:
