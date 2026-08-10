@@ -567,10 +567,10 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
         _part(
             "phase_request",
             1,
-            call_id="a_failed:phase:1:open_model_stream",
+            call_id="a_failed:phase:1:prepare_model_stream",
             parent_call_id="a_failed",
             root_call_id="a_failed",
-            tool_name="open_model_stream",
+            tool_name="prepare_model_stream",
             status="completed",
             input_data={"model": "openai/gpt-5.4"},
             started_at=phase_started,
@@ -582,32 +582,32 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
             },
             extra_metadata={
                 "trace_phase": True,
-                "phase_name": "open_model_stream",
+                "phase_name": "prepare_model_stream",
                 "role": "phase",
                 "call_type": "phase",
                 "executable_type": "phase",
-                "executable_name": "open_model_stream",
+                "executable_name": "prepare_model_stream",
             },
         ),
         _part(
             "phase_response",
             2,
-            part_id="a_failed:phase:1:open_model_stream__response",
-            call_id="a_failed:phase:1:open_model_stream",
+            part_id="a_failed:phase:1:prepare_model_stream__response",
+            call_id="a_failed:phase:1:prepare_model_stream",
             parent_call_id="a_failed",
             root_call_id="a_failed",
-            tool_name="open_model_stream",
+            tool_name="prepare_model_stream",
             status="completed",
             output_data={"duration": 1.5, "success": True},
             completed_at=phase_completed,
             duration_ms=1500,
             extra_metadata={
                 "trace_phase": True,
-                "phase_name": "open_model_stream",
+                "phase_name": "prepare_model_stream",
                 "role": "phase",
                 "call_type": "phase",
                 "executable_type": "phase",
-                "executable_name": "open_model_stream",
+                "executable_name": "prepare_model_stream",
             },
         ),
         _part(
@@ -628,7 +628,7 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
     assistant = next(m for m in messages if m.get("role") == "assistant")
     events = assistant.get("unifiedEvents") or []
 
-    phase_events = [event for event in events if event.get("call_id") == "a_failed:phase:1:open_model_stream"]
+    phase_events = [event for event in events if event.get("call_id") == "a_failed:phase:1:prepare_model_stream"]
     assert {event["type"] for event in phase_events} == {"start", "end"}
     assert all(event["metadata"]["trace_phase"] is True for event in phase_events)
     assert all(event["metadata"]["show_in_timeline"] is False for event in phase_events if event["type"] == "start")

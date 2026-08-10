@@ -89,9 +89,9 @@ async def _drain_agent_chat(agent: Agent, context: ExecutionContext, events: lis
 def _open_stream_attempts(events: list) -> int:
     for event in events:
         phase_name = event.metadata.additional_data.get("phase_name") if event.metadata else None
-        if event.type == EventType.END and phase_name == "open_model_stream":
+        if event.type == EventType.END and phase_name == "prepare_model_stream":
             return event.content["result"]["attempts"]
-    raise AssertionError("expected open_model_stream end event")
+    raise AssertionError("expected prepare_model_stream end event")
 
 
 @pytest.mark.asyncio

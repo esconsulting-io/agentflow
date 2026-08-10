@@ -1,7 +1,7 @@
 """TTFT: pre-first-token trace-phase persistence must be dispatched in the
 background, not awaited on the event-stream critical path.
 
-The ``build_model_request`` / ``open_model_stream`` phases end before the
+The ``build_model_request`` / ``prepare_model_stream`` phases end before the
 first content delta is yielded, so awaiting their DB write inline gates the
 first token on a sequential round-trip.
 ``_dispatch_trace_phase_completion`` fires the write through

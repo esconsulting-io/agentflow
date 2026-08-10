@@ -2767,12 +2767,16 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         assert call.kwargs["num_retries"] == 0
         assert "stream_timeout" not in call.kwargs
 
-    open_diagnostics = response_metadata["_trace_diagnostics"]["open_model_stream"]
-    assert open_diagnostics["fields"]["retry_attempt_count"] == 3
-    assert open_diagnostics["fields"]["retry_backoff_ms"] >= 0
-    span_names = [span["name"] for span in open_diagnostics["spans"]]
-    assert span_names.count("provider_stream_open") == 3
-    assert span_names.count("llm_semaphore_wait") == 3
+    prepare_diagnostics = response_metadata["_trace_diagnostics"]["prepare_model_stream"]
+    assert prepare_diagnostics["fields"]["retry_attempt_count"] == 3
+    assert prepare_diagnostics["fields"]["retry_backoff_ms"] >= 0
+    prepare_span_names = [span["name"] for span in prepare_diagnostics["spans"]]
+    assert prepare_span_names.count("llm_semaphore_wait") == 3
+    # The provider call is its own section so the agent can replay it as a
+    # sibling phase instead of a child of preparation.
+    assert prepare_span_names.count("provider_stream_open") == 0
+    provider_diagnostics = response_metadata["_trace_diagnostics"]["provider_stream_open"]
+    assert [span["name"] for span in provider_diagnostics["spans"]] == ["provider_stream_open"] * 3
 
     # Slot fully released after success path completes.
     await _assert_semaphore_permits(service._llm_semaphore, 1)
@@ -2813,7 +2817,7 @@ async def test_create_chat_completion_stream_records_response_diagnostics(servic
     assert mock_litellm.acompletion.await_count == 1
 
     diagnostics = response_metadata["_trace_diagnostics"]
-    assert "open_model_stream" in diagnostics
+    assert "prepare_model_stream" in diagnostics
     stream_fields = diagnostics["stream_model_response"]["fields"]
     assert stream_fields["operation"] == "chat_completion"
     assert stream_fields["effective_model"] == "openai/gpt-5.4"

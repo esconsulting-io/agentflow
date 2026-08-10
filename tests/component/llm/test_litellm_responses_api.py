@@ -3006,7 +3006,7 @@ class TestCreateResponse:
             assert call_kwargs["max_output_tokens"] == 96
             assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
             assert call_kwargs["reasoning_effort"] == "none"
-            fields = response_metadata["_trace_diagnostics"]["open_model_stream"]["fields"]
+            fields = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["fields"]
             assert fields["reasoning_disabled_reason"] == "low_reasoning_tight_output_budget"
 
     @pytest.mark.asyncio

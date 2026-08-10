@@ -202,19 +202,19 @@ def test_diagnostic_span_preserves_result_set_inside_context():
 
     with litellm_service._diagnostic_span(
         response_metadata,
-        "open_model_stream",
+        "prepare_model_stream",
         "model_policy",
         "Model policy",
     ) as span:
         assert span is not None
         span["result"] = {"effective_model": "openai/gpt-5.4"}
 
-    [recorded_span] = response_metadata["_trace_diagnostics"]["open_model_stream"]["spans"]
+    [recorded_span] = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["spans"]
     assert recorded_span["result"] == {"effective_model": "openai/gpt-5.4"}
 
 
 def test_diagnostic_span_allows_missing_response_metadata():
-    with litellm_service._diagnostic_span(None, "open_model_stream", "model_policy", "Model policy") as span:
+    with litellm_service._diagnostic_span(None, "prepare_model_stream", "model_policy", "Model policy") as span:
         assert span is None
 
 

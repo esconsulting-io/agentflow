@@ -156,7 +156,8 @@ REFLECTION_TOOL_NAME = "reflection"
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
-_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
+_PROVIDER_STREAM_OPEN_DIAGNOSTIC = "provider_stream_open"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
@@ -181,26 +182,13 @@ def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -
     return f"seg_{segment}_{seq_value}_{digest}"
 
 
-def _parse_trace_diagnostic_datetime(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
-
-
 def _trace_diagnostic_section(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
-    diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-    if not isinstance(diagnostics, dict):
-        return {}
-    section = diagnostics.get(section_name)
-    return section if isinstance(section, dict) else {}
+    """One ``_diagnostic_span`` section, or ``{}`` when the LLM service recorded none."""
+    return response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY, {}).get(section_name, {})
 
 
 def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
-    fields = _trace_diagnostic_section(response_metadata, section_name).get("fields")
-    return dict(fields) if isinstance(fields, dict) else {}
+    return _trace_diagnostic_section(response_metadata, section_name).get("fields", {})
 
 
 def _stream_diagnostics_metadata(
@@ -225,51 +213,53 @@ def _empty_response_retry_status_content(attempt: int) -> dict[str, Any]:
     }
 
 
+def _provider_call_started_at(response_metadata: dict[str, Any]) -> datetime | None:
+    """When the provider call began, or ``None`` if preparation failed before reaching it.
+
+    The open loop is sequential, so the first recorded span is the first attempt.
+    """
+    spans = _trace_diagnostic_section(response_metadata, _PROVIDER_STREAM_OPEN_DIAGNOSTIC).get("spans", [])
+    return datetime.fromisoformat(spans[0]["started_at"]) if spans else None
+
+
 def _trace_diagnostic_phase_events(
     context: ExecutionContext,
     *,
-    parent_phase: TracePhase,
+    parent_phase: TracePhase | None,
     response_metadata: dict[str, Any],
     section_name: str,
 ) -> list[Event]:
-    spans = _trace_diagnostic_section(response_metadata, section_name).get("spans")
-    if not isinstance(spans, list):
-        return []
+    """Replay LLM-service diagnostic spans as trace phases.
 
+    ``parent_phase`` nests them as detail rows under that phase; ``None`` emits
+    them as top-level phases of the agent turn, peers of the phases the agent
+    starts itself. Spans reach the list only through ``_finish_diagnostic_span``,
+    so every field read below is present by construction.
+    """
     events: list[Event] = []
-    for item in spans:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        label = item.get("label")
-        started_at = _parse_trace_diagnostic_datetime(item.get("started_at"))
-        completed_at = _parse_trace_diagnostic_datetime(item.get("completed_at"))
-        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
-            continue
-        if started_at is None or completed_at is None:
-            continue
-
-        input_data = item.get("input")
+    for span in _trace_diagnostic_section(response_metadata, section_name).get("spans", []):
         start_seq = context.next_seq()
+        parent_call_id = context.call_id if parent_phase is None else parent_phase.call_id
+        segment = "phase" if parent_phase is None else "detail"
         phase = TracePhase(
-            call_id=f"{parent_phase.call_id}:detail:{start_seq}:{name.replace(' ', '_')}",
-            name=name,
-            label=label,
-            parent_call_id=parent_phase.call_id,
+            call_id=f"{parent_call_id}:{segment}:{start_seq}:{span['name'].replace(' ', '_')}",
+            name=span["name"],
+            label=span["label"],
+            parent_call_id=parent_call_id,
             root_call_id=context.root_call_id,
-            started_at=started_at,
+            started_at=datetime.fromisoformat(span["started_at"]),
             start_seq=start_seq,
-            input_data=input_data if isinstance(input_data, dict) else {},
+            input_data=span["input"],
         )
         events.append(phase.start_event())
         events.append(
             phase.end_event(
                 context,
-                result=item.get("result") if isinstance(item.get("result"), dict) else {},
-                success=item.get("success") is not False,
-                error_type=item.get("error_type") if isinstance(item.get("error_type"), str) else None,
-                error_message=item.get("error_message") if isinstance(item.get("error_message"), str) else None,
-                ended_at=completed_at,
+                result=span["result"],
+                success=span["success"],
+                error_type=span.get("error_type"),
+                error_message=span.get("error_message"),
+                ended_at=datetime.fromisoformat(span["completed_at"]),
             )
         )
     return events
@@ -435,9 +425,10 @@ def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event)
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed trace phase off the event-stream critical path.
 
-    The pre-first-token phases (``build_model_request``, ``open_model_stream``)
-    end before any content delta is yielded, so awaiting their DB write inline
-    gates the first token on a sequential round-trip. Trace-phase rows carry
+    The pre-first-token phases (``build_model_request``, ``prepare_model_stream``,
+    ``provider_stream_open``) end before any content delta is yielded, so
+    awaiting their DB write inline gates the first token on a sequential
+    round-trip. Trace-phase rows carry
     explicit ``seq``/``response_seq``, so timeline rehydration does not depend
     on write order — backgrounding changes no correctness semantics. Failures
     are still recorded on the context inside
@@ -1529,9 +1520,52 @@ class Agent(PromptMixin, Executable):
         # ``aclosing`` guarantees the stream is closed exactly once on every
         # exit (``aclose`` is idempotent), making slot ownership symmetric
         # with the service-side guard.
-        open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Prepare/open model stream")
-        yield open_stream_phase.start_event(), None
+        #
+        # ``prepare_model_stream`` covers only the work the agent does before
+        # handing the request to the provider. The provider call itself is
+        # replayed as ``provider_stream_open``, a sibling phase, so model
+        # latency is never filed under a row labelled "prepare".
+        prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
+        yield prepare_stream_phase.start_event(), None
         open_stream_result = {"attempts": 0}
+
+        def _stream_open_phase_events(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+        ) -> list[Event]:
+            events = _trace_diagnostic_phase_events(
+                context,
+                parent_phase=prepare_stream_phase,
+                response_metadata=response_metadata,
+                section_name=_PREPARE_MODEL_STREAM_DIAGNOSTIC,
+            )
+            events.append(
+                prepare_stream_phase.end_event(
+                    context,
+                    result={
+                        **open_stream_result,
+                        **_trace_diagnostic_fields(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC),
+                    },
+                    success=success,
+                    error_type=error_type,
+                    error_message=error_message,
+                    # Preparation ends when the provider call starts; the wall
+                    # clock beyond that point belongs to the provider phase.
+                    ended_at=_provider_call_started_at(response_metadata),
+                )
+            )
+            events.extend(
+                _trace_diagnostic_phase_events(
+                    context,
+                    parent_phase=None,
+                    response_metadata=response_metadata,
+                    section_name=_PROVIDER_STREAM_OPEN_DIAGNOSTIC,
+                )
+            )
+            return events
+
         try:
             stream_generator = await _open_stream()
         except HistoryBudgetExceeded as exc:
@@ -1554,44 +1588,15 @@ class Agent(PromptMixin, Executable):
             )
             raise
         except Exception as exc:
-            for diagnostic_event in _trace_diagnostic_phase_events(
-                context,
-                parent_phase=open_stream_phase,
-                response_metadata=response_metadata,
-                section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
+            for phase_event in _stream_open_phase_events(
+                success=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
             ):
-                yield diagnostic_event, None
-            yield (
-                open_stream_phase.end_event(
-                    context,
-                    result={
-                        **open_stream_result,
-                        **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
-                    },
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                ),
-                None,
-            )
+                yield phase_event, None
             raise
-        for diagnostic_event in _trace_diagnostic_phase_events(
-            context,
-            parent_phase=open_stream_phase,
-            response_metadata=response_metadata,
-            section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
-        ):
-            yield diagnostic_event, None
-        yield (
-            open_stream_phase.end_event(
-                context,
-                result={
-                    **open_stream_result,
-                    **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
-                },
-            ),
-            None,
-        )
+        for phase_event in _stream_open_phase_events():
+            yield phase_event, None
         model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
         yield model_stream_phase.start_event(), None
         stream_phase_started = time.perf_counter()

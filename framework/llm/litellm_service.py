@@ -301,7 +301,8 @@ class ResponseMetadata(TypedDict, total=False):
 
 
 _TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
-_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
+_PROVIDER_STREAM_OPEN_DIAGNOSTIC = "provider_stream_open"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
@@ -1053,7 +1054,7 @@ _litellm_any = cast(Any, litellm)
 def _install_shared_http_client_for_request(response_metadata: dict[str, Any] | None) -> None:
     with _diagnostic_span(
         response_metadata,
-        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
         "http_client_setup",
         "HTTP client setup",
     ) as http_client_span:
@@ -1979,7 +1980,7 @@ async def _reserve_tenant_and_user_budget(
     policy_result: dict[str, Any] = {"has_user_id": bool(user_id)}
     with _diagnostic_span(
         response_metadata,
-        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
         "budget_policy_read",
         "Read budget policy and spend",
         input_data=policy_result,
@@ -2024,7 +2025,7 @@ async def _reserve_tenant_and_user_budget(
     }
     with _diagnostic_span(
         response_metadata,
-        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
         "budget_counter_reservation",
         "Reserve budget counters",
         input_data=counter_result,
@@ -2621,7 +2622,7 @@ async def check_and_reserve_tenant_capacity(
     budget_result: dict[str, Any] = {"has_user_id": bool(user_id)}
     with _diagnostic_span(
         response_metadata,
-        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
         "budget_reservation",
         "Budget reservation",
         input_data=budget_result,
@@ -2638,7 +2639,7 @@ async def check_and_reserve_tenant_capacity(
         }
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "rate_limit_reservation",
             "Rate-limit reservation",
             input_data=rate_limit_result,
@@ -2665,7 +2666,7 @@ async def _resolve_litellm_credentials_with_governance(
         cache_key = (tenant_id, target_model)
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "credential_lookup",
             "Credential lookup",
             input_data={"tenant_scoped": bool(tenant_id), "model": target_model},
@@ -3605,7 +3606,7 @@ class LiteLLMService:
         """
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "llm_semaphore_wait",
             "LLM semaphore wait",
         ):
@@ -3692,7 +3693,7 @@ class LiteLLMService:
             total_elapsed = max(0.0, time.perf_counter() - total_started)
             _set_diagnostic_fields(
                 response_metadata,
-                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                 retry_attempt_count=attempts,
                 retry_backoff_ms=int(max(0.0, total_elapsed - attempt_elapsed) * 1000),
             )
@@ -4572,7 +4573,7 @@ class LiteLLMService:
             require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
-                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                 "model_policy",
                 "Model policy",
                 input_data={
@@ -4614,7 +4615,7 @@ class LiteLLMService:
             _require_model_pricing(target_model, service_tier=effective_service_tier)
         _set_diagnostic_fields(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             operation="chat_completion",
             effective_model=target_model,
             model_provider=get_model_provider(target_model),
@@ -4847,7 +4848,7 @@ class LiteLLMService:
 
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
@@ -4958,7 +4959,7 @@ class LiteLLMService:
 
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "llmobs_setup",
             "LLMObs setup",
         ) as llmobs_setup_span:
@@ -4980,7 +4981,7 @@ class LiteLLMService:
                 }
         _set_diagnostic_fields(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             effective_model=target_model,
             service_tier=effective_service_tier,
             prompt_cache_key=prompt_cache_key,
@@ -5012,7 +5013,7 @@ class LiteLLMService:
                 with annotation_context(prompt=_cc_llmobs_prompt):
                     with _diagnostic_span(
                         response_metadata,
-                        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                         "llmobs_stream_setup",
                         "LLMObs stream setup",
                     ):
@@ -5044,9 +5045,9 @@ class LiteLLMService:
                         async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                             with _diagnostic_span(
                                 response_metadata,
-                                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                                _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
                                 "provider_stream_open",
-                                "Provider stream open",
+                                "Await model response",
                                 input_data={"operation": "chat_completion", "model": target_model},
                             ):
                                 result = await litellm.acompletion(
@@ -6323,7 +6324,7 @@ class LiteLLMService:
             require_json_schema = bool(response_format and response_format.get("type") == "json_schema")
             with _diagnostic_span(
                 response_metadata,
-                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                 "model_policy",
                 "Model policy",
                 input_data={
@@ -6362,7 +6363,7 @@ class LiteLLMService:
             _require_model_pricing(target_model, service_tier=effective_service_tier)
         _set_diagnostic_fields(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             operation="responses_api",
             requested_model=requested_model,
             effective_model=target_model,
@@ -6425,7 +6426,7 @@ class LiteLLMService:
 
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "input_tool_conversion",
             "Input/tool conversion",
             input_data={"message_count": len(messages), "tool_count": len(tools or [])},
@@ -6614,7 +6615,7 @@ class LiteLLMService:
 
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
@@ -6679,14 +6680,14 @@ class LiteLLMService:
 
         _set_diagnostic_fields(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             reasoning_effort=sent_reasoning_effort,
             max_output_tokens=max_tokens,
             reasoning_disabled_reason=reasoning_disabled_reason,
         )
         with _diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             "llmobs_setup",
             "LLMObs setup",
         ) as llmobs_setup_span:
@@ -6707,7 +6708,7 @@ class LiteLLMService:
                 }
         _set_diagnostic_fields(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
             effective_model=target_model,
             service_tier=effective_service_tier,
             prompt_cache_key=prompt_cache_key,
@@ -7015,7 +7016,7 @@ class LiteLLMService:
             with annotation_context(prompt=llmobs_prompt):
                 with _diagnostic_span(
                     response_metadata,
-                    _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                    _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                     "llmobs_stream_setup",
                     "LLMObs stream setup",
                 ):
@@ -7058,9 +7059,9 @@ class LiteLLMService:
                     async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                         with _diagnostic_span(
                             response_metadata,
-                            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                            _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
                             "provider_stream_open",
-                            "Provider stream open",
+                            "Await model response",
                             input_data={"operation": "responses_api", "model": target_model},
                         ):
                             raw_stream = await _litellm_any.aresponses(
