@@ -70,7 +70,6 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "calculator",
         "convert_text_to_structured_data",
         "create_html_canvas",
-        "create_linear_issue",
         "create_meeting",
         "create_motion_html_canvas",
         "create_podcast_episode",
@@ -146,8 +145,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     },
     "SnowflakeAgent": _DOMAIN_AGENT_TOOLS
     | {"describe_table", "execute_sql", "list_schemas", "search_tables", "validate_sql"},
-    "TasksAgent": _DOMAIN_AGENT_TOOLS
-    | {"create_task", "delete_task", "get_task", "list_tasks", "set_task_completion", "update_task"},
+    "TasksAgent": _DOMAIN_AGENT_TOOLS,
 }
 
 

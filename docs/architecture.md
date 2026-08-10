@@ -347,7 +347,8 @@ lineages and catalog bootstrap.
   `@artifact(type="...")` registers the artifact type, its
   summarizer, and its teaching prompt;
   `register_cached_tool(tool_name=..., summarizer=fn)` in the same
-  file wires a tool's `result_cache` to use that summarizer.
+  file wires a tool's `result_cache` to use that summarizer. An optional strict-positive
+  `minimum_items` keeps smaller result sets inline independently of byte thresholds.
   Defaults bootstrap into every tenant's `artifacts` table.
 - **Prompt blocks and entity resolvers.** `@prompt_block(name)` in a
   `PROMPT.py`, or `@entity_resolver(system)` under

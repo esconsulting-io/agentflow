@@ -39,7 +39,6 @@ load_artifact_defaults()
 _summarize_draft_email = get_summarizer("draft_email")
 _summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")
 _summarize_draft_slack_message = get_summarizer("draft_slack_message")
-_summarize_draft_task = get_summarizer("draft_task")
 _summarize_automation = get_summarizer("automation")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
@@ -455,44 +454,6 @@ class TestSummarizeDraftSlackMessage:
 
 
 # ---------------------------------------------------------------------------
-# _summarize_draft_task
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeDraftTask:
-    def test_full_content(self):
-        content = {
-            "name": "Fix login bug",
-            "dueAt": "2026-04-15T00:00:00Z",
-            "assignees": [{"userId": "u1", "email": "alice@example.com"}, {"userId": "u2", "email": "bob@example.com"}],
-            "description": "The login page crashes on mobile" * 20,
-        }
-        result = _summarize_draft_task(content)
-        assert result["name"] == "Fix login bug"
-        assert result["due_at"] == "2026-04-15T00:00:00Z"
-        assert result["assignee_count"] == 2
-        assert len(result["description_preview"]) <= 200
-
-    def test_minimal_content(self):
-        result = _summarize_draft_task({"name": "Do thing"})
-        assert result["name"] == "Do thing"
-        assert result["due_at"] is None
-        assert result["assignee_count"] == 0
-        assert result["description_preview"] is None
-
-    def test_empty_content(self):
-        result = _summarize_draft_task({})
-        assert result["title"] == "Untitled task"
-        assert result["name"] == "Untitled task"
-        assert result["due_at"] is None
-        assert result["assignee_count"] == 0
-
-    def test_non_list_assignees(self):
-        result = _summarize_draft_task({"name": "X", "assignees": "not-a-list"})
-        assert result["assignee_count"] == 0
-
-
-# ---------------------------------------------------------------------------
 # _summarize_automation
 # ---------------------------------------------------------------------------
 
@@ -809,16 +770,6 @@ EXPECTED_ARTIFACTS = {
         "default_agents": ["MainAgent"],
         "display_mode": "panel",
     },
-    "draft_task": {
-        "label": "Task",
-        "icon": "checklist",
-        "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"created": "created_at"},
-        "requires_review": True,
-        "review_resolves_on": ("created",),
-        "default_agents": ["MainAgent"],
-    },
     "automation": {
         "label": "Automation",
         "icon": "agentic-playbook",
@@ -965,7 +916,6 @@ class TestArtifactDefaults:
         assert defaults["draft_email"].default_agents == ["MainAgent", "EmailsAgent"]
         assert defaults["draft_meeting_invite"].default_agents == ["MainAgent", "MeetingsAgent"]
         assert defaults["calendar"].default_agents == ["MainAgent", "MeetingsAgent"]
-        assert defaults["tasks_table"].default_agents == ["MainAgent", "TasksAgent"]
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):
@@ -1152,13 +1102,6 @@ class TestGroupBContentSchemas:
         normalized = normalize_artifact_content("report", {"content": "# Body"})
         assert normalized["content"] == "# Body"
         assert normalized["title"] == "Report"
-
-    def test_draft_task_priority_literal(self):
-        assert get_content_schema("draft_task") is not None
-        normalized = normalize_artifact_content("draft_task", {"name": "T", "priority": "high"})
-        assert normalized["priority"] == "high"
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content("draft_task", {"name": "T", "priority": "urgent"})
 
     def test_draft_meeting_invite_attendee_emails_generation_type(self):
         assert get_content_schema("draft_meeting_invite") is not None

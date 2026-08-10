@@ -2,9 +2,6 @@
 Artifact Endpoints for managing interactive UI component artifacts.
 """
 
-import asyncio
-from collections.abc import Callable
-from datetime import datetime, timezone
 import json
 from typing import Any, Literal, Self
 
@@ -13,7 +10,6 @@ from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints._artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
@@ -24,7 +20,6 @@ from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
-from app.endpoints.shared import get_artifact_lock, release_artifact_lock
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -55,7 +50,6 @@ from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
 )
 from framework.services.outbox_service import enqueue_outbox
-from framework.utils.graphql_helper import execute_graphql
 from tools.internal.plan_update import (
     MAX_PLAN_UPDATES,
     PlanStepNotFoundError,
@@ -74,89 +68,7 @@ async def _require_artifact(artifact_id: str) -> ArtifactData:
 
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
-_CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
-_CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
-_CREATING_STALE_SECONDS = 300
 _MAX_ARTIFACT_STATE_UPDATE_BYTES = 16 * 1024
-
-
-def _is_stale_in_progress(timestamp: Any) -> bool:
-    """True when an in-progress claim is missing/unparseable or older than the stale window."""
-    if not timestamp:
-        return True
-    try:
-        elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(str(timestamp))).total_seconds()
-    except (ValueError, TypeError):
-        return True
-    return elapsed >= _CREATING_STALE_SECONDS
-
-
-async def _claim_backend_artifact_action(
-    artifact_id: str,
-    *,
-    completed_key: str,
-    in_progress_key: str,
-    in_progress_at_key: str,
-    completed_response: Callable[[dict[str, Any]], Any],
-    in_progress_response: Callable[[dict[str, Any]], Any],
-) -> tuple[ArtifactData | None, Any | None]:
-    artifact = await _require_artifact(artifact_id)
-    artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
-    if artifact_state.get(completed_key):
-        return None, completed_response(artifact_state)
-
-    expected_state: dict[str, Any] = {
-        completed_key: artifact_state.get(completed_key),
-        in_progress_key: artifact_state.get(in_progress_key),
-    }
-    if artifact_state.get(in_progress_key):
-        in_progress_at = artifact_state.get(in_progress_at_key)
-        if not _is_stale_in_progress(in_progress_at):
-            return None, in_progress_response(artifact_state)
-        logger.warning(
-            f"Stale {in_progress_key} state for artifact_id={artifact_id} "
-            f"({in_progress_at_key}={in_progress_at}), allowing retry"
-        )
-        expected_state[in_progress_at_key] = in_progress_at
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-    claimed_artifact, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
-        artifact_id,
-        {
-            in_progress_key: True,
-            in_progress_at_key: now_iso,
-        },
-        expected_state,
-    )
-    if claimed_artifact is None:
-        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-    if not claimed:
-        if latest_state.get(completed_key):
-            return None, completed_response(latest_state)
-        return None, in_progress_response(latest_state)
-
-    return claimed_artifact, None
-
-
-async def _clear_backend_artifact_action_flag(
-    artifact_id: str,
-    *,
-    in_progress_key: str,
-    failed_at_key: str,
-) -> None:
-    try:
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {
-                in_progress_key: False,
-                failed_at_key: datetime.now(timezone.utc).isoformat(),
-            },
-        )
-    except (RuntimeError, OSError, SQLAlchemyError):
-        logger.warning(
-            f"Failed to clear {in_progress_key} state for artifact_id={artifact_id}",
-            exc_info=True,
-        )
 
 
 # Upper bound on the serialized JSON body of an artifact-action summary.
@@ -166,21 +78,6 @@ async def _clear_backend_artifact_action_flag(
 # bounding authenticated-user write volume.
 _MAX_ACTION_SUMMARY_BYTES = 16 * 1024
 _MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION = 200
-
-
-CREATE_TASK_MUTATION = """
-mutation NewTask($input: NewTaskInput!) {
-  newTask(input: $input) {
-    task {
-      uuid
-      name
-      dueAt
-      __typename
-    }
-    __typename
-  }
-}
-"""
 
 
 class ArtifactStateUpdate(BaseModel):
@@ -345,121 +242,11 @@ async def _queue_artifact_action_follow_up(
     return seed_part_id
 
 
-class TaskAssigneeInput(BaseModel):
-    """Task assignee payload."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-
-    user_id: str
-    email: str | None = None
-
-
-class TaskRecordInput(BaseModel):
-    """Related CRM record for a task."""
-
-    id: str
-    name: str | None = None
-    type: str | None = None
-
-
-class CreateTaskFromArtifactRequest(BaseModel):
-    """Request body for creating a task from a draft_task artifact."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-
-    name: str
-    description: str | None = None
-    due_at: str | None = None
-    priority: Literal["high", "medium", "low"] | None = None
-    assignees: list[TaskAssigneeInput] | None = None
-    record: TaskRecordInput | None = None
-
-
-class CreateTaskFromArtifactResponse(BaseModel):
-    """Response for creating a task from artifact content."""
-
-    success: bool
-    message: str | None = None
-    error: str | None = None
-    task_uuid: str | None = None
-
-
-class CreateLinearIssueFromArtifactResponse(BaseModel):
-    success: bool
-    issue_id: str
-    identifier: str
-    title: str
-    url: str
-
-
 class ArtifactListResponse(BaseModel):
     artifacts: list[ArtifactResponse]
     total: int
     limit: int
     offset: int
-
-
-_TASK_RECORD_TYPES = frozenset({"Account", "Opportunity", "Contact", "Lead"})
-
-
-def _require_unpadded_task_value(value: str, *, field_name: str) -> str:
-    if not isinstance(value, str):
-        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
-    if not value:
-        raise HTTPException(status_code=400, detail=f"{field_name} is required")
-    stripped = value.strip()
-    if value != stripped:
-        if not stripped:
-            raise HTTPException(status_code=400, detail=f"{field_name} is required")
-        raise HTTPException(status_code=400, detail=f"{field_name} cannot contain surrounding whitespace")
-    return value
-
-
-def _optional_unpadded_task_value(value: str | None, *, field_name: str) -> str | None:
-    if value is None or value == "":
-        return None
-    return _require_unpadded_task_value(value, field_name=field_name)
-
-
-def _validate_task_record_type(record_type: str | None) -> str | None:
-    if record_type is None:
-        return None
-    record_type = _require_unpadded_task_value(record_type, field_name="Task record type")
-    if record_type not in _TASK_RECORD_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail="Task record type must be one of Account, Opportunity, Contact, or Lead",
-        )
-    return record_type
-
-
-def _create_task_input_payload(body: CreateTaskFromArtifactRequest, *, name: str) -> dict[str, Any]:
-    input_payload: dict[str, Any] = {
-        "name": name,
-        "source": "syncly",
-        "order": 0,
-    }
-    if body.description and body.description.strip():
-        input_payload["description"] = body.description.strip()
-    due_at = _optional_unpadded_task_value(body.due_at, field_name="Task dueAt")
-    if due_at is not None:
-        input_payload["dueAt"] = due_at
-    if body.priority:
-        input_payload["priority"] = body.priority
-    if body.assignees:
-        assignees_payload = [
-            _require_unpadded_task_value(assignee.user_id, field_name="Assignee userId") for assignee in body.assignees
-        ]
-        if assignees_payload:
-            input_payload["assignees"] = assignees_payload
-    if body.record:
-        record_id = _require_unpadded_task_value(body.record.id, field_name="Task record id")
-        record_type = _validate_task_record_type(body.record.type)
-        if record_type is None:
-            raise HTTPException(status_code=400, detail="Task record type is required")
-        input_payload["recordType"] = record_type
-        input_payload["recordUuid"] = record_id
-    return input_payload
 
 
 @router.get("", response_model=ArtifactListResponse)
@@ -919,256 +706,6 @@ async def get_conversation_artifacts(
     ]
 
     return [_artifact_to_response(a) for a in artifacts]
-
-
-@router.post("/{artifact_id}/create-task", response_model=CreateTaskFromArtifactResponse)
-async def create_task_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: CreateTaskFromArtifactRequest = Body(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> CreateTaskFromArtifactResponse:
-    """Create a task from a draft_task artifact and persist creation state."""
-    artifact_for_authz = await _require_artifact(artifact_id)
-
-    await require_conversation_access(
-        artifact_for_authz.conversation_id,
-        current_user.user_id,
-        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
-    )
-
-    if artifact_for_authz.artifact_type != "draft_task":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Artifact {artifact_id} is not a draft_task artifact",
-        )
-
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Task name is required")
-    input_payload = _create_task_input_payload(body, name=name)
-
-    creation_lock = await get_artifact_lock(
-        artifact_id,
-        locks=_CREATE_TASK_LOCKS,
-        guard=_CREATE_TASK_LOCKS_GUARD,
-    )
-    try:
-        async with creation_lock:
-
-            def _created_response(state: dict[str, Any]) -> CreateTaskFromArtifactResponse:
-                task_uuid = state.get("task_uuid")
-                if not isinstance(task_uuid, str) or not task_uuid:
-                    raise HTTPException(status_code=500, detail="task_uuid not set in created state")
-                return CreateTaskFromArtifactResponse(
-                    success=False,
-                    error="Task has already been created from this draft",
-                    task_uuid=task_uuid,
-                )
-
-            async def _clear_creating_flag() -> None:
-                await _clear_backend_artifact_action_flag(
-                    artifact_id,
-                    in_progress_key="creating",
-                    failed_at_key="create_failed_at",
-                )
-
-            claimed_artifact, early_response = await _claim_backend_artifact_action(
-                artifact_id,
-                completed_key="created",
-                in_progress_key="creating",
-                in_progress_at_key="creating_at",
-                completed_response=_created_response,
-                in_progress_response=lambda state: CreateTaskFromArtifactResponse(
-                    success=False,
-                    error="Task creation is already in progress for this draft",
-                    task_uuid=state.get("task_uuid"),
-                ),
-            )
-            if early_response is not None:
-                return early_response
-            assert claimed_artifact is not None
-
-            created_task_uuid: str | None = None
-            try:
-                await _set_request_tool_context(
-                    current_user=current_user,
-                    credentials=credentials,
-                )
-
-                result = await execute_graphql(
-                    "NewTask",
-                    CREATE_TASK_MUTATION,
-                    {"input": input_payload},
-                    tool_name="create_task_from_artifact",
-                )
-                new_task_payload = result.get("newTask", {}) if isinstance(result, dict) else {}
-                task = new_task_payload.get("task") if isinstance(new_task_payload, dict) else None
-                if not isinstance(task, dict):
-                    await _clear_creating_flag()
-                    return CreateTaskFromArtifactResponse(
-                        success=False, error="Task creation failed: invalid backend response"
-                    )
-
-                task_uuid = task.get("uuid")
-                if not isinstance(task_uuid, str) or not task_uuid.strip():
-                    await _clear_creating_flag()
-                    return CreateTaskFromArtifactResponse(
-                        success=False, error="Task creation failed: missing task UUID"
-                    )
-                created_task_uuid = task_uuid.strip()
-
-                new_task_state = {
-                    "created": True,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "task_uuid": created_task_uuid,
-                    "creating": False,
-                }
-                (
-                    created_state,
-                    action_events,
-                ) = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
-                    artifact_id,
-                    new_task_state,
-                )
-                if created_state is None:
-                    raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-                await _queue_goal_progress_for_artifact_state_actions(
-                    conversation_id=created_state.conversation_id,
-                    action_events=action_events,
-                    current_user=current_user,
-                    credentials=credentials,
-                    source="create_task",
-                )
-
-                return CreateTaskFromArtifactResponse(
-                    success=True,
-                    message="Task created successfully",
-                    task_uuid=created_task_uuid,
-                )
-            except HTTPException:
-                if created_task_uuid is None:
-                    await _clear_creating_flag()
-                raise
-            except Exception:
-                if created_task_uuid is None:
-                    await _clear_creating_flag()
-                logger.error(
-                    f"Failed to create task from artifact artifact_id={artifact_id} user_id={current_user.user_id}",
-                    exc_info=True,
-                )
-                raise HTTPException(status_code=500, detail="Failed to create task from artifact") from None
-    finally:
-        await release_artifact_lock(
-            artifact_id,
-            creation_lock,
-            locks=_CREATE_TASK_LOCKS,
-            guard=_CREATE_TASK_LOCKS_GUARD,
-        )
-
-
-@router.post("/{artifact_id}/create-linear-issue", response_model=CreateLinearIssueFromArtifactResponse)
-async def create_linear_issue_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> CreateLinearIssueFromArtifactResponse:
-    """Create a Linear issue directly from the latest persisted draft."""
-    artifact = await _require_artifact(artifact_id)
-    await require_conversation_access(
-        artifact.conversation_id,
-        current_user.user_id,
-        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
-    )
-    if artifact.artifact_type != "draft_linear_issue":
-        raise HTTPException(status_code=400, detail="Artifact is not a draft_linear_issue")
-    # Every persisted write validates through DraftLinearIssueContent, so
-    # stored content is either the pre-completion stub ({}) or a full schema
-    # dump with every key present. A title (min length 1) marks the latter.
-    content = artifact.content
-    if not content.get("title"):
-        raise HTTPException(status_code=400, detail="Linear issue draft has no title")
-    title = content["title"]
-
-    state = artifact.state
-    if state.get("created"):
-        return CreateLinearIssueFromArtifactResponse(
-            success=True,
-            issue_id=state["issue_id"],
-            identifier=state["issue_identifier"],
-            title=title,
-            url=state["issue_url"],
-        )
-    if state.get("discarded"):
-        raise HTTPException(status_code=409, detail="Linear issue draft was discarded")
-
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-
-    def option_id(key: str) -> str | None:
-        option = content[key]
-        return option["id"] if option else None
-
-    input_payload = {
-        "requestKey": f"artifact:{artifact_id}",
-        "title": title,
-        "description": content["description"],
-        "teamId": option_id("team"),
-        "assigneeId": option_id("assignee"),
-        "priority": content["priority"],
-        "projectId": option_id("project"),
-        "statusId": option_id("status"),
-        "labelIds": [item["id"] for item in content["labels"]],
-        "cycleId": option_id("cycle"),
-        "dueDate": content["due_date"],
-        "estimate": content["estimate"],
-    }
-    input_payload = {key: value for key, value in input_payload.items() if value is not None}
-    try:
-        result = await execute_graphql(
-            "CreateLinearIssue",
-            """mutation CreateLinearIssue($input: CreateLinearIssueInput!) {
-              createLinearIssue(input: $input) { id identifier title url }
-            }""",
-            {"input": input_payload},
-            tool_name="create_linear_issue_from_artifact",
-        )
-        issue = result["createLinearIssue"]
-        now = datetime.now(timezone.utc).isoformat()
-        updated, action_events = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
-            artifact_id,
-            {
-                "created": True,
-                "created_at": now,
-                "issue_id": issue["id"],
-                "issue_identifier": issue["identifier"],
-                "issue_url": issue["url"],
-            },
-        )
-        if updated is None:
-            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-        await _queue_goal_progress_for_artifact_state_actions(
-            conversation_id=updated.conversation_id,
-            action_events=action_events,
-            current_user=current_user,
-            credentials=credentials,
-            source="create_linear_issue",
-        )
-        return CreateLinearIssueFromArtifactResponse(
-            success=True,
-            issue_id=issue["id"],
-            identifier=issue["identifier"],
-            title=issue["title"],
-            url=issue["url"],
-        )
-    except HTTPException:
-        raise
-    except Exception as error:  # noqa: BLE001 - translate the authenticated GraphQL boundary to HTTP.
-        logger.warning(
-            "Direct Linear artifact creation failed",
-            event="artifacts.linear_issue.create_failed",
-            data={"artifact_id": artifact_id, "error": redact_text(str(error), max_chars=500)},
-        )
-        raise HTTPException(status_code=502, detail="Failed to create Linear issue") from None
 
 
 register_artifact_action_routes(router)

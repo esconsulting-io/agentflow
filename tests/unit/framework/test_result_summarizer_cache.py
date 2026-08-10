@@ -64,6 +64,31 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tenant_states.update(tenant_states)
 
 
+def test_register_cached_tool_accepts_strict_positive_minimum_items() -> None:
+    tool_name = "extension_threshold_fixture"
+    try:
+        result_summarizers.register_cached_tool(
+            tool_name=tool_name,
+            summarizer=lambda result: result,
+            items_key="rows",
+            minimum_items=10,
+        )
+
+        assert result_summarizers._REGISTRY[tool_name].minimum_items == 10
+    finally:
+        result_summarizers._REGISTRY.pop(tool_name, None)
+
+
+@pytest.mark.parametrize("minimum_items", [0, -1, True, 1.5, "10"])
+def test_register_cached_tool_rejects_invalid_minimum_items(minimum_items: object) -> None:
+    with pytest.raises(ValueError, match="minimum_items must be a positive integer"):
+        result_summarizers.register_cached_tool(
+            tool_name="invalid_extension_threshold_fixture",
+            summarizer=lambda result: result,
+            minimum_items=minimum_items,  # type: ignore[arg-type]
+        )
+
+
 def _snapshot_artifact_registries():
     from framework.artifacts import (
         defaults as artifact_defaults,
@@ -446,192 +471,6 @@ async def test_emails_cache_summary_includes_drill_in_usage_hint(monkeypatch):
     assert len(cached["summary"]["preview"]) == 3
     assert "get_cached_result" in cached["summary"]["usage"]
     assert "cache_id" in cached["summary"]["usage"]
-
-
-def test_tasks_tool_summary_includes_sidebar_artifact_ids():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "tasks": {
-                "data": [
-                    {"uuid": "task-1", "name": "Follow up", "completedAt": None, "priority": "high", "dueAt": None},
-                    {
-                        "uuid": " task-2 ",
-                        "name": "Prep renewal",
-                        "completedAt": "2026-06-21T15:00:00Z",
-                        "priority": "medium",
-                        "dueAt": "2026-06-30",
-                    },
-                    {"uuid": "", "name": "Skip blank"},
-                ],
-                "pagination": {"total": 5, "offset": 0, "limit": 3},
-            }
-        }
-    )
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "5 tasks"
-    assert summary["page"] == {"offset": 0, "limit": 3, "returned": 3, "has_more": True}
-    assert summary["task_uuids"] == ["task-1", "task-2"]
-    assert summary["completion_counts"] == {"completed": 1, "outstanding": 2}
-    assert summary["priority_counts"] == {"high": 1, "medium": 1}
-    assert summary["due_date_counts"] == {"with_due_date": 1, "without_due_date": 2}
-    assert summary["preview"] == [
-        {
-            "uuid": "task-1",
-            "name": "Follow up",
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": None,
-        },
-        {
-            "uuid": "task-2",
-            "name": "Prep renewal",
-            "completedAt": "2026-06-21T15:00:00Z",
-            "priority": "medium",
-            "dueAt": "2026-06-30",
-        },
-        {"name": "Skip blank"},
-    ]
-
-
-def test_tasks_tool_summary_accepts_flat_task_lists():
-    summary = result_summarizers._summarize_tasks({"tasks": [{"uuid": "task-1", "name": "Follow up"}]})
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "1 task"
-    assert summary["total"] == 1
-    assert summary["task_uuids"] == ["task-1"]
-    assert summary["page"] == {"offset": 0, "limit": 1, "returned": 1, "has_more": False}
-
-
-def test_tasks_tool_summary_treats_non_integer_pagination_as_missing():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "tasks": {
-                "data": [{"uuid": "task-1"}, {"uuid": "task-2"}],
-                "pagination": {"total": True, "offset": -1, "limit": 1.5},
-            }
-        }
-    )
-
-    assert summary["total"] == 2
-    assert summary["page"] == {"offset": 0, "limit": 2, "returned": 2, "has_more": False}
-
-
-def test_tasks_tool_summary_accepts_cached_task_uuid_summary_shape():
-    summary = result_summarizers._summarize_tasks(
-        {
-            "task_uuids": ["task-1", " task-2 ", ""],
-        }
-    )
-
-    assert summary["title"] == "Tasks"
-    assert summary["subtitle"] == "2 tasks"
-    assert summary["total"] == 2
-    assert summary["task_uuids"] == ["task-1", "task-2"]
-
-
-@pytest.mark.asyncio
-async def test_list_tasks_nine_large_rows_stay_raw_without_cache_persistence(monkeypatch):
-    from tools.tasks.tasks_tools import list_tasks
-
-    tasks = [
-        {
-            "uuid": f"task-{index}",
-            "name": "Follow up " + ("x" * 150_000),
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": "2026-06-23",
-            "assignees": [{"userId": "user-1", "firstName": "Ada", "lastName": "Lovelace"}],
-        }
-        for index in range(9)
-    ]
-    result = {
-        "tasks": {
-            "data": tasks,
-            "pagination": {"total": 9, "offset": 0, "limit": 25},
-        }
-    }
-    store_calls: list[dict[str, object]] = []
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            store_calls.append(
-                {
-                    "conversation_id": conversation_id,
-                    "encoded_data": encoded_data,
-                    "encoded_byte_length": encoded_byte_length,
-                    "items_key": items_key,
-                    "ttl_seconds": ttl_seconds,
-                }
-            )
-            return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(
-        result=result,
-        tool_name="list_tasks",
-        conversation_id="conv_tasks",
-        mode=list_tasks.get().cache,
-    )
-
-    assert cached is None
-    assert store_calls == []
-
-
-@pytest.mark.asyncio
-async def test_list_tasks_ten_compact_rows_are_cached(monkeypatch):
-    from tools.tasks.tasks_tools import list_tasks
-
-    tasks = [
-        {
-            "uuid": f"task-{index}",
-            "name": f"Follow up {index}",
-            "completedAt": None,
-            "priority": "high",
-            "dueAt": "2026-06-23",
-            "assignees": [],
-        }
-        for index in range(10)
-    ]
-    result = {
-        "tasks": {
-            "data": tasks,
-            "pagination": {"total": 10, "offset": 0, "limit": 25},
-        }
-    }
-    store_calls: list[dict[str, object]] = []
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            store_calls.append(
-                {
-                    "conversation_id": conversation_id,
-                    "encoded_data": encoded_data,
-                    "encoded_byte_length": encoded_byte_length,
-                    "items_key": items_key,
-                    "ttl_seconds": ttl_seconds,
-                }
-            )
-            return CachedResultRef(cache_id="cr_tasksummary", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    cached = await result_summarizers.cache_large_result(
-        result=result,
-        tool_name="list_tasks",
-        conversation_id="conv_tasks",
-        mode=list_tasks.get().cache,
-    )
-
-    assert cached is not None
-    assert cached["cache_id"] == "cr_tasksummary"
-    assert cached["summary"]["total"] == 10
-    assert len(store_calls) == 1
-    assert store_calls[0]["items_key"] == "tasks.data"
 
 
 def test_slack_tool_summaries_use_artifact_titles():

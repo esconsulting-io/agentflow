@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, get_artifact_default, register_default
+from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -194,45 +194,6 @@ class TestPatternMatching:
             match = PARTIAL_TAG_PATTERN.search(text)
             assert match is not None, f"Pattern should match partial tag in: {text}"
             assert match.group(0) == expected
-
-    def test_tasks_table_cache_ref_payload_normalizes_list_tasks_result(self):
-        artifact_default = get_artifact_default("tasks_table")
-        assert artifact_default is not None
-        assert artifact_default.cache_ref_normalizer is not None
-
-        payload = artifact_default.cache_ref_normalizer(
-            {
-                "tasks": {
-                    "data": [
-                        {"uuid": "task-1", "name": "Follow up"},
-                        {"uuid": " task-2 ", "name": "Prep renewal"},
-                        {"uuid": "", "name": "Skip blank"},
-                    ],
-                }
-            }
-        )
-
-        assert payload == {
-            "title": "Tasks",
-            "taskUuids": ["task-1", "task-2"],
-        }
-
-    def test_tasks_table_cache_ref_payload_normalizes_task_uuid_summary(self):
-        artifact_default = get_artifact_default("tasks_table")
-        assert artifact_default is not None
-        assert artifact_default.cache_ref_normalizer is not None
-
-        payload = artifact_default.cache_ref_normalizer(
-            {
-                "title": "Saved tasks",
-                "task_uuids": ["task-1", " task-2 ", ""],
-            }
-        )
-
-        assert payload == {
-            "title": "Saved tasks",
-            "taskUuids": ["task-1", "task-2"],
-        }
 
 
 class TestMiddlewareBasics:

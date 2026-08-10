@@ -44,7 +44,6 @@ class TestV1RoutesMounted:
             "/api/v1/cancel/{call_id}",
             "/api/v1/memories",
             "/api/v1/settings",
-            "/api/v1/tasks/",
             "/api/v1/knowledge-bases",
             "/api/v1/documents/viewer",
             "/api/v1/agent/{id}/chat",

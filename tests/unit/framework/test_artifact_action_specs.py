@@ -12,7 +12,7 @@ Verifies that:
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 import pytest
 
 from framework.artifacts import (
@@ -574,33 +574,6 @@ def test_get_all_schemas_aggregates_types_with_schemas():
         _teardown(type_name_a)
         _teardown(type_name_b)
         _teardown(type_name_c)
-
-
-def test_tasks_table_declares_event_summary_schemas():
-    from framework.artifacts.defaults import load_artifact_defaults
-
-    load_artifact_defaults()
-
-    created_schema = get_event_schema("tasks_table", "task_created")
-    updated_schema = get_event_schema("tasks_table", "task_updated")
-    deleted_schema = get_event_schema("tasks_table", "task_deleted")
-
-    assert created_schema is not None
-    assert updated_schema is not None
-    assert deleted_schema is not None
-
-    created = created_schema.model_validate({"task_uuid": "t1", "task_name": "Follow up"})
-    assert created.task_uuid == "t1"
-    assert updated_schema.model_validate(
-        {
-            "task_uuid": "t1",
-            "task_name": "Follow up",
-            "fields_changed": ["priority"],
-        }
-    ).fields_changed == ["priority"]
-
-    with pytest.raises(ValidationError):
-        updated_schema.model_validate({"task_name": "Missing uuid"})
 
 
 def test_requires_review_requires_resolving_action():

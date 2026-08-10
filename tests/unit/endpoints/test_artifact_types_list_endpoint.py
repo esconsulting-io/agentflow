@@ -21,7 +21,7 @@ from app.endpoints import (
     artifacts as artifacts_endpoint,
     shared as shared_endpoint,
 )
-from framework.artifacts import Artifact
+from framework.artifacts import Artifact, specs as artifact_specs
 from framework.artifacts.defaults import (
     artifact_id_for,
     default_artifact_ids_for_new_agents,
@@ -144,7 +144,6 @@ def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
         "draft_plan",
         "draft_skill",
         "draft_slack_message",
-        "draft_task",
         "html_canvas",
         "magazine",
         "model_council",
@@ -306,7 +305,7 @@ async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytest.MonkeyPatch) -> None:
-    event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="tasks_table")
+    event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="event_fixture")
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
         name="automation",
@@ -317,15 +316,20 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         return [event_only, backend_routed]
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    monkeypatch.setitem(
+        artifact_specs._EVENT_ACTIONS,
+        "event_fixture",
+        frozenset({"item_created", "item_deleted", "item_updated"}),
+    )
     _patch_db(monkeypatch, {})
 
     response = await artifact_types_endpoint.get_artifact_types()
     by_name = {item["name"]: item for item in response}
 
-    assert by_name["tasks_table"]["actions"] == {}
-    assert by_name["tasks_table"]["action_names"] == ["task_created", "task_deleted", "task_updated"]
-    assert by_name["tasks_table"]["event_actions"] == ["task_created", "task_deleted", "task_updated"]
-    assert by_name["tasks_table"]["action_metadata"]["task_created"] == {
+    assert by_name["event_fixture"]["actions"] == {}
+    assert by_name["event_fixture"]["action_names"] == ["item_created", "item_deleted", "item_updated"]
+    assert by_name["event_fixture"]["event_actions"] == ["item_created", "item_deleted", "item_updated"]
+    assert by_name["event_fixture"]["action_metadata"]["item_created"] == {
         "route": "event",
         "triggers_follow_up": False,
     }
@@ -381,22 +385,27 @@ async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypat
 
 @pytest.mark.asyncio
 async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="tasks_table")
+    spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="event_fixture")
 
     async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         assert include_unavailable is False
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setitem(
+        artifact_specs._EVENT_ACTIONS,
+        "event_fixture",
+        frozenset({"item_created", "item_deleted", "item_updated"}),
+    )
     _patch_db(monkeypatch, {spec.id: ["AccountAgent", "ResearchAgent"]})
 
-    response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="tasks_table")
+    response = await artifact_types_endpoint.get_artifact_type_details(id_or_name="event_fixture")
 
     assert response["agents"] == ["AccountAgent", "ResearchAgent"]
     assert response["body"] == ""
-    assert response["name"] == "tasks_table"
+    assert response["name"] == "event_fixture"
     assert response["actions"] == {}
-    assert response["action_names"] == ["task_created", "task_deleted", "task_updated"]
+    assert response["action_names"] == ["item_created", "item_deleted", "item_updated"]
 
 
 @pytest.mark.asyncio

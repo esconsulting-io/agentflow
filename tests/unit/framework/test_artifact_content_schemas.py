@@ -8,12 +8,11 @@ from framework.artifacts.specs import (
     get_content_schema,
     normalize_artifact_content,
 )
-from framework.artifacts.task_payloads import normalize_tasks_table_payload
 
 load_artifact_defaults()
 
 
-class TestCommunicationAndTaskTableContentSchemas:
+class TestCommunicationContentSchemas:
     @pytest.mark.parametrize("missing_field", ["to", "subject", "body"])
     def test_draft_email_requires_renderer_fields(self, missing_field: str):
         content = {
@@ -157,41 +156,3 @@ class TestCommunicationAndTaskTableContentSchemas:
 
         with pytest.raises(ArtifactContentValidationError):
             normalize_artifact_content("draft_slack_message", {**content, "send_now": True})
-
-    def test_tasks_table_accepts_only_the_canonical_persisted_shape(self):
-        cached_payload = {
-            "task_uuids": [" task-1 ", "", "task-2"],
-            "title": " Saved tasks ",
-            "pagination": {"page": 1},
-        }
-
-        canonical = normalize_tasks_table_payload(cached_payload)
-
-        assert canonical == {"taskUuids": ["task-1", "task-2"], "title": "Saved tasks"}
-        assert normalize_artifact_content("tasks_table", canonical) == canonical
-        assert get_content_schema("tasks_table") is not None
-
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content("tasks_table", {"task_uuids": ["task-1"]})
-
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "tasks_table",
-                {"taskUuids": ["task-1"], "title": "Tasks", "unsupported": True},
-            )
-
-    @pytest.mark.parametrize(
-        "cached_payload",
-        [
-            {"tasks": {"data": []}},
-            {"data": [], "title": " "},
-        ],
-    )
-    def test_tasks_table_normalizes_empty_task_list_payloads(self, cached_payload: dict):
-        canonical = normalize_tasks_table_payload(cached_payload)
-
-        assert canonical == {
-            "taskUuids": [],
-            "title": cached_payload.get("title", "Tasks").strip() or "Tasks",
-        }
-        assert normalize_artifact_content("tasks_table", canonical) == canonical

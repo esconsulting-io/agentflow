@@ -64,9 +64,8 @@ def test_side_effecting_product_tools_require_approval():
     from tools.emails import emails_tools
     from tools.meetings import meetings_tools
     from tools.slack import slack_tools
-    from tools.tasks import tasks_tools
 
-    modules = [emails_tools, meetings_tools, slack_tools, tasks_tools]
+    modules = [emails_tools, meetings_tools, slack_tools]
     tool_approval_by_name = {
         tool.name: tool.requires_approval()
         for module in modules
@@ -76,10 +75,7 @@ def test_side_effecting_product_tools_require_approval():
 
     approval_required = {
         "create_meeting",
-        "create_linear_issue",
-        "create_task",
         "delete_meeting",
-        "delete_task",
         "edit_meeting_purpose",
         "manage_email",
         "manage_recording_bot",
@@ -87,9 +83,7 @@ def test_side_effecting_product_tools_require_approval():
         "send_email",
         "send_slack_dm",
         "send_slack_message",
-        "set_task_completion",
         "update_meeting",
-        "update_task",
     }
     approval_not_required = {
         "add_slack_reaction",
@@ -102,12 +96,10 @@ def test_side_effecting_product_tools_require_approval():
         "get_meeting_note",
         "get_slack_channel_history",
         "get_slack_thread_replies",
-        "get_task",
         "get_thread_participants",
         "get_transcript",
         "get_transcript_summary",
         "list_slack_channels",
-        "list_tasks",
         "meeting_purposes",
         "search_meetings",
         "search_slack_messages",

@@ -202,6 +202,8 @@ LLM override contract.
 `cache=` owns when a full tool result is moved out of conversation history: `"never"` (default), `"threshold"`
 (only at or above the framework size threshold), or `"always"`. Every `"threshold"` / `"always"` tool must have one
 domain-specific `register_cached_tool(...)` summarizer; registration owns summary shape and TTL, not cache policy.
+When a tool should remain inline below a domain-specific row count, pass a strict positive
+`minimum_items=` to `register_cached_tool`; threshold-mode size checks still apply independently.
 Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
 
 External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
