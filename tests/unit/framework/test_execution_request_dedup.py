@@ -57,6 +57,7 @@ def _direct_run_authority(monkeypatch):
         yield
 
     monkeypatch.setattr(direct_run_mod, "execution_guard", _noop_execution_guard)
+    monkeypatch.setattr(direct_run_mod, "execution_start_guard", _noop_execution_guard)
     monkeypatch.setattr(direct_run_mod, "require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(
         direct_run_mod,

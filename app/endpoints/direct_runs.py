@@ -96,7 +96,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
-from framework.services.execution_guard import execution_guard
+from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -968,7 +968,7 @@ async def run_sub_agent_directly(
                 yield event
 
         async def _guarded_direct_sub_agent() -> AsyncIterator[Any]:
-            async with execution_guard(
+            async with execution_start_guard(
                 parent_agent_id=parent_agent_db_id,
                 child_agent_ids={sub_agent_db_id},
                 expected_relationship_fingerprints=agent._active_sub_agent_fingerprints,

@@ -211,6 +211,7 @@ def test_registry(monkeypatch):
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)
+    monkeypatch.setattr(direct_run_endpoints, "execution_start_guard", _noop_execution_guard)
     monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(
         direct_run_endpoints,

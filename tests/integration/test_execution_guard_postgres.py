@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from unittest.mock import AsyncMock, patch
 import uuid
 
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framework.services.execution_guard import acquire_locks
+from framework.services.execution_guard import acquire_locks, execution_guard
 
 pytestmark = [
     pytest.mark.integration,
@@ -98,4 +99,34 @@ async def test_reversed_lock_sets_wait_in_order_and_complete_without_deadlock() 
             if not contender.done():
                 contender.cancel()
         await asyncio.gather(*contenders, return_exceptions=True)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_parallel_same_agent_guards_reserve_pool_capacity_for_tool_queries() -> None:
+    engine = create_async_engine(_async_database_url(), pool_size=2, max_overflow=0, pool_timeout=0.1)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    class _Database:
+        def async_session_factory(self) -> AsyncSession:
+            return session_factory()
+
+    database = _Database()
+
+    async def guarded_tool(tool_name: str) -> int:
+        async with execution_guard(agent_id="shared-agent", tool_names={tool_name}), session_factory() as session:
+            return int(await session.scalar(text("SELECT 1")) or 0)
+
+    try:
+        with (
+            patch("framework.database.connection.get_database", AsyncMock(return_value=database)),
+            patch("framework.services.execution_guard.require_active_agent_tools", AsyncMock()),
+        ):
+            results = await asyncio.wait_for(
+                asyncio.gather(*(guarded_tool(f"tool-{index}") for index in range(4))),
+                timeout=5,
+            )
+
+        assert results == [1, 1, 1, 1]
+    finally:
         await engine.dispose()

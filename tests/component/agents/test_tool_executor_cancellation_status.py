@@ -1233,6 +1233,7 @@ class _RecheckDb:
 def _active_tool_assignment_authority(monkeypatch):
     monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
     monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("framework.agents.tool_executor.execution_start_guard", _noop_execution_guard)
     monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(
         "framework.agents.tool_executor.require_active_sub_agent_relationships",

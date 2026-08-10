@@ -91,7 +91,7 @@ from framework.services.execution_contract import (
     response_part_type_for_kind,
     terminal_outcome_from_metadata,
 )
-from framework.services.execution_guard import execution_guard
+from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.internal_service_credentials import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -1205,10 +1205,10 @@ class ToolExecutor:
         )
 
     def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
-        """Build the guard for the entire child-agent execution."""
+        """Build the relationship-authority gate for child-agent start."""
         if self.sub_agent_parent_id is None:
             return None
-        return execution_guard(
+        return execution_start_guard(
             parent_agent_id=self.sub_agent_parent_id,
             child_agent_ids={child_id},
             expected_relationship_fingerprints=self.expected_sub_agent_fingerprints,

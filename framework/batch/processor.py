@@ -106,7 +106,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
-from framework.services.execution_guard import execution_guard
+from framework.services.execution_guard import execution_guard, execution_start_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -2870,7 +2870,7 @@ async def _approved_sub_agent_runner(
     if parent_agent_id is not None and child_id is None:
         raise RuntimeError(f"Sub-agent '{tool_name}' has no resolvable agent id")
     execution_guard_context = (
-        execution_guard(
+        execution_start_guard(
             parent_agent_id=parent_agent_id,
             child_agent_ids={str(child_id)},
             expected_relationship_fingerprints=expected_relationship_fingerprints,
@@ -3468,7 +3468,7 @@ async def process_sub_agent_job(
                 unguarded_runner = runner
 
                 async def _guarded_runner() -> AsyncIterator[Event]:
-                    async with execution_guard(
+                    async with execution_start_guard(
                         parent_agent_id=parent_agent_id,
                         child_agent_ids={str(child_id)},
                         expected_relationship_fingerprints=expected_relationship_fingerprints,

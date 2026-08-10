@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from framework.services.execution_guard import (
     acquire_locks,
     execution_guard,
+    execution_start_guard,
     relationship_lock_keys,
     tool_lock_keys,
 )
@@ -67,7 +69,7 @@ async def test_execution_guard_locks_validates_and_commits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_execution_guard_rolls_back_when_execution_fails() -> None:
+async def test_execution_guard_commits_authorization_before_execution_fails() -> None:
     session = _Session()
     db = _Database(session)
     with (
@@ -78,8 +80,40 @@ async def test_execution_guard_rolls_back_when_execution_fails() -> None:
         async with execution_guard(agent_id="agent", tool_names={"tool"}):
             raise RuntimeError("side effect failed")
 
-    session.rollback.assert_awaited_once()
-    session.commit.assert_not_awaited()
+    session.commit.assert_awaited_once()
+    session.rollback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execution_start_guard_releases_session_before_child_execution() -> None:
+    session_exited = asyncio.Event()
+
+    class _StartSession(_Session):
+        async def __aexit__(self, *_exc: object) -> bool:
+            session_exited.set()
+            return False
+
+    session = _StartSession()
+    db = _Database(session)
+    relationship_check = AsyncMock()
+
+    with (
+        patch("framework.database.connection.get_database", AsyncMock(return_value=db)),
+        patch(
+            "framework.services.execution_guard.require_active_sub_agent_relationships",
+            relationship_check,
+        ),
+    ):
+        async with execution_start_guard(
+            parent_agent_id="parent",
+            child_agent_ids={"child"},
+            expected_relationship_fingerprints={"child": "c:v1"},
+        ):
+            assert session_exited.is_set() is True
+
+    relationship_check.assert_awaited_once()
+    assert relationship_check.await_args.kwargs["session"] is session
+    session.commit.assert_awaited_once()
 
 
 def test_lock_key_sets_are_sorted_and_deduplicated() -> None:

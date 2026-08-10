@@ -1,10 +1,10 @@
-"""Transaction-scoped guards for executable side effects.
+"""Transaction-scoped execution-start authorization.
 
 Execution permission is read from PostgreSQL immediately before a side effect,
 but a read followed by execution is otherwise vulnerable to a concurrent
 assignment, catalog, or relationship mutation. These helpers use the same
-transaction-scoped advisory locks as the catalog writers and keep the
-transaction open until the executable finishes.
+transaction-scoped advisory locks as the catalog writers, validate under that
+lock, and commit the authorization decision before the executable starts.
 """
 
 from collections.abc import Collection, Iterable, Mapping
@@ -91,11 +91,13 @@ async def execution_guard(
     child_agent_ids: Collection[str] = (),
     expected_relationship_fingerprints: Mapping[str, str] | None = None,
 ) -> AsyncIterator[None]:
-    """Validate and hold execution permission until the caller finishes.
+    """Atomically validate permission and linearize the execution start.
 
     Callers without a persisted database identity are in-memory execution
     paths (for example isolated protocol tests), so there is no database guard
-    to acquire for them.
+    to acquire for them. The transaction commits before yielding: mutations
+    after that commit apply to future dispatches and never retain a tenant-pool
+    connection for an external tool or child-agent run.
     """
     requested_tools = tuple(sorted(set(tool_names)))
     requested_children = tuple(sorted(set(child_agent_ids)))
@@ -109,16 +111,17 @@ async def execution_guard(
 
     from framework.database.connection import get_database
 
+    lock_keys: list[str] = []
+    if agent_id is not None:
+        lock_keys.extend(tool_lock_keys(agent_id, requested_tools))
+    if parent_agent_id is not None:
+        # Child executions can acquire their own agent locks on another
+        # connection. Keep this outer guard scoped to relationship rows to
+        # avoid deadlocking nested execution guards.
+        lock_keys.extend(relationship_lock_key(parent_agent_id, child_id) for child_id in requested_children)
+
     db = await get_database()
     async with db.async_session_factory() as session:
-        lock_keys: list[str] = []
-        if agent_id is not None:
-            lock_keys.extend(tool_lock_keys(agent_id, requested_tools))
-        if parent_agent_id is not None:
-            # Child executions can acquire their own agent locks on another
-            # connection. Keep this outer guard scoped to relationship rows to
-            # avoid deadlocking nested execution guards.
-            lock_keys.extend(relationship_lock_key(parent_agent_id, child_id) for child_id in requested_children)
         await acquire_locks(session, lock_keys)
         if agent_id is not None:
             await require_active_agent_tools(
@@ -136,13 +139,25 @@ async def execution_guard(
                 expected_relationship_fingerprints,
                 session=session,
             )
-        try:
-            yield
-        except BaseException:
-            await session.rollback()
-            raise
-        else:
-            await session.commit()
+        await session.commit()
+
+    yield
+
+
+@asynccontextmanager
+async def execution_start_guard(
+    *,
+    parent_agent_id: str,
+    child_agent_ids: Collection[str],
+    expected_relationship_fingerprints: Mapping[str, str] | None = None,
+) -> AsyncIterator[None]:
+    """Relationship-only spelling of :func:`execution_guard` for child dispatch."""
+    async with execution_guard(
+        parent_agent_id=parent_agent_id,
+        child_agent_ids=child_agent_ids,
+        expected_relationship_fingerprints=expected_relationship_fingerprints,
+    ):
+        yield
 
 
 __all__ = [
@@ -150,6 +165,7 @@ __all__ = [
     "agent_lock_key",
     "cycle_lock_key",
     "execution_guard",
+    "execution_start_guard",
     "relationship_lock_key",
     "relationship_lock_keys",
     "tool_lock_key",
