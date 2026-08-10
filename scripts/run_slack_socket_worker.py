@@ -27,7 +27,7 @@ from framework.slack.events import SlackTurn
 from framework.slack.http_dispatcher import SlackHttpDispatcher
 from framework.slack.interactive import SlackRegenerateAction
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
-from framework.tenant_discovery import resolve_tenants
+from framework.tenant_discovery import resolve_business_tenants
 
 logger = get_logger()
 
@@ -46,7 +46,7 @@ class SlackSocketTenantTokens:
 
 
 def _discover_socket_mode_tenants() -> list[str]:
-    return resolve_tenants()
+    return resolve_business_tenants()
 
 
 def _resolve_app_token(*, tenant_id: str, tenant_app_token: str | None) -> str:

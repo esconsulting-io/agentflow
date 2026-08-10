@@ -347,10 +347,10 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
     if not _explicit_worker_tenant_configured() and not _database_configured():
         return frozenset()
 
-    from framework.tenant_discovery import resolve_tenants
+    from framework.tenant_discovery import resolve_business_tenants
 
     if _worker_tenant_discovery_task is None:
-        _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_tenants))
+        _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_business_tenants))
     discovery_task = _worker_tenant_discovery_task
     try:
         tenant_names = await asyncio.wait_for(

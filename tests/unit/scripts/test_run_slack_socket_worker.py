@@ -46,8 +46,8 @@ def test_resolve_app_token_requires_a_configured_token(monkeypatch):
         )
 
 
-def test_discover_socket_mode_tenants_uses_standard_tenant_resolver(monkeypatch):
-    monkeypatch.setattr(run_slack_socket_worker, "resolve_tenants", lambda: ["tenant_a", "tenant_b"])
+def test_discover_socket_mode_tenants_uses_business_tenant_resolver(monkeypatch):
+    monkeypatch.setattr(run_slack_socket_worker, "resolve_business_tenants", lambda: ["tenant_a", "tenant_b"])
 
     assert run_slack_socket_worker._discover_socket_mode_tenants() == ["tenant_a", "tenant_b"]
 
