@@ -864,6 +864,33 @@ async def test_invalid_responses_message_does_not_reserve_budget(service):
     reserve.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_responses_rejects_arbitrary_enum_role_before_reserving_budget(service):
+    class Role(str, Enum):
+        USER = "user"
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch.object(service, "_supports_previous_response_id", return_value=True),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ) as reserve,
+        pytest.raises(ValueError, match="role must be one of"),
+    ):
+        await service.create_response(
+            messages=[{"role": Role.USER, "content": "hello"}],
+            model="openai/gpt-5.4",
+            tenant_id="tenant-a",
+            temperature=0.7,
+        )
+
+    reserve.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # 7. JSON response_format prepends guardrail system message
 # ---------------------------------------------------------------------------

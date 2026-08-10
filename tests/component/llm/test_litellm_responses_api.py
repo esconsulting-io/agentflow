@@ -8,7 +8,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from litellm.exceptions import ContextWindowExceededError, RateLimitError
+from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
 from framework.llm.litellm_service import (
@@ -17,10 +17,16 @@ from framework.llm.litellm_service import (
     LLMProtocolError,
     RedactedProviderDiagnosticError,
 )
+from framework.models.enums import MessageRole
 
 
-class FakePreviousResponseNotFoundError(Exception):
-    pass
+def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
+    return BadRequestError(
+        message=message,
+        model="grok-4-1-fast-non-reasoning",
+        llm_provider="xai",
+        body=body,
+    )
 
 
 SLACK_GET_MESSAGE_TOOL = {
@@ -179,12 +185,12 @@ class TestMessagesToResponsesInput:
             {"type": "function_call_output", "call_id": "call_abc", "output": '{"temp": 72}'},
         ]
 
-    def test_enum_role_converted(self):
+    def test_rejects_arbitrary_value_object_as_role(self):
         class FakeRole:
             value = "user"
 
-        result = LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
-        assert result == [{"role": "user", "content": "test"}]
+        with pytest.raises(ValueError, match="Unsupported message role for Responses API"):
+            LiteLLMService._messages_to_responses_input([{"role": FakeRole(), "content": "test"}])
 
     def test_assistant_reasoning_content_not_round_tripped_on_responses_path(self):
         # Only OpenAI/xAI reach _messages_to_responses_input (see the
@@ -1845,10 +1851,10 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[
-                    {"role": "system", "content": "Be helpful"},
-                    {"role": "user", "content": "first question"},
-                    {"role": "assistant", "content": "first answer"},
-                    {"role": "user", "content": "follow-up"},
+                    {"role": MessageRole.SYSTEM, "content": "Be helpful"},
+                    {"role": MessageRole.USER, "content": "first question"},
+                    {"role": MessageRole.ASSISTANT, "content": "first answer"},
+                    {"role": MessageRole.USER, "content": "follow-up"},
                 ],
                 model="openai/gpt-5.4",
                 temperature=0.7,
@@ -1860,6 +1866,7 @@ class TestCreateResponse:
 
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert type(call_kwargs["input"][0]["role"]) is str
             assert call_kwargs["input"] == [
                 {
                     "role": "user",
@@ -2372,7 +2379,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
-            mock_litellm.aresponses = AsyncMock(side_effect=FakePreviousResponseNotFoundError(provider_error_message))
+            mock_litellm.aresponses = AsyncMock(side_effect=previous_response_not_found_error(provider_error_message))
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
@@ -2400,14 +2407,7 @@ class TestCreateResponse:
         assert usage_payload["metadata"]["invalid_previous_response_id"] is True
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "provider_error_message",
-        [
-            "Response with id=resp_prev not found",
-            "Previous response with id 'resp_prev' not found.",
-        ],
-    )
-    async def test_previous_response_id_not_found_records_non_stream_failure_usage(self, provider_error_message):
+    async def test_previous_response_id_not_found_records_non_stream_failure_usage(self):
         """Non-stream stale continuations must settle the budget reservation before raising."""
         service = LiteLLMService()
 
@@ -2415,7 +2415,17 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
-            mock_litellm.aresponses = AsyncMock(side_effect=FakePreviousResponseNotFoundError(provider_error_message))
+            mock_litellm.aresponses = AsyncMock(
+                side_effect=previous_response_not_found_error(
+                    "request rejected",
+                    body={
+                        "code": "previous_response_not_found",
+                        "message": "request rejected",
+                        "param": "previous_response_id",
+                        "type": "invalid_request_error",
+                    },
+                )
+            )
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100

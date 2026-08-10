@@ -123,6 +123,7 @@ from framework.models.enums import (
     INJECTED_CONTINUATION_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
+    MessageRole,
 )
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
@@ -5676,30 +5677,25 @@ class LiteLLMService:
     ) -> bool:
         if not isinstance(previous_response_id, str) or not previous_response_id.strip():
             return False
-        message = str(error)
-        escaped_id = re.escape(previous_response_id)
-        return bool(
-            re.search(
-                rf"(?i:response with id=){escaped_id}(?i:\s+not found\b)",
-                message,
-            )
-            or re.search(
-                rf"(?i:response with id\s+'){escaped_id}'(?i:\s+not found\b)",
-                message,
-            )
-        )
+        if not isinstance(error, litellm.exceptions.BadRequestError):
+            return False
+        if (
+            error.status_code == 400
+            and error.code == "previous_response_not_found"
+            and error.param == "previous_response_id"
+        ):
+            return True
 
-    @staticmethod
-    def _normalize_message_role(raw_role: Any) -> str:
-        role = raw_role
-        if hasattr(role, "value"):
-            role = role.value
-        return str(role)
+        message = str(error)
+        return (
+            f"Response with id={previous_response_id} not found" in message
+            or f"Previous response with id '{previous_response_id}' not found" in message
+        )
 
     @staticmethod
     def _latest_user_content(messages: list[dict]) -> Any | None:
         for msg in reversed(messages):
-            if LiteLLMService._normalize_message_role(msg.get("role")) == "user":
+            if msg.get("role") == "user":
                 return msg.get("content")
         return None
 
@@ -5717,7 +5713,7 @@ class LiteLLMService:
         """
         last_assistant_index = -1
         for index, msg in enumerate(messages):
-            if LiteLLMService._normalize_message_role(msg.get("role")) == "assistant":
+            if msg.get("role") == "assistant":
                 last_assistant_index = index
         return messages[last_assistant_index + 1 :]
 
@@ -5727,7 +5723,7 @@ class LiteLLMService:
         if tools:
             return
         for msg in reversed(messages):
-            role = LiteLLMService._normalize_message_role(msg.get("role"))
+            role = msg.get("role")
             if role == "assistant" and not msg.get("tool_calls") and msg.get("content") not in (None, "", []):
                 return
             if role == "tool" or (role == "assistant" and msg.get("tool_calls")):
@@ -5844,7 +5840,7 @@ class LiteLLMService:
         last_user_index = -1
         tool_output_call_ids: set[str] = set()
         for index, msg in enumerate(messages):
-            msg_role = LiteLLMService._normalize_message_role(msg.get("role"))
+            msg_role = msg.get("role")
             if msg_role == "user":
                 last_user_index = index
             elif msg_role == "tool":
@@ -5854,7 +5850,7 @@ class LiteLLMService:
 
         items: list[Any] = []
         for index, msg in enumerate(messages):
-            role = LiteLLMService._normalize_message_role(msg.get("role"))
+            role = msg.get("role")
             content = msg.get("content", "")
 
             if role == "system":
@@ -6539,15 +6535,19 @@ class LiteLLMService:
                 if not isinstance(msg, dict):
                     raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
 
-                role = msg.get("role")
-                if not role:
+                raw_role = msg.get("role")
+                if not raw_role:
                     raise ValueError(f"Message {i} missing required 'role' field: {msg}")
 
-                if hasattr(role, "value"):
-                    role = role.value  # type: ignore[assignment]
+                if type(raw_role) is not str and not isinstance(raw_role, MessageRole):
+                    allowed_roles = ", ".join(role.value for role in MessageRole)
+                    raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}")
 
-                if not isinstance(role, str):
-                    raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
+                try:
+                    role = MessageRole(raw_role).value
+                except (TypeError, ValueError):
+                    allowed_roles = ", ".join(role.value for role in MessageRole)
+                    raise ValueError(f"Message {i} role must be one of {allowed_roles}; got {raw_role!r}") from None
 
                 normalized_message = dict(msg)
                 normalized_message["role"] = role
