@@ -12,6 +12,16 @@ from framework.utils.async_tasks import drain_background_tasks
 
 logger = get_logger()
 
+_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS = 60
+_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS = 10
+_discovered_worker_tenant_names: frozenset[str] = frozenset()
+_removed_worker_tenant_names: frozenset[str] = frozenset()
+_worker_tenant_discovery_task: asyncio.Task[list[str]] | None = None
+
+
+def _explicit_worker_tenant_configured() -> bool:
+    return any(os.getenv(name, "").strip() for name in ("TENANT", "TENANT_NAMES", "TENANT_DATABASES"))
+
 
 def resolve_worker_mode() -> str:
     """Return the validated process role for this replica.
@@ -98,6 +108,8 @@ async def lifespan(app: FastAPI):
     #   "both"   — HTTP serving + background workers
     #   "worker" — background workers only (still serves /health for probes)
     worker_mode = resolve_worker_mode()
+    if worker_mode in ("both", "worker"):
+        await _initialize_worker_tenant_names()
 
     app.state.worker_tasks = []
 
@@ -123,6 +135,9 @@ async def lifespan(app: FastAPI):
         logger.info("Model catalog auto-refresh disabled (MODEL_CATALOG_AUTO_REFRESH=false)")
 
     if worker_mode in ("both", "worker"):
+        app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
+        logger.info("Worker tenant discovery refresh started")
+
         app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
         logger.info("Background batch worker started")
 
@@ -334,36 +349,113 @@ async def _close_snowflake_connections() -> None:
 
 
 def _get_all_tenant_names() -> set[str]:
-    """Discover all tenants this process should service.
+    """Return cached discovery results plus tenants initialized in this process.
 
-    Unions:
-    - TENANT_NAMES env var (comma or whitespace separated, authoritative for worker replicas)
-    - Tenants initialized from HTTP traffic in this process
-    - Default tenant from DATABASE_URL / TENANT env var
+    The cache is initialized before worker loops start and refreshed separately,
+    so hot polling loops never perform PostgreSQL discovery I/O.
     """
-    import re
-    from urllib.parse import urlparse
-
     from framework.database.connection import get_initialized_tenants
 
-    names: set[str] = set(get_initialized_tenants())
+    initialized_tenant_names = set(get_initialized_tenants()).difference(_removed_worker_tenant_names)
+    return set(_discovered_worker_tenant_names).union(initialized_tenant_names)
 
-    env_tenants = os.getenv("TENANT_NAMES", "")
-    if env_tenants:
-        for t in re.split(r"[\s,]+", env_tenants):
-            t = t.strip()
-            if t:
-                names.add(t)
 
-    default_tenant = os.getenv("TENANT")
-    if not default_tenant:
-        database_url = os.getenv("DATABASE_URL", "")
-        if database_url:
-            default_tenant = (urlparse(database_url).path or "").lstrip("/") or None
-    if default_tenant:
-        names.add(default_tenant)
+async def _discover_worker_tenant_names() -> frozenset[str]:
+    """Resolve worker tenants off the event loop using the shared precedence."""
+    global _worker_tenant_discovery_task
 
-    return names
+    from framework.bootstrap.startup import _database_configured
+
+    if not _explicit_worker_tenant_configured() and not _database_configured():
+        return frozenset()
+
+    from framework.tenant_discovery import resolve_tenants
+
+    if _worker_tenant_discovery_task is None:
+        _worker_tenant_discovery_task = asyncio.create_task(asyncio.to_thread(resolve_tenants))
+    discovery_task = _worker_tenant_discovery_task
+    try:
+        tenant_names = await asyncio.wait_for(
+            asyncio.shield(discovery_task),
+            timeout=_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS,
+        )
+    finally:
+        if discovery_task.done():
+            _worker_tenant_discovery_task = None
+
+    return frozenset(tenant_names)
+
+
+async def _initialize_worker_tenant_names() -> None:
+    """Populate the worker cache before any tenant-scoped loop starts."""
+    global _discovered_worker_tenant_names, _removed_worker_tenant_names
+
+    from psycopg import Error as PsycopgError
+
+    _removed_worker_tenant_names = frozenset()
+
+    try:
+        _discovered_worker_tenant_names = await _discover_worker_tenant_names()
+    except ValueError:
+        if _explicit_worker_tenant_configured():
+            raise
+        _discovered_worker_tenant_names = frozenset()
+        logger.warning(
+            "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
+            event="worker_tenant_discovery_initial_failed",
+            exc_info=True,
+        )
+        return
+    except (TimeoutError, OSError, PsycopgError):
+        _discovered_worker_tenant_names = frozenset()
+        logger.warning(
+            "Initial worker tenant discovery failed; starting with no cached tenants and retrying",
+            event="worker_tenant_discovery_initial_failed",
+            exc_info=True,
+        )
+        return
+
+    logger.info(
+        "Worker tenant discovery initialized",
+        event="worker_tenant_discovery_initialized",
+        data={"tenant_count": len(_discovered_worker_tenant_names)},
+    )
+
+
+async def _run_worker_tenant_discovery() -> None:
+    """Refresh the shared worker tenant cache without multiplying per-loop I/O."""
+    global _discovered_worker_tenant_names, _removed_worker_tenant_names
+
+    while True:
+        await asyncio.sleep(_WORKER_TENANT_DISCOVERY_INTERVAL_SECONDS)
+        try:
+            tenant_names = await _discover_worker_tenant_names()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — refresh must retain last-good tenants after unexpected failures
+            logger.warning(
+                "Worker tenant discovery refresh failed; retaining previous tenants",
+                event="worker_tenant_discovery_refresh_failed",
+                data={"tenant_count": len(_discovered_worker_tenant_names)},
+                exc_info=True,
+            )
+            continue
+
+        if tenant_names != _discovered_worker_tenant_names:
+            removed_tenant_names = _discovered_worker_tenant_names.difference(tenant_names)
+            logger.info(
+                "Worker tenant discovery changed",
+                event="worker_tenant_discovery_changed",
+                data={
+                    "previous_tenant_count": len(_discovered_worker_tenant_names),
+                    "removed_tenant_count": len(removed_tenant_names),
+                    "tenant_count": len(tenant_names),
+                },
+            )
+            _removed_worker_tenant_names = _removed_worker_tenant_names.union(removed_tenant_names).difference(
+                tenant_names
+            )
+            _discovered_worker_tenant_names = tenant_names
 
 
 _WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
@@ -383,6 +475,35 @@ async def _run_batch_worker() -> None:
         while True:
             try:
                 tenant_names = _get_all_tenant_names()
+
+                removed_workers = set(workers).difference(tenant_names)
+                if removed_workers:
+                    removed_worker_items = [
+                        (tenant_name, workers.pop(tenant_name)) for tenant_name in sorted(removed_workers)
+                    ]
+
+                    async def _shutdown_removed_worker(worker: BatchJobWorker) -> None:
+                        async with sem:
+                            await worker.shutdown_background_tasks()
+
+                    shutdown_results = await asyncio.gather(
+                        *(_shutdown_removed_worker(worker) for _, worker in removed_worker_items),
+                        return_exceptions=True,
+                    )
+                    for (tenant_name, _), result in zip(removed_worker_items, shutdown_results, strict=True):
+                        if isinstance(result, BaseException):
+                            logger.warning(
+                                "Failed to stop batch worker for removed tenant",
+                                event="worker_tenant_removal_failed",
+                                data={"tenant": tenant_name},
+                                exc_info=(type(result), result, result.__traceback__),
+                            )
+                        else:
+                            logger.info(
+                                "Stopped batch worker for removed tenant",
+                                event="worker_tenant_removed",
+                                data={"tenant": tenant_name},
+                            )
 
                 if not tenant_names:
                     if not warned_missing_tenants:

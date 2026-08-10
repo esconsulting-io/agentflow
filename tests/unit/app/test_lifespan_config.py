@@ -1,5 +1,6 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
+from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
@@ -89,3 +90,50 @@ def test_llmobs_unexpected_errors_surface(monkeypatch):
         lifespan_module._enable_llmobs()
 
     warning.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
+    class Application:
+        registry = object()
+        main_agent = object()
+
+        async def shutdown(self) -> None:
+            return None
+
+    async def get_application() -> Application:
+        return Application()
+
+    async def no_async_work(*_args, **_kwargs) -> None:
+        return None
+
+    initialize_worker_tenants = AsyncMock()
+    monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
+    monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
+    monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
+    monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: "worker")
+    monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
+    monkeypatch.setattr(lifespan_module, "_run_worker_tenant_discovery", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_batch_worker", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_stale_calls_cleanup", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_approval_cleanup", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_expired_cache_cleanup", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_scheduled_job_worker", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_outbox_worker", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_run_mcp_token_refresh_worker", no_async_work)
+    monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_work)
+    monkeypatch.setattr(lifespan_module, "_close_snowflake_connections", no_async_work)
+    monkeypatch.setattr("config.settings.MODEL_CATALOG_AUTO_REFRESH", False)
+    monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
+    monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
+    monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app: None)
+    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
+    monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
+    monkeypatch.setattr("framework.utils.sse.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
+
+    async with lifespan_module.lifespan(FastAPI()):
+        initialize_worker_tenants.assert_awaited_once_with()
