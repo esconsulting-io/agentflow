@@ -104,6 +104,56 @@ marked `<!-- ci-test-report -->`.
 - **Boundary default tests**: when `None` means "omitted" for an optional field, test that path explicitly and also
   test that non-object/non-scalar shapes are rejected where the contract requires them.
 
+### Prove The Test Can Fail
+
+A green suite is not evidence. Every one of these shipped green:
+
+- A trace bug that made a parent phase render as its own child's sibling, and produced a wrong latency diagnosis.
+- A 16x database over-fetch on the per-turn hot path.
+- Two checkbox regressions in the UI that made the control unclickable.
+
+Before claiming a behaviour is covered, **break it on purpose and watch the test fail**:
+
+1. Run the target tests and **print the passing count**. A harness that collects zero tests reports "no failure" and
+   looks identical to success — this has produced false passes here more than once. No baseline, no conclusion.
+2. Apply one mutation that reverts the behaviour the test claims to protect.
+3. Re-run. A mutation that survives means the test does not cover it.
+4. Restore the source and verify the restore is byte-identical.
+
+Mutate the *contract*, not the syntax: revert the guard, widen a cache key, drop a filter, remove an invalidation
+hook, skip a pop. One mutation per behaviour, so a failure names the gap.
+
+### Ways A Passing Test Covers Nothing
+
+- **Stubbing the layer under test.** Monkeypatching the function whose query, SQL, or payload is the thing that
+  regressed means no test ever sees it. Assert what a query *selects*, not only what it returns — that is the guard a
+  column-level over-fetch trips.
+- **A name that claims more than the body exercises.** A test called `..._can_nest_...` that passes the parent
+  explicitly tests the escape hatch, not the nesting. It then reads as proof of a behaviour nothing checks, which is
+  worse than having no test: it stops anyone from writing the real one.
+- **Asserting through a stub's own invention.** A `data-testid`, prop, or event that exists only in the test double
+  passes forever and pins nothing about the real component.
+- **Driving internals the user cannot reach.** Setting a value on a hidden input passes while the visible control is
+  unclickable.
+- **A stub too thin to reach the code under test.** A fake missing an attribute the real object has sends the run down
+  an error path before the behaviour ever executes. Assertions that hold on both paths then pass forever.
+  `test_history_compaction_trigger.py` did this: its `_EchoTool` lacked `auth`, so the executor raised
+  `AttributeError` before the tool ran and all 13 tests exercised the *failure* path while claiming to pin behaviour
+  "per tool turn". They passed because history management runs either way and nothing asserted the tool succeeded.
+  Fixing the stub and asserting no error event was emitted made 8 of the 13 fail.
+  **Assert the flow reached its success path**, not only the side effect you came to check.
+- **An assertion the logging framework never delivers.** `EnhancedLogger` sets `propagate = False`
+  (`framework/logging/enhanced_logger.py`), so a bare `caplog.at_level("WARNING")` attaches only to the root logger
+  and records nothing — and `assert any(... in caplog.records)` then passes whether or not the line is ever logged.
+  Name the logger: `caplog.at_level("WARNING", logger="framework.knowledge.base")`, which is what every existing
+  caplog test here does. Either way, break the log call once and watch the assertion fail.
+
+### When A Mutation Survives, Ask Which Bug It Is
+
+A surviving mutation is either a missing test **or unreachable code**. Check which before writing the test — if no
+caller can produce the input, the branch is dead defensive code and the fix is to delete it, not to cover it. Adding
+a test for an impossible state permanently freezes code that should not exist.
+
 ### Test Data Requirements
 ```python
 from tests.utils.real_data_factory import RealTestDataFactory
