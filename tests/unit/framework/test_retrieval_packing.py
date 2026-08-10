@@ -103,11 +103,35 @@ def test_pack_context_escapes_xml_like_attributes():
 
     assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
     assert 'uuid="kb&quot;1"' in packed.llm_input
-    assert 'file="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'filename="bad&quot;name&lt;&amp;.txt"' in packed.llm_input
+    assert 'file="bad&quot;name&lt;&amp;.txt"' not in packed.llm_input
     assert 'id="file&quot;1"' in packed.llm_input
     assert 'file="report&lt;&amp;.txt"' in packed.llm_input
     assert 'id="001&lt;&amp;"' in packed.llm_input
     assert 'name="A &quot; B"' in packed.llm_input
+
+
+def test_pack_does_not_invent_kb_source_locator_from_document_id() -> None:
+    """Prompt packing must propagate retrieval source only — never synthesize kb://."""
+    packed = build_llm_input_with_context_tags(
+        message="Use context",
+        kb_results={
+            "total_results": 1,
+            "results": [
+                {
+                    "kb_id": "e77c2245-7eb6-42d1-9b3a-6786e10cdf80",
+                    "kb_name": "KB",
+                    "chunk": {
+                        "content": "body",
+                        "document_id": "a1b2c3d4e5f6789012345678abcdef01",
+                        "source_file": "guide.md",
+                    },
+                }
+            ],
+        },
+    )
+    assert "kb://" not in packed.llm_input
+    assert 'filename="guide.md"' in packed.llm_input
 
 
 def test_pack_connected_source_bodies_cannot_close_context_wrappers():

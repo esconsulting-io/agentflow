@@ -18,7 +18,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.prompts.system_context import (
     data_provenance_disclosure,
     escape_context_body,
@@ -204,16 +203,15 @@ def _group_kb_results(
             )
             chunk_id = _safe_str(chunk.get("id") or "")
             document_id = _safe_str(chunk.get("document_id") or "")
+            # Propagate retrieval-issued source only — never invent a locator here.
             source = _safe_str(chunk.get("source") or "")
-            if not source and kb_id and document_id:
-                source = build_kb_document_locator(kb_id, document_id)
             result_lines.append(
                 named_context_block(
                     "result",
                     snippet,
                     attrs={
                         "index": i,
-                        "file": source_file,
+                        "filename": source_file,
                         "type": "kb",
                         "id": citation_id or None,
                         "kb_id": kb_id or None,

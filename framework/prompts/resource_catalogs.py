@@ -82,7 +82,7 @@ def render_knowledge_base_catalog(catalog: Sequence[KnowledgeBase], *, include_d
             "<knowledge_base_full_doc_access>"
             "Each chunk returned by `retrieval` includes a percent-encoded `source` field like "
             "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
-            'that lacks context, call `read_kb_document("kb://<kb_id>/<document_id>")`.'
+            "that lacks context, call `read_kb_document` with that `source` verbatim."
             "</knowledge_base_full_doc_access>"
         )
     return "\n".join(lines)

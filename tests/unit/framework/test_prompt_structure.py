@@ -197,6 +197,8 @@ def test_kb_citation_guidance_requires_grounded_chunk_citations() -> None:
     assert citations is not None
     assert "Cite each knowledge-base claim with the chunk that supports it" in citations.content
     assert "do not infer the missing fact" in citations.content
+    assert "include its `filename` and `chunk_index` attributes" in citations.content
+    assert "include its `file` and `chunk_index` attributes" not in citations.content
     assert "When responding to a parent-agent delegation" in citations.content
     assert "Emit cite tags as raw response markup, never inside backticks or a code fence" in citations.content
     assert "Do not replace them with a source name, section label, quote, or raw identifier" in citations.content
