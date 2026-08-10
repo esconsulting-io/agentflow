@@ -314,16 +314,14 @@ async def get_artifact_type_manifests() -> list[dict]:
 @router.get(
     "/artifact-types/{id_or_name}",
     summary="Get Artifact Type",
+    dependencies=[Depends(get_current_user)],
 )
 async def get_artifact_type_details(
     id_or_name: str = Path(..., description="Artifact id or name"),
     include_unavailable: Annotated[
         bool, Query(description="Allow reading a globally unavailable artifact type")
     ] = False,
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    if include_unavailable:
-        await _require_artifact_type_admin(current_user)
     db = await get_database()
     spec = await get_artifact(db, id_or_name, include_unavailable=include_unavailable)
     if spec is None:

@@ -44,12 +44,13 @@ def _spec(
     render_spec: dict | None = None,
     example_content: dict | None = None,
     updated_at: datetime | None = None,
+    body: str = "",
 ) -> Artifact:
     return Artifact(
         id=id,
         name=name,
         description=f"{name} description",
-        body="",
+        body=body,
         label=name.title(),
         icon="sparkles",
         default_status="Draft",
@@ -402,6 +403,39 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
     assert response["name"] == "event_fixture"
     assert response["actions"] == {}
     assert response["action_names"] == ["item_created", "item_deleted", "item_updated"]
+
+
+@pytest.mark.asyncio
+async def test_detail_endpoint_reads_unavailable_artifact_without_admin_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec(
+        id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+        name="query_result",
+        available=False,
+        body="Use this artifact to present query results.",
+    )
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert _id_or_name == "query_result"
+        assert include_unavailable is True
+        return spec
+
+    async def _unexpected_admin_guard(_current_user) -> None:
+        raise AssertionError("artifact detail reads must not require tenant-admin permission")
+
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_admin", _unexpected_admin_guard)
+    _patch_db(monkeypatch, {})
+
+    response = await artifact_types_endpoint.get_artifact_type_details(
+        id_or_name="query_result",
+        include_unavailable=True,
+    )
+
+    assert response["name"] == "query_result"
+    assert response["available"] is False
+    assert response["body"] == "Use this artifact to present query results."
 
 
 @pytest.mark.asyncio
