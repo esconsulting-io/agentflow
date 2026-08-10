@@ -50,7 +50,7 @@ logger = get_logger()
 
 _AGENT_LAB_EVENT_KEY = "agent_lab_event"
 _AGENT_LAB_MESSAGE_EVENT = "message"
-_MIN_TARGETS = 2
+_MIN_TARGETS = 1
 _MAX_TARGETS = 3
 _TITLE_MAX_CHARS = 120
 _PROMPT_MAX_CHARS = 20000

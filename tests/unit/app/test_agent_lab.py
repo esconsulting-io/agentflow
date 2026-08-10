@@ -211,14 +211,14 @@ def test_agent_lab_origin_downgrade_guards_before_replacing_constraint(monkeypat
     assert constraint_calls == []
 
 
-@pytest.mark.parametrize("target_ids", [["a"], ["a", "b", "c", "d"]])
-def test_create_session_rejects_target_counts_outside_two_to_three(target_ids):
+@pytest.mark.parametrize("target_ids", [[], ["a", "b", "c", "d"]])
+def test_create_session_rejects_target_counts_outside_one_to_three(target_ids):
     with pytest.raises(ValidationError):
         AgentLabCreateSessionRequest(target_ids=target_ids)
 
 
-@pytest.mark.parametrize("target_ids", [["a", "b"], ["a", "b", "c"]])
-def test_create_session_accepts_two_or_three_targets(target_ids):
+@pytest.mark.parametrize("target_ids", [["a"], ["a", "b"], ["a", "b", "c"]])
+def test_create_session_accepts_one_to_three_targets(target_ids):
     assert AgentLabCreateSessionRequest(target_ids=target_ids).target_ids == target_ids
 
 
@@ -1478,12 +1478,7 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
             AGENT_LAB_METADATA_KEY: {
                 AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "targets": [],
-                "lanes": [
-                    {
-                        "target_id": "agent-main",
-                        "conversation_id": "conv_lane_main",
-                    }
-                ],
+                "lanes": [],
             }
         },
         created_at=now,
