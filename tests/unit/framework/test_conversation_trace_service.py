@@ -114,3 +114,92 @@ async def test_conversation_trace_omits_snapshot_from_other_conversation(monkeyp
     trace = await conversation_trace_service.get_conversation_trace("conv_1")
 
     assert trace["calls"][0]["request_snapshot"] is None
+
+
+async def test_conversation_trace_keeps_nested_phases_attached_to_their_call(monkeypatch):
+    """A phase nested inside another phase still reports under its LLM call.
+
+    Phases nest, so an inner phase's ``parent_call_id`` is the enclosing phase
+    rather than the call. Bucketing on ``parent_call_id`` alone drops every
+    nested phase from the trace — the rows are written but never rendered.
+    ``root_call_id`` here is the root agent execution, which issued no LLM call
+    of its own, so it cannot stand in as the owner.
+    """
+    created_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+
+    async def _usage_events(_conversation_id):
+        return [
+            {
+                "id": 1,
+                "usage_event_key": "usage_1",
+                "conversation_id": "conv_1",
+                "call_id": "call_1",
+            }
+        ]
+
+    def _phase_part(part_id: str, call_id: str, parent_call_id: str, name: str) -> ConversationPartData:
+        return ConversationPartData(
+            id=part_id,
+            conversation_id="conv_1",
+            part_type="phase_request",
+            seq=1,
+            call_id=call_id,
+            parent_call_id=parent_call_id,
+            root_call_id="root_call",
+            tool_name=name,
+            status="completed",
+            started_at=created_at,
+            completed_at=created_at,
+        )
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            _phase_part("p1", "call_1:phase:1", "call_1", "build_prompt_and_tools"),
+            _phase_part("p2", "call_1:phase:2", "call_1:phase:1", "build_system_messages"),
+            _phase_part("p3", "call_1:phase:3", "call_1:phase:2", "resolve_allowed_artifact_types"),
+        ]
+
+    async def _snapshots(_call_ids):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    phase_names = [phase["tool_name"] for phase in trace["calls"][0]["phase_timings"]]
+    assert phase_names == ["build_prompt_and_tools", "build_system_messages", "resolve_allowed_artifact_types"]
+
+
+async def test_conversation_trace_drops_phases_from_an_unrelated_call(monkeypatch):
+    """The parent walk must not adopt phases belonging to a call we are not rendering."""
+
+    async def _usage_events(_conversation_id):
+        return [{"id": 1, "usage_event_key": "usage_1", "conversation_id": "conv_1", "call_id": "call_1"}]
+
+    async def _parts(_conversation_id, part_types=None):
+        return [
+            ConversationPartData(
+                id="p1",
+                conversation_id="conv_1",
+                part_type="phase_request",
+                seq=1,
+                call_id="other_call:phase:1",
+                parent_call_id="other_call",
+                root_call_id="other_call",
+                tool_name="build_prompt_and_tools",
+                status="completed",
+            )
+        ]
+
+    async def _snapshots(_call_ids):
+        return {}
+
+    monkeypatch.setattr(conversation_trace_service, "_load_usage_events", _usage_events)
+    monkeypatch.setattr(conversation_trace_service.ConversationService, "get_conversation_parts", _parts)
+    monkeypatch.setattr(conversation_trace_service, "get_request_snapshots", _snapshots)
+
+    trace = await conversation_trace_service.get_conversation_trace("conv_1")
+
+    assert trace["calls"][0]["phase_timings"] == []

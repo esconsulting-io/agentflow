@@ -107,11 +107,39 @@ def _part_payload(part: ConversationPartData) -> dict[str, Any]:
     }
 
 
-def _phase_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
-    for candidate in (part.parent_call_id, part.root_call_id):
+def _phase_parent_call_ids(parts: list[ConversationPartData]) -> dict[str, str]:
+    """Map each trace phase's call id to the call id of the phase enclosing it."""
+    return {
+        part.call_id: part.parent_call_id
+        for part in parts
+        if part.part_type in TRACE_PHASE_PART_TYPES
+        and isinstance(part.call_id, str)
+        and isinstance(part.parent_call_id, str)
+    }
+
+
+def _phase_owner_call_id(
+    part: ConversationPartData,
+    call_ids: set[str],
+    phase_parent_call_ids: dict[str, str],
+) -> str | None:
+    """Resolve the LLM call a phase belongs to.
+
+    Phases nest, so a nested phase's ``parent_call_id`` names the phase around
+    it rather than the call that emitted a usage event. Walking up the chain is
+    what keeps nested phases in the trace: matching ``parent_call_id`` alone
+    only ever finds the outermost ones. ``seen`` bounds the walk because the
+    chain is rebuilt from database rows, where a self-referencing link would
+    otherwise spin forever.
+    """
+    candidate = part.parent_call_id
+    seen: set[str] = set()
+    while isinstance(candidate, str) and candidate not in seen:
         if candidate in call_ids:
             return candidate
-    return None
+        seen.add(candidate)
+        candidate = phase_parent_call_ids.get(candidate)
+    return part.root_call_id if part.root_call_id in call_ids else None
 
 
 def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
@@ -152,9 +180,10 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
 
     phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
     child_parts_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
+    phase_parent_call_ids = _phase_parent_call_ids(parts)
     for part in parts:
         if part.part_type in TRACE_PHASE_PART_TYPES:
-            owner_call_id = _phase_owner_call_id(part, call_ids)
+            owner_call_id = _phase_owner_call_id(part, call_ids, phase_parent_call_ids)
             if owner_call_id is not None:
                 phases_by_call_id[owner_call_id].append(_part_payload(part))
             continue

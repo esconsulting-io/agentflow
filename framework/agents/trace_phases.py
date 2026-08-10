@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, TypeGuard
@@ -16,6 +17,22 @@ from framework.services.execution_service import ExecutionService
 
 TRACE_PHASE_ROLE = "phase"
 TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"
+
+# Call ids of the phases currently open around the running code, outermost
+# first. A phase entered inside another phase's ``with`` block is a child of it,
+# so it parents to the innermost open phase rather than to the agent call —
+# without this every phase lands as a peer and a parent reads as its child's
+# sibling in the trace.
+#
+# This is a ContextVar rather than a list on the recorder because sibling
+# phases run concurrently: ``_build_run_state`` gathers the response-chain load
+# and memory management as separate tasks, and each task must inherit the stack
+# as it stood when the task was created instead of observing whatever the other
+# task has since pushed. ``asyncio`` copies the context per task, which gives
+# exactly that.
+_OPEN_PHASE_CALL_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "agentflow_open_trace_phase_call_ids", default=()
+)
 
 
 def _now() -> datetime:
@@ -299,7 +316,18 @@ class TracePhaseRecorder:
         result: dict[str, Any] | None = None,
         parent_call_id: str | None = None,
     ) -> Iterator[TracePhase]:
-        phase = TracePhase.start(self.context, name, label, input_data=input_data, parent_call_id=parent_call_id)
+        open_phase_call_ids = _OPEN_PHASE_CALL_IDS.get()
+        # An explicit ``parent_call_id`` wins so a phase recorded across an
+        # await boundary (the memory manager's, handed the phase it belongs to)
+        # can still name its parent. Otherwise the enclosing phase owns it, and
+        # ``TracePhase.start`` falls back to the agent call when none is open.
+        effective_parent_call_id = parent_call_id
+        if effective_parent_call_id is None and open_phase_call_ids:
+            effective_parent_call_id = open_phase_call_ids[-1]
+        phase = TracePhase.start(
+            self.context, name, label, input_data=input_data, parent_call_id=effective_parent_call_id
+        )
+        stack_token = _OPEN_PHASE_CALL_IDS.set((*open_phase_call_ids, phase.call_id))
         success = True
         error_type: str | None = None
         error_message: str | None = None
@@ -313,6 +341,7 @@ class TracePhaseRecorder:
             caught_exc = exc
             raise
         finally:
+            _OPEN_PHASE_CALL_IDS.reset(stack_token)
             self.events.append(phase.start_event())
             self.events.append(
                 phase.end_event(

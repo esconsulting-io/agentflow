@@ -3162,23 +3162,26 @@ class Agent(PromptMixin, Executable):
                 managed_memory_result["message_count"] = len(managed_history)
                 return managed_history
 
-        load_task = asyncio.ensure_future(_load_response_chain())
-        memory_task = asyncio.ensure_future(_manage_memory_with_trace())
-        try:
-            memory_result: dict[str, Any] = {}
-            with trace_recorder.capture(
-                "load_memory_and_response_chain",
-                "Load memory and response chain",
-                result=memory_result,
-            ):
+        memory_result: dict[str, Any] = {}
+        # Both tasks are created inside the enclosing phase so each copies a
+        # context that already has it on the open-phase stack — that is what
+        # makes their phases record as its children rather than its peers.
+        with trace_recorder.capture(
+            "load_memory_and_response_chain",
+            "Load memory and response chain",
+            result=memory_result,
+        ):
+            load_task = asyncio.ensure_future(_load_response_chain())
+            memory_task = asyncio.ensure_future(_manage_memory_with_trace())
+            try:
                 _, context.conversation_history = await asyncio.gather(load_task, memory_task)
                 memory_result["message_count"] = len(context.conversation_history)
-        except BaseException:
-            for task in (load_task, memory_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(load_task, memory_task, return_exceptions=True)
-            raise
+            except BaseException:
+                for task in (load_task, memory_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(load_task, memory_task, return_exceptions=True)
+                raise
 
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
