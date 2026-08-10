@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -143,3 +143,24 @@ async def test_audit_tenant_skips_native_connection_test_when_not_configured(mon
     await audit.audit_tenant("tenant-a", require_openrouter=False, native_integration_id="snowflake")
 
     provisioner.test_connection.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_audit_workloads_disposes_database_pools_after_every_tenant_attempt(monkeypatch) -> None:
+    audit_tenant = AsyncMock(side_effect=[_report(tenant="tenant-a"), RuntimeError("connection capacity exhausted")])
+    close_database = AsyncMock()
+    monkeypatch.setattr(audit, "audit_tenant", audit_tenant)
+    monkeypatch.setattr(audit, "close_database", close_database)
+
+    with pytest.raises(RuntimeError, match="connection capacity exhausted"):
+        await audit.audit_workloads(
+            tenants=["tenant-a", "tenant-b"],
+            require_openrouter=True,
+            native_integration_id="snowflake",
+        )
+
+    assert audit_tenant.await_args_list == [
+        call("tenant-a", require_openrouter=True, native_integration_id="snowflake"),
+        call("tenant-b", require_openrouter=True, native_integration_id="snowflake"),
+    ]
+    assert close_database.await_count == 2

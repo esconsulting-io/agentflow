@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, tenant_context
+from framework.database.connection import close_database, get_database, tenant_context
 from framework.extensions import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.integrations.native_provisioners import native_integration_provisioner_registry
@@ -120,13 +120,19 @@ async def audit_workloads(
         load_configured_extensions()
     reports: list[TenantWorkloadReadiness] = []
     for tenant in tenants:
-        reports.append(
-            await audit_tenant(
-                tenant,
-                require_openrouter=require_openrouter,
-                native_integration_id=native_integration_id,
+        try:
+            reports.append(
+                await audit_tenant(
+                    tenant,
+                    require_openrouter=require_openrouter,
+                    native_integration_id=native_integration_id,
+                )
             )
-        )
+        finally:
+            # This one-off audit visits every tenant sequentially. Dispose each
+            # tenant engine before opening the next so idle pools cannot consume
+            # the remaining Aurora connection slots during pre-promotion checks.
+            await close_database()
     return reports
 
 
