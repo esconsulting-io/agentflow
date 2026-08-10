@@ -55,6 +55,7 @@ from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlparse
 import uuid
 import warnings
+from weakref import WeakKeyDictionary
 
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
@@ -64,6 +65,7 @@ import sqlalchemy as sa
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
+    DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LLM_BUDGET_RESERVATION_USD,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
@@ -160,6 +162,23 @@ warnings.filterwarnings(
 )
 
 logger = get_logger()
+
+_ACCOUNTING_DB_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    dict[str, asyncio.Semaphore],
+] = WeakKeyDictionary()
+
+
+def _accounting_db_semaphore(tenant_id: str) -> asyncio.Semaphore:
+    """Return the event-loop-local accounting admission limit for one tenant."""
+    loop = asyncio.get_running_loop()
+    tenant_semaphores = _ACCOUNTING_DB_SEMAPHORES.setdefault(loop, {})
+    semaphore = tenant_semaphores.get(tenant_id)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY)
+        tenant_semaphores[tenant_id] = semaphore
+    return semaphore
+
 
 _RESPONSES_OUTPUT_TEXT_DELTA = "response.output_text.delta"
 _RESPONSES_REASONING_DELTA_TYPES = {
@@ -1320,21 +1339,12 @@ async def _recorded_monthly_usage_spends(tenant_id: str | None, user_id: str | N
 
     from framework.database.connection import get_current_tenant, tenant_context
 
-    if get_current_tenant() != tenant_id:
-        try:
+    try:
+        async with _accounting_db_semaphore(tenant_id):
+            if get_current_tenant() == tenant_id:
+                return await _recorded_monthly_usage_spends_in_current_tenant(tenant_id, user_id)
             async with tenant_context(tenant_id):
                 return await _recorded_monthly_usage_spends_in_current_tenant(tenant_id, user_id)
-        except Exception as exc:
-            logger.error(
-                f"Recorded LLM spend lookup failed for tenant {tenant_id}; refusing budget enforcement: {exc}",
-                event="budget.recorded_spend_lookup_failed",
-                data={"tenant": tenant_id, "has_user_id": bool(user_id), "error": str(exc)},
-                exc_info=True,
-            )
-            raise RuntimeError("Recorded LLM spend is unavailable; refusing budget enforcement") from exc
-
-    try:
-        return await _recorded_monthly_usage_spends_in_current_tenant(tenant_id, user_id)
     except Exception as exc:
         logger.error(
             f"Recorded LLM spend lookup failed for tenant {tenant_id}; refusing budget enforcement: {exc}",
@@ -2616,7 +2626,7 @@ async def _enqueue_llm_usage_event_payload(
     try:
         from framework.database.connection import tenant_context
 
-        async with tenant_context(tenant_id):
+        async with _accounting_db_semaphore(tenant_id), tenant_context(tenant_id):
             await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
         return True
     except Exception as exc:  # noqa: BLE001 - convert durable accounting failures into a typed runtime error

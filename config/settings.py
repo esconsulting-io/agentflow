@@ -241,6 +241,10 @@ DEFAULT_TOOL_BACKOFF_FACTOR = 2.0
 # Tune via LLM_CONCURRENCY_LIMIT env var; log line at service init shows the
 # effective value so ops can confirm it's wired correctly.
 DEFAULT_LLM_CONCURRENCY_LIMIT = int(os.getenv("LLM_CONCURRENCY_LIMIT", "30"))
+# Usage-budget reads and durable usage writes share each tenant's SQLAlchemy
+# pool with request traffic. Keep their independent admission limit below the
+# default pool size so batch fan-out cannot consume every checkout slot.
+DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY = _positive_int_env("LLM_ACCOUNTING_DB_CONCURRENCY", "2")
 
 # Shared, cross-replica request-per-minute limits for outbound LLM calls. A
 # value <= 0 disables that limiter; the local semaphore above still provides
@@ -699,6 +703,7 @@ __all__ = [
     "TOOL_THREADPOOL_MAX_WORKERS",
     "SANDBOX_TOOL_THREADPOOL_MAX_WORKERS",
     "DEFAULT_LLM_CONCURRENCY_LIMIT",
+    "DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY",
     "LLM_RATE_LIMIT_RPM_PER_TENANT",
     "LLM_RATE_LIMIT_RPM_PER_USER",
     "LLM_BUDGET_RESERVATION_USD",
