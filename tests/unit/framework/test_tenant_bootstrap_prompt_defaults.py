@@ -286,21 +286,15 @@ class _FakeResourceCatalogDb:
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
         self.artifacts.append(kwargs)
 
-    async def assign_skill(self, agent_id: str, skill_id: str):
-        self.skill_assignments.append((agent_id, skill_id))
-        return True
-
-    async def assign_skill_if_absent(self, agent_id: str, skill_id: str):
-        self.skill_assignments.append((agent_id, skill_id))
-        return True
-
-    async def assign_artifact(self, agent_id: str, artifact_id: str):
-        self.artifact_assignments.append((agent_id, artifact_id))
-        return True
-
-    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str):
-        self.artifact_assignments.append((agent_id, artifact_id))
-        return True
+    async def assign_default_resources_if_absent(
+        self,
+        *,
+        skill_assignments: list[tuple[str, str]],
+        artifact_assignments: list[tuple[str, str]],
+    ):
+        self.skill_assignments.extend(skill_assignments)
+        self.artifact_assignments.extend(artifact_assignments)
+        return len(skill_assignments), len(artifact_assignments)
 
 
 class _FakeRetireSystemSkillsSession:

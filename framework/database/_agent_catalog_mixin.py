@@ -875,6 +875,68 @@ class _AgentCatalogMixin:
     async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
         return await self._assign_resource_if_absent("agent_skills", "skill_id", agent_id, skill_id)
 
+    async def assign_default_resources_if_absent(
+        self,
+        *,
+        skill_assignments: list[tuple[str, str]],
+        artifact_assignments: list[tuple[str, str]],
+    ) -> tuple[int, int]:
+        """Seed skill and artifact defaults with bounded session and query use."""
+        if not skill_assignments and not artifact_assignments:
+            return 0, 0
+
+        async with self.async_session_factory() as session:
+            inserted_skills = 0
+            inserted_artifacts = 0
+            if skill_assignments:
+                result = await session.execute(
+                    text(
+                        "INSERT INTO agent_skills (agent_id, skill_id, is_active) "
+                        "SELECT CAST(binding.agent_id AS uuid), CAST(binding.resource_id AS uuid), true "
+                        "FROM jsonb_to_recordset(CAST(:bindings AS jsonb)) "
+                        "AS binding(agent_id text, resource_id text) "
+                        "ON CONFLICT (agent_id, skill_id) DO NOTHING "
+                        "RETURNING 1"
+                    ),
+                    {
+                        "bindings": json.dumps(
+                            [
+                                {"agent_id": agent_id, "resource_id": resource_id}
+                                for agent_id, resource_id in skill_assignments
+                            ],
+                            separators=(",", ":"),
+                        )
+                    },
+                )
+                inserted_skills = len(result.all())
+
+            if artifact_assignments:
+                result = await session.execute(
+                    text(
+                        "INSERT INTO agent_artifacts (agent_id, artifact_id, is_active, assignment_source) "
+                        "SELECT CAST(binding.agent_id AS uuid), CAST(binding.resource_id AS uuid), true, "
+                        ":assignment_source "
+                        "FROM jsonb_to_recordset(CAST(:bindings AS jsonb)) "
+                        "AS binding(agent_id text, resource_id text) "
+                        "ON CONFLICT (agent_id, artifact_id) DO NOTHING "
+                        "RETURNING 1"
+                    ),
+                    {
+                        "bindings": json.dumps(
+                            [
+                                {"agent_id": agent_id, "resource_id": resource_id}
+                                for agent_id, resource_id in artifact_assignments
+                            ],
+                            separators=(",", ":"),
+                        ),
+                        "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+                    },
+                )
+                inserted_artifacts = len(result.all())
+
+            await session.commit()
+            return inserted_skills, inserted_artifacts
+
     async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
         return await self._unassign_resource("agent_skills", "skill_id", agent_id, skill_id)
 

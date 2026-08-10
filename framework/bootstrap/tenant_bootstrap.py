@@ -588,12 +588,12 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             continue
         synced_artifact_defaults.append(default)
 
-    grants: list = []
+    skill_grants: list[tuple[str, str]] = []
     for default in synced_skill_defaults:
         for agent_name in default.default_agents:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
-                grants.append(db.assign_skill_if_absent(agent_id, default.id))
+                skill_grants.append((agent_id, default.id))
             else:
                 logger.warning(
                     f"Skipping default skill grant for '{default.name}': system agent '{agent_name}' not found"
@@ -609,17 +609,20 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             if default is not None:
                 artifact_grants.add((agent_name, default.id))
 
+    resolved_artifact_grants: list[tuple[str, str]] = []
     for agent_name, artifact_id in sorted(artifact_grants):
         default = artifacts_by_id[artifact_id]
         agent_id = name_to_agent_id.get(agent_name)
         if agent_id:
-            grants.append(db.assign_artifact_if_absent(agent_id, artifact_id))
+            resolved_artifact_grants.append((agent_id, artifact_id))
         else:
             logger.warning(
                 f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
             )
-    if grants:
-        await asyncio.gather(*grants)
+    await db.assign_default_resources_if_absent(
+        skill_assignments=skill_grants,
+        artifact_assignments=resolved_artifact_grants,
+    )
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
 
