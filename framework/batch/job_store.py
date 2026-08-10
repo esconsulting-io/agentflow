@@ -1896,6 +1896,24 @@ def _recovered_background_result(status: str, item_rows: list[Any], error: str |
     return {"error_message": message, "error_type": "RecoveredStaleAsyncJob"}
 
 
+def _recovered_completion_instant(item_rows: list[Any]) -> datetime | None:
+    """Return when the crashed worker actually stopped, or ``None`` if unrecorded.
+
+    Every writer that moves a ``batch_job_items`` row to a terminal status
+    stamps ``processed_at`` in the same UPDATE, and it is the worker's own
+    clock at the moment it recorded the outcome — not the sweep's. That is the
+    honest end of the work. The sweep runs whenever the lease happens to
+    expire, up to 900s later, so dating the row with sweep time inflates
+    ``duration_ms`` by an arbitrary slice of the lease.
+
+    ``None`` means no item carries the instant. The caller must not invent one.
+    """
+    processed_ats = [item_row.processed_at for item_row in item_rows if isinstance(item_row.processed_at, datetime)]
+    if not processed_ats:
+        return None
+    return max(processed_ats)
+
+
 def _classify_stale_async_items(item_rows: list[Any]) -> tuple[str | None, str | None]:
     """Return the terminal job state implied by persisted items, or requeue."""
     item_statuses = [str(item_row.status) for item_row in item_rows]
@@ -1952,7 +1970,7 @@ async def recover_stale_async_jobs(
             item_result = await session.execute(
                 sa.text(
                     """
-                    SELECT job_id, status, result, error
+                    SELECT job_id, status, result, error, processed_at
                     FROM batch_job_items
                     WHERE job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                     ORDER BY job_id, item_index
@@ -2145,7 +2163,7 @@ async def recover_stale_async_jobs(
                 )
                 request_rows_by_id = {str(request_row.id): request_row for request_row in request_result.fetchall()}
 
-            non_request_part_ids_by_status: dict[str, list[str]] = {}
+            non_request_completions: dict[str, tuple[str, datetime]] = {}
             for candidate in terminal_candidates:
                 if candidate.job_id not in terminal_job_ids:
                     continue
@@ -2154,6 +2172,7 @@ async def recover_stale_async_jobs(
                 if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                     continue
                 part_id = tool_call_id.strip()
+                recorded_completion_instant = _recovered_completion_instant(candidate.item_rows)
                 request_row = request_rows_by_id.get(part_id)
                 if request_row and is_execution_request_part_type(request_row.part_type):
                     request_conversation_id = request_row.conversation_id
@@ -2169,12 +2188,27 @@ async def recover_stale_async_jobs(
                     background_result = _recovered_background_result(status, candidate.item_rows, candidate.error)
                     output_data = background_result_output_data(background_result)
                     error_info = None if status in {"completed", "cancelled"} else output_data
+                    recovery_extra_metadata = background_result_extra_metadata(background_result)
+                    completion_instant = recorded_completion_instant
+                    if completion_instant is None:
+                        # No item recorded when it was processed, so when this
+                        # execution ended is genuinely unknown. Guessing would
+                        # put a confident wrong number on the row, so the sweep
+                        # time is used and the row says so: any reader of
+                        # ``duration_ms`` can see it is a recovery artifact
+                        # rather than a measurement.
+                        completion_instant = now
+                        recovery_extra_metadata = {
+                            **(recovery_extra_metadata if recovery_extra_metadata is not None else {}),
+                            "completed_at_source": "stale_recovery_sweep",
+                        }
                     completed_part = await ExecutionService.complete_execution_part(
                         part_id=part_id,
                         output_data=output_data,
                         error_info=error_info,
                         status=status,
-                        extra_metadata=background_result_extra_metadata(background_result),
+                        extra_metadata=recovery_extra_metadata,
+                        completed_at=completion_instant,
                         session=session,
                     )
                     if completed_part is None:
@@ -2214,19 +2248,34 @@ async def recover_stale_async_jobs(
                 else:
                     if candidate.status is None:
                         raise AssertionError("Terminal recovery candidate is missing a terminal status")
-                    non_request_part_ids_by_status.setdefault(candidate.status, []).append(part_id)
+                    non_request_completions[part_id] = (
+                        candidate.status,
+                        recorded_completion_instant if recorded_completion_instant is not None else now,
+                    )
 
-            for status, part_ids in non_request_part_ids_by_status.items():
+            if non_request_completions:
+                # One statement carrying each part's own completion instant, so
+                # a sweep that settles several crashed jobs does not stamp them
+                # all with the moment it happened to run.
                 await session.execute(
                     sa.text(
                         """
-                        UPDATE conversation_parts
-                        SET status = :status,
-                            completed_at = COALESCE(completed_at, :completed_at)
-                        WHERE id = ANY(CAST(:part_ids AS VARCHAR(255)[]))
+                        UPDATE conversation_parts AS parts
+                        SET status = recovered.status,
+                            completed_at = COALESCE(parts.completed_at, recovered.completed_at)
+                        FROM unnest(
+                            CAST(:part_ids AS VARCHAR(255)[]),
+                            CAST(:statuses AS VARCHAR(50)[]),
+                            CAST(:completed_ats AS TIMESTAMPTZ[])
+                        ) AS recovered(id, status, completed_at)
+                        WHERE parts.id = recovered.id
                         """
                     ),
-                    {"part_ids": sorted(set(part_ids)), "status": status, "completed_at": now},
+                    {
+                        "part_ids": list(non_request_completions),
+                        "statuses": [status for status, _instant in non_request_completions.values()],
+                        "completed_ats": [instant for _status, instant in non_request_completions.values()],
+                    },
                 )
 
             await session.commit()

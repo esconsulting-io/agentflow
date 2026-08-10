@@ -352,6 +352,64 @@ class ExecutionService:
         )
 
     @staticmethod
+    async def begin_approved_execution_part(
+        part_id: str,
+        *,
+        started_at: datetime,
+        approval_requested_at: datetime,
+    ) -> ConversationPartData | None:
+        """Restamp an execution row's start to the instant its approval gate resolved.
+
+        An approval-gated executable writes its request row when the call is
+        dispatched, and only then asks a human. The gate is a strict prefix of
+        the work — ``Tool._do`` runs it before it touches the wrapped function,
+        and the tool executor runs it before it builds a sub-agent runner — so
+        everything between the request row's ``started_at`` and the approver's
+        answer is think-time. ``duration_ms`` is derived from
+        ``completed_at - started_at``, which made a 200ms tool read as however
+        long its approver took to click.
+
+        Restamping here makes ``duration_ms`` the work. The wait is not
+        discarded: ``approval_requested_at`` and ``approval_wait_ms`` go onto
+        the row's ``extra_metadata``, which the conversation trace payload
+        already carries, so a slow approver is visible as a slow approver
+        instead of disguised as a slow tool. A denied, timed-out, or cancelled
+        gate is restamped the same way — no work ran, so the row reports the
+        work it did (none) and names the wait that actually happened.
+        """
+        run_started_at = _database_datetime(started_at, "started_at")
+        if run_started_at is None:
+            raise ValueError("started_at is required")
+        requested_at = _database_datetime(approval_requested_at, "approval_requested_at")
+        if requested_at is None:
+            raise ValueError("approval_requested_at is required")
+        db = await get_database()
+        part = await db.get_conversation_part(part_id)
+        if part is None:
+            return None
+        if not is_pending_status(part.status):
+            # Cancellation can settle a row while its approval is still
+            # outstanding. Overwriting ``started_at`` on a row that already
+            # reached a terminal state would rewrite a finished execution's
+            # duration, so the lost race ends here rather than in the row.
+            logger.warning(
+                f"Skipping approval start stamp for execution part {part_id!r}: status is {part.status!r}, not pending"
+            )
+            return None
+        return await db.update_conversation_part(
+            part_id,
+            {
+                "started_at": run_started_at,
+                "extra_metadata": {
+                    **part.extra_metadata,
+                    "approval_requested_at": requested_at.isoformat(),
+                    "approval_wait_ms": max(0, int((run_started_at - requested_at).total_seconds() * 1000)),
+                },
+            },
+            bump_conversation_activity=True,
+        )
+
+    @staticmethod
     async def complete_execution_part(
         part_id: str,
         output_data: dict[str, Any] | None = None,
@@ -381,6 +439,10 @@ class ExecutionService:
         if not is_terminal_status(status):
             raise ValueError(f"Execution completion requires a terminal status, got {status!r}")
         db = await get_database()
+        # ``conversation_parts`` timestamps are ``timestamp without time zone``.
+        # Recovery reads its instant off a ``TIMESTAMPTZ`` column, so normalize
+        # before the subtraction that derives ``duration_ms``.
+        completed_at = _database_datetime(completed_at, "completed_at")
         if completed_at is None:
             completed_at = utc_now_naive()
 
