@@ -2166,7 +2166,7 @@ class LLMConfigurationModel(Base):
     uuid = Column(String(36), unique=True, nullable=False)
     provider = Column(String(50), nullable=False)  # Enum handled by migration
     encrypted_api_key = Column(Text, nullable=True)
-    key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
+    key_source = Column(String(50), nullable=False, server_default="platform")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
     allowed_models = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     key_last_four = Column(String(16), nullable=True)
