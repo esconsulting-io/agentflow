@@ -32,6 +32,7 @@ async def test_read_file_empty_run_scope_disables_kb_documents():
         await file_operations._read_kb_document("kb-1", "doc-1")
 
     assert "KB document not found" in str(exc_info.value)
+    assert exc_info.value.error_type == "NOT_FOUND"
 
 
 @pytest.mark.asyncio

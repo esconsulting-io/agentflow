@@ -202,6 +202,39 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     return visible
 
 
+def _attachment_not_found_message(file_id: str) -> str:
+    return (
+        f"Attachment not found for UUID '{file_id}'. "
+        "Use the exact file_id returned by an available attachment search result. "
+        "Do not invent UUIDs or pass entity/record IDs as paths. "
+        "For KB use kb://<kb_id>/<document_id>; for workspace use a relative path."
+    )
+
+
+_KB_DOCUMENT_NOT_FOUND_MESSAGE = (
+    "KB document not found. "
+    "Use the exact source URI returned by an available knowledge-base search result and pass it unchanged. "
+    "Do not construct document IDs from slugs or filenames."
+)
+
+
+def _workspace_file_not_found_message(path: str) -> str:
+    return (
+        f"Workspace file not found at '{path}'. "
+        "Use the exact relative path returned when the file was created or listed. "
+        "For attachments or KB documents, use the exact identifier returned by an available search result."
+    )
+
+
+def _not_found_error(*, tool_name: str, message: str) -> ToolError:
+    return ToolError(
+        tool_name=tool_name,
+        message=message,
+        error_type="NOT_FOUND",
+        is_retryable=False,
+    )
+
+
 async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
     """Authorize attachment reads using request-scoped tenant/user context."""
     if get_is_tenant_admin():
@@ -211,17 +244,17 @@ async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_
     conversation_id = _metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
-            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
         try:
             await require_conversation_access(conversation_id, user_id)
         except HTTPException as exc:
-            raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'") from exc
+            raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id)) from exc
         return
 
     if user_id and metadata.get("uploaded_by_user_id") == user_id:
         return
 
-    raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
+    raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))
 
 
 def _validate_workspace_file_path(candidate: Path, *, original_path: str, require_extension: bool) -> None:
@@ -271,12 +304,12 @@ async def _read_kb_document(
 
     scoped_kb_ids = get_knowledge_bases()
     if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
-        raise ToolError(tool_name=tool_name, message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     db = await get_database()
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)
     if kb_id not in assigned_kb_ids:
-        raise ToolError(tool_name=tool_name, message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
@@ -285,7 +318,7 @@ async def _read_kb_document(
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),
     ):
-        raise ToolError(tool_name=tool_name, message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     reference = await lookup_kb_document_reference(
         kb_id=kb_id,
@@ -293,7 +326,7 @@ async def _read_kb_document(
         file_path=None,
     )
     if reference is None:
-        raise ToolError(tool_name=tool_name, message="KB document not found")
+        raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
     tenant = get_tenant_id()
     if not tenant:
@@ -437,7 +470,9 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
     name="read_kb_document",
     label="Read Knowledge Base Document",
     description=(
-        "Read source text from an assigned knowledge base using only a kb://<kb_id>/<document_id> URI. "
+        "Read source text from an assigned knowledge base using only a "
+        "kb://<kb_id>/<document_id> URI copied unchanged from a knowledge-base search result's `source` field. "
+        "Never construct document IDs from filenames or slugs. "
         "Large sources are automatically truncated to the model's available context; use max_lines and start_line "
         "for smaller sequential reads. "
         "This tool cannot read workspace files, attachments, or query results."
@@ -497,8 +532,10 @@ async def read_kb_document(
     description=(
         "Read file contents using a `kb://<kb_id>/<document_id>` URI, an attachment UUID, "
         "an SQL query result UUID, or a workspace file path. For uploaded attachments use the "
-        "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename. For KB "
-        "source documents, copy the `source` field returned by retrieval chunks. Large KB sources are automatically "
+        "UUID (shown in document headers like 'UUID: abc-123-def'), NOT the filename; use the UUID from an "
+        "attachment search result or document header, and never invent entity UUIDs or filenames. For KB source "
+        "documents, copy the `source` field returned by a knowledge-base search result verbatim. "
+        "Large KB sources are automatically "
         "truncated to the model's available context; use max_lines and start_line for smaller sequential reads."
     ),
     tags=["file", "filesystem", "read", "uuid", "attachment", "kb", "knowledge_base"],
@@ -596,11 +633,17 @@ async def read_file(
 
                 metadata = await get_attachment_metadata(path, tenant=tenant_id)
                 if not metadata:
-                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
+                    raise _not_found_error(
+                        tool_name="read_file",
+                        message=_attachment_not_found_message(path),
+                    )
                 await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
                 file_content = await get_attachment_content(path, tenant=tenant_id)
                 if not file_content:
-                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
+                    raise _not_found_error(
+                        tool_name="read_file",
+                        message=_attachment_not_found_message(path),
+                    )
                 content = file_content["content"]
                 content_text = str(content.get("text") or "")
                 truncated = len(content_text) > MAX_FILE_READ_CHARS
@@ -635,11 +678,27 @@ async def read_file(
             logger.info(f"Reading query result file: {file_path} ({file_type})")
         else:
             # Regular file path
-            file_path = _resolve_workspace_path(path)
+            try:
+                file_path = _resolve_workspace_path(path)
+            except FileNotFoundError:
+                raise _not_found_error(
+                    tool_name="read_file",
+                    message=_workspace_file_not_found_message(path),
+                ) from None
+            except ValueError as exc:
+                raise ToolError(
+                    tool_name="read_file",
+                    message=str(exc),
+                    error_type="VALIDATION_ERROR",
+                    is_retryable=False,
+                ) from None
             file_type = "regular file"
 
         if not file_path.exists():
-            raise ToolError(tool_name="read_file", message=f"File not found at {path}")
+            raise _not_found_error(
+                tool_name="read_file",
+                message=_workspace_file_not_found_message(path),
+            )
         if not file_path.is_file():
             raise ToolError(tool_name="read_file", message=f"{path} is not a file")
 

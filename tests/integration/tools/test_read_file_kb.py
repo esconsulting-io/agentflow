@@ -410,6 +410,7 @@ async def test_read_file_kb_uri_missing_document_raises_tool_error(seeded_kb_wit
     with pytest.raises(ToolError) as exc_info:
         await read_file(f"kb://{fixture['kb_id']}/nonexistent")
     assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+    assert exc_info.value.error_type == "NOT_FOUND"
 
 
 async def test_read_file_kb_uri_refuses_unassigned_kb(seeded_kb_with_fake_s3):
@@ -455,9 +456,10 @@ async def test_read_file_kb_uri_refuses_unassigned_kb(seeded_kb_with_fake_s3):
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_file(f"kb://{other_kb_uuid}/{other_document_id}")
-        # Identical wording to the missing-document case proves the LLM
+        # Identical lead wording to the missing-document case proves the LLM
         # can't distinguish "unauthorized" from "not present".
-        assert str(exc_info.value).endswith(f": {_AUTH_REFUSAL_MESSAGE}")
+        assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+        assert exc_info.value.error_type == "NOT_FOUND"
         # And no S3 fetch happened — the auth gate refused before download.
         assert fixture["fake_s3"].downloads == []
     finally:
@@ -547,7 +549,8 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_file(f"kb://{kb_uuid}/{document_id}")
-        assert str(exc_info.value).endswith(f": {_AUTH_REFUSAL_MESSAGE}")
+        assert _AUTH_REFUSAL_MESSAGE in str(exc_info.value)
+        assert exc_info.value.error_type == "NOT_FOUND"
         assert fake_s3.downloads == []
     finally:
         clear_context()
