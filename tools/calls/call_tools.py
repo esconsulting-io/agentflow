@@ -86,7 +86,7 @@ def _redacted_vapi_response(response: httpx.Response) -> str:
 
 def _build_system_message(objective: str, context: str | None, contact_name: str | None) -> str:
     parts = [
-        "You are a voice assistant making an outbound call on behalf of the Syncly team.",
+        "You are a voice assistant making an outbound call on behalf of the requesting organization.",
         f"Your objective for this call: {objective}",
     ]
     if contact_name:

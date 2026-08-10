@@ -168,7 +168,7 @@ async def _probe_x_bearer_token(credentials: dict[str, str]) -> ProbeResult:
     bearer_token = credentials["api_key"]
     headers = {
         "Authorization": f"Bearer {bearer_token}",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
         async with _new_client() as client:
@@ -243,7 +243,7 @@ async def _probe_theirstack(credentials: dict[str, str]) -> ProbeResult:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     # limit=1 with a non-matching domain returns 0 jobs -> 0 credits consumed.
     payload = {
@@ -276,7 +276,7 @@ async def _probe_technologychecker(credentials: dict[str, str]) -> ProbeResult:
     api_key = credentials["api_key"]
     headers = {
         "Authorization": f"Bearer {api_key}",
-        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+        "User-Agent": "AgentFlow IntegrationProbe/1.0",
     }
     try:
         async with _new_client() as client:

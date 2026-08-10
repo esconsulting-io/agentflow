@@ -308,7 +308,7 @@ class DataObjectMentionFilterGroup(BaseModel):
 
 
 class DataObjectMentionConfig(BaseModel):
-    """Saved mapping from one mention type to a Syncly data object."""
+    """Saved mapping from one mention type to an integration data object."""
 
     model_config = ConfigDict(extra="forbid")
 
