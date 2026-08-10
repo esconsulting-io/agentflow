@@ -13,6 +13,7 @@ from framework.goals.conversation_markers import (
     goal_attention_marker_kind,
     goal_user_attention_marker_kind,
 )
+from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import (
     GOAL_JOURNAL_MAX_CHARS,
     GoalCheckpoint,
@@ -2948,6 +2949,27 @@ class _UpdateGoalSession:
         self.sql = str(_statement)
         self.params = dict(params)
         return _UpdateGoalResult(self.row)
+
+
+async def test_update_goal_run_rejects_journal_metadata_before_db() -> None:
+    session = _UpdateGoalSession({})
+
+    with pytest.raises(
+        GoalServiceError,
+        match="checkpoint metadata cannot include reserved key 'goal_journal'",
+    ):
+        await GoalService._update_goal_run(
+            session,
+            goal=_goal(version=3),
+            status="in_progress",
+            version=4,
+            summary="Checkpoint",
+            status_message=None,
+            metadata={GOAL_JOURNAL_METADATA_KEY: "Bypass the journal tool."},
+            now=_now(),
+        )
+
+    assert session.sql is None
 
 
 async def test_update_goal_run_persists_current_status_message() -> None:

@@ -2785,6 +2785,8 @@ class GoalService:
         metadata: dict[str, Any],
         now: Any,
     ) -> GoalRunData:
+        if GOAL_JOURNAL_METADATA_KEY in metadata:
+            raise GoalServiceError(f"checkpoint metadata cannot include reserved key {GOAL_JOURNAL_METADATA_KEY!r}")
         extra_metadata = merge_json_objects(goal.extra_metadata, metadata)
         if "waiting_on_artifact" in metadata:
             waiting_on_artifact = metadata.get("waiting_on_artifact")

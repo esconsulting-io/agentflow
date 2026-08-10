@@ -4460,6 +4460,7 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
         "created_by_user_id": canonical_test_user_id("auth0|user_test"),
         "current_summary": "Drafted the invite and need a confirmation before sending.",
         "current_status_message": "Approve the calendar invite before I send it.",
+        "journal": None,
         "deadline_at": None,
         "created_at": "2026-06-18T12:00:00+00:00",
         "updated_at": "2026-06-18T12:00:00+00:00",

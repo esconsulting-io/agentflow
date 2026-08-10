@@ -12,6 +12,7 @@ from framework.database.base import (
     ConversationMarkerData,
     ConversationMarkerKind,
 )
+from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
     GOAL_ACTIVE_STATUSES,
@@ -234,6 +235,7 @@ class GoalOverviewGoalResponse(BaseModel):
     created_by_user_id: str | None = None
     current_summary: str | None = None
     current_status_message: str | None = None
+    journal: str | None
     deadline_at: str | None = None
     created_at: str
     updated_at: str
@@ -378,6 +380,7 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
         created_by_user_id=goal.created_by_user_id,
         current_summary=goal.current_summary,
         current_status_message=goal.current_status_message,
+        journal=goal.extra_metadata.get(GOAL_JOURNAL_METADATA_KEY),
         deadline_at=iso_or_none(goal.deadline_at, assume_utc=True),
         created_at=as_utc_aware(goal.created_at).isoformat(),
         updated_at=as_utc_aware(goal.updated_at).isoformat(),

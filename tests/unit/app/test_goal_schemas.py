@@ -369,6 +369,19 @@ def test_goal_overview_timeline_exposes_artifact_review_contract() -> None:
     assert timeline_item.status_message == summary
 
 
+def test_goal_overview_exposes_the_durable_working_journal() -> None:
+    snapshot = GoalSnapshot(
+        goal=_snapshot().goal.model_copy(
+            update={"extra_metadata": {"goal_journal": "Draft the agenda, then confirm availability."}}
+        )
+    )
+
+    response = goal_overview_response(conversation_id="conv_1", snapshot=snapshot, timeline_total=0)
+
+    assert response.goal is not None
+    assert response.goal.journal == "Draft the agenda, then confirm availability."
+
+
 def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
     archived_at = _now() + timedelta(minutes=5)
     snapshot = GoalSnapshot(
