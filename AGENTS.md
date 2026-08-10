@@ -115,7 +115,7 @@ block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
 **External API keys**: `framework/services/tenant_external_api_key_service.py` exposes per-tenant overrides for non-LLM provider keys (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker, OpenCorporates, OpenWeather, YouTube). Tools resolve the tenant override before falling back to the platform `*_API_KEY` env vars. Reads/writes go through `/api/v1/llm/config` (`provider_type="external"`).
 
-**Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, preventing cross-agent skill probing by guessed names or ids.
+**Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, using the exact skill names exposed in `<available_skills>` and preventing cross-agent skill probing through unassigned names or IDs.
 
 **Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
 

@@ -446,7 +446,8 @@ stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
 `app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent attach/detach through `agent_skills`;
 list/detail payloads include an `agents` array. The `load_skill` tool is globally registered, but at runtime it
-requires an agent execution context and only loads skills from that agent's assigned catalog, matching by name or id.
+requires an agent execution context and only loads skills from that agent's assigned catalog, matching the exact
+skill name exposed in `<available_skills>`.
 
 The built-in `skills/brand/` skill is templated per tenant from the singleton `brand_profile` row plus tenant brand
 assets (`website_url`, `favicon_url`, `logo_url`, `icon_url`). `framework/bootstrap/tenant_bootstrap.py` renders it

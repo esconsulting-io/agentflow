@@ -80,7 +80,7 @@ async def load_skill(
     ):
         raise ToolError(
             message=(
-                "skill_name must be a non-empty name or ID without leading/trailing whitespace "
+                "skill_name must be a non-empty name without leading/trailing whitespace "
                 f"and no longer than {MAX_SKILL_NAME_CHARS} characters."
             ),
             tool_name="load_skill",
@@ -153,7 +153,7 @@ async def load_skill(
         )
 
     db = await get_database()
-    # Exact name/id match against the agent's bound catalog only — no aliases.
+    # Exact name match against the agent's bound catalog only — no aliases.
     bound_skills = await list_skills(db=db, agent_id=agent_id, scope=get_skills())
     available_tool_names = get_tools()
     if available_tool_names is None:
@@ -165,7 +165,7 @@ async def load_skill(
             inputs=inputs,
         )
     available_skills = filter_skills_for_available_tools(bound_skills, available_tool_names)
-    skill = next((s for s in bound_skills if s.name == skill_name or s.id == skill_name), None)
+    skill = next((s for s in bound_skills if s.name == skill_name), None)
     if skill is None:
         raise ToolError(
             message=(

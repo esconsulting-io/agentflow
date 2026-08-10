@@ -11,11 +11,11 @@ from framework.prompts.block_registry import PromptBlockEmpty
 from framework.skills import Skill
 
 _SKILL_INSTRUCTION = (
-    "This is a closed catalog of playbooks you may load with load_skill. "
-    "Copy skill_name exactly from a <name> below; each name is a kebab-case identifier. "
-    "Do not invent skill names from the agent title, company/account names, "
-    "user topics, or tool names. If nothing below matches the task, skip "
-    "load_skill and use tools or knowledge bases instead."
+    "The following skills provide specialized instructions for specific tasks. "
+    "When a task matches a skill's description, call load_skill with that skill's exact <name> "
+    "to load its full instructions. "
+    "Use only names listed below; do not invent names from the agent title, account names, "
+    "topics, or tools. If nothing matches, skip load_skill and continue with tools or knowledge bases."
 )
 
 _ARTIFACT_INSTRUCTION = (
