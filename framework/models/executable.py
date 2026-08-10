@@ -914,16 +914,13 @@ class Executable(ABC):
                     # turn, so the next turn's answer starts a fresh segment joined by
                     # a blank line rather than fusing into the prior one. That phase-end
                     # event carries a nested ``call_id`` (hence not gated on
-                    # ``is_this_call``) but its ``parent_call_id`` is this executable's
-                    # own ``call_id`` (``completed_phase_events`` sets it to
-                    # ``context.call_id``). Gate on that so a DESCENDANT sub-agent's own
-                    # boundary — which streams up through this loop carrying the
-                    # descendant's ``parent_call_id`` — cannot split this executable's
-                    # segment at the wrong point.
-                    elif (
-                        event.parent_call_id == call_id
-                        and event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) is True
-                    ):
+                    # ``is_this_call``) and nests under whichever phase produced the
+                    # text, so ``parent_call_id`` does not identify the owner. The
+                    # marker's value is the owning executable's ``call_id``: gate on it
+                    # so a DESCENDANT sub-agent's own boundary — which streams up
+                    # through this loop — cannot split this executable's segment at the
+                    # wrong point.
+                    elif event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) == call_id:
                         current_result_segment = None
 
             if full_result_segments and not saw_non_string_result_delta:
@@ -1325,6 +1322,11 @@ class Executable(ABC):
             ):
                 from framework.agents.trace_phases import completed_phase_events, persist_trace_phase_completion
 
+                # No ``parent_call_id`` override: this phase measures the ``finally``
+                # block above, which runs after ``aclosing(self._do(...))`` has closed
+                # the body generator. Every phase opened inside ``_do`` is therefore
+                # already ended, and the executable call itself is what contains this
+                # work — so ``context.call_id`` is the true parent, not a fallback.
                 for trace_event in completed_phase_events(
                     context,
                     name="finalize_execution",

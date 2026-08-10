@@ -260,6 +260,48 @@ async def persist_trace_phase_completion(context: ExecutionContext, event: Event
     )
 
 
+class EnclosingTracePhase:
+    """The innermost trace phase that stayed open across every sampled moment.
+
+    ``completed_phase_events`` synthesizes a phase from start/end timestamps
+    recorded while the work ran, long after that work finished. Choosing a
+    parent when the phase is *constructed* would name whatever happens to be
+    open then, not what actually contained the work.
+
+    Feed every emitted event through ``observe`` and call ``sample`` at each
+    moment the recorded interval covers. ``call_id`` is then the innermost
+    phase whose own open interval spans the whole recorded interval: a phase
+    that closed part-way through is dropped rather than becoming a parent that
+    ends before its child does.
+    """
+
+    __slots__ = ("_open", "_enclosing")
+
+    def __init__(self) -> None:
+        self._open: list[str] = []
+        self._enclosing: list[str] | None = None
+
+    def observe(self, event: Event) -> None:
+        if not is_trace_phase_event(event):
+            return
+        if event.type == EventType.START:
+            self._open.append(event.call_id)
+        elif event.type == EventType.END and event.call_id in self._open:
+            self._open.remove(event.call_id)
+
+    def sample(self) -> None:
+        if self._enclosing is None:
+            self._enclosing = list(self._open)
+            return
+        still_open = set(self._open)
+        while self._enclosing and self._enclosing[-1] not in still_open:
+            self._enclosing.pop()
+
+    @property
+    def call_id(self) -> str | None:
+        return self._enclosing[-1] if self._enclosing else None
+
+
 def completed_phase_events(
     context: ExecutionContext,
     *,
@@ -270,6 +312,7 @@ def completed_phase_events(
     start_seq: int | None,
     result: dict[str, Any] | None = None,
     end_additional_data: dict[str, Any] | None = None,
+    parent_call_id: str | None = None,
 ) -> list[Event]:
     if started_at is None or ended_at is None or not _is_int_not_bool(start_seq):
         return []
@@ -281,7 +324,7 @@ def completed_phase_events(
         call_id=f"{context.call_id}:phase:{phase_start_seq}:{name.replace(' ', '_')}",
         name=name,
         label=label,
-        parent_call_id=context.call_id,
+        parent_call_id=parent_call_id if parent_call_id is not None else context.call_id,
         root_call_id=context.root_call_id,
         started_at=started_at,
         start_seq=phase_start_seq,

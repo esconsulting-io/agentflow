@@ -110,6 +110,36 @@ class _NestedTracePhaseTool(Executable):
         yield phase.end_event(context)
 
 
+def _text_turn_events(context: ExecutionContext, chunks: list[str]) -> list[Event]:
+    """One text turn shaped exactly as ``Agent._process_chat_turn`` emits it.
+
+    The deltas arrive inside the model-stream phase, so the ``text_output``
+    phase that closes the turn nests under THAT phase, not under the
+    executable's own call. ``Executable.run`` therefore cannot recognise its own
+    turn boundary by parentage — only by the owning call id the marker carries.
+    """
+    stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+    started_at = datetime.now(timezone.utc)
+    start_seq = context.next_seq()
+    events: list[Event] = [stream_phase.start_event()]
+    events.extend(Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks)
+    events.append(stream_phase.end_event(context))
+    events.extend(
+        completed_phase_events(
+            context,
+            name="text_output",
+            label="Text output",
+            started_at=started_at,
+            ended_at=datetime.now(timezone.utc),
+            start_seq=start_seq,
+            result={"characters": sum(len(chunk) for chunk in chunks)},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
+        )
+    )
+    return events
+
+
 class _MultiTurnTextSubAgent(Executable):
     """Non-reasoning sub-agent that streams answer text across two turns.
 
@@ -123,26 +153,6 @@ class _MultiTurnTextSubAgent(Executable):
     """
 
     _role = ExecutionType.SUB_AGENT
-
-    def _emit_turn(self, context: ExecutionContext, chunks: list[str]) -> list[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        events: list[Event] = [
-            Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks
-        ]
-        events.extend(
-            completed_phase_events(
-                context,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": sum(len(chunk) for chunk in chunks)},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
         # Turn 1: interim narration, interleaved with nested progress/tool noise
@@ -161,7 +171,7 @@ class _MultiTurnTextSubAgent(Executable):
             metadata=EventMetadata(content_type=TOOL_PROGRESS_CONTENT_TYPE),
             seq=context.next_seq(),
         )
-        for event in self._emit_turn(context, ["narrowing the query."]):
+        for event in _text_turn_events(context, ["narrowing the query."]):
             yield event
         # A nested tool END between turns must not itself trigger the boundary.
         yield Event.end(
@@ -172,7 +182,7 @@ class _MultiTurnTextSubAgent(Executable):
             seq=context.next_seq(),
         )
         # Turn 2: the final answer, closed by its own text_output boundary.
-        for event in self._emit_turn(context, ["I could not retrieve yesterday's meetings."]):
+        for event in _text_turn_events(context, ["I could not retrieve yesterday's meetings."]):
             yield event
 
 
@@ -182,77 +192,46 @@ class _DescendantBoundaryLeakSubAgent(Executable):
     While this executable has an OPEN text segment mid-turn, a nested descendant
     sub-agent finishes a text turn and emits its own ``text_output``
     ``RESULT_SEGMENT_BOUNDARY_KEY`` marker. That descendant boundary streams up
-    through this executable's ``run`` loop with a different ``call_id`` whose
-    ``parent_call_id`` is the DESCENDANT (not this executable). It must be
+    through this executable's ``run`` loop with a different ``call_id`` and a
+    ``RESULT_SEGMENT_BOUNDARY_KEY`` naming the DESCENDANT as owner. It must be
     ignored so this executable's first turn is not fragmented, while this
-    executable's OWN boundary (``parent_call_id == own call_id``) still splits
-    its two turns.
+    executable's OWN boundary (marker == own ``call_id``) still splits its two
+    turns.
     """
 
     _role = ExecutionType.SUB_AGENT
 
-    def _emit_own_turn(self, context: ExecutionContext, chunks: list[str]) -> list[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        events: list[Event] = [
-            Event.delta(call_id=context.call_id, content=chunk, seq=context.next_seq()) for chunk in chunks
-        ]
-        events.extend(
-            completed_phase_events(
-                context,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": sum(len(chunk) for chunk in chunks)},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
-
     def _emit_descendant_boundary(self, context: ExecutionContext) -> list[Event]:
         # A nested descendant sub-agent whose own text_output boundary carries the
-        # same marker but a descendant-scoped call_id / parent_call_id.
+        # same marker key but names the descendant as the owning executable.
         descendant = ExecutionContext(
             call_id="descendant_sub_agent_call",
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
         )
-        started_at = datetime.now(timezone.utc)
-        start_seq = descendant.next_seq()
-        events: list[Event] = [
+        return [
             Event.delta(
                 call_id=descendant.call_id,
                 content="descendant text",
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
                 seq=descendant.next_seq(),
-            )
+            ),
+            *_text_turn_events(descendant, ["descendant answer"]),
         ]
-        events.extend(
-            completed_phase_events(
-                descendant,
-                name="text_output",
-                label="Text output",
-                started_at=started_at,
-                ended_at=datetime.now(timezone.utc),
-                start_seq=start_seq,
-                result={"characters": 15},
-                end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-            )
-        )
-        return events
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
         # Turn 1, opened mid-sentence: the descendant boundary lands here and must
         # NOT close this executable's segment.
+        stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+        yield stream_phase.start_event()
         started_at = datetime.now(timezone.utc)
         start_seq = context.next_seq()
         yield Event.delta(call_id=context.call_id, content="The meeting ", seq=context.next_seq())
         for event in self._emit_descendant_boundary(context):
             yield event
         yield Event.delta(call_id=context.call_id, content="is at noon.", seq=context.next_seq())
+        yield stream_phase.end_event(context)
         for event in completed_phase_events(
             context,
             name="text_output",
@@ -261,11 +240,12 @@ class _DescendantBoundaryLeakSubAgent(Executable):
             ended_at=datetime.now(timezone.utc),
             start_seq=start_seq,
             result={"characters": 23},
-            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=stream_phase.call_id,
         ):
             yield event
         # Turn 2: this executable's own boundary must still separate the turns.
-        for event in self._emit_own_turn(context, ["Anything else?"]):
+        for event in _text_turn_events(context, ["Anything else?"]):
             yield event
 
 
@@ -275,20 +255,7 @@ class _SingleTurnTextSubAgent(Executable):
     _role = ExecutionType.SUB_AGENT
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
-        started_at = datetime.now(timezone.utc)
-        start_seq = context.next_seq()
-        yield Event.delta(call_id=context.call_id, content="The answer ", seq=context.next_seq())
-        yield Event.delta(call_id=context.call_id, content="is 42.", seq=context.next_seq())
-        for event in completed_phase_events(
-            context,
-            name="text_output",
-            label="Text output",
-            started_at=started_at,
-            ended_at=datetime.now(timezone.utc),
-            start_seq=start_seq,
-            result={"characters": 15},
-            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
-        ):
+        for event in _text_turn_events(context, ["The answer ", "is 42."]):
             yield event
 
 
@@ -1032,7 +999,7 @@ async def test_tool_called_sub_agent_result_separates_cross_turn_text_segments()
 @pytest.mark.asyncio
 async def test_descendant_boundary_does_not_split_this_executables_segment():
     # A descendant sub-agent's own text_output boundary streams up through this
-    # executable's run loop. It must be ignored (its parent_call_id is the
+    # executable's run loop. It must be ignored (its boundary marker names the
     # descendant, not this executable), so this executable's first turn stays
     # whole, while this executable's OWN boundary still separates its two turns.
     result = await _run_sub_agent_result(_DescendantBoundaryLeakSubAgent(name="descendant_boundary_sub_agent"))

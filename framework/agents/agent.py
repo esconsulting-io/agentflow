@@ -51,6 +51,7 @@ from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.agents.trace_phases import (
+    EnclosingTracePhase,
     TracePhase,
     TracePhaseRecorder,
     completed_phase_events,
@@ -2225,6 +2226,13 @@ class Agent(PromptMixin, Executable):
         content_completed_at: datetime | None = None
         reasoning_started_at: datetime | None = None
         reasoning_completed_at: datetime | None = None
+        # ``text_output`` / ``reasoning_output`` are synthesized below, after the
+        # stream has closed, from timestamps recorded while the deltas arrived.
+        # These track which phase was actually open at each of those moments so
+        # the synthesized phases nest under the work that contained them (the
+        # model stream) instead of hanging flat off the agent call.
+        content_enclosing_phase = EnclosingTracePhase()
+        reasoning_enclosing_phase = EnclosingTracePhase()
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
         turn_finish_reason: str | None = None
@@ -2450,6 +2458,7 @@ class Agent(PromptMixin, Executable):
                                 synthetic_seq = context.next_seq()
                                 content_buffer = final_response
                                 content_completed_at = utc_now_aware()
+                                content_enclosing_phase.sample()
                                 await _checkpoint_durable_text()
                                 yield (
                                     Event.delta(
@@ -2481,6 +2490,8 @@ class Agent(PromptMixin, Executable):
                 if type(event.seq) is int and context.seq_counter <= event.seq:
                     context.seq_counter = event.seq + 1
                 _dispatch_trace_phase_completion(context, event)
+                content_enclosing_phase.observe(event)
+                reasoning_enclosing_phase.observe(event)
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, str):
                         if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
@@ -2491,6 +2502,7 @@ class Agent(PromptMixin, Executable):
                                 reasoning_started_at = event.timestamp
                             reasoning_completed_at = event.timestamp
                             reasoning_buffer += event.content
+                            reasoning_enclosing_phase.sample()
                             yield event, None
                             continue
                         if not content_buffer:
@@ -2498,6 +2510,7 @@ class Agent(PromptMixin, Executable):
                             content_started_at = event.timestamp
                         content_buffer += event.content
                         content_completed_at = event.timestamp
+                        content_enclosing_phase.sample()
                         await _checkpoint_durable_text()
                         yield event, None
                     elif isinstance(event.content, dict) and get_live_stream_content_type(event.content):
@@ -2579,6 +2592,7 @@ class Agent(PromptMixin, Executable):
             ended_at=reasoning_completed_at,
             start_seq=reasoning_segment_start_seq,
             result={"characters": len(turn_reasoning or reasoning_buffer)},
+            parent_call_id=reasoning_enclosing_phase.call_id,
         ):
             await _persist_trace_phase_completion_safe(context, phase_event)
             yield phase_event, None
@@ -2594,7 +2608,10 @@ class Agent(PromptMixin, Executable):
             # Mark this turn's text terminus so ``Executable.run`` closes the
             # current result-text segment and joins the next turn's answer with a
             # blank line instead of fusing it into this turn's trailing narration.
-            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
+            # The marker names the executable that owns the segment, because the
+            # phase itself nests under the model stream rather than the call.
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: context.call_id},
+            parent_call_id=content_enclosing_phase.call_id,
         ):
             await _persist_trace_phase_completion_safe(context, phase_event)
             yield phase_event, None
