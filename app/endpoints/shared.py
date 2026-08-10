@@ -204,9 +204,7 @@ def extract_graphql_result(data: Any, key: str) -> Any:
 
     Shared by the email and AI-drafting endpoints, which both treat a missing
     operation result as a "no rows" outcome (returning ``None`` / empty list)
-    rather than an error. Distinct from
-    :func:`framework.utils.graphql_helper.extract_graphql_payload`, which
-    raises on the same condition.
+    rather than an error.
     """
     if not isinstance(data, dict):
         return None

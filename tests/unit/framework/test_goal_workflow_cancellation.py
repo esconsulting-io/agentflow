@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,7 +15,6 @@ from framework.extensions.workflow_events import (
     workflow_event_provider_registry,
 )
 from framework.services import goal_workflow_cancellation
-from framework.utils import graphql_helper
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -67,12 +65,7 @@ async def test_cancel_goal_external_wait_builds_provider_request(
     ]
 
 
-async def test_eval_cancel_uses_boundary_fixture_without_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
-    get_graphql_client = AsyncMock(
-        side_effect=AssertionError("eval cancellation must not acquire a live GraphQL client")
-    )
-    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
-
+async def test_eval_cancel_uses_boundary_fixture() -> None:
     set_conversation_id("conv_1")
     try:
         with fixture_scope("core"):
@@ -89,8 +82,6 @@ async def test_eval_cancel_uses_boundary_fixture_without_graphql(monkeypatch: py
             )
     finally:
         set_conversation_id(None)
-
-    get_graphql_client.assert_not_awaited()
 
 
 async def test_eval_cancel_rejects_unknown_or_journey_workflow_id() -> None:

@@ -93,14 +93,12 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
     "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
-    "RecordsAgent": _DOMAIN_AGENT_TOOLS,
     "ResearchAgent": _DOMAIN_AGENT_TOOLS
     | {
         "deep_research",
         "get_url_context",
     },
     "SlackAgent": _DOMAIN_AGENT_TOOLS,
-    "TasksAgent": _DOMAIN_AGENT_TOOLS,
 }
 
 

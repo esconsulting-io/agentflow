@@ -823,13 +823,12 @@ class TestShippedSkillsHaveTags:
             assert croniter.is_valid(expression)
             assert not re.search(r"[A-Za-z]", expression.split()[4])
 
-    def test_redundant_tasks_playbook_is_not_shipped_as_on_demand_skill(self):
+    def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 
         skills = load_skill_defaults(root=_default_skills_root(), strict=True)
         by_name = {skill.name: skill for skill in skills}
 
         assert "tasks-agent-playbook" not in by_name
-        assert sorted(name for name, skill in by_name.items() if "agent-playbook" in skill.tags) == [
-            "records-agent-playbook",
-        ]
+        assert "records-agent-playbook" not in by_name
+        assert [name for name, skill in by_name.items() if "agent-playbook" in skill.tags] == []

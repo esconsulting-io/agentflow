@@ -17,7 +17,7 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
         agent_data = _build_agent_data(name, cls._agent_config.model_dump())
         child_names.append(agent_data["name"])
 
-    assert "RecordsAgent" in child_names
+    assert {"DefaultSubAgent", "ResearchAgent", "SlackAgent"} <= set(child_names)
 
 
 def test_agent_bootstrap_persists_capability_flags():

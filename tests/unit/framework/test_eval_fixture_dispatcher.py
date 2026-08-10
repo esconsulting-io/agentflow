@@ -14,7 +14,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.shared_transport import execute_shared_integration_rest_json
 from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import EventType
-from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.tool import Tool
 from tools.goals import GOAL_STATE_TOOL_NAMES
@@ -1751,8 +1750,6 @@ def test_fixture_context_survives_runtime_snapshot_for_nested_execution():
 
 @pytest.mark.asyncio
 async def test_business_egress_guards_block_before_network(monkeypatch):
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
     post_called = False
 
     async def post_json(**_kwargs):
@@ -1760,15 +1757,12 @@ async def test_business_egress_guards_block_before_network(monkeypatch):
         post_called = True
         return {}
 
-    with fixture_scope("demo"):
-        with pytest.raises(ToolError, match="Live business-system network access"):
-            await graphql.execute("FixtureQuery", "query FixtureQuery { ok }", idempotent=True)
-        with pytest.raises(ToolError, match="Live business-system network access"):
-            await execute_shared_integration_rest_json(
-                url="https://business.invalid/action",
-                payload={},
-                tool_name="fixture_test",
-                timeout=1,
-                rest_post_json=post_json,
-            )
+    with fixture_scope("demo"), pytest.raises(ToolError, match="Live business-system network access"):
+        await execute_shared_integration_rest_json(
+            url="https://business.invalid/action",
+            payload={},
+            tool_name="fixture_test",
+            timeout=1,
+            rest_post_json=post_json,
+        )
     assert post_called is False

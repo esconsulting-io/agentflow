@@ -243,18 +243,13 @@ def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
         if name
         in {
             "DefaultSubAgent",
-            "RecordsAgent",
             "ResearchAgent",
             "SlackAgent",
-            "TasksAgent",
         }
     }
 
     assert "more than two searches" in configs["ResearchAgent"].description
-    assert "Use direct task tools only for one bounded lookup" in configs["TasksAgent"].description
     assert "Use direct Slack tools only for one bounded lookup" in configs["SlackAgent"].description
-    assert "Use direct record tools only for one bounded lookup" in configs["RecordsAgent"].description
-    assert "configured analytical warehouse specialist" in configs["RecordsAgent"].description
     assert "Prefer specialized sub-agents for domain work" in configs["DefaultSubAgent"].description
 
 

@@ -10,13 +10,14 @@ import pytest
 
 from framework.database.connection import get_database
 
-EXPECTED_DEFAULT_AGENTS = {
+EXPECTED_CORE_AGENTS = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
-    "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
-    "TasksAgent": "962341f9-0471-476f-84dd-3e3bd3c32cb0",
     "ResearchAgent": "3f26857d-3c31-46ee-aabb-c48cc1738f95",
     "ModelCouncilAgent": "c0dec0de-dead-beef-cafe-5ed1c0de0001",
+    "SlackAgent": "67029aec-da5c-4895-8855-0bb6a725c503",
+    "DefaultSubAgent": "bb51bde8-27ee-42fe-bf31-477315067b8f",
 }
+EXTENSION_OWNED_AGENTS = {"RecordsAgent", "TasksAgent"}
 
 
 @pytest.mark.integration
@@ -39,7 +40,7 @@ class TestAgentDatabaseSync:
         agent_map = {agent.name: agent.id for agent in agents}
 
         # Verify each expected agent exists with correct ID
-        for name, expected_id in EXPECTED_DEFAULT_AGENTS.items():
+        for name, expected_id in EXPECTED_CORE_AGENTS.items():
             assert name in agent_map, f"Agent '{name}' should exist in database"
             assert agent_map[name] == expected_id, (
                 f"Agent '{name}' should have ID '{expected_id}', but has '{agent_map[name]}'"
@@ -53,8 +54,17 @@ class TestAgentDatabaseSync:
 
         agent_names = {agent.name for agent in agents}
 
-        for expected_name in EXPECTED_DEFAULT_AGENTS:
+        for expected_name in EXPECTED_CORE_AGENTS:
             assert expected_name in agent_names, f"{expected_name} should be in database"
+
+    @pytest.mark.asyncio
+    async def test_extension_owned_agents_are_not_seeded_by_core(self):
+        """Verify core convergence removes system rows for extension-owned agents."""
+        db = await get_database()
+        agents = await db.list_agents()
+
+        seeded_extension_agents = EXTENSION_OWNED_AGENTS & {agent.name for agent in agents}
+        assert not seeded_extension_agents, f"Extension-owned agents seeded by core: {seeded_extension_agents}"
 
     @pytest.mark.asyncio
     async def test_agent_ids_are_stable(self):
@@ -81,7 +91,7 @@ class TestAgentDatabaseSync:
         """Test retrieving agents by name returns correct IDs."""
         db = await get_database()
 
-        for name, expected_id in EXPECTED_DEFAULT_AGENTS.items():
+        for name, expected_id in EXPECTED_CORE_AGENTS.items():
             agent = await db.get_agent_by_name(name)
 
             # Agent might not exist if migration hasn't run
@@ -94,7 +104,7 @@ class TestAgentDatabaseSync:
         """Test retrieving agents by ID returns correct names."""
         db = await get_database()
 
-        for name, agent_id in EXPECTED_DEFAULT_AGENTS.items():
+        for name, agent_id in EXPECTED_CORE_AGENTS.items():
             agent = await db.get_agent(agent_id)
 
             # Agent might not exist if migration hasn't run
@@ -108,7 +118,7 @@ class TestAgentDatabaseSync:
         db = await get_database()
         agents = await db.list_agents()
 
-        expected = set(EXPECTED_DEFAULT_AGENTS.keys())
+        expected = set(EXPECTED_CORE_AGENTS)
         assert len(agents) >= len(expected), (
             f"Should have at least {len(expected)} system agents, found {len(agents)}. Did you run `make sync-code`?"
         )

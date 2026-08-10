@@ -35,8 +35,6 @@ static_block(
     parents=[
         MAIN_AGENT_NAME,
         "ResearchAgent",
-        "RecordsAgent",
-        "TasksAgent",
         "SlackAgent",
     ],
     description=(

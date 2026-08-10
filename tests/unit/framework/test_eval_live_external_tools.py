@@ -12,20 +12,12 @@ from framework.evals.context import fixture_scope, live_external_tool_scope
 from framework.evals.fixture_accounts import fixture_account_key_to_uuid, normalize_eval_tool_args
 from framework.evals.graphql_bridge import maybe_serve_fixture_graphql
 from framework.evals.live_tools import EVAL_LIVE_EXTERNAL_TOOLS, is_live_external_tool
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
-from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool, _next_event
-from framework.utils.graphql_helper import execute_graphql
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-_ACCOUNT_CONTEXT_QUERY = (
-    "query GetAccountResearchContext($accountId: String!) "
-    "{ synclyAccount(accountId: $accountId) { accountId accountName website } }"
-)
 
 
 @pytest.fixture(autouse=True)
@@ -528,47 +520,3 @@ def test_load_world_rejects_missing_required_keys(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(dispatcher, "_FIXTURE_ROOT", tmp_path)
     with pytest.raises(ValueError, match="missing required keys"):
         dispatcher._load_world(fixture_set)
-
-
-@pytest.mark.asyncio
-async def test_execute_graphql_uses_company_news_bridge_before_business_egress(monkeypatch):
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
-    called = False
-
-    async def fake_get_graphql_client():
-        nonlocal called
-        called = True
-        return graphql
-
-    monkeypatch.setattr("framework.utils.graphql_helper.get_graphql_client", fake_get_graphql_client)
-
-    runtime = build_tool_runtime_context(
-        call_id="call-bridge",
-        conversation_id="bridge-conv",
-        request_context=RuntimeContext(eval_fixture_set="core"),
-    )
-
-    with fixture_scope("core"), live_external_tool_scope("company_news"), tool_runtime_scope(runtime):
-        result = await execute_graphql(
-            "GetAccountResearchContext",
-            _ACCOUNT_CONTEXT_QUERY,
-            {"accountId": "acc-acme-001"},
-            tool_name="company_news",
-        )
-
-    assert called is False
-    assert result["synclyAccount"]["accountName"] == "Acme Corp"
-
-
-@pytest.mark.asyncio
-async def test_business_egress_still_blocks_unhandled_graphql_during_live_external_tool():
-    graphql = GraphQLClient()
-    graphql._profiles["default"] = type("Profile", (), {"base_url": "https://business.invalid", "bearer_token": "x"})()
-
-    with (
-        fixture_scope("core"),
-        live_external_tool_scope("search_web"),
-        pytest.raises(ToolError, match="Live business-system network access"),
-    ):
-        await graphql.execute("FixtureQuery", "query FixtureQuery { ok }", idempotent=True)

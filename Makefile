@@ -126,10 +126,6 @@ test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 	@echo -e "$(BLUE)Checking skip policy...$(NC)"
 	@$(PYTHON_BIN) scripts/check_unconditional_test_skips.py
 
-test-graphql-contracts: ## Validate local GraphQL documents against the Syncly API schema
-	@printf "$(BLUE)Checking GraphQL contracts...$(NC)\n"
-	@$(PYTHON_BIN) scripts/validate_graphql_contracts.py
-
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov -vv

@@ -24,7 +24,6 @@ from framework.services.goal_workflow_primitives import (
     request_goal_workflow_primitive,
     start_goal_external_wait,
 )
-from framework.utils import graphql_helper
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -154,12 +153,7 @@ async def test_start_goal_external_wait_builds_provider_request(
     ]
 
 
-async def test_eval_wait_compile_uses_boundary_fixture_without_graphql(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    get_graphql_client = AsyncMock(side_effect=AssertionError("eval wait must not acquire a live GraphQL client"))
-    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
-
+async def test_eval_wait_compile_uses_boundary_fixture() -> None:
     set_conversation_id("conv_1")
     try:
         with fixture_scope("core"):
@@ -188,15 +182,9 @@ async def test_eval_wait_compile_uses_boundary_fixture_without_graphql(
     assert first.workflow_run_id != other.workflow_run_id
     assert first.workflow_id != other.workflow_id
     assert first.workflow_run_id != first.workflow_id
-    get_graphql_client.assert_not_awaited()
 
 
-async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    get_graphql_client = AsyncMock(side_effect=AssertionError("eval wait must not acquire a live GraphQL client"))
-    monkeypatch.setattr(graphql_helper, "get_graphql_client", get_graphql_client)
-
+async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary() -> None:
     with fixture_scope("demo"), pytest.raises(ToolError) as exc_info:
         await start_goal_external_wait(
             _continuation(),
@@ -206,7 +194,6 @@ async def test_eval_wait_compile_rejects_fixture_set_without_workflow_boundary(
         )
 
     assert exc_info.value.error_type == "EVAL_GOAL_WORKFLOW_BOUNDARY_MISSING"
-    get_graphql_client.assert_not_awaited()
 
 
 async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wait_checkpoint(

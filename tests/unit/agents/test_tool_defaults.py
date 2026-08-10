@@ -3,10 +3,8 @@ from config.settings import MAIN_AGENT_NAME
 
 _DOMAIN_AGENT_NAMES = frozenset(
     {
-        "RecordsAgent",
         "ResearchAgent",
         "SlackAgent",
-        "TasksAgent",
     }
 )
 

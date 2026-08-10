@@ -37,17 +37,13 @@ async def test_sub_agent_decorator_stores_progress_phrases() -> None:
 async def test_builtin_sub_agents_declare_progress_phrases() -> None:
     """Every built-in sub-agent keeps non-verbose delegations visibly alive."""
     from agents.default_sub_agent import DefaultSubAgent
-    from agents.records_agent import RecordsAgent
     from agents.research_agent import ResearchAgent
     from agents.slack_agent import SlackAgent
-    from agents.tasks_agent import TasksAgent
 
     sub_agent_classes = (
         DefaultSubAgent,
-        RecordsAgent,
         ResearchAgent,
         SlackAgent,
-        TasksAgent,
     )
 
     for sub_agent_class in sub_agent_classes:

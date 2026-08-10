@@ -331,16 +331,16 @@ def test_agents_targeted_dynamic_defaults_cover_user_created_agents():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="records_context",
-            agents=["RecordsAgent"],
+            name="slack_context",
+            agents=["SlackAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
-    assert get_default_dynamic_block_ids("RecordsAgent", registry=registry) == ["records_context"]
-    assert get_default_dynamic_block_ids("TasksAgent", registry=registry) == []
-    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["records_context"]
+    assert get_default_dynamic_block_ids("SlackAgent", registry=registry) == ["slack_context"]
+    assert get_default_dynamic_block_ids("ResearchAgent", registry=registry) == []
+    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["slack_context"]
 
 
 @pytest.mark.parametrize(
@@ -450,29 +450,29 @@ def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="records_context",
-            agents=["RecordsAgent"],
+            name="slack_context",
+            agents=["SlackAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
     groups = route_configured_registered_prompt_blocks(
-        {"records_context": "<records_context>user-created root or delegated</records_context>"},
+        {"slack_context": "<slack_context>user-created root or delegated</slack_context>"},
         agent_name="TenantBuiltSubAgent",
-        prompt_config={"block_ids": ["records_context"]},
+        prompt_config={"block_ids": ["slack_context"]},
         registry=registry,
     )
 
-    assert groups.sorted_system() == ["<records_context>user-created root or delegated</records_context>"]
+    assert groups.sorted_system() == ["<slack_context>user-created root or delegated</slack_context>"]
 
     # A code agent the block is not assigned to has no such catalog entry, so
     # a blocks-authority composition selecting it is a contract violation.
     with pytest.raises(PromptBlockContractError, match="unavailable"):
         route_configured_registered_prompt_blocks(
-            {"records_context": "<records_context>unassigned</records_context>"},
-            agent_name="TasksAgent",
-            prompt_config={"block_ids": ["records_context"]},
+            {"slack_context": "<slack_context>unassigned</slack_context>"},
+            agent_name="ResearchAgent",
+            prompt_config={"block_ids": ["slack_context"]},
             registry=registry,
         )
 

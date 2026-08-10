@@ -46,7 +46,6 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
         "html-canvas",
         "motion-html-canvas",
         "podcast-production",
-        "records-agent-playbook",
         "workflow-authoring",
         "xplor-mariana-tek",
     }
