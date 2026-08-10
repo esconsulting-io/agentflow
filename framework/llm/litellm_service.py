@@ -142,8 +142,10 @@ from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.tenant_llm_service import (
     ResolvedTenantModel,
+    cached_tenant_litellm_credentials,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
+    store_tenant_litellm_credentials,
 )
 from framework.utils.async_tasks import fire_and_forget
 
@@ -1181,9 +1183,6 @@ class _BudgetReservationBundle:
 class _GovernedCredentials:
     credentials: Any
     budget_reservations: _BudgetReservationBundle
-
-
-_LITELLM_CREDENTIAL_CACHE_ATTR = "_litellm_credentials_cache"
 
 
 def _get_budget_redis() -> Any:
@@ -2662,8 +2661,6 @@ async def _resolve_litellm_credentials_with_governance(
     response_metadata: dict[str, Any] | None = None,
 ) -> _GovernedCredentials:
     async def _resolve_credentials() -> Any:
-        cache = _litellm_credentials_cache(context)
-        cache_key = (tenant_id, target_model)
         with _diagnostic_span(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -2671,17 +2668,16 @@ async def _resolve_litellm_credentials_with_governance(
             "Credential lookup",
             input_data={"tenant_scoped": bool(tenant_id), "model": target_model},
         ) as credential_span:
-            if cache is not None and cache_key in cache:
-                credentials = cache[cache_key]
+            cached = cached_tenant_litellm_credentials(tenant_id, target_model)
+            if cached is not None:
                 if credential_span is not None:
                     credential_span["result"] = {
-                        "credential_param_count": len(getattr(credentials, "params", {}) or {}),
+                        "credential_param_count": len(cached.params),
                         "cache_hit": True,
                     }
-                return credentials
+                return cached
             credentials = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-            if cache is not None:
-                cache[cache_key] = credentials
+            store_tenant_litellm_credentials(tenant_id, target_model, credentials)
             if credential_span is not None:
                 credential_span["result"] = {
                     "credential_param_count": len(getattr(credentials, "params", {}) or {}),
@@ -2709,18 +2705,6 @@ async def _resolve_litellm_credentials_with_governance(
         if budget_reservations.has_reservations:
             await _release_budget_reservation_bundle(budget_reservations, operation="credential_lookup")
         raise
-
-
-def _litellm_credentials_cache(context: Any | None) -> dict[tuple[str | None, str], Any] | None:
-    if context is None or not hasattr(context, "__dict__"):
-        return None
-    cache = context.__dict__.get(_LITELLM_CREDENTIAL_CACHE_ATTR)
-    if cache is None:
-        cache = {}
-        context.__dict__[_LITELLM_CREDENTIAL_CACHE_ATTR] = cache
-    if not isinstance(cache, dict):
-        return None
-    return cache
 
 
 async def record_raw_chat_completion_usage(

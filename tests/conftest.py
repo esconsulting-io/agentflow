@@ -355,6 +355,23 @@ async def cleanup_created_knowledge_bases(monkeypatch):
 
 
 @pytest.fixture(scope="function", autouse=True)
+def _clear_tenant_litellm_credential_cache():
+    """Empty the process-wide resolved-credential cache around every test.
+
+    The cache lives for the life of the process, so without this a test that
+    resolves credentials for a tenant/model pair would serve them to the next
+    test that patches ``resolve_tenant_litellm_credentials`` — the patched
+    resolver would never be called and the assertion would fail only for some
+    collection orders.
+    """
+    from framework.services.tenant_llm_service import _credential_cache
+
+    _credential_cache.clear()
+    yield
+    _credential_cache.clear()
+
+
+@pytest.fixture(scope="function", autouse=True)
 def _restore_artifact_defaults():
     """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
 
