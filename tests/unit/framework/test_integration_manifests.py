@@ -174,17 +174,7 @@ def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
             "parent_agent_name": "MainAgent",
         }
     ]
-    assert manifest.tool_bindings_to_dicts() == [
-        {"tool_name": "list_slack_channels", "agent_name": "SlackAgent", "capability": "channels_read"},
-        {"tool_name": "find_slack_users", "agent_name": "SlackAgent", "capability": "users_read"},
-        {"tool_name": "get_slack_channel_history", "agent_name": "SlackAgent", "capability": "message_history"},
-        {"tool_name": "get_slack_thread_replies", "agent_name": "SlackAgent", "capability": "message_history"},
-        {"tool_name": "post_meeting_notes_to_slack", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "add_slack_reaction", "agent_name": "MainAgent", "capability": "reactions_write"},
-        {"tool_name": "send_slack_dm", "agent_name": "MainAgent", "capability": "message_send"},
-        {"tool_name": "search_slack_messages", "agent_name": "SlackAgent", "capability": "message_search"},
-    ]
+    assert manifest.tool_bindings == ()
 
 
 def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
@@ -448,7 +438,12 @@ def test_manifest_binding_augmentation_rejects_duplicates_and_unknown_manifests(
     import framework.integrations.manifests as manifests_module
 
     monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
-    existing = manifests_module.INTEGRATION_MANIFESTS["slack_agent"].tool_bindings[0]
+    existing = IntegrationToolBinding(
+        tool_name="customer_slack_search",
+        agent_name="SlackAgent",
+        capability="message_search",
+    )
+    register_integration_manifest_bindings("slack_agent", tool_bindings=(existing,))
 
     with pytest.raises(ValueError, match="duplicate tool bindings"):
         register_integration_manifest_bindings("slack_agent", tool_bindings=(existing,))

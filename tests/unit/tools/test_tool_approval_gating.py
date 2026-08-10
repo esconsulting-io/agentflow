@@ -60,36 +60,6 @@ def approval_context():
         clear_context()
 
 
-def test_side_effecting_product_tools_require_approval():
-    from tools.slack import slack_tools
-
-    modules = [slack_tools]
-    tool_approval_by_name = {
-        tool.name: tool.requires_approval()
-        for module in modules
-        for obj in vars(module).values()
-        if (tool := getattr(obj, "_tool", None)) is not None
-    }
-
-    approval_required = {
-        "post_meeting_notes_to_slack",
-        "send_slack_dm",
-        "send_slack_message",
-    }
-    approval_not_required = {
-        "add_slack_reaction",
-        "find_slack_users",
-        "get_slack_channel_history",
-        "get_slack_thread_replies",
-        "list_slack_channels",
-        "search_slack_messages",
-    }
-
-    assert approval_required.isdisjoint(approval_not_required)
-    assert set(tool_approval_by_name) == approval_required | approval_not_required
-    assert {name for name, requires in tool_approval_by_name.items() if requires} == approval_required
-
-
 @pytest.mark.asyncio
 async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monkeypatch):
     """Malformed approval terminal metadata must not fall through to tool execution."""

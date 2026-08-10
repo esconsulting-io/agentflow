@@ -31,7 +31,6 @@ from framework.artifacts.summarizers import get_summarizer
 # In production this runs during tenant_bootstrap; tests don't hit that path.
 load_artifact_defaults()
 
-_summarize_draft_slack_message = get_summarizer("draft_slack_message")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
@@ -279,44 +278,6 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
             },
         }
     ]
-
-
-# _summarize_draft_slack_message
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeDraftSlackMessage:
-    def test_full_content(self):
-        content = {
-            "channel": "#general",
-            "thread_ts": "1712345678.000100",
-            "scheduled_at": "2026-04-10T14:30:00Z",
-            "text": "Hello team!" * 50,
-        }
-        result = _summarize_draft_slack_message(content)
-        assert result["channel"] == "#general"
-        assert result["thread_ts"] == "1712345678.000100"
-        assert result["scheduled_at"] == "2026-04-10T14:30:00Z"
-        assert len(result["text_preview"]) <= 200
-
-    def test_minimal_content(self):
-        result = _summarize_draft_slack_message({"channel": "#dev", "text": "ping"})
-        assert result["channel"] == "#dev"
-        assert result["text_preview"] == "ping"
-        assert result["thread_ts"] is None
-        assert result["scheduled_at"] is None
-
-    def test_empty_content(self):
-        result = _summarize_draft_slack_message({})
-        assert result["title"] == "Slack · ?"
-        assert result["channel"] == "?"
-        assert result["text_preview"] == ""
-        assert result["thread_ts"] is None
-        assert result["scheduled_at"] is None
-
-    def test_non_string_text(self):
-        result = _summarize_draft_slack_message({"channel": "#dev", "text": 12345})
-        assert result["text_preview"] == ""
 
 
 # ---------------------------------------------------------------------------
@@ -575,17 +536,6 @@ class TestSummarizeMotionHtmlCanvas:
 
 
 EXPECTED_ARTIFACTS = {
-    "draft_slack_message": {
-        "label": "Slack Message",
-        "icon": "chat",
-        "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"sent": "sent_at", "scheduled": "scheduled_at"},
-        "requires_review": True,
-        "review_resolves_on": ("sent", "scheduled"),
-        "default_agents": ["MainAgent"],
-        "display_mode": "panel",
-    },
     "draft_plan": {
         "label": "Plan",
         "icon": "checklist",
@@ -602,20 +552,6 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "in_progress_status": "Writing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "default_agents": ["MainAgent"],
-    },
-    "slack_channel_history": {
-        "label": "Slack Channel History",
-        "icon": "chat",
-        "default_status": "Loaded",
-        "in_progress_status": "Loading",
-        "default_agents": ["MainAgent"],
-    },
-    "slack_thread_history": {
-        "label": "Slack Thread History",
-        "icon": "chat",
-        "default_status": "Loaded",
-        "in_progress_status": "Loading",
         "default_agents": ["MainAgent"],
     },
     "calendar": {
@@ -786,9 +722,9 @@ class TestArtifactDefaults:
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_state("draft_slack_message", index=0)
+            require_artifact_progress_state("calendar", index=0)
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_payload("art_1", "draft_slack_message", index=0)
+            require_artifact_progress_payload("art_1", "calendar", index=0)
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             require_artifact_progress_state("html_canvas", index=-1)
         with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):
@@ -943,19 +879,3 @@ class TestGroupBContentSchemas:
         assert "row_count" not in normalized
         assert "executed_at" not in normalized
         assert "comment" not in normalized["columns"][0]
-
-
-class TestGroupCSlackNonStreaming:
-    """Regression: Slack history artifacts are non-streaming panel results.
-
-    On pristine es/main both defaulted to ``supports_streaming=True`` /
-    ``display_mode="panel"``, so the streaming middleware buffered tool-result
-    payloads as if they were token-streamed artifacts.
-    """
-
-    @pytest.mark.parametrize("type_name", ["slack_channel_history", "slack_thread_history"])
-    def test_slack_history_is_panel_and_not_streaming(self, type_name):
-        default = get_artifact_default(type_name)
-        assert default is not None
-        assert default.supports_streaming is False
-        assert default.display_mode == "panel"

@@ -555,53 +555,7 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
                 parent_agent_name="MainAgent",
             ),
         ),
-        tool_bindings=(
-            IntegrationToolBinding(
-                tool_name="list_slack_channels",
-                agent_name="SlackAgent",
-                capability="channels_read",
-            ),
-            IntegrationToolBinding(
-                tool_name="find_slack_users",
-                agent_name="SlackAgent",
-                capability="users_read",
-            ),
-            IntegrationToolBinding(
-                tool_name="get_slack_channel_history",
-                agent_name="SlackAgent",
-                capability="message_history",
-            ),
-            IntegrationToolBinding(
-                tool_name="get_slack_thread_replies",
-                agent_name="SlackAgent",
-                capability="message_history",
-            ),
-            IntegrationToolBinding(
-                tool_name="post_meeting_notes_to_slack",
-                agent_name="MainAgent",
-                capability="message_send",
-            ),
-            IntegrationToolBinding(
-                tool_name="send_slack_message",
-                agent_name="MainAgent",
-                capability="message_send",
-            ),
-            IntegrationToolBinding(
-                tool_name="add_slack_reaction",
-                agent_name="MainAgent",
-                capability="reactions_write",
-            ),
-            IntegrationToolBinding(
-                tool_name="send_slack_dm",
-                agent_name="MainAgent",
-                capability="message_send",
-            ),
-            IntegrationToolBinding(
-                tool_name="search_slack_messages",
-                agent_name="SlackAgent",
-                capability="message_search",
-            ),
-        ),
+        tool_bindings=(),
     ),
     "technologychecker": IntegrationManifest(
         provider_id="technologychecker",

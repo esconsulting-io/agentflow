@@ -393,21 +393,6 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
     assert result is None
 
 
-def test_slack_tool_summaries_use_artifact_titles():
-    channel_summary = result_summarizers._summarize_slack_channel_history(
-        {"messages": [{"ts": "1"}, {"ts": "2"}], "has_more": True}
-    )
-    thread_summary = result_summarizers._summarize_slack_thread_history({"messages": [{"ts": "3"}]})
-    plural_thread_summary = result_summarizers._summarize_slack_thread_history({"messages": [{"ts": "3"}, {"ts": "4"}]})
-
-    assert channel_summary["title"] == "Slack channel history"
-    assert channel_summary["subtitle"] == "2 messages"
-    assert channel_summary["has_more"] is True
-    assert thread_summary["title"] == "Slack thread history"
-    assert thread_summary["subtitle"] == "1 reply"
-    assert plural_thread_summary["subtitle"] == "2 replies"
-
-
 @pytest.mark.asyncio
 async def test_large_result_serialized_exactly_once_and_size_matches_stored_bytes(monkeypatch):
     """``cache_large_result`` must json.dumps the payload exactly once and hand

@@ -49,10 +49,7 @@ ADAMS_PRICING_ATTACHMENT_ID = "att-001"
 ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing-summary.txt"
 ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
 ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
-ARTIFACT_SPEC_TYPES = (
-    "report",
-    "draft_slack_message",
-)
+ARTIFACT_SPEC_TYPES = ("report",)
 MSG_ADAMS_EMAIL_FULL_CONTENT = (
     f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} to me. "
     f'I think the subject was "{ADAMS_PRICING_EMAIL_SUBJECT}".'

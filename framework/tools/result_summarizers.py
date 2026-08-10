@@ -19,7 +19,7 @@ logger = get_logger()
 
 CACHE_THRESHOLD = 10000  # chars of serialized JSON
 
-TTL_REALTIME = 600  # 10 min – Slack messages change fast
+TTL_REALTIME = 600  # 10 min – real-time extension data
 TTL_CRM = 1800  # 30 min – CRM records, tasks
 TTL_COMMS = 3600  # 1 hour – emails, meetings
 TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
@@ -112,14 +112,6 @@ def summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def _format_count_label(total: int, singular: str) -> str:
-    if total == 1:
-        return f"1 {singular}"
-    if singular.endswith("y") and len(singular) > 1 and singular[-2].lower() not in "aeiou":
-        return f"{total} {singular[:-1]}ies"
-    return f"{total} {singular}s"
-
-
 def _summarize_deep_research(result: Any) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {
@@ -145,28 +137,6 @@ def _summarize_deep_research(result: Any) -> dict[str, Any]:
         if value is not None:
             summarized[key] = value
     return summarized
-
-
-def _summarize_slack_messages(result: dict, *, title: str, item_label: str) -> dict:
-    """Summarize Slack channel history or thread replies."""
-    items = result.get("messages", [])
-    total = len(items)
-    return {
-        "title": title,
-        "subtitle": _format_count_label(total, item_label),
-        "total": total,
-        "has_more": result.get("has_more", False),
-        "next_cursor": result.get("next_cursor"),
-        "preview": items[:3],
-    }
-
-
-def _summarize_slack_channel_history(result: dict) -> dict:
-    return _summarize_slack_messages(result, title="Slack channel history", item_label="message")
-
-
-def _summarize_slack_thread_history(result: dict) -> dict:
-    return _summarize_slack_messages(result, title="Slack thread history", item_label="reply")
 
 
 def _summarize_youtube_transcript(result: dict) -> dict:
@@ -212,8 +182,6 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
-    "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
     "deep_research": _CacheConfig(_summarize_deep_research, "sources", TTL_METADATA),
 }

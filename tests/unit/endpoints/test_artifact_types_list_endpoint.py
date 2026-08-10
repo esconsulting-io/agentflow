@@ -142,7 +142,6 @@ def test_new_agent_artifact_defaults_are_the_curated_product_set() -> None:
         "draft_artifact_renderer",
         "draft_plan",
         "draft_skill",
-        "draft_slack_message",
         "html_canvas",
         "magazine",
         "model_council",

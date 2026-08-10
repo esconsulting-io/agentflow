@@ -10,10 +10,7 @@ from framework.artifacts.specs import artifact_tool_action_configs_for_type
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
-_PUBLIC_MUTATION_TOOL_MODULES = (
-    "tools.records",
-    "tools.slack",
-)
+_PUBLIC_MUTATION_TOOL_MODULES = ("tools.records",)
 
 
 def test_artifact_endpoints_do_not_call_public_tools_directly() -> None:

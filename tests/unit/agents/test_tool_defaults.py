@@ -73,3 +73,19 @@ def test_extension_owned_email_and_meeting_tools_are_not_core_defaults() -> None
     }
 
     assert all(tool_names.isdisjoint(defaults) for defaults in SYSTEM_AGENT_TOOL_DEFAULTS.values())
+
+
+def test_extension_owned_slack_tools_are_not_core_defaults() -> None:
+    slack_tool_names = {
+        "add_slack_reaction",
+        "find_slack_users",
+        "get_slack_channel_history",
+        "get_slack_thread_replies",
+        "list_slack_channels",
+        "post_meeting_notes_to_slack",
+        "search_slack_messages",
+        "send_slack_dm",
+        "send_slack_message",
+    }
+
+    assert all(slack_tool_names.isdisjoint(tool_names) for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())

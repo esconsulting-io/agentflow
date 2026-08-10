@@ -40,7 +40,6 @@ def test_main_agent_tool_catalog_descriptions_only_reference_available_sibling_t
     import tools.conversations.read_conversation  # noqa: F401
     import tools.conversations.search_current_conversation  # noqa: F401
     import tools.conversations.search_past_conversations  # noqa: F401
-    import tools.slack.slack_tools  # noqa: F401
 
     # Tool-call guidance uses identifier-style names. Single-word tool names
     # such as ``emails`` also appear as ordinary domain nouns in descriptions,

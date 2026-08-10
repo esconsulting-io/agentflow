@@ -388,9 +388,7 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
             "parent_agent_name": "MainAgent",
         }
     ]
-    assert {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"} in slack[
-        "tool_bindings"
-    ]
+    assert slack["tool_bindings"] == []
 
     reddit = by_id["reddit"]
     assert {field["id"] for field in reddit["fields"]} == {"client_id", "client_secret", "user_agent"}
