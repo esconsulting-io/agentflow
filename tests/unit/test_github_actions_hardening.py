@@ -90,14 +90,14 @@ def test_ci_only_comment_job_can_write_report_comment() -> None:
     assert jobs["test"]["permissions"] == {"contents": "read"}
     assert jobs["comment-test-report"]["permissions"] == {
         "contents": "read",
-        "issues": "write",
+        "pull-requests": "write",
     }
     for job_name, job in jobs.items():
         if job_name != "comment-test-report":
-            assert "issues" not in job.get("permissions", {}), f"{job_name} should not get issue-write access"
+            assert "pull-requests" not in job.get("permissions", {}), f"{job_name} should not get PR-write access"
 
 
-def test_ci_pr_comment_writer_has_matching_issue_permission() -> None:
+def test_ci_pr_comment_writer_has_matching_pull_request_permission() -> None:
     workflow = _workflow("ci.yml")
     comment_steps = []
     for job_name, job in workflow["jobs"].items():
@@ -120,7 +120,7 @@ def test_ci_pr_comment_writer_has_matching_issue_permission() -> None:
     assert "github.rest.issues.createComment" in script
     assert "Resource not accessible by integration" in script
     assert "core.warning" in script
-    assert comment_job["permissions"].get("issues") == "write"
+    assert comment_job["permissions"].get("pull-requests") == "write"
 
 
 def test_ci_uploads_junit_and_markdown_reports_for_comment_job() -> None:
@@ -128,7 +128,7 @@ def test_ci_uploads_junit_and_markdown_reports_for_comment_job() -> None:
     upload_steps = [
         step
         for step in workflow["jobs"]["test"]["steps"]
-        if step.get("name") == "Upload test reports" and step.get("uses") == "actions/upload-artifact@v4"
+        if step.get("name") == "Upload test reports" and step.get("uses") == "actions/upload-artifact@v7"
     ]
 
     assert upload_steps, "Expected test job to upload report artifacts"

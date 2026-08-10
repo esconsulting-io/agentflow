@@ -366,7 +366,7 @@ jobs:
 
       - name: Upload unit shard reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-unit-${{ matrix.shard_number }}
           path: test-reports/unit-${{ matrix.shard_number }}
@@ -477,7 +477,7 @@ jobs:
 
       - name: Upload serial shard reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports-serial
           path: test-reports/serial
@@ -513,7 +513,7 @@ jobs:
 
       - name: Download shard reports
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: ci-test-reports-*
           path: test-reports/shards
@@ -703,7 +703,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-test-reports
           path: |
@@ -730,17 +730,17 @@ jobs:
     runs-on: ubicloud-standard-2
     permissions:
       contents: read
-      issues: write
+      pull-requests: write
     steps:
       - name: Download test reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: ci-test-reports
           path: test-reports
 
       - name: Post test report comment on PR
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require("fs");
