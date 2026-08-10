@@ -708,6 +708,14 @@ class PromptMixin:
             context_lines.append("Role: Manager")
         if request_context.user_timezone:
             context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
+        if request_context.browser_location:
+            location_parts = [
+                escape(str(request_context.browser_location[key]))
+                for key in ("city", "region", "country")
+                if request_context.browser_location.get(key)
+            ]
+            if location_parts:
+                context_lines.append(f"Location: {', '.join(location_parts)}")
         if context_lines:
             user_session_parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
 

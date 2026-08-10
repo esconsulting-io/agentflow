@@ -118,6 +118,37 @@ def test_session_context_block_escapes_user_controlled_identity_fields():
     assert "</current_user>" in result
 
 
+def test_session_context_block_renders_coarse_browser_location_only():
+    host = _MixinHost()
+    request_context = RuntimeContext(
+        user_name="Ada",
+        browser_location={
+            "city": "Austin",
+            "region": "Texas",
+            "country": "United States",
+            "latitude": 30.2672,
+            "longitude": -97.7431,
+            "formatted_address": "1100 Congress Ave, Austin, TX 78701",
+        },
+    )
+    result = host._build_session_context_block(request_context)
+    assert result is not None
+    assert "Location: Austin, Texas, United States" in result
+    # Precise coordinates stay tool-gated and must never reach the prompt.
+    assert "30.2672" not in result
+    assert "-97.7431" not in result
+    # A precise street address is coarse-excluded too.
+    assert "1100 Congress Ave" not in result
+
+
+def test_session_context_block_omits_location_without_browser_location():
+    host = _MixinHost()
+    request_context = RuntimeContext(user_name="Ada")
+    result = host._build_session_context_block(request_context)
+    assert result is not None
+    assert "Location:" not in result
+
+
 def test_session_context_block_is_stable_across_page_changes():
     """Two requests with the same stable context but different page values
     must produce byte-identical system blocks.
