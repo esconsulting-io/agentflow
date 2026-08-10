@@ -11,14 +11,14 @@ lifespan, so it must still complete — just not on the response path.
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent, _build_latency_stage_summary_ms, _record_request_context_custom_metrics
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.executable import Event, ExecutionContext
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
@@ -323,7 +323,13 @@ async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
+async def test_llmobs_span_closes_once_after_the_last_content_event(monkeypatch):
+    """The agent-level LLMObs span is closed exactly once, in ``_do``'s
+    ``finally``, and never before the last content event has been handed to
+    the caller. It is a synchronous in-process close with no I/O, so it does
+    not get its own trace phase — this test is the only thing that proves it
+    still runs and still stays off the token path.
+    """
     agent = Agent(name="MetricsAgentTrace")
     context = ExecutionContext(
         call_id="call_trace",
@@ -333,7 +339,6 @@ async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
         persist_trace_phases=True,
     )
     close = Mock()
-    record_trace_phase = AsyncMock()
 
     async def fake_prepare_run(**_kwargs):
         run_state = _minimal_run_state(execution_start=time.perf_counter() - 0.1)
@@ -351,32 +356,19 @@ async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
         "framework.agents.agent.ExecutionService.log_execution_metrics",
         fast_log_execution_metrics,
     )
-    monkeypatch.setattr(
-        "framework.agents.trace_phases.ExecutionService.record_trace_phase",
-        record_trace_phase,
-    )
     monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
     monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
     monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
     monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
     agent._llm_service = object()
 
-    events = [event async for event in agent._do("hi", context)]
+    close_count_at_each_event: list[tuple[object, int]] = []
+    async for event in agent._do("hi", context):
+        close_count_at_each_event.append((event.content, close.call_count))
 
-    phase_events = [
-        event
-        for event in events
-        if isinstance(event.content, dict) and event.content.get("name") == "close_agent_observability"
-    ]
-    answer_index = next(index for index, event in enumerate(events) if event.content == "answer")
-    phase_start_index = events.index(phase_events[0])
-
+    # The answer reached the caller before the span was closed: closing is a
+    # teardown step, not something the user's first/last token waits on.
+    assert ("answer", 0) in close_count_at_each_event
+    # ...and teardown actually ran, exactly once, by the time the generator
+    # exhausted.
     assert close.call_count == 1
-    assert len(phase_events) == 1
-    assert phase_events[0].type == EventType.START
-    assert phase_start_index > answer_index
-    assert any(
-        event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == {"turns": 1}
-        for event in events
-    )
-    assert record_trace_phase.await_args.kwargs["phase_name"] == "close_agent_observability"

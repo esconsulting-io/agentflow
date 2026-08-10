@@ -462,13 +462,13 @@ def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event)
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed trace phase off the event-stream critical path.
 
-    The pre-first-token phases (``build_model_request``, ``prepare_model_stream``,
-    ``open_model_stream``) end before any content delta is yielded, so
-    awaiting their DB write inline gates the first token on a sequential
-    round-trip. Trace-phase rows carry
-    explicit ``seq``/``response_seq``, so timeline rehydration does not depend
-    on write order — backgrounding changes no correctness semantics. Failures
-    are still recorded on the context inside
+    The pre-first-token phases (``prepare_request_context``,
+    ``prepare_model_stream``, ``open_model_stream``) end before any content
+    delta is yielded, so awaiting their DB write inline gates the first token
+    on a sequential round-trip. Trace-phase rows carry explicit
+    ``seq``/``response_seq``, so timeline rehydration does not depend on write
+    order — backgrounding changes no correctness semantics. Failures are still
+    recorded on the context inside
     ``_persist_trace_phase_completion_safe``. Only END trace-phase events ever
     reach a DB write in ``persist_trace_phase_completion``; gating here keeps
     the per-delta hot path from spawning no-op tasks.
@@ -1334,134 +1334,105 @@ class Agent(PromptMixin, Executable):
         are attached, "none" otherwise). The forced final turn passes "none"
         while keeping tools attached so prior tool-call history remains valid.
         """
-        build_phase = TracePhase.start(context, "build_model_request", "Build model request")
-        yield build_phase.start_event(), None
-        try:
-            if request_context is None:
-                request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
-            if params is None:
-                params = LLMCallOverrides()
-            if tools is None:
-                tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            working_messages = list(messages)  # never mutate caller-provided history
+        if request_context is None:
+            request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+        if params is None:
+            params = LLMCallOverrides()
+        if tools is None:
+            tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        working_messages = list(messages)  # never mutate caller-provided history
 
-            if system_messages is None:
-                system_messages = self._build_system_messages(request_context=request_context)
+        if system_messages is None:
+            system_messages = self._build_system_messages(request_context=request_context)
 
-            def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-                """Prepend system messages (when absent) and inject runtime context.
+        def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """Prepend system messages (when absent) and inject runtime context.
 
-                Injection is copy-on-write (see ``PromptMixin`` runtime context
-                injection), so the returned list is safe to use as request messages
-                without mutating ``history``.
-                """
-                finalized = list(history)
-                if system_messages and (
-                    not finalized
-                    or (
-                        finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
-                        and getattr(finalized[0].get("role"), "value", None) != "system"
-                    )
-                ):
-                    finalized[0:0] = system_messages
-                return self._inject_runtime_context_into_messages(
-                    messages=finalized,
-                    request_context=request_context,
-                    invariants=injection_invariants,
+            Injection is copy-on-write (see ``PromptMixin`` runtime context
+            injection), so the returned list is safe to use as request messages
+            without mutating ``history``.
+            """
+            finalized = list(history)
+            if system_messages and (
+                not finalized
+                or (
+                    finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
+                    and getattr(finalized[0].get("role"), "value", None) != "system"
                 )
-
-            working_messages = _finalize_llm_messages(working_messages)
-
-            llm_config = self.config.llm_config.copy()
-            if params.model is not None:
-                llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
-            if params.temperature is not None:
-                llm_config["temperature"] = params.temperature
-            if params.max_tokens is not None:
-                llm_config["max_tokens"] = params.max_tokens
-            self._validate_llm_config(llm_config)
-            target_model = llm_config.get("model")
-            if not isinstance(target_model, str) or not target_model:
-                raise ValueError("Agent LLM config must include a non-empty model")
-            requested_model = target_model
-            effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
-
-            chain = response_chain or ResponseChainManager(
-                context=context,
-                provider=_resolve_provider(effective_model),
-                scope_key=self._scoped_agent_state_key(context),
+            ):
+                finalized[0:0] = system_messages
+            return self._inject_runtime_context_into_messages(
+                messages=finalized,
+                request_context=request_context,
+                invariants=injection_invariants,
             )
-            response_metadata: dict[str, Any] = chain.prepare_metadata()
 
-            # Interactive chat uses the configured chat service tier;
-            # background/capability calls use get_background_service_tier() instead.
-            from framework.llm.service_tier import get_chat_service_tier
+        working_messages = _finalize_llm_messages(working_messages)
 
-            # Reasoning-effort defaults key on execution position: a sub-agent
-            # powering the chat as its root gets root-agent defaults, only
-            # delegated executions get the sub-agent defaults.
-            execution_role = context.execution_role.value
-            create_response_kwargs = {
-                # ``_seq`` is internal bookkeeping for memory compaction; strip it
-                # so it never reaches the provider request.
-                "messages": strip_seq_keys(working_messages),
-                "model": requested_model,
-                "temperature": llm_config["temperature"],
-                "stream": True,
-                "tools": tools,
-                "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
-                "context": context,
-                # Per-call override > agent llm_config > None (no cap param sent).
-                "max_tokens": llm_config.get("max_tokens"),
-                "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
-                "frequency_penalty": (
-                    params.frequency_penalty
-                    if params.frequency_penalty is not None
-                    else llm_config.get("frequency_penalty")
-                ),
-                "presence_penalty": (
-                    params.presence_penalty
-                    if params.presence_penalty is not None
-                    else llm_config.get("presence_penalty")
-                ),
-                "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
-                "reasoning_effort": (
-                    params.reasoning_effort
-                    if params.reasoning_effort is not None
-                    else llm_config.get("reasoning_effort")
-                ),
-                "reasoning_summary": params.reasoning_summary,
-                "response_metadata": response_metadata,
-                "tenant_id": get_tenant_id(),
-                "service_tier": get_chat_service_tier(),
-                "execution_role": execution_role,
-                "allow_model_policy_fallback": params.model is None and params.response_format is None,
-                "_resolved_model": resolved_tenant_model,
-            }
-            if params.response_format is not None:
-                create_response_kwargs["response_format"] = params.response_format
-        except Exception as exc:
-            yield (
-                build_phase.end_event(
-                    context,
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                ),
-                None,
-            )
-            raise
-        yield (
-            build_phase.end_event(
-                context,
-                result={
-                    "message_count": len(create_response_kwargs["messages"]),
-                    "tool_count": len(tools or []),
-                    "model": target_model,
-                },
-            ),
-            None,
+        llm_config = self.config.llm_config.copy()
+        if params.model is not None:
+            llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
+        if params.temperature is not None:
+            llm_config["temperature"] = params.temperature
+        if params.max_tokens is not None:
+            llm_config["max_tokens"] = params.max_tokens
+        self._validate_llm_config(llm_config)
+        target_model = llm_config.get("model")
+        if not isinstance(target_model, str) or not target_model:
+            raise ValueError("Agent LLM config must include a non-empty model")
+        requested_model = target_model
+        effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+
+        chain = response_chain or ResponseChainManager(
+            context=context,
+            provider=_resolve_provider(effective_model),
+            scope_key=self._scoped_agent_state_key(context),
         )
+        response_metadata: dict[str, Any] = chain.prepare_metadata()
+
+        # Interactive chat uses the configured chat service tier;
+        # background/capability calls use get_background_service_tier() instead.
+        from framework.llm.service_tier import get_chat_service_tier
+
+        # Reasoning-effort defaults key on execution position: a sub-agent
+        # powering the chat as its root gets root-agent defaults, only
+        # delegated executions get the sub-agent defaults.
+        execution_role = context.execution_role.value
+        create_response_kwargs = {
+            # ``_seq`` is internal bookkeeping for memory compaction; strip it
+            # so it never reaches the provider request.
+            "messages": strip_seq_keys(working_messages),
+            "model": requested_model,
+            "temperature": llm_config["temperature"],
+            "stream": True,
+            "tools": tools,
+            "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
+            "context": context,
+            # Per-call override > agent llm_config > None (no cap param sent).
+            "max_tokens": llm_config.get("max_tokens"),
+            "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
+            "frequency_penalty": (
+                params.frequency_penalty
+                if params.frequency_penalty is not None
+                else llm_config.get("frequency_penalty")
+            ),
+            "presence_penalty": (
+                params.presence_penalty if params.presence_penalty is not None else llm_config.get("presence_penalty")
+            ),
+            "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
+            "reasoning_effort": (
+                params.reasoning_effort if params.reasoning_effort is not None else llm_config.get("reasoning_effort")
+            ),
+            "reasoning_summary": params.reasoning_summary,
+            "response_metadata": response_metadata,
+            "tenant_id": get_tenant_id(),
+            "service_tier": get_chat_service_tier(),
+            "execution_role": execution_role,
+            "allow_model_policy_fallback": params.model is None and params.response_format is None,
+            "_resolved_model": resolved_tenant_model,
+        }
+        if params.response_format is not None:
+            create_response_kwargs["response_format"] = params.response_format
 
         async def _build_context_usage_snapshot(
             *,
@@ -2825,7 +2796,6 @@ class Agent(PromptMixin, Executable):
             _dispatch_trace_phase_completion(context, trace_event)
             yield trace_event
 
-        teardown_trace_events: list[Event] = []
         try:
             if run_state.turn_budget.enabled and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
@@ -2860,27 +2830,7 @@ class Agent(PromptMixin, Executable):
                 ),
                 description="agent final execution metrics",
             )
-            if run_state.llmobs_handle is not None:
-                close_obs_phase = TracePhase.start(
-                    context,
-                    "close_agent_observability",
-                    "Close agent observability",
-                    input_data={"completed": run_state.turn_state.completed},
-                )
-                self._close_llmobs_span(context=context, run_state=run_state)
-                teardown_trace_events.extend(
-                    [
-                        close_obs_phase.start_event(),
-                        await _complete_trace_phase(
-                            context,
-                            close_obs_phase,
-                            result={"turns": run_state.turn_state.turn},
-                        ),
-                    ]
-                )
-
-        for trace_event in teardown_trace_events:
-            yield trace_event
+            self._close_llmobs_span(context=context, run_state=run_state)
 
     async def _resolve_and_enforce_prompt_guardrails(
         self,
@@ -3328,19 +3278,18 @@ class Agent(PromptMixin, Executable):
             response_format=validated_response_format,
         )
 
-        with trace_recorder.capture("start_agent_observability", "Start agent observability"):
-            llmobs_handle = start_llmobs_span(
-                "agent",
-                name=f"agent.conversation:{self.name}",
-                ml_app=resolve_ml_app(self.name),
-                session_id=context.conversation_id or context.root_call_id or context.call_id,
-                input_data=input,
-                tags={
-                    "agent.name": self.name,
-                    "agent.max_turns": str(resolved_max_turns),
-                    "conversation_id": context.conversation_id or "",
-                },
-            )
+        llmobs_handle = start_llmobs_span(
+            "agent",
+            name=f"agent.conversation:{self.name}",
+            ml_app=resolve_ml_app(self.name),
+            session_id=context.conversation_id or context.root_call_id or context.call_id,
+            input_data=input,
+            tags={
+                "agent.name": self.name,
+                "agent.max_turns": str(resolved_max_turns),
+                "conversation_id": context.conversation_id or "",
+            },
+        )
 
         # Close the span on any exception between here and the return —
         # ``_do``'s ``try/finally`` only runs after this method returns

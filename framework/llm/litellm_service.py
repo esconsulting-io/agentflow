@@ -1117,7 +1117,6 @@ _litellm_any = cast(Any, litellm)
 
 
 def _install_shared_http_client_for_request(
-    response_metadata: dict[str, Any] | None,
     *,
     path: Literal["chat_completion", "responses_api"],
 ) -> Any | None:
@@ -1125,43 +1124,31 @@ def _install_shared_http_client_for_request(
     request will actually use, or ``None`` if it will fall back to one of
     LiteLLM's own.
 
-    The two call paths reach the pool differently, so the span reports
-    per-path truth rather than "we installed something somewhere". The
-    chat path reads back ``litellm.aclient_session`` because that is the
-    attribute ``BaseOpenAILLM._get_async_http_client`` consults; the
-    Responses path reports the handler the caller is about to pass as
-    ``client=``, which is the only way that path sees our pool.
+    The two call paths reach the pool differently. The chat path reads back
+    ``litellm.aclient_session`` because that is the attribute
+    ``BaseOpenAILLM._get_async_http_client`` consults; the Responses path
+    reports the handler the caller is about to pass as ``client=``, which is
+    the only way that path sees our pool.
     """
-    with _diagnostic_span(
-        response_metadata,
-        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-        "http_client_setup",
-        "HTTP client setup",
-    ) as http_client_span:
-        if path == "responses_api":
-            request_client = install_shared_responses_client(_litellm_any)
-            if request_client is None:
-                # ``client=None`` is not "use the default we configured" — the
-                # Responses handler falls back to its own per-provider pool,
-                # which is the exact condition this whole path exists to fix,
-                # so it must not degrade quietly. Warned rather than raised:
-                # the only way to get here is LiteLLM moving AsyncHTTPHandler,
-                # and failing every request over an internal layout change
-                # turns a degradation into an outage.
-                logger.warning(
-                    "Responses API request is running on LiteLLM's own HTTP client — "
-                    "the shared pool's connection limits, timeouts, HTTP/2 setting and prewarm do not apply",
-                    event="llm.responses_shared_client_unavailable",
-                )
-        else:
-            install_shared_http_client(_litellm_any)
-            request_client = getattr(_litellm_any, "aclient_session", None)
-        if http_client_span is not None:
-            http_client_span["result"] = {
-                "path": path,
-                "request_client_present": request_client is not None,
-            }
-        return request_client
+    if path == "responses_api":
+        request_client = install_shared_responses_client(_litellm_any)
+        if request_client is None:
+            # ``client=None`` is not "use the default we configured" — the
+            # Responses handler falls back to its own per-provider pool,
+            # which is the exact condition this whole path exists to fix,
+            # so it must not degrade quietly. Warned rather than raised:
+            # the only way to get here is LiteLLM moving AsyncHTTPHandler,
+            # and failing every request over an internal layout change
+            # turns a degradation into an outage.
+            logger.warning(
+                "Responses API request is running on LiteLLM's own HTTP client — "
+                "the shared pool's connection limits, timeouts, HTTP/2 setting and prewarm do not apply",
+                event="llm.responses_shared_client_unavailable",
+            )
+    else:
+        install_shared_http_client(_litellm_any)
+        request_client = getattr(_litellm_any, "aclient_session", None)
+    return request_client
 
 
 def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:
@@ -4067,72 +4054,47 @@ class LiteLLMService:
         if llmobs_span is None:
             return
 
-        llmobs_finalization_span = _start_diagnostic_span(
-            response_metadata,
-            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
-            "llmobs_finalization",
-            "LLMObs finalization",
-            input_data={"model": model, "operation": llmobs_operation},
-        )
-        llmobs_finalization_error: BaseException | None = None
         try:
-            try:
-                if completed:
-                    output_text = "".join(collected_content) if collected_content else None
-                    reasoning_text = (
-                        llmobs_reasoning_summary
-                        or response_metadata.get("reasoning_summary")
-                        or "".join(collected_reasoning)
-                        or None
-                    )
-                    for slot in tool_call_slots.values():
-                        slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
-                    collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
-                    annotate_llmobs_span(
-                        span=llmobs_span.span,
-                        input_data=llmobs_input_data,
-                        output_data=build_output_data(
-                            content=output_text,
-                            reasoning_summary=reasoning_text,
-                            tool_calls=collected_tool_calls or None,
-                        ),
-                        metadata={
-                            "model_name": model,
-                            "model_provider": llmobs_model_provider,
-                            "operation": llmobs_operation,
-                        },
-                        metrics=build_metrics(
-                            input_tokens=accounting.input_tokens,
-                            output_tokens=accounting.output_tokens,
-                            total_cost=accounting.total_cost,
-                            input_cost=accounting.input_cost,
-                            output_cost=accounting.output_cost,
-                            time_to_first_token=(
-                                first_token_time - stream_start if first_token_time is not None else None
-                            ),
-                        ),
-                        tags={
-                            "llm.model": model,
-                            "llm.stream": str(stream),
-                            "llm.operation": llmobs_operation,
-                        },
-                    )
-            except BaseException as exc:
-                llmobs_finalization_error = exc
-                raise
-        finally:
-            try:
-                finish_llm_span(llmobs_span)
-            except BaseException as exc:
-                if llmobs_finalization_error is None:
-                    llmobs_finalization_error = exc
-                raise
-            finally:
-                _finish_diagnostic_span(
-                    llmobs_finalization_span,
-                    success=llmobs_finalization_error is None,
-                    error=llmobs_finalization_error,
+            if completed:
+                output_text = "".join(collected_content) if collected_content else None
+                reasoning_text = (
+                    llmobs_reasoning_summary
+                    or response_metadata.get("reasoning_summary")
+                    or "".join(collected_reasoning)
+                    or None
                 )
+                for slot in tool_call_slots.values():
+                    slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
+                collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
+                annotate_llmobs_span(
+                    span=llmobs_span.span,
+                    input_data=llmobs_input_data,
+                    output_data=build_output_data(
+                        content=output_text,
+                        reasoning_summary=reasoning_text,
+                        tool_calls=collected_tool_calls or None,
+                    ),
+                    metadata={
+                        "model_name": model,
+                        "model_provider": llmobs_model_provider,
+                        "operation": llmobs_operation,
+                    },
+                    metrics=build_metrics(
+                        input_tokens=accounting.input_tokens,
+                        output_tokens=accounting.output_tokens,
+                        total_cost=accounting.total_cost,
+                        input_cost=accounting.input_cost,
+                        output_cost=accounting.output_cost,
+                        time_to_first_token=(first_token_time - stream_start if first_token_time is not None else None),
+                    ),
+                    tags={
+                        "llm.model": model,
+                        "llm.stream": str(stream),
+                        "llm.operation": llmobs_operation,
+                    },
+                )
+        finally:
+            finish_llm_span(llmobs_span)
 
     async def _wrap_stream_with_metrics(
         self,
@@ -4780,7 +4742,7 @@ class LiteLLMService:
         # call is a fast no-op when the client is alive; on a closed client
         # it rebuilds and clears LiteLLM's cached OpenAI clients so the next
         # ``litellm.acompletion`` doesn't reuse a dead instance.
-        _install_shared_http_client_for_request(response_metadata, path="chat_completion")
+        _install_shared_http_client_for_request(path="chat_completion")
 
         # Keep JSON-mode guidance out of the first system/developer slot so
         # Anthropic prompt-cache tagging still lands on the durable prompt.
@@ -5109,28 +5071,17 @@ class LiteLLMService:
             _llm_span_tags["llm.omitted_sampling_params"] = omitted_sampling_params_csv
             _llm_span_tags["llm.sampling_omission_reason"] = sampling_params_omission_reason
 
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "llmobs_setup",
-            "LLMObs setup",
-        ) as llmobs_setup_span:
-            _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
-                target_model=target_model,
-                normalized_messages=normalized_messages,
-                stream=stream,
-                tool_choice=tool_choice if tools else None,
-                tools=tools,
-                reasoning_effort=effective_reasoning_effort,
-                reasoning_summary=None,
-                tag_operation="chat_completion",
-                prompt_operation="create_chat_completion",
-            )
-            if llmobs_setup_span is not None:
-                llmobs_setup_span["result"] = {
-                    "payload_capture_enabled": bool(_cc_llmobs_prompt or _cc_llmobs_input_data),
-                    "tag_count": len(_cc_llmobs_tags),
-                }
+        _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
+            target_model=target_model,
+            normalized_messages=normalized_messages,
+            stream=stream,
+            tool_choice=tool_choice if tools else None,
+            tools=tools,
+            reasoning_effort=effective_reasoning_effort,
+            reasoning_summary=None,
+            tag_operation="chat_completion",
+            prompt_operation="create_chat_completion",
+        )
         _set_diagnostic_fields(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -5163,27 +5114,21 @@ class LiteLLMService:
             _llm_span = _llm_span_cm.__enter__()
             try:
                 with annotation_context(prompt=_cc_llmobs_prompt):
-                    with _diagnostic_span(
-                        response_metadata,
-                        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-                        "llmobs_stream_setup",
-                        "LLMObs stream setup",
-                    ):
-                        _cc_llmobs_span_handle = start_llm_span(
-                            name="llm",
-                            ml_app=resolve_ml_app(use_service_fallback=False),
-                            model_name=target_model,
-                            model_provider=_cc_model_provider,
-                            input_data=_cc_llmobs_input_data,
-                            metadata=_cc_llmobs_metadata,
-                            tags=_cc_llmobs_tags,
-                        )
-                        annotate_llmobs_span(
-                            span=_cc_llmobs_span_handle.span,
-                            input_data=_cc_llmobs_input_data,
-                            metadata=_cc_llmobs_metadata,
-                            tags=_cc_llmobs_tags,
-                        )
+                    _cc_llmobs_span_handle = start_llm_span(
+                        name="llm",
+                        ml_app=resolve_ml_app(use_service_fallback=False),
+                        model_name=target_model,
+                        model_provider=_cc_model_provider,
+                        input_data=_cc_llmobs_input_data,
+                        metadata=_cc_llmobs_metadata,
+                        tags=_cc_llmobs_tags,
+                    )
+                    annotate_llmobs_span(
+                        span=_cc_llmobs_span_handle.span,
+                        input_data=_cc_llmobs_input_data,
+                        metadata=_cc_llmobs_metadata,
+                        tags=_cc_llmobs_tags,
+                    )
 
                     async def _open_chat_stream() -> Any:
                         # One open attempt. The slot lives entirely inside this
@@ -6834,27 +6779,16 @@ class LiteLLMService:
             max_output_tokens=max_tokens,
             reasoning_disabled_reason=reasoning_disabled_reason,
         )
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "llmobs_setup",
-            "LLMObs setup",
-        ) as llmobs_setup_span:
-            llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
-                target_model=target_model,
-                normalized_messages=normalized_messages,
-                stream=stream,
-                tool_choice=tool_choice,
-                tools=tools,
-                reasoning_effort=sent_reasoning_effort,
-                reasoning_summary=reasoning_summary,
-                tag_operation="responses_api",
-            )
-            if llmobs_setup_span is not None:
-                llmobs_setup_span["result"] = {
-                    "payload_capture_enabled": bool(llmobs_prompt or llmobs_input_data),
-                    "tag_count": len(llmobs_tags),
-                }
+        llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
+            target_model=target_model,
+            normalized_messages=normalized_messages,
+            stream=stream,
+            tool_choice=tool_choice,
+            tools=tools,
+            reasoning_effort=sent_reasoning_effort,
+            reasoning_summary=reasoning_summary,
+            tag_operation="responses_api",
+        )
         _set_diagnostic_fields(
             response_metadata,
             _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -6916,7 +6850,6 @@ class LiteLLMService:
                             # scoped to this single await, so retries/backoff
                             # don't pin it beyond this call.
                             responses_http_client = _install_shared_http_client_for_request(
-                                response_metadata,
                                 path="responses_api",
                             )
                             result = await _litellm_any.aresponses(**params, client=responses_http_client)
@@ -7167,37 +7100,31 @@ class LiteLLMService:
             )
             _resp_span = _resp_span_cm.__enter__()
             with annotation_context(prompt=llmobs_prompt):
-                with _diagnostic_span(
-                    response_metadata,
-                    _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-                    "llmobs_stream_setup",
-                    "LLMObs stream setup",
-                ):
-                    llmobs_span_handle = start_llm_span(
-                        name="llm",
-                        ml_app=resolve_ml_app(use_service_fallback=False),
-                        model_name=target_model,
-                        model_provider=llmobs_model_provider,
-                        input_data=llmobs_input_data,
-                        metadata={
-                            "model_name": target_model,
-                            "model_provider": llmobs_model_provider,
-                            "stream": stream,
-                            "operation": "responses_api",
-                        },
-                        tags=llmobs_tags,
-                    )
-                    annotate_llmobs_span(
-                        span=llmobs_span_handle.span,
-                        input_data=llmobs_input_data,
-                        metadata={
-                            "model_name": target_model,
-                            "model_provider": llmobs_model_provider,
-                            "stream": stream,
-                            "operation": "responses_api",
-                        },
-                        tags=llmobs_tags,
-                    )
+                llmobs_span_handle = start_llm_span(
+                    name="llm",
+                    ml_app=resolve_ml_app(use_service_fallback=False),
+                    model_name=target_model,
+                    model_provider=llmobs_model_provider,
+                    input_data=llmobs_input_data,
+                    metadata={
+                        "model_name": target_model,
+                        "model_provider": llmobs_model_provider,
+                        "stream": stream,
+                        "operation": "responses_api",
+                    },
+                    tags=llmobs_tags,
+                )
+                annotate_llmobs_span(
+                    span=llmobs_span_handle.span,
+                    input_data=llmobs_input_data,
+                    metadata={
+                        "model_name": target_model,
+                        "model_provider": llmobs_model_provider,
+                        "stream": stream,
+                        "operation": "responses_api",
+                    },
+                    tags=llmobs_tags,
+                )
 
                 async def _open_responses_stream() -> Any:
                     # One open attempt; slot scoped to this ``async with``.
@@ -7218,7 +7145,6 @@ class LiteLLMService:
                             input_data={"operation": "responses_api", "model": target_model},
                         ):
                             responses_http_client = _install_shared_http_client_for_request(
-                                response_metadata,
                                 path="responses_api",
                             )
                             raw_stream = await _litellm_any.aresponses(

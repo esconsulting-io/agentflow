@@ -28,7 +28,6 @@ from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
 
-PREPARE_SECONDS = 0.02
 PROVIDER_SECONDS = 0.15
 
 
@@ -44,21 +43,10 @@ def _make_context() -> ExecutionContext:
 
 
 def _fake_create_response(*, open_error: Exception | None = None):
-    """Stand in for the LLM service, recording the spans it really records.
-
-    Uses the production ``_diagnostic_span`` helper so the replay under test
-    consumes the real producer payload, not a hand-built dict.
-    """
+    """Stand in for the LLM service, recording the provider-open span."""
 
     async def _create_response(**kwargs):
         response_metadata = kwargs["response_metadata"]
-        with litellm_service._diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "http_client_setup",
-            "HTTP client setup",
-        ):
-            await asyncio.sleep(PREPARE_SECONDS)
         with litellm_service._diagnostic_span(
             response_metadata,
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -120,16 +108,10 @@ async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch):
     assert prepare_start.parent_call_id == context.call_id
     assert open_start.parent_call_id == context.call_id
 
-    # Preparation keeps its own detail spans and only those.
+    # Synchronous client setup is intentionally not a trace phase.
     prepare_children = [event for event in events if event.parent_call_id == prepare_start.call_id]
     child_names = {event.metadata.additional_data.get("phase_name") for event in prepare_children}
-    assert child_names == {"http_client_setup"}
-
-    # Detail spans are replayed only after the provider call returns, so they
-    # must carry their recorded end time — not the replay clock, which would
-    # stretch a 20ms setup step across the whole provider wait.
-    setup_end = _phase_event(events, "http_client_setup", EventType.END)
-    assert setup_end.content["duration"] == pytest.approx(PREPARE_SECONDS, abs=0.05)
+    assert child_names == set()
 
     # The payload the SPA reads is carried through the replay unchanged.
     assert open_start.content["input"] == {"operation": "responses_api", "model": "openai/gpt-5.4"}

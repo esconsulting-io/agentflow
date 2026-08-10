@@ -1,7 +1,7 @@
 """TTFT: pre-first-token trace-phase persistence must be dispatched in the
 background, not awaited on the event-stream critical path.
 
-The ``build_model_request`` / ``prepare_model_stream`` phases end before the
+The ``prepare_model_stream`` / ``open_model_stream`` phases end before the
 first content delta is yielded, so awaiting their DB write inline gates the
 first token on a sequential round-trip.
 ``_dispatch_trace_phase_completion`` fires the write through
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 
 
 def _end_phase_event(context: ExecutionContext) -> Event:
-    phase = TracePhase.start(context, "build_model_request", "Build model request")
+    phase = TracePhase.start(context, "open_model_stream", "Prepare/open model stream")
     return phase.end_event(context, result={"model": "x"})
 
 
@@ -83,7 +83,7 @@ async def test_gate_only_dispatches_end_phase_events():
     # no-ops in ``persist_trace_phase_completion``; the gate must skip them
     # rather than spawn no-op tasks per token.
     delta = Event.delta(call_id="c2", content="hi", root_call_id="c2", seq=1)
-    start = TracePhase.start(context, "build_model_request", "Build model request").start_event()
+    start = TracePhase.start(context, "open_model_stream", "Prepare/open model stream").start_event()
 
     with pytest.MonkeyPatch().context() as mp:
         mp.setattr("framework.agents.agent.fire_and_forget", _capture)

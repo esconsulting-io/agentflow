@@ -518,7 +518,7 @@ async def test_responses_path_warns_per_request_when_it_falls_back_to_litellms_p
     monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: None)
     monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
-    request_client = litellm_service._install_shared_http_client_for_request(None, path="responses_api")
+    request_client = litellm_service._install_shared_http_client_for_request(path="responses_api")
 
     assert request_client is None
     assert any("running on LiteLLM's own HTTP client" in message for message in warnings)
@@ -533,7 +533,7 @@ async def test_responses_path_is_quiet_when_the_shared_client_is_in_use(monkeypa
     monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: object())
     monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
 
-    request_client = litellm_service._install_shared_http_client_for_request(None, path="responses_api")
+    request_client = litellm_service._install_shared_http_client_for_request(path="responses_api")
 
     assert request_client is not None
     assert not [message for message in warnings if "running on LiteLLM's own HTTP client" in message]
