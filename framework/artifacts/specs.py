@@ -51,6 +51,7 @@ from framework.artifacts.action_specs import (
 from framework.artifacts.defaults import (
     ArtifactAutoOpen,
     ArtifactBackendActionRoute,
+    ArtifactCacheRefNormalizer,
     ArtifactDefault,
     ArtifactExportFormat,
     ProgressPhrase,
@@ -270,6 +271,7 @@ def artifact(
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
+    cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
     description: str,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -342,6 +344,9 @@ def artifact(
     ``export_formats`` and ``default_export_format`` declare the formats the
     core attachment materializer supports for this artifact. ``new_agent_order``
     opts the type into the ordered default selection for newly created agents.
+    ``cache_ref_normalizer`` optionally converts a cached tool result into the
+    artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
+    It must be synchronous and perform no I/O.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -460,6 +465,10 @@ def artifact(
         isinstance(new_agent_order, bool) or not isinstance(new_agent_order, int) or new_agent_order < 0
     ):
         raise ValueError(f"@artifact(artifact_type={type_name!r}) new_agent_order must be a non-negative integer.")
+    if cache_ref_normalizer is not None and not callable(cache_ref_normalizer):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be callable.")
+    if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) cache_ref_normalizer must be synchronous.")
     validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
     managed_state_owners: dict[str, str] = {}
     for action_name, tool_action in (tool_actions or {}).items():
@@ -621,6 +630,7 @@ def artifact(
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
+                cache_ref_normalizer=cache_ref_normalizer,
             )
         )
         return fn

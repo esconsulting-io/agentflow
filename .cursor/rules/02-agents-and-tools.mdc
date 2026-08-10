@@ -318,6 +318,10 @@ Tool-result-backed artifacts declare summary concerns in one file: the `@artifac
 declares `cache="threshold"` or `cache="always"`; there are no registration-side cache thresholds or
 `cache_ref` / `summarizer` kwargs on `@tool`.
 
+When cached tool output differs from an artifact's canonical content shape, declare a synchronous, no-I/O
+`cache_ref_normalizer=` on that artifact. Cache lookup and memoization remain middleware-owned; the artifact owns only
+the pure shape conversion applied before its `<artifact_type ref="cr_..." />` tag is expanded.
+
 The decorator also accepts code-owned, in-memory contracts that are not persisted to the
 tenant `artifacts` table:
 - `content_schema=` and `state_schema=` declare Pydantic models for the artifact's `content`

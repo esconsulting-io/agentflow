@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import artifact
 from framework.artifacts.action_specs import EventAction
-from framework.artifacts.task_payloads import extract_task_uuids
+from framework.artifacts.task_payloads import extract_task_uuids, normalize_tasks_table_payload
 
 TaskUuid = Annotated[str, Field(pattern=r"^\S+$")]
 
@@ -46,6 +46,7 @@ class TaskUpdatedSummary(TaskActionSummary):
         "task_deleted": EventAction(summary_schema=TaskActionSummary),
     },
     content_schema=TasksTableContent,
+    cache_ref_normalizer=normalize_tasks_table_payload,
     agent=["MainAgent", "TasksAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

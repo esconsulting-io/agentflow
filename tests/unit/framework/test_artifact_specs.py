@@ -114,6 +114,33 @@ def test_artifact_decorator_rejects_invalid_policy_metadata():
             return {}
 
 
+def test_artifact_decorator_requires_synchronous_cache_ref_normalizer():
+    with pytest.raises(TypeError, match="cache_ref_normalizer must be callable"):
+
+        @artifact(
+            artifact_type="invalid_cache_ref_normalizer",
+            label="Invalid cache ref normalizer",
+            description="Invalid cache result transform contract.",
+            cache_ref_normalizer="not-callable",  # type: ignore[arg-type]
+        )
+        def _summarize_not_callable(_content: dict) -> dict:
+            return {}
+
+    async def _async_normalizer(_content: dict) -> dict:
+        return {}
+
+    with pytest.raises(TypeError, match="cache_ref_normalizer must be synchronous"):
+
+        @artifact(
+            artifact_type="async_cache_ref_normalizer",
+            label="Async cache ref normalizer",
+            description="Invalid asynchronous cache result transform contract.",
+            cache_ref_normalizer=_async_normalizer,
+        )
+        def _summarize_async(_content: dict) -> dict:
+            return {}
+
+
 def test_artifact_owned_policy_preserves_current_runtime_contracts():
     defaults = _by_name()
 

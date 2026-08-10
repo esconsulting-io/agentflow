@@ -17,6 +17,7 @@ from framework.artifacts.catalog import (
 from framework.artifacts.defaults import (
     ArtifactAutoOpen as ArtifactAutoOpen,
     ArtifactBackendActionRoute as ArtifactBackendActionRoute,
+    ArtifactCacheRefNormalizer as ArtifactCacheRefNormalizer,
     ArtifactExportFormat as ArtifactExportFormat,
     ProgressPhrase as ProgressPhrase,
     is_llm_authored_artifact_type as is_llm_authored_artifact_type,

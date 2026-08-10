@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
+from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, get_artifact_default, register_default
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -32,7 +32,6 @@ from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     ArtifactService,
     _get_tag_open_pattern,
-    _tasks_table_payload_from_cache_ref,
 )
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
@@ -95,7 +94,12 @@ def _bridge_atomic_artifact_service(monkeypatch):
     )
 
 
-def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) -> None:
+def _register_test_artifact(
+    type_name: str,
+    *,
+    supports_streaming: bool = True,
+    cache_ref_normalizer=None,
+) -> None:
     """Register a transient artifact type for test purposes."""
     existing = _DEFAULTS.get(type_name)
     if existing is not None:
@@ -112,6 +116,7 @@ def _register_test_artifact(type_name: str, *, supports_streaming: bool = True) 
                 default_status="Done",
                 in_progress_status="Analyzing",
                 supports_streaming=supports_streaming,
+                cache_ref_normalizer=cache_ref_normalizer,
             )
         )
         invalidate_artifact_type_caches()
@@ -191,7 +196,11 @@ class TestPatternMatching:
             assert match.group(0) == expected
 
     def test_tasks_table_cache_ref_payload_normalizes_list_tasks_result(self):
-        payload = _tasks_table_payload_from_cache_ref(
+        artifact_default = get_artifact_default("tasks_table")
+        assert artifact_default is not None
+        assert artifact_default.cache_ref_normalizer is not None
+
+        payload = artifact_default.cache_ref_normalizer(
             {
                 "tasks": {
                     "data": [
@@ -209,7 +218,11 @@ class TestPatternMatching:
         }
 
     def test_tasks_table_cache_ref_payload_normalizes_task_uuid_summary(self):
-        payload = _tasks_table_payload_from_cache_ref(
+        artifact_default = get_artifact_default("tasks_table")
+        assert artifact_default is not None
+        assert artifact_default.cache_ref_normalizer is not None
+
+        payload = artifact_default.cache_ref_normalizer(
             {
                 "title": "Saved tasks",
                 "task_uuids": ["task-1", " task-2 ", ""],
@@ -1148,6 +1161,38 @@ class TestStreamingArtifacts:
         assert updated[0]["content"] == {"content": "# Cached report"}
         assert updated[0]["state"]["source_cache_id"] == "cr_123456abcdef"
         assert updated[0]["write_context"] is False
+
+    @pytest.mark.asyncio
+    async def test_cache_ref_uses_artifact_owned_normalizer(self, middleware, monkeypatch):
+        normalized_inputs: list[dict] = []
+
+        def normalize_cache_result(data: dict) -> dict:
+            normalized_inputs.append(data)
+            return {"normalized": data["raw"]}
+
+        class _Cache:
+            async def get(self, conversation_id: str, cache_id: str):
+                assert conversation_id == "conv_test_123"
+                assert cache_id == "cr_123456abcdef"
+                return {"raw": "value"}
+
+        _register_test_artifact(
+            "normalized_cache",
+            supports_streaming=False,
+            cache_ref_normalizer=normalize_cache_result,
+        )
+        try:
+            monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+            middleware.buffer = '<normalized_cache ref="cr_123456abcdef" />'
+
+            await middleware._expand_cache_refs()
+
+            assert normalized_inputs == [{"raw": "value"}]
+            assert middleware.buffer == (
+                '<normalized_cache>{"normalized": "value", "_cache_id": "cr_123456abcdef"}</normalized_cache>'
+            )
+        finally:
+            _unregister_test_artifact("normalized_cache")
 
     @pytest.mark.asyncio
     async def test_existing_cache_ref_artifact_skips_redundant_replay_context(self, middleware, monkeypatch):

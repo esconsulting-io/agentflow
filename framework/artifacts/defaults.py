@@ -21,7 +21,7 @@ Each entry carries metadata + the ``summarizer_name`` key into the
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
@@ -96,6 +96,7 @@ def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -
 ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
 ArtifactExportFormat = Literal["csv", "docx", "html", "mp3", "pdf", "xlsx"]
 ArtifactBackendActionMethod = Literal["DELETE", "GET", "PATCH", "POST", "PUT"]
+ArtifactCacheRefNormalizer = Callable[[Any], Any]
 
 
 @dataclass(slots=True, frozen=True)
@@ -147,6 +148,9 @@ class ArtifactDefault:
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None
     new_agent_order: int | None = None
+    # Synchronous, artifact-owned transform from a cached tool result into the
+    # artifact's canonical content shape. Cache lookup remains middleware-owned.
+    cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None
 
     @property
     def id(self) -> str:
@@ -364,6 +368,7 @@ __all__ = [
     "ArtifactAutoOpen",
     "ArtifactBackendActionMethod",
     "ArtifactBackendActionRoute",
+    "ArtifactCacheRefNormalizer",
     "ArtifactDefault",
     "ArtifactExportFormat",
     "ProgressPhrase",
