@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text as sa_text
+from sqlalchemy import bindparam, text as sa_text
 
 
 @dataclass(slots=True, frozen=True)
@@ -91,6 +91,11 @@ async def list_artifacts(
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
 
+    Use this full-record API when callers need artifact content or metadata.
+    Callers that only need available artifact identifiers and names should use
+    ``list_artifact_names`` instead; that narrow API avoids hydrating bodies,
+    render specs, and examples.
+
     - ``agent_id=None`` returns every available, active artifact in the tenant.
     - ``scope`` is an allowlist intersect (artifact ids) for per-call
       narrowing; it can't grant artifacts the agent isn't already entitled
@@ -135,6 +140,51 @@ async def list_artifacts(
         allowed = set(scope)
         catalog = [a for a in catalog if a.id in allowed]
     return catalog
+
+
+async def list_artifact_names(
+    *,
+    db,
+    agent_id: str,
+    scope: list[str] | None = None,
+) -> frozenset[str]:
+    """Names of the available artifacts assigned to an agent.
+
+    This is the narrow hot-path API for callers that only need artifact
+    identifiers and names. It must not hydrate full artifact records such as
+    bodies, render specs, or examples; use ``list_artifacts`` when that
+    metadata is required.
+
+    Prompt assembly runs this on every turn but needs nothing except the names.
+    Going through ``list_artifacts`` would select the whole catalog row for each
+    artifact — ``body``, ``render_spec`` and ``example_content`` included — and
+    hold a tenant connection for the transfer. Those pools are small by design
+    (see ``framework/database/connection.py``), so the columns that are read
+    are the ones selected.
+
+    ``scope`` narrows to an allowlist of artifact ids exactly as it does in
+    ``list_artifacts``: it intersects, and cannot grant an artifact the agent is
+    not already entitled to through ``agent_artifacts``.
+    """
+    sql = (
+        "SELECT a.name "
+        "FROM artifacts a "
+        "JOIN agent_artifacts j ON a.id = j.artifact_id "
+        "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
+        "AND a.available = true"
+    )
+    params: dict[str, Any] = {"agent_id": agent_id}
+    statement = sa_text(sql)
+    if scope is not None:
+        # ``expanding`` renders the list into the statement, which is how the
+        # rest of the codebase binds an id list and keeps an empty ``scope``
+        # meaning "nothing is allowed" rather than a bind error.
+        statement = sa_text(f"{sql} AND a.id::text IN :scope").bindparams(bindparam("scope", expanding=True))
+        params["scope"] = list(scope)
+
+    async with db.async_session_factory() as session:
+        result = await session.execute(statement, params)
+        return frozenset(row[0] for row in result.all())
 
 
 async def get_artifact(

@@ -304,7 +304,7 @@ class ResponseMetadata(TypedDict, total=False):
 
 _TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
-_PROVIDER_STREAM_OPEN_DIAGNOSTIC = "provider_stream_open"
+_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
@@ -5068,9 +5068,9 @@ class LiteLLMService:
                         async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                             with _diagnostic_span(
                                 response_metadata,
-                                _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
-                                "provider_stream_open",
-                                "Await model response",
+                                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                                "open_model_stream",
+                                "Open model stream",
                                 input_data={"operation": "chat_completion", "model": target_model},
                             ):
                                 result = await litellm.acompletion(
@@ -7083,9 +7083,9 @@ class LiteLLMService:
                     async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                         with _diagnostic_span(
                             response_metadata,
-                            _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
-                            "provider_stream_open",
-                            "Await model response",
+                            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                            "open_model_stream",
+                            "Open model stream",
                             input_data={"operation": "responses_api", "model": target_model},
                         ):
                             responses_http_client = _install_shared_http_client_for_request(

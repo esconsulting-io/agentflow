@@ -1440,6 +1440,37 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
 
 
 @pytest.mark.asyncio
+async def test_empty_model_response_returns_prepare_stream_diagnostics():
+    """An empty provider response still returns its bounded stream diagnostics."""
+    llm = _EmptyThenTextLLM()
+    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
+    run_state = _run_state(max_turns=2)
+
+    items = [
+        item
+        async for item in agent._process_chat_turn(
+            context,
+            durable_stream=True,
+            params=run_state.params,
+            request_context=run_state.request_context,
+            response_chain=run_state.response_chain,
+            system_messages=run_state.system_messages,
+            tools=run_state.tools,
+            injection_invariants=run_state.injection_invariants,
+            allowed_artifact_types=run_state.allowed_artifact_types,
+            resolved_tenant_model=run_state.resolved_tenant_model,
+        )
+    ]
+
+    payload = items[-1][1]
+    assert payload is not None
+    assert payload.stream_diagnostics is not None
+    assert agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC in payload.stream_diagnostics
+
+
+@pytest.mark.asyncio
 async def test_provider_stream_failure_ends_stream_trace_phase():
     agent = Agent(
         name="ResilientAgent",
@@ -2438,7 +2469,7 @@ async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
     context = _context()
     run_state = _run_state(max_turns=1)
     diagnostics = {
-        "open_model_stream": {"attempts": 1},
+        agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC: {"attempts": 1},
         "stream_model_response": {
             "provider_chunk_count": 1,
             "emitted_chunk_count": 1,

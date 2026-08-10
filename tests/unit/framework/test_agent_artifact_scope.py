@@ -3,24 +3,7 @@ from __future__ import annotations
 import pytest
 
 from framework.agents.agent import Agent
-from framework.artifacts import Artifact
 from framework.execution.runtime_context import RuntimeContext
-
-
-def _artifact(
-    artifact_id: str,
-    name: str,
-) -> Artifact:
-    return Artifact(
-        id=artifact_id,
-        name=name,
-        description=f"{name} artifact",
-        label=name,
-        icon="article",
-        body="",
-        default_status="Done",
-        in_progress_status="Working",
-    )
 
 
 @pytest.mark.asyncio
@@ -32,12 +15,12 @@ async def test_resolve_allowed_artifact_types_uses_agent_catalog_and_request_sco
     async def fake_get_database():
         return "db"
 
-    async def fake_list_artifacts(*, db, agent_id: str, scope: list[str] | None):
+    async def fake_list_artifact_names(*, db, agent_id: str, scope: list[str] | None):
         observed.update({"db": db, "agent_id": agent_id, "scope": scope})
-        return [_artifact("artifact-report", "report")]
+        return frozenset({"report"})
 
     monkeypatch.setattr("framework.agents.agent.get_database", fake_get_database)
-    monkeypatch.setattr("framework.agents.agent.list_artifacts", fake_list_artifacts)
+    monkeypatch.setattr("framework.agents.agent.list_artifact_names", fake_list_artifact_names)
 
     allowed = await agent._resolve_allowed_artifact_types(RuntimeContext(artifacts=["artifact-report"]))
 
@@ -65,14 +48,12 @@ async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(mo
     async def fake_get_database():
         return "db"
 
-    async def fake_list_artifacts(*, db, agent_id: str, scope: list[str] | None):
-        return [
-            _artifact("artifact-report", "report"),
-            *(_artifact(f"artifact-{name}", name) for name in sorted(non_llm_authored_types)),
-        ]
+    async def fake_list_artifact_names(*, db, agent_id: str, scope: list[str] | None):
+        return frozenset({"report", *non_llm_authored_types})
 
     monkeypatch.setattr("framework.agents.agent.get_database", fake_get_database)
-    monkeypatch.setattr("framework.agents.agent.list_artifacts", fake_list_artifacts)
+    monkeypatch.setattr("framework.agents.agent.list_artifact_names", fake_list_artifact_names)
+    monkeypatch.setattr("framework.agents.agent.is_llm_authored_artifact_type", lambda name: name == "report")
 
     allowed = await agent._resolve_allowed_artifact_types(RuntimeContext())
 
@@ -84,9 +65,9 @@ async def test_resolve_allowed_artifact_types_excludes_non_llm_authored_types(mo
 async def test_resolve_allowed_artifact_types_preserves_legacy_mode_without_db_agent_id(monkeypatch):
     agent = Agent(name="RuntimeOnlyAgent")
 
-    async def fail_list_artifacts(**_kwargs):
-        raise AssertionError("list_artifacts should not run without a DB agent id")
+    async def fail_list_artifact_names(**_kwargs):
+        raise AssertionError("list_artifact_names should not run without a DB agent id")
 
-    monkeypatch.setattr("framework.agents.agent.list_artifacts", fail_list_artifacts)
+    monkeypatch.setattr("framework.agents.agent.list_artifact_names", fail_list_artifact_names)
 
     assert await agent._resolve_allowed_artifact_types(RuntimeContext()) is None

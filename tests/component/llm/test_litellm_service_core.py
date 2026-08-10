@@ -2774,9 +2774,9 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
     assert prepare_span_names.count("llm_semaphore_wait") == 3
     # The provider call is its own section so the agent can replay it as a
     # sibling phase instead of a child of preparation.
-    assert prepare_span_names.count("provider_stream_open") == 0
-    provider_diagnostics = response_metadata["_trace_diagnostics"]["provider_stream_open"]
-    assert [span["name"] for span in provider_diagnostics["spans"]] == ["provider_stream_open"] * 3
+    assert prepare_span_names.count("open_model_stream") == 0
+    open_diagnostics = response_metadata["_trace_diagnostics"]["open_model_stream"]
+    assert [span["name"] for span in open_diagnostics["spans"]] == ["open_model_stream"] * 3
 
     # Slot fully released after success path completes.
     await _assert_semaphore_permits(service._llm_semaphore, 1)

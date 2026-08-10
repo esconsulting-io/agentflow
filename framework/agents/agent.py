@@ -58,7 +58,7 @@ from framework.agents.trace_phases import (
     persist_trace_phase_completion,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifacts
+from framework.artifacts import Artifact, is_llm_authored_artifact_type, list_artifact_names, list_artifacts
 from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
@@ -157,7 +157,7 @@ PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
-_PROVIDER_STREAM_OPEN_DIAGNOSTIC = "provider_stream_open"
+_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
@@ -218,7 +218,7 @@ def _provider_call_started_at(response_metadata: dict[str, Any]) -> datetime | N
 
     The open loop is sequential, so the first recorded span is the first attempt.
     """
-    spans = _trace_diagnostic_section(response_metadata, _PROVIDER_STREAM_OPEN_DIAGNOSTIC).get("spans", [])
+    spans = _trace_diagnostic_section(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC).get("spans", [])
     return datetime.fromisoformat(spans[0]["started_at"]) if spans else None
 
 
@@ -426,7 +426,7 @@ def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) ->
     """Persist a completed trace phase off the event-stream critical path.
 
     The pre-first-token phases (``build_model_request``, ``prepare_model_stream``,
-    ``provider_stream_open``) end before any content delta is yielded, so
+    ``open_model_stream``) end before any content delta is yielded, so
     awaiting their DB write inline gates the first token on a sequential
     round-trip. Trace-phase rows carry
     explicit ``seq``/``response_seq``, so timeline rehydration does not depend
@@ -1012,12 +1012,12 @@ class Agent(PromptMixin, Executable):
         """
         if not self._db_agent_id:
             return None
-        artifacts = await list_artifacts(
+        artifact_names = await list_artifact_names(
             db=await get_database(),
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
-        return frozenset(artifact.name for artifact in artifacts if is_llm_authored_artifact_type(artifact.name))
+        return frozenset(name for name in artifact_names if is_llm_authored_artifact_type(name))
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -1523,7 +1523,7 @@ class Agent(PromptMixin, Executable):
         #
         # ``prepare_model_stream`` covers only the work the agent does before
         # handing the request to the provider. The provider call itself is
-        # replayed as ``provider_stream_open``, a sibling phase, so model
+        # replayed as ``open_model_stream``, a sibling phase, so model
         # latency is never filed under a row labelled "prepare".
         prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
         yield prepare_stream_phase.start_event(), None
@@ -1561,7 +1561,7 @@ class Agent(PromptMixin, Executable):
                     context,
                     parent_phase=None,
                     response_metadata=response_metadata,
-                    section_name=_PROVIDER_STREAM_OPEN_DIAGNOSTIC,
+                    section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
                 )
             )
             return events
@@ -1928,9 +1928,9 @@ class Agent(PromptMixin, Executable):
                         response_metadata,
                         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
                     ),
-                    "provider_stream_open": _trace_diagnostic_fields(
+                    "open_model_stream": _trace_diagnostic_fields(
                         response_metadata,
-                        _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
+                        _OPEN_MODEL_STREAM_DIAGNOSTIC,
                     ),
                     "stream_model_response": {
                         **stream_diagnostic_fields,

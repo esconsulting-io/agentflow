@@ -8,7 +8,13 @@ from typing import Any
 
 import pytest
 
-from framework.artifacts.catalog import Artifact, derive_status, get_artifact, list_artifacts
+from framework.artifacts.catalog import (
+    Artifact,
+    derive_status,
+    get_artifact,
+    list_artifact_names,
+    list_artifacts,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -276,3 +282,66 @@ class TestGetArtifact:
         artifact = await get_artifact(db=db, id_or_name="missing")
 
         assert artifact is None
+
+
+class TestListArtifactNames:
+    """Prompt assembly reads this on every turn, so it must stay a narrow read."""
+
+    @pytest.mark.asyncio
+    async def test_selects_only_the_name_column(self) -> None:
+        """The heavy catalog columns must never re-enter this query.
+
+        ``body``, ``example_content`` and ``render_spec`` carry the teaching
+        prompt, a worked example and the renderer definition. Selecting them to
+        read a set of names transfers roughly sixteen times the bytes used and
+        holds a tenant connection for the whole transfer.
+        """
+        session = _FakeSession(_FakeResult(rows=[("report",), ("calendar",)]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, agent_id="agent-123")
+
+        assert names == frozenset({"report", "calendar"})
+        statement = session.executed[0].statement
+        assert "SELECT a.name FROM artifacts a" in " ".join(statement.split())
+        for heavy_column in ("body", "example_content", "render_spec", "description", "actions"):
+            assert heavy_column not in statement
+
+    @pytest.mark.asyncio
+    async def test_restricts_to_the_agents_active_available_assignments(self) -> None:
+        session = _FakeSession(_FakeResult(rows=[("report",)]))
+        db = _FakeDb(session)
+
+        await list_artifact_names(db=db, agent_id="agent-123")
+
+        statement = session.executed[0].statement
+        assert "JOIN agent_artifacts j ON a.id = j.artifact_id" in statement
+        assert "j.agent_id = :agent_id" in statement
+        assert "j.is_active = true" in statement
+        assert "a.is_active = true" in statement
+        assert "a.available = true" in statement
+        assert session.executed[0].params == {"agent_id": "agent-123"}
+
+    @pytest.mark.asyncio
+    async def test_applies_scope_in_sql_rather_than_after_fetching(self) -> None:
+        """Filtering in Python would still transfer every assigned artifact."""
+        session = _FakeSession(_FakeResult(rows=[("report",)]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, agent_id="agent-123", scope=["id-report"])
+
+        assert names == frozenset({"report"})
+        assert "a.id::text IN" in session.executed[0].statement
+        assert session.executed[0].params == {"agent_id": "agent-123", "scope": ["id-report"]}
+
+    @pytest.mark.asyncio
+    async def test_empty_scope_narrows_to_nothing_instead_of_everything(self) -> None:
+        """An empty allowlist grants no artifacts — it must not read as 'unscoped'."""
+        session = _FakeSession(_FakeResult(rows=[]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(db=db, agent_id="agent-123", scope=[])
+
+        assert names == frozenset()
+        assert "a.id::text IN" in session.executed[0].statement
+        assert session.executed[0].params == {"agent_id": "agent-123", "scope": []}

@@ -575,7 +575,7 @@ def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
             input_data={"model": "openai/gpt-5.4"},
             started_at=phase_started,
             display_metadata={
-                "display_name": "Open model stream",
+                "display_name": "Prepare model stream",
                 "content_type": "json",
                 "show_in_timeline": False,
                 "show_in_panel": False,
