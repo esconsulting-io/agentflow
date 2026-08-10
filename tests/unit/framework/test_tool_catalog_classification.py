@@ -58,7 +58,6 @@ def test_new_agent_defaults_are_recommendations_not_a_source() -> None:
         *PLANNING_TOOL_NAMES,
         "read_conversation",
         "recall_memory",
-        "resolve_users",
         "retrieval",
         "save_memory",
         "search_current_conversation",

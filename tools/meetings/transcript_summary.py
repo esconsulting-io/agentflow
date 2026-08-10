@@ -28,7 +28,7 @@ from framework.llm.task_executor import OperationConfig, OperationItem, execute_
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
-from tools.users.user_tools import fetch_users, match_users_by_name
+from tools.users.user_helpers import fetch_users, match_users_by_name
 
 SummarySection: TypeAlias = Literal["summary", "action_items", "risks"]
 TranscriptSummaryMode: TypeAlias = Literal["legacy", "configured"]

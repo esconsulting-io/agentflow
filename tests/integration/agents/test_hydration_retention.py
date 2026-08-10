@@ -40,9 +40,6 @@ import tools.emails.emails_tools  # noqa: F401
 import tools.internal.cached_result  # noqa: F401
 import tools.internal.load_skill  # noqa: F401
 import tools.internal.retrieval  # noqa: F401
-import tools.research.account_research.account_summary  # noqa: F401
-import tools.research.account_research.activity_timeline  # noqa: F401
-import tools.research.account_research.company_news  # noqa: F401
 import tools.research.deep_research  # noqa: F401
 import tools.research.search_web  # noqa: F401
 import tools.research.url_context  # noqa: F401
@@ -52,13 +49,8 @@ import tools.youtube.youtube_tools  # noqa: F401
 pytestmark = [pytest.mark.integration]
 
 EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
-    "account_summary",
     "deep_research",
-    "company_news",
-    "get_account_activity_timeline",
-    "get_contact_activity_timeline",
     "get_cached_result",
-    "get_opportunity_activity_timeline",
     "get_slack_channel_history",
     "get_slack_thread_replies",
     "get_url_context",
@@ -226,7 +218,7 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
     monkeypatch.setattr("framework.context_usage._count_tokens", lambda _model, text: len(text))
     monkeypatch.setattr("framework.context_usage._model_context_window", lambda _model: 200_000)
 
-    tool_names = ("get_slack_channel_history", "get_account_activity_timeline", "get_youtube_transcript")
+    tool_names = ("get_slack_channel_history", "deep_research", "get_youtube_transcript")
     history = [_user("gather everything")]
     for index, tool_name in enumerate(tool_names, start=1):
         call_id = f"call_large_{index}"

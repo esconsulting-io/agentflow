@@ -8,7 +8,6 @@ from app.endpoints import (  # noqa: F401
     direct_runs as _direct_runs,
     internal_evals as _internal_evals,
 )
-from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router
 from app.endpoints.agent_guardrails import router as agent_guardrails_router
@@ -44,7 +43,6 @@ from app.endpoints.meta import router as meta_router
 from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
-from app.endpoints.recommendations import router as recommendations_router
 from app.endpoints.runtime_auth import router as runtime_auth_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
@@ -79,7 +77,6 @@ __all__ = [
     "kb_creation_operations_router",
     "cancellation_router",
     "attachments_router",
-    "activity_router",
     "universal_attachments_router",
     "agent_conversations_router",
     "conversations_router",
@@ -87,7 +84,6 @@ __all__ = [
     "emails_router",
     "prompts_router",
     "prompt_blocks_router",
-    "recommendations_router",
     "runtime_auth_router",
     "settings_router",
     "slack_admin_router",

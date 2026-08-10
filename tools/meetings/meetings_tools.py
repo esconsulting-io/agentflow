@@ -30,7 +30,7 @@ from tools.meetings.transcript_summary import (
     extract_transcript_text,
 )
 from tools.records.queries import UPSERT_FIELD_OBJECT_VALUE_MUTATION
-from tools.users.user_tools import fetch_users, match_users_by_name
+from tools.users.user_helpers import fetch_users, match_users_by_name
 
 logger = get_logger()
 

@@ -118,36 +118,6 @@ def summarize_record_list(result: dict, items_key: str) -> dict:
     }
 
 
-def infer_record_object_type(result: dict[str, Any]) -> str:
-    object_type_raw = result.get("object_type")
-    if isinstance(object_type_raw, str) and object_type_raw.strip():
-        return object_type_raw.strip()
-
-    counts_by_object = result.get("counts_by_object")
-    if isinstance(counts_by_object, dict):
-        populated_types = [
-            object_type.strip()
-            for object_type, count in counts_by_object.items()
-            if isinstance(object_type, str) and object_type.strip() and count
-        ]
-        if len(populated_types) == 1:
-            return populated_types[0]
-
-    records = result.get("records")
-    if isinstance(records, list):
-        record_types = {
-            object_type.strip()
-            for record in records
-            if isinstance(record, dict)
-            and isinstance((object_type := record.get("object_type")), str)
-            and object_type.strip()
-        }
-        if len(record_types) == 1:
-            return next(iter(record_types))
-
-    return ""
-
-
 def _format_count_label(total: int, singular: str) -> str:
     if total == 1:
         return f"1 {singular}"
@@ -158,22 +128,6 @@ def _format_count_label(total: int, singular: str) -> str:
 
 def _non_negative_int_or_default(value: Any, default: int) -> int:
     return value if type(value) is int and value >= 0 else default
-
-
-def _summarize_records(result: dict) -> dict:
-    summary = summarize_record_list(result, "records")
-    if "object_types" in result:
-        summary["object_types"] = result["object_types"]
-    if "counts_by_object" in result:
-        summary["counts_by_type"] = result["counts_by_object"]
-    if "pagination" in result:
-        summary["pagination"] = result["pagination"]
-    object_type = infer_record_object_type(result)
-    if object_type:
-        summary["object_type"] = object_type
-    summary["title"] = f"{str(object_type).title()} records" if object_type else "Records"
-    summary["subtitle"] = f"{summary['total']} total"
-    return summary
 
 
 def _summarize_emails(result: dict) -> dict:
@@ -382,152 +336,6 @@ def _summarize_youtube_transcript(result: dict) -> dict:
     }
 
 
-def _summarize_record_fields(result: dict) -> dict:
-    """Summarize record field metadata."""
-    built_in_fields = result.get("built_in_fields", [])
-    mapped_fields = result.get("fields", [])
-    metric_fields = result.get("metric_fields", [])
-
-    writable_field_names = list(
-        dict.fromkeys(field["name"] for field in [*built_in_fields, *mapped_fields] if field["writable"])
-    )
-
-    return {
-        "object_type": result.get("object_type"),
-        "counts": result.get("counts", {}),
-        "built_in_field_names": [field["name"] for field in built_in_fields],
-        "mapped_field_names": [field["name"] for field in mapped_fields],
-        "metric_field_names": [field["name"] for field in metric_fields],
-        "writable_field_names": writable_field_names,
-        "usage": (
-            "Use writable_field_names as exact canonical field names for writes. "
-            "Use get_cached_result(cache_id=...) for field IDs, types, picklist options, "
-            "and complete writability metadata."
-        ),
-    }
-
-
-def _summarize_views(result: dict) -> dict:
-    """Summarize saved record views."""
-    items = result.get("views", [])
-    count = result.get("count")
-    return {
-        "total": count if count is not None else len(items),
-        "preview": items[:5],
-    }
-
-
-def _first_non_empty_str(*values: Any) -> str | None:
-    for value in values:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
-def _joined_name(*parts: Any) -> str | None:
-    cleaned = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
-    return " ".join(cleaned) if cleaned else None
-
-
-def _contact_display_name(contact: dict[str, Any]) -> str:
-    """Resolve a contact label across live compact and eval fixture shapes."""
-    return (
-        _first_non_empty_str(
-            contact.get("display_name"),
-            contact.get("name"),
-            _joined_name(contact.get("first_name"), contact.get("last_name")),
-            _joined_name(contact.get("firstName"), contact.get("lastName")),
-        )
-        or ""
-    )
-
-
-def _account_display_name(account: dict[str, Any]) -> str | None:
-    return _first_non_empty_str(
-        account.get("name"),
-        account.get("accountName"),
-        account.get("display_name"),
-    )
-
-
-def _account_id(account: dict[str, Any]) -> Any:
-    if account.get("id") is not None:
-        return account.get("id")
-    return account.get("accountId")
-
-
-def _coalesce_field(record: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key in record and record[key] is not None:
-            return record[key]
-    return None
-
-
-def _summarize_account_info(result: dict) -> dict:
-    account = result.get("account") or {}
-    contacts = result.get("key_contacts") or []
-    opps = result.get("open_opportunities") or []
-    eng = result.get("engagement") or {}
-    return {
-        "account_name": _account_display_name(account),
-        "account_id": _account_id(account),
-        "revenue": account.get("revenue"),
-        "health_flag": _coalesce_field(account, "health_flag", "healthFlag"),
-        "renewal_date": _coalesce_field(account, "renewal_date", "renewalDate"),
-        "has_initiatives": bool(account.get("initiatives")),
-        "contact_count": len(contacts),
-        "contact_preview": [
-            {"name": _contact_display_name(c), "title": c.get("title")} for c in contacts[:5] if isinstance(c, dict)
-        ],
-        "open_opp_count": len(opps),
-        "opp_preview": [
-            {
-                "name": o.get("name") or o.get("display_name"),
-                "stage": _coalesce_field(o, "stage_name", "stageName"),
-                "amount": o.get("amount"),
-            }
-            for o in opps[:3]
-            if isinstance(o, dict)
-        ],
-        "meeting_total_30d": eng.get("meeting_total_last_30d"),
-        "email_total_30d": eng.get("email_total_last_30d"),
-        "usage": CACHED_RESULT_USAGE_HINT,
-    }
-
-
-def _summarize_contact_info(result: dict) -> dict:
-    contact = result.get("contact") or {}
-    account = result.get("account") or {}
-    eng = result.get("engagement") or {}
-    return {
-        "contact_name": _contact_display_name(contact),
-        "contact_id": contact.get("id"),
-        "title": contact.get("title"),
-        "email": contact.get("email"),
-        "account_name": _account_display_name(account),
-        "account_id": _account_id(account),
-        "meeting_total_30d": eng.get("meeting_total_last_30d"),
-        "email_total_30d": eng.get("email_total_last_30d"),
-    }
-
-
-def _summarize_opportunity_info(result: dict) -> dict:
-    opp = result.get("opportunity") or {}
-    account = result.get("account") or {}
-    contacts = result.get("contacts") or []
-    return {
-        "opportunity_name": opp.get("name") or opp.get("display_name"),
-        "opportunity_id": opp.get("id"),
-        "stage": _coalesce_field(opp, "stage_name", "stageName"),
-        "amount": opp.get("amount"),
-        "close_date": _coalesce_field(opp, "close_date", "closeDate"),
-        "is_closed": _coalesce_field(opp, "is_closed", "isClosed"),
-        "is_won": _coalesce_field(opp, "is_won", "isWon"),
-        "account_name": _account_display_name(account),
-        "contact_count": len(contacts),
-    }
-
-
 # ---------------------------------------------------------------------------
 # Registry: tool_name → cache summary and retention policy.
 #
@@ -547,8 +355,6 @@ class _CacheConfig(NamedTuple):
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
-    "list_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
-    "search_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
     "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
     "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
@@ -556,11 +362,6 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
-    "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
-    "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
-    "get_account_information": _CacheConfig(_summarize_account_info, "key_contacts", TTL_CRM),
-    "get_contact_information": _CacheConfig(_summarize_contact_info, "contact", TTL_CRM),
-    "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
     "deep_research": _CacheConfig(_summarize_deep_research, "sources", TTL_METADATA),
 }
 
@@ -795,7 +596,6 @@ __all__ = [
     "apply_cached_result_description_hint",
     "cache_large_result",
     "ensure_artifact_result_summarizers_initialized",
-    "infer_record_object_type",
     "register_cached_tool",
     "summarize_record_list",
 ]

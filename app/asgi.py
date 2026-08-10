@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.endpoints import (
-    activity_router,
     admin_router,
     admin_scopes_router,
     agent_conversations_router,
@@ -47,7 +46,6 @@ from app.endpoints import (
     model_catalog_router,
     prompt_blocks_router,
     prompts_router,
-    recommendations_router,
     runtime_auth_router,
     settings_router,
     skills_router,
@@ -606,7 +604,6 @@ async def global_exception_handler(request: Request, exc: Exception):
 # routers below keep fixed paths — internal/* is M2M; Vapi webhooks
 # are pinned upstream; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
-    activity_router,
     admin_router,
     admin_scopes_router,
     agent_conversations_router,
@@ -643,7 +640,6 @@ _V1_ROUTERS = (
     prompt_blocks_router,
     prompts_router,
     questions_router,
-    recommendations_router,
     runtime_auth_router,
     settings_router,
     skills_router,

@@ -63,11 +63,10 @@ def approval_context():
 def test_side_effecting_product_tools_require_approval():
     from tools.emails import emails_tools
     from tools.meetings import meetings_tools
-    from tools.research.account_research import account_recommendations
     from tools.slack import slack_tools
     from tools.tasks import tasks_tools
 
-    modules = [account_recommendations, emails_tools, meetings_tools, slack_tools, tasks_tools]
+    modules = [emails_tools, meetings_tools, slack_tools, tasks_tools]
     tool_approval_by_name = {
         tool.name: tool.requires_approval()
         for module in modules
@@ -82,7 +81,6 @@ def test_side_effecting_product_tools_require_approval():
         "delete_meeting",
         "delete_task",
         "edit_meeting_purpose",
-        "generate_account_recommendations",
         "manage_email",
         "manage_recording_bot",
         "post_meeting_notes_to_slack",

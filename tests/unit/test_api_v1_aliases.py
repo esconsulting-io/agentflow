@@ -33,7 +33,6 @@ class TestV1RoutesMounted:
     @pytest.mark.parametrize(
         "v1_path",
         [
-            "/api/v1/activity/timeline",
             "/api/v1/approvals/pending",
             "/api/v1/attachments",
             "/api/v1/batches",

@@ -836,15 +836,6 @@ EXPECTED_ARTIFACTS = {
         "in_progress_status": "Loading",
         "default_agents": ["MainAgent"],
     },
-    "records_table": {
-        "label": "Records",
-        "icon": "table",
-        "default_status": "Loaded",
-        "in_progress_status": "Loading",
-        "supports_streaming": False,
-        "default_agents": ["MainAgent", "RecordsAgent"],
-        "display_mode": "panel",
-    },
     "calendar": {
         "label": "Calendar",
         "icon": "calendar_month",
@@ -948,7 +939,6 @@ class TestArtifactDefaults:
         assert defaults["draft_meeting_invite"].default_agents == ["MainAgent", "MeetingsAgent"]
         assert defaults["calendar"].default_agents == ["MainAgent", "MeetingsAgent"]
         assert defaults["tasks_table"].default_agents == ["MainAgent", "TasksAgent"]
-        assert defaults["records_table"].default_agents == ["MainAgent", "RecordsAgent"]
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):

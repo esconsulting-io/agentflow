@@ -1054,32 +1054,4 @@ async def test_csv_export_neutralizes_formula_injection(
     assert lines[3] == "safe,ok"
 
 
-async def test_records_table_artifact_exports_as_tabular(
-    monkeypatch: pytest.MonkeyPatch,
-    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
-) -> None:
-    """Regression: ``records_table`` is a real export source.
-
-    Before the artifact-owned export policy it had no declared export formats and the
-    ``save_as_file`` builder, so ``records_table + xlsx`` was rejected.
-    """
-    _patch_tool_context(monkeypatch)
-    artifact = _make_artifact(
-        "records_table",
-        {"records": [{"name": "Acme", "arr": 1000}], "fields": ["name", "arr"], "total": 1},
-    )
-    with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await _save(
-            ref="art_records_table_test",
-            format="xlsx",
-        )
-
-    assert result["name"].endswith(".xlsx")
-    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
-    wb = load_workbook(io.BytesIO(fetched))
-    ws = wb.active
-    assert [c.value for c in ws[1]] == ["name", "arr"]
-    assert [c.value for c in ws[2]] == ["Acme", 1000]
-
-
 _DOCX_CONTENT_TYPE_FROM_TEST = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

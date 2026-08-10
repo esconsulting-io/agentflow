@@ -725,19 +725,27 @@ class TestShippedSkillsHaveTags:
         untagged = sorted(s.name for s in skills if not s.tags)
         assert untagged == [], f"Framework skills missing tags: {untagged}"
 
-    def test_research_guidance_references_research_agent_tools_only(self):
+    def test_framework_skills_do_not_reference_extension_owned_research_tools(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
-        from framework.tools.discovery import import_tool_modules
-        from tests.utils.tool_defaults import code_tools_for_agent
 
-        import_tool_modules()
-
+        extension_tools = {
+            "get_company_news_newsapi",
+            "get_company_filings_sec",
+            "get_company_technology_stack",
+            "search_company_job_postings",
+            "search_company_opencorporates",
+            "search_company_reddit",
+            "search_company_x_mentions",
+        }
         skills = load_skill_defaults(root=_default_skills_root())
-        skill = next(s for s in skills if s.name == "research-agent-guidance")
-        referenced_tools = set(re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body))
-        research_tools = {tool.name for tool in code_tools_for_agent("ResearchAgent")}
+        references = {
+            tool_name
+            for skill in skills
+            for tool_name in re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body)
+            if tool_name in extension_tools
+        }
 
-        assert referenced_tools <= research_tools
+        assert references == set()
 
     def test_html_template_registry_is_discoverable(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults

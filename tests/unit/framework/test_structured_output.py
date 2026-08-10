@@ -8,7 +8,7 @@ Covers every call site converted to `strict_json_schema` response_format:
   - KB preview suggestions (app.endpoints.knowledge_bases.preview)
   - enrichment processor dynamic schema (framework.knowledge.enrichment.processor)
   - deep_research helper + 5 phases (tools.research.deep_research)
-  - account_summary / company_news / transcript_summary (tools.research, tools.meetings)
+  - transcript_summary (tools.meetings)
   - xplor_contracts pipeline dynamic schema (clients.xplor_contracts.pipeline)
   - labeling templates strictness (framework.prompts.labeling_templates)
 
@@ -432,46 +432,6 @@ class TestLLMRecommendSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestAccountRecommendationsSchemaShape:
-    """Regression guard: recommendations must be OBJECTS, not strings.
-
-    The generator's system prompt + downstream UI both expect
-    `{title, description, type, ...}` objects.
-    """
-
-    def test_recommendations_are_objects_with_typed_fields(self):
-        from tools.research.account_research._contracts import RECOMMENDATION_TYPES
-        from tools.research.account_research.account_recommendations import _RECOMMENDATIONS_SCHEMA
-
-        schema = _RECOMMENDATIONS_SCHEMA["json_schema"]["schema"]
-        recs = schema["properties"]["recommendations"]
-        assert recs["type"] == "array"
-        item = recs["items"]
-        assert item["type"] == "object"
-        assert item["additionalProperties"] is False
-        # Required keys must cover everything the renderer reads.
-        assert set(item["required"]) == {
-            "title",
-            "description",
-            "type",
-            "customType",
-            "proposedAction",
-        }
-        assert item["properties"]["type"]["enum"] == RECOMMENDATION_TYPES
-
-
-class TestCompanyNewsSchemaShape:
-    """Regression guard: source fields must match UI expectations."""
-
-    def test_sources_use_published_date_not_date(self):
-        from tools.research.account_research.company_news import _COMPANY_NEWS_SCHEMA
-
-        schema = _COMPANY_NEWS_SCHEMA["json_schema"]["schema"]
-        source = schema["properties"]["sources"]["items"]
-        assert set(source["required"]) == {"title", "url", "snippet", "published_date"}
-        assert source["additionalProperties"] is False
-
-
 @pytest.mark.parametrize(
     "module_path, schema_name, required_keys",
     [
@@ -495,21 +455,6 @@ class TestCompanyNewsSchemaShape:
                 "kb_description",
                 "metadata_suggestions",
             },
-        ),
-        (
-            "tools.research.account_research.account_summary",
-            "_ACCOUNT_SUMMARY_SCHEMA",
-            {"summary"},
-        ),
-        (
-            "tools.research.account_research.account_recommendations",
-            "_RECOMMENDATIONS_SCHEMA",
-            {"recommendations"},
-        ),
-        (
-            "tools.research.account_research.company_news",
-            "_COMPANY_NEWS_SCHEMA",
-            {"summary", "entity_match", "matched_company_name", "matched_domain", "sources"},
         ),
         (
             "tools.meetings.transcript_summary",

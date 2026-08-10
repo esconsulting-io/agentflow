@@ -102,8 +102,6 @@ class TestRegisteredToolContracts:
     _DISALLOWED_TOOL_NAME_PREFIXES = ("fetch_",)
     _REMOVED_TOOL_NAME_ALIASES = {
         "fetch_sub_agent_progress": "get_sub_agent_progress",
-        "fetch_company_news_newsapi": "get_company_news_newsapi",
-        "fetch_company_filings_sec": "get_company_filings_sec",
     }
     _STALE_PARAMETER_ALIASES = {
         "addAttendeeEmails",

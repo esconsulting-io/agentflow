@@ -49,7 +49,6 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         *PLANNING_TOOL_NAMES,
         "read_conversation",
         "recall_memory",
-        "resolve_users",
         "retrieval",
         "save_memory",
         "search_current_conversation",

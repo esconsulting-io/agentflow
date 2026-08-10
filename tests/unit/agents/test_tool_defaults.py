@@ -33,10 +33,8 @@ def test_domain_agent_defaults_exclude_web_and_wiki_tools_without_changing_other
     assert "search_web" in SYSTEM_AGENT_TOOL_DEFAULTS["ModelCouncilAgent"]
 
 
-def test_list_views_is_scoped_to_records_agent() -> None:
-    owners = {agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "list_views" in tool_names}
-
-    assert owners == {"RecordsAgent"}
+def test_extension_owned_record_tools_are_not_core_defaults() -> None:
+    assert all("list_views" not in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
 
 
 def test_create_task_is_scoped_to_tasks_agent() -> None:

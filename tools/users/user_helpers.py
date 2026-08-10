@@ -1,22 +1,12 @@
-"""User resolution tools — name/email to Syncly userId."""
+"""Shared user lookup helpers retained for bundled meeting tools."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Any
 
-from pydantic import Field
-
-from framework.base_client import depends_on_client
-from framework.decorators import tool
-from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
 
-MAX_USER_RESOLVE_INPUTS = 25
-MAX_USER_RESOLVE_NAME_CHARS = 200
 MAX_AMBIGUOUS_USER_CANDIDATES = 5
-
-UserResolveName = Annotated[str, Field(min_length=1, max_length=MAX_USER_RESOLVE_NAME_CHARS)]
-UserResolveNames = Annotated[list[UserResolveName], Field(min_length=1, max_length=MAX_USER_RESOLVE_INPUTS)]
 
 USERS_QUERY = """
 query Users {
@@ -129,78 +119,3 @@ def match_users_by_name(
             unresolved.append(name)
 
     return resolved, ambiguous, unresolved
-
-
-@depends_on_client("graphql")
-@tool(
-    name="resolve_users",
-    label="Resolve Users",
-    description=(
-        "Resolve user names or emails to Syncly user IDs. "
-        "Returns resolved users, ambiguous inputs with snake_case candidate users "
-        "(user_id, email, first_name, last_name) to ask the user to choose from, "
-        "and unresolved inputs that were not found. Use resolved userIds for task assignment, meeting scheduling, "
-        "or any operation that requires a Syncly user identifier; ask for clarification on ambiguous inputs, "
-        "and report unresolved inputs as absent."
-    ),
-    tags=["users", "lookup", "graphql"],
-    group="Users",
-    icon="user",
-)
-async def resolve_users(names: UserResolveNames) -> dict[str, Any]:
-    """
-    Resolve names or emails to Syncly users.
-
-    Args:
-        names: List of names or emails to resolve (e.g. ["Shane Zarechian", "justin@syncly.com"]).
-    """
-    if not isinstance(names, list) or not names:
-        raise ToolError(
-            "names is required.",
-            tool_name="resolve_users",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if len(names) > MAX_USER_RESOLVE_INPUTS:
-        raise ToolError(
-            f"names cannot include more than {MAX_USER_RESOLVE_INPUTS} entries.",
-            tool_name="resolve_users",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
-    validated_names: list[str] = []
-    seen_names: set[str] = set()
-    for name in names:
-        if not isinstance(name, str) or not name.strip():
-            raise ToolError(
-                "names cannot contain empty values.",
-                tool_name="resolve_users",
-                is_retryable=False,
-                error_type="VALIDATION_ERROR",
-            )
-        candidate = name.strip()
-        if len(candidate) > MAX_USER_RESOLVE_NAME_CHARS:
-            raise ToolError(
-                f"names entries cannot exceed {MAX_USER_RESOLVE_NAME_CHARS} characters.",
-                tool_name="resolve_users",
-                is_retryable=False,
-                error_type="VALIDATION_ERROR",
-            )
-        duplicate_key = candidate.lower()
-        if duplicate_key in seen_names:
-            continue
-        seen_names.add(duplicate_key)
-        validated_names.append(candidate)
-
-    if not validated_names:
-        raise ToolError(
-            "names must include at least one non-empty name or email.",
-            tool_name="resolve_users",
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
-    users = await fetch_users()
-    resolved, ambiguous, unresolved = match_users_by_name(validated_names, users)
-    return {"resolved": resolved, "ambiguous": ambiguous, "unresolved": unresolved}

@@ -603,33 +603,6 @@ def test_tasks_table_declares_event_summary_schemas():
         updated_schema.model_validate({"task_name": "Missing uuid"})
 
 
-def test_recommendation_artifacts_declare_task_created_event_schema():
-    from framework.artifacts.defaults import load_artifact_defaults
-
-    load_artifact_defaults()
-
-    schema = get_event_schema("account_recommendations", "task_created")
-
-    assert "task_created" in get_event_actions("account_recommendations")
-    assert schema is not None
-    created = schema.model_validate(
-        {
-            "task_uuid": "task-1",
-            "task_name": "Follow up",
-            "recommendation_title": "Re-engage",
-            "recommendation_type": "follow_up",
-            "account_id": "acct-1",
-            "account_name": "Acme",
-        }
-    )
-    assert created.task_uuid == "task-1"
-
-    with pytest.raises(ValidationError):
-        schema.model_validate({"task_name": "Missing uuid"})
-
-    assert "task_created" not in get_event_actions("account_summary")
-
-
 def test_requires_review_requires_resolving_action():
     type_name = "test_review_missing_resolver"
     try:

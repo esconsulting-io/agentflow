@@ -54,7 +54,6 @@ ARTIFACT_SPEC_TYPES = (
     "report",
     "draft_slack_message",
     "draft_task",
-    "records_table",
 )
 MSG_ADAMS_EMAIL_FULL_CONTENT = (
     f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} to me. "

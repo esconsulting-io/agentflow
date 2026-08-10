@@ -49,7 +49,6 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
         "motion-html-canvas",
         "podcast-production",
         "records-agent-playbook",
-        "research-agent-guidance",
         "snowflake-agent-playbook",
         "snowflake-tenant-data-model",
         "workflow-authoring",

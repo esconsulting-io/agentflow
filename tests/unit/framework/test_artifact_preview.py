@@ -115,27 +115,6 @@ def test_crm_batch_change_preview_waits_for_complete_summary_fields(content: dic
     assert preview == {"title": "Batch CRM update", "subtitle": "Review required"}
 
 
-def test_records_table_preview_infers_object_type_from_records():
-    preview = compute_artifact_preview(
-        "records_table",
-        {
-            "records": [
-                {
-                    "id": "acct-nvidia",
-                    "object_type": "accounts",
-                    "display_name": "NVIDIA",
-                }
-            ],
-            "count": 1,
-        },
-    )
-
-    assert preview is not None
-    assert preview["object_type"] == "accounts"
-    assert preview["title"] == "Accounts records"
-    assert preview["subtitle"] == "1 total"
-
-
 def test_tasks_table_preview_accepts_cached_list_tasks_shape():
     preview = compute_artifact_preview(
         "tasks_table",
