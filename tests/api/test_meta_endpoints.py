@@ -276,6 +276,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
+                None,
             ),
             (
                 SimpleNamespace(
@@ -286,6 +287,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
+                None,
             ),
         ]
     )

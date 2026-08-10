@@ -190,7 +190,7 @@ class _FakeAgentLookupSession:
         sql = str(stmt)
         if (
             "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
-            "max_reflection_attempts, reflection_model FROM agents" not in sql
+            "max_reflection_attempts, reflection_model, reflection_criteria FROM agents" not in sql
         ):
             raise AssertionError(f"Unexpected SQL: {sql}")
         self.select_params.append(params)
@@ -335,6 +335,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
                 enable_reflection=True,
                 max_reflection_attempts=4,
                 reflection_model="openai/gpt-5.4",
+                reflection_criteria="Always cite the source table.",
             )
         ]
     )
@@ -357,6 +358,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     assert fake_db.upserts[0]["enable_reflection"] is True
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4
     assert fake_db.upserts[0]["reflection_model"] == "openai/gpt-5.4"
+    assert fake_db.upserts[0]["reflection_criteria"] == "Always cite the source table."
     assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
     # Blocks-only agents carry no clearable free-text prompt fields.
     assert fake_db.clear_none_key_sets == [None]

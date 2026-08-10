@@ -508,6 +508,7 @@ def _build_agent_config_response(
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         reflection_model=config.reflection_model,
+        reflection_criteria=config.reflection_criteria,
         tool_ids=list(tool_assignments.tool_ids),
         kb_ids=kb_ids,
         skill_ids=skill_ids,
@@ -1147,7 +1148,12 @@ async def _apply_agent_config_updates(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     if existing_agent.is_system_agent and not is_main_agent(existing_agent):
-        allowed_system_fields = {"enable_reflection", "max_reflection_attempts", "reflection_model"}
+        allowed_system_fields = {
+            "enable_reflection",
+            "max_reflection_attempts",
+            "reflection_model",
+            "reflection_criteria",
+        }
         if config_update.model_fields_set - allowed_system_fields:
             raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
 
@@ -1157,6 +1163,15 @@ async def _apply_agent_config_updates(
     updates = config_update.model_dump(exclude_none=True)
     if prompt_chips_was_set and config_update.prompt_chips is None:
         updates["prompt_chips"] = None
+    # Explicit null on reflection_model means "switch to inherit" — carry it
+    # through the exclude_none dump so the column is cleared, not preserved.
+    if "reflection_model" in config_update.model_fields_set and config_update.reflection_model is None:
+        updates["reflection_model"] = None
+    # Explicit null or empty string on reflection_criteria means "clear the rubric
+    # addendum" — store NULL so the cleared state is consistent, and carry it
+    # through the exclude_none dump.
+    if "reflection_criteria" in config_update.model_fields_set and not config_update.reflection_criteria:
+        updates["reflection_criteria"] = None
     resource_fields = config_update.model_fields_set & {"tool_ids", "kb_ids", "skill_ids", "artifact_ids"}
     raw_tool_ids = updates.pop("tool_ids", None)
     raw_kb_ids = updates.pop("kb_ids", None)

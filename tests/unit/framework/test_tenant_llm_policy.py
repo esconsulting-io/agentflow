@@ -880,6 +880,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
                 )
             ],
             dict.fromkeys(default_agentflow_helper_models()),
+            None,
         )
     )
 
@@ -903,6 +904,7 @@ async def test_get_model_policy_preserves_non_chat_restrictions() -> None:
             ),
             [],
             dict.fromkeys(default_agentflow_helper_models()),
+            None,
         )
     )
 

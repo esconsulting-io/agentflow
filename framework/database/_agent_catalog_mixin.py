@@ -9,7 +9,7 @@ from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_CONFIG_KEY
@@ -73,6 +73,7 @@ class _AgentCatalogMixin:
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
+            reflection_criteria=agent.reflection_criteria,
             max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata={
@@ -497,7 +498,8 @@ class _AgentCatalogMixin:
                         max_reflection_attempts=agent_data.get(
                             "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS
                         ),
-                        reflection_model=agent_data.get("reflection_model", DEFAULT_REFLECTION_LLM_MODEL),
+                        reflection_model=agent_data.get("reflection_model"),
+                        reflection_criteria=agent_data.get("reflection_criteria"),
                         max_conversation_messages=agent_data.get("max_conversation_messages", 50),
                         keep_messages=agent_data.get("keep_messages", 5),
                         extra_metadata=agent_data.get("metadata"),

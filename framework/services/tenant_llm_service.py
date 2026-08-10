@@ -15,7 +15,7 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
+from config.settings import DEFAULT_EMBEDDING_MODEL, DEFAULT_REFLECTION_LLM_MODEL
 from framework.billing.pricing import has_model_pricing
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_database, tenant_context
@@ -27,12 +27,16 @@ from framework.llm.model_registry import (
     get_known_model_ids,
     get_model_category,
     get_model_provider,
+    get_model_spec,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
+    model_display_sort_key,
+    normalize_supported_model_id,
     sort_model_ids_for_display,
     supports_json_schema_response_format,
     supports_tools,
     supports_vision,
+    validate_json_schema_model_id,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
@@ -110,6 +114,8 @@ __all__ = [
     "invalidate_tenant_litellm_credentials",
     "is_supported_provider_id",
     "openrouter_litellm_params",
+    "resolve_reflection_model",
+    "resolve_reflection_model_from_policy",
     "resolve_tenant_api_key",
     "resolve_tenant_litellm_credentials",
     "resolve_tenant_model",
@@ -125,6 +131,10 @@ class TenantModelPolicy:
     enabled_models: frozenset[str] = field(default_factory=lambda: frozenset(get_default_enabled_model_ids()))
     disabled_providers: frozenset[str] = field(default_factory=frozenset)
     disabled_models: frozenset[str] = field(default_factory=frozenset)
+    # Tenant-admin house default judge for reflection. ``None`` means "no tenant
+    # default"; the reflection resolver then falls back to the platform default
+    # or the cheapest enabled schema-capable chat model.
+    default_reflection_model: str | None = None
 
     @property
     def uses_byo(self) -> bool:
@@ -580,6 +590,7 @@ class TenantLLMService:
         disabled_providers: frozenset[str],
         enabled_models: frozenset[str],
         disabled_models: frozenset[str],
+        default_reflection_model: str | None = None,
     ) -> TenantModelPolicy:
         return TenantModelPolicy(
             mode=policy.mode,
@@ -588,6 +599,7 @@ class TenantLLMService:
             enabled_models=enabled_models,
             disabled_providers=disabled_providers,
             disabled_models=disabled_models,
+            default_reflection_model=default_reflection_model,
         )
 
     def _validate_byo_policy_ready(self, policy: TenantModelPolicy) -> None:
@@ -701,6 +713,7 @@ class TenantLLMService:
         _TenantModelPolicyState,
         list[LLMConfigurationModel],
         dict[str, str | None],
+        str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
@@ -711,6 +724,7 @@ class TenantLLMService:
                     TenantConfigModel.llm_enabled_models,
                     TenantConfigModel.llm_disabled_models,
                     TenantConfigModel.llm_helper_models,
+                    TenantConfigModel.default_reflection_model,
                     LLMConfigurationModel,
                 )
                 .select_from(TenantConfigModel)
@@ -729,8 +743,8 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:4])
-        configs = [row[5] for row in rows if row[5] is not None]
-        return state, configs, self._validate_helper_models(rows[0][4])
+        configs = [row[6] for row in rows if row[6] is not None]
+        return state, configs, self._validate_helper_models(rows[0][4]), rows[0][5]
 
     async def set_model_availability(
         self,
@@ -978,13 +992,14 @@ class TenantLLMService:
         self,
         tenant_id: str,
     ) -> tuple[list[LLMConfigurationModel], TenantModelPolicy, dict[str, str | None]]:
-        state, configs, helper_models = await self._load_model_policy_inputs(tenant_id)
+        state, configs, helper_models, default_reflection_model = await self._load_model_policy_inputs(tenant_id)
         policy = self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
             policy,
             disabled_providers=state.disabled_providers,
             enabled_models=state.enabled_models,
             disabled_models=state.disabled_models,
+            default_reflection_model=default_reflection_model,
         )
         return configs, policy, helper_models
 
@@ -1039,6 +1054,61 @@ class TenantLLMService:
             )
             await session.commit()
         return validated
+
+    async def set_default_reflection_model(
+        self,
+        tenant_id: str,
+        model: str | None,
+        *,
+        updated_by: str,
+    ) -> str | None:
+        """Set the tenant house-default reflection judge model.
+
+        ``None`` clears the tenant default so reflection resolves the platform
+        default or the cheapest enabled schema-capable chat model. A non-null
+        value must be an exact, enabled model ID and strict-JSON-schema capable;
+        blank and whitespace-padded values are rejected at this boundary.
+        """
+        normalized = _validate_reflection_model(model)
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            if normalized is not None:
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                policy = self._with_model_availability(
+                    self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                    disabled_providers=policy_state.disabled_providers,
+                    enabled_models=policy_state.enabled_models,
+                    disabled_models=policy_state.disabled_models,
+                )
+                if not policy.is_model_enabled(normalized):
+                    raise ValueError(f"Model {normalized!r} is not available in this tenant.")
+                if not supports_json_schema_response_format(normalized):
+                    raise ValueError(f"Model {normalized!r} does not support strict JSON-schema responses.")
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE tenant_config
+                    SET default_reflection_model = :model,
+                        updated_by_user_id = :updated_by,
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {
+                    "id": _TENANT_CONFIG_SINGLETON_ID,
+                    "model": normalized,
+                    "updated_by": updated_by,
+                },
+            )
+            await session.commit()
+        return normalized
 
     async def resolve_model(
         self,
@@ -1828,4 +1898,91 @@ async def resolve_tenant_model(
         require_tools=require_tools,
         require_json_schema=require_json_schema,
         effective_policy=effective_policy,
+    )
+
+
+def _reflection_model_input_cost(model: str) -> float:
+    """Per-1k input-token price used to rank reflection judge candidates.
+
+    Missing pricing sorts last so an unpriced model is never chosen as the
+    cheapest judge over a priced one.
+    """
+    spec = get_model_spec(model)
+    if spec is None or not spec.cost_per_1k_tokens:
+        return float("inf")
+    return spec.cost_per_1k_tokens.get("input", float("inf"))
+
+
+def _validate_reflection_model(model: object) -> str | None:
+    """Validate an optional reflection model against the exact catalog contract."""
+    if model is None:
+        return None
+    normalized = normalize_supported_model_id(model, field_name="reflection model", allow_none=False)
+    return validate_json_schema_model_id(normalized)
+
+
+async def resolve_reflection_model(
+    tenant_id: str | None,
+    agent_reflection_model: str | None,
+) -> str:
+    """Resolve the effective reflection judge model for a tenant.
+
+    Resolution chain (highest priority first), skipping any candidate that is
+    not enabled in the tenant AND strict-JSON-schema capable:
+
+    1. the agent's persisted ``reflection_model``,
+    2. the tenant house default (``tenant_config.default_reflection_model``),
+    3. the platform default (:data:`DEFAULT_REFLECTION_LLM_MODEL`),
+    4. otherwise the cheapest enabled schema-capable chat model in the tenant
+       (ties broken by display sort).
+
+    Every resolved model is guaranteed enabled + schema-capable, so a tenant
+    that disables its configured judge can never fall through to a disabled,
+    verdict-incapable, or arbitrarily expensive model. Raises
+    :class:`TenantModelPolicyError` when no enabled schema-capable chat model
+    exists — the reflection tool then publishes the draft under its fail-open
+    policy, unchanged.
+    """
+    if not tenant_id:
+        preferred = agent_reflection_model or DEFAULT_REFLECTION_LLM_MODEL
+        if not supports_json_schema_response_format(preferred):
+            raise TenantModelPolicyError(
+                f"Reflection judge model '{preferred}' does not support strict JSON-schema responses."
+            )
+        return preferred
+
+    policy = await get_tenant_llm_service().get_model_policy(tenant_id)
+    return resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
+
+
+def resolve_reflection_model_from_policy(
+    policy: TenantModelPolicy,
+    agent_reflection_model: str | None,
+    *,
+    tenant_id: str | None = None,
+) -> str:
+    """Resolve the effective reflection judge model from an already-loaded policy.
+
+    Shares the tenant resolution chain with :func:`resolve_reflection_model` so
+    callers holding a policy (e.g. the config endpoint building its effective
+    default) never re-fetch it or drift from the runtime resolver.
+    """
+    for candidate in (agent_reflection_model, policy.default_reflection_model, DEFAULT_REFLECTION_LLM_MODEL):
+        if candidate and policy.is_model_enabled(candidate) and supports_json_schema_response_format(candidate):
+            return candidate
+
+    schema_capable_chat_models = [
+        model
+        for model in policy.enabled_models
+        if get_model_category(model) == "chat"
+        and policy.is_model_enabled(model)
+        and supports_json_schema_response_format(model)
+    ]
+    if not schema_capable_chat_models:
+        raise TenantModelPolicyError(
+            f"Tenant '{tenant_id}' has no enabled JSON-schema-capable chat model for reflection."
+        )
+    return min(
+        schema_capable_chat_models,
+        key=lambda model: (_reflection_model_input_cost(model), model_display_sort_key(model)),
     )

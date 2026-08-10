@@ -349,6 +349,10 @@ DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
 # Configuration writes outside this bound are rejected so the stored value is
 # always the exact caller-selected attempt count.
 REFLECTION_ATTEMPTS_CEILING = 5
+# Upper bound on the per-agent ``reflection_criteria`` rubric addendum. Writes
+# beyond this length are rejected at the API boundary rather than truncated so
+# the persisted rubric is always exactly what the caller supplied.
+REFLECTION_CRITERIA_MAX_CHARS = 2000
 # The reflection judge is a single blocking call on the critical path of a
 # user-visible turn. It must fail fast rather than inherit the 300s request
 # timeout — a slow judge would otherwise blank the UI for minutes before the
@@ -719,6 +723,7 @@ __all__ = [
     "DEFAULT_REFLECTION_LLM_MODEL",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
+    "REFLECTION_CRITERIA_MAX_CHARS",
     "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_TURNS",
     "TURN_BUDGET_WARNING_REMAINING_TURNS",

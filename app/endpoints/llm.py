@@ -79,12 +79,14 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
+    TenantModelPolicyError,
     get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
     openrouter_litellm_params,
+    resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
@@ -879,6 +881,8 @@ class LLMConfigListResponse(BaseModel):
     enabled_models: list[str]
     available_chat_models: list[str]
     helper_models: dict[str, str | None]
+    default_reflection_model: str | None
+    resolved_reflection_model: str | None
     disabled_providers: list[str]
     provider_options: list[APIKeyProviderOption]
 
@@ -902,6 +906,16 @@ class LLMHelperModelsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     helper_models: dict[str, str | None]
+
+
+class LLMReflectionDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_reflection_model: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Tenant house-default reflection judge model; null clears the tenant default.",
+    )
 
 
 class LLMModelOption(BaseModel):
@@ -1015,6 +1029,15 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
     available_chat_model_ids = get_available_chat_model_ids(policy)
+    # The judge an agent actually runs when it leaves ``reflection_model`` unset,
+    # resolved through the same chain as the runtime (tenant default → platform
+    # default → cheapest enabled schema-capable model). ``None`` only when the
+    # tenant has no schema-capable chat model at all; the UI then shows nothing
+    # rather than a stale placeholder.
+    try:
+        resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
+    except TenantModelPolicyError:
+        resolved_reflection_model = None
     return LLMConfigListResponse(
         mode=policy.mode,
         configurations=[_configuration_response(config) for config in llm_configs],
@@ -1022,6 +1045,8 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
         helper_models=helper_models,
+        default_reflection_model=policy.default_reflection_model,
+        resolved_reflection_model=resolved_reflection_model,
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(),
     )
@@ -1433,6 +1458,24 @@ async def set_llm_helper_models(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put("/config/reflection-default", response_model=LLMConfigListResponse)
+async def set_llm_reflection_default(
+    request: LLMReflectionDefaultRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set the tenant house-default reflection judge model (or clear it)."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_reflection_model(
+            current_user.tenant_name,
+            request.default_reflection_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     return await _configuration_list_response(current_user.tenant_name)
 
 

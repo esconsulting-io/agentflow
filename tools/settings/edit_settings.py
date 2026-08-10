@@ -244,6 +244,8 @@ def _validate_agent_change_value(path: str, value: JsonValue) -> JsonValue:
             raise ValueError(f"{path} must be an integer between 0 and {REFLECTION_ATTEMPTS_CEILING}")
         return value
     if path == "model.reflectionModel":
+        if value is None:
+            return None
         if not isinstance(value, str):
             raise ValueError(f"{path} must be a string")
         return _REFLECTION_MODEL_ADAPTER.validate_python(value, strict=True)

@@ -84,6 +84,7 @@ class _DbAgent:
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
     reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
+    reflection_criteria: str | None = None
     max_conversation_messages: int = 50
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
@@ -118,6 +119,7 @@ class _DbAgent:
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             reflection_model=agent.reflection_model,
+            reflection_criteria=agent.reflection_criteria,
             max_conversation_messages=agent.max_conversation_messages,
             keep_messages=agent.keep_messages,
             extra_metadata=agent.metadata,
@@ -853,6 +855,37 @@ async def test_update_system_sub_agent_allows_tenant_owned_reflection_configurat
     ]
 
 
+async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database):
+    # An explicit null in the updates dict must reach the write path so the
+    # column is cleared (switch to inherit), not silently dropped.
+    updated = await SubAgentService.update_sub_agent("child", {"reflection_model": None})
+
+    assert updated is not None
+    assert updated.reflection_model is None
+    assert fake_database.updates == [("child", {"reflection_model": None})]
+
+
+@pytest.mark.parametrize(
+    "invalid_model",
+    ["", "openai/not-in-the-catalog", "openrouter/poolside/laguna-s-2.1"],
+)
+async def test_update_sub_agent_rejects_invalid_reflection_model_before_write(fake_database, invalid_model):
+    with pytest.raises(ValueError):
+        await SubAgentService.update_sub_agent("child", {"reflection_model": invalid_model})
+
+    assert fake_database.updates == []
+
+
+async def test_update_sub_agent_clears_reflection_criteria(fake_database):
+    # An explicit null in the updates dict must reach the write path so the
+    # rubric addendum is cleared, not silently dropped.
+    updated = await SubAgentService.update_sub_agent("child", {"reflection_criteria": None})
+
+    assert updated is not None
+    assert updated.reflection_criteria is None
+    assert fake_database.updates == [("child", {"reflection_criteria": None})]
+
+
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
     fake_database.session.edges[("a", "user_child")] = True
 
@@ -1216,6 +1249,44 @@ async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fak
 
     assert created.prompt_chips == []
     assert fake_database.agents[created.id].prompt_chips == []
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Inheriting Child",
+        description="Created without a pinned judge",
+        **_EMPTY_CREATE_RESOURCES,
+    )
+
+    # Omitted reflection_model stores null (inherit the tenant/global judge).
+    assert created.reflection_model is None
+    assert fake_database.agents[created.id].reflection_model is None
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Pinned Child",
+        description="Created with a concrete judge",
+        reflection_model="openai/gpt-5.4-mini",
+        **_EMPTY_CREATE_RESOURCES,
+    )
+
+    assert created.reflection_model == "openai/gpt-5.4-mini"
+    assert fake_database.agents[created.id].reflection_model == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio

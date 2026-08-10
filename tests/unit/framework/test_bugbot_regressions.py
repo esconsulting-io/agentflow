@@ -478,6 +478,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             enable_reflection=False,
             max_reflection_attempts=3,
             reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+            reflection_criteria=None,
         ),
         list_tools=lambda: [],
         list_sub_agents=lambda: [],
@@ -551,6 +552,43 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     }
     assert response.icon_color == "green"
     assert response.prompt_chips_source == "default"
+
+    # Explicit null on reflection_criteria clears the rubric addendum: it must
+    # survive the exclude_none dump and reach the write path as None.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria=None),
+    )
+    cleared_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert cleared_payload["reflection_criteria"] is None
+
+    # Empty string clears it too, normalized to a stored NULL for consistency.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria=""),
+    )
+    emptied_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert emptied_payload["reflection_criteria"] is None
+
+    # A concrete rubric passes through untouched.
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(reflection_criteria="Always cite the source table."),
+    )
+    set_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert set_payload["reflection_criteria"] == "Always cite the source table."
+
+    # Omission leaves the column unchanged (absent from the payload).
+    db.update_agent_configuration_in_session.reset_mock()
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(description="Updated description"),
+    )
+    omitted_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert "reflection_criteria" not in omitted_payload
 
 
 @pytest.mark.asyncio

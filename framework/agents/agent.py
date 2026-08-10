@@ -5699,6 +5699,7 @@ class Agent(PromptMixin, Executable):
                     "original_query": original_query,
                     "conversation_history": conversation_history or [],
                     "reflection_model": self.config.reflection_model,
+                    "reflection_criteria": self.config.reflection_criteria,
                 },
                 call_id=call_id,
                 verbose=verbose,

@@ -124,6 +124,15 @@ async def test_editable_paths_are_visible_through_read_settings_but_read_only_pa
     }.isdisjoint(edit_settings_module._AGENT_EDITABLE_PATHS)
 
 
+async def test_reflection_model_settings_accept_null_to_restore_tenant_inheritance() -> None:
+    change = _change("model.reflectionModel", None)
+
+    assert change.value is None
+    updates, resources = edit_settings_module._agent_updates(_agent(), [change])
+    assert updates == {"reflection_model": None}
+    assert resources == {}
+
+
 async def test_tool_is_seeded_only_to_main_agent() -> None:
     consumers = {
         agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "edit_settings" in tool_names

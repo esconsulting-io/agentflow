@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -116,7 +116,8 @@ class Agent(Base):
     prompt_chips = Column(JSONB(none_as_null=True), nullable=True)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
-    reflection_model = Column(String(255), default=DEFAULT_REFLECTION_LLM_MODEL, nullable=False)
+    reflection_model = Column(String(255), nullable=True, default=None)
+    reflection_criteria = Column(Text, nullable=True)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)
@@ -1665,6 +1666,7 @@ class TenantConfigModel(Base):
         server_default=sa.text(f"'{json.dumps(default_agentflow_helper_models())}'::jsonb"),
     )
     service_tier = Column(String(32), nullable=True)
+    default_reflection_model = Column(String(255), nullable=True)
     website_url = Column(String(2048), nullable=True)
     favicon_url = Column(String(2048), nullable=True)
     logo_url = Column(String(2048), nullable=True)

@@ -30,7 +30,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import (
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
-    DEFAULT_REFLECTION_LLM_MODEL,
 )
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
@@ -48,7 +47,12 @@ from framework.llm.model_registry import (
     validate_llm_config_update,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig, ReflectionAttemptCount
+from framework.models.agent_models import (
+    AGENT_TOOL_COUNT_DESCRIPTION,
+    AgentConfig,
+    ReflectionAttemptCount,
+    ReflectionCriteria,
+)
 from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
@@ -203,7 +207,13 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_reflection: StrictBool = Field(default=False, description="Enable reflection capability")
     max_reflection_attempts: ReflectionAttemptCount = DEFAULT_MAX_REFLECTION_ATTEMPTS
-    reflection_model: JsonSchemaModelId = DEFAULT_REFLECTION_LLM_MODEL
+    # Omitted/null stores null (inherit the tenant/global judge); a concrete id
+    # pins this agent's judge (validated schema-capable).
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | None = Field(
+        default=None,
+        description="Optional per-agent addendum appended to the reflection judge rubric.",
+    )
     require_approval: StrictBool = Field(default=False, description="Require approval before dispatch")
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
@@ -312,7 +322,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     animation_type: str | SkipJsonSchema[None] = None
     enable_reflection: StrictBool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    reflection_model: JsonSchemaModelId | SkipJsonSchema[None] = None
+    # Null is a MEANINGFUL update here: it switches the agent to inherit the
+    # tenant/global judge. Exempted from the null-guard below.
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
     voice: str | SkipJsonSchema[None] = None
     style: str | SkipJsonSchema[None] = None
@@ -322,9 +335,14 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     @model_validator(mode="after")
     def reject_ambiguous_null_updates(self) -> Self:
         assignment_fields = set(_SubAgentAssignments.model_fields)
+        # ``reflection_model`` is exempt: null is a real value (switch to
+        # inherit the tenant/global judge), not "leave unchanged".
+        # ``reflection_criteria`` is exempt too: null clears the rubric addendum.
         invalid_fields = sorted(
             field_name
-            for field_name in self.model_fields_set - assignment_fields - {"prompt_chips"}
+            for field_name in self.model_fields_set
+            - assignment_fields
+            - {"prompt_chips", "reflection_model", "reflection_criteria"}
             if getattr(self, field_name) is None
         )
         if invalid_fields:
@@ -388,7 +406,9 @@ class SubAgentResponse(BaseModel):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
     enable_reflection: bool
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
     require_approval: bool
     voice: str
     style: str
@@ -421,7 +441,9 @@ class SubAgentConfigResponse(BaseModel):
     prompt_chips_source: PromptChipSource
     default_prompt_chips: list[PromptChip]
     enable_reflection: bool
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None
     require_approval: bool
     max_reflection_attempts: int
     tool_ids: list[str]
@@ -479,6 +501,7 @@ async def _build_sub_agent_response(
         enabled=enabled,
         enable_reflection=agent.enable_reflection,
         reflection_model=agent.reflection_model,
+        reflection_criteria=agent.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
         style=agent.style,
@@ -669,6 +692,7 @@ async def create_sub_agent(
             enable_reflection=request.enable_reflection,
             max_reflection_attempts=request.max_reflection_attempts,
             reflection_model=request.reflection_model,
+            reflection_criteria=request.reflection_criteria,
             require_approval=request.require_approval,
             voice=request.voice,
             style=request.style,
@@ -820,6 +844,7 @@ async def get_sub_agent_config(
         default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=sub_config.enable_reflection,
         reflection_model=sub_config.reflection_model,
+        reflection_criteria=sub_config.reflection_criteria,
         require_approval=_require_approval_from_metadata(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
         tool_ids=list(tool_assignments.tool_ids),
@@ -851,6 +876,15 @@ async def update_sub_agent(
         updates = request.model_dump(exclude_none=True)
         if "prompt_chips" in request.model_fields_set and request.prompt_chips is None:
             updates["prompt_chips"] = None
+        # Explicit null on reflection_model means "switch to inherit" — carry it
+        # through the exclude_none dump so the column is cleared, not preserved.
+        if "reflection_model" in request.model_fields_set and request.reflection_model is None:
+            updates["reflection_model"] = None
+        # Explicit null or empty string on reflection_criteria means "clear the
+        # rubric addendum" — store NULL so the cleared state is consistent, and
+        # carry it through the exclude_none dump.
+        if "reflection_criteria" in request.model_fields_set and not request.reflection_criteria:
+            updates["reflection_criteria"] = None
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
             updates=updates,

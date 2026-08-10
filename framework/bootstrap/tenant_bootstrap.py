@@ -21,7 +21,7 @@ from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
@@ -102,7 +102,8 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),
         "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
-        "reflection_model": config.get("reflection_model", DEFAULT_REFLECTION_LLM_MODEL),
+        "reflection_model": config.get("reflection_model"),
+        "reflection_criteria": config.get("reflection_criteria"),
     }
     if metadata:
         agent_data["metadata"] = metadata
@@ -127,7 +128,7 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
         result = await session.execute(
             text(
                 "SELECT is_system_agent, extra_metadata AS metadata, enable_reflection, "
-                "max_reflection_attempts, reflection_model "
+                "max_reflection_attempts, reflection_model, reflection_criteria "
                 "FROM agents WHERE lower(name) = lower(:name)"
             ),
             {"name": name},
@@ -197,6 +198,7 @@ async def _upsert_system_agents(db: Any) -> int:
             agent_data["enable_reflection"] = existing.enable_reflection
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
+            agent_data["reflection_criteria"] = existing.reflection_criteria
         await db.upsert_agent(agent_data)
         upserted += 1
 

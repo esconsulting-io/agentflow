@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.database.agent_mapping import agent_model_to_config
@@ -20,7 +20,12 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
-from framework.llm.model_registry import apply_llm_config_update, build_llm_config
+from framework.llm.model_registry import (
+    apply_llm_config_update,
+    build_llm_config,
+    normalize_supported_model_id,
+    validate_json_schema_model_id,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
@@ -54,6 +59,14 @@ logger = get_logger()
 
 class InvalidPromptCompositionError(ValueError):
     """A create-time prompt-block composition is malformed or references unknown blocks."""
+
+
+def _validate_reflection_model(model: object) -> str | None:
+    """Validate an optional reflection model before any persistence work."""
+    if model is None:
+        return None
+    normalized = normalize_supported_model_id(model, field_name="reflection model", allow_none=False)
+    return validate_json_schema_model_id(normalized)
 
 
 async def _apply_prompt_composition_in_session(
@@ -332,7 +345,8 @@ class SubAgentService:
         animation_type: str | None = None,
         enable_reflection: bool = False,
         max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS,
-        reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL,
+        reflection_model: str | None = None,
+        reflection_criteria: str | None = None,
         require_approval: bool = False,
         voice: str = "default",
         style: str = "default",
@@ -344,6 +358,7 @@ class SubAgentService:
         block_mutations: list[dict[str, Any]] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
+        reflection_model = _validate_reflection_model(reflection_model)
         tenant_name = require_prompt_cache_tenant_name()
         db = await get_database()
         parent_agent = await db.get_agent(parent_agent_id)
@@ -418,6 +433,7 @@ class SubAgentService:
             prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
+            reflection_criteria=reflection_criteria,
             max_reflection_attempts=max_reflection_attempts,
             knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
@@ -507,6 +523,8 @@ class SubAgentService:
             return None
 
         updates = dict(updates)
+        if "reflection_model" in updates:
+            updates["reflection_model"] = _validate_reflection_model(updates["reflection_model"])
         if parent_agent_id is not None:
             parent_agent = await db.get_agent(parent_agent_id)
             if parent_agent is None:
@@ -532,6 +550,7 @@ class SubAgentService:
             "enable_reflection",
             "max_reflection_attempts",
             "reflection_model",
+            "reflection_criteria",
             "tool_ids",
             "kb_ids",
             "skill_ids",

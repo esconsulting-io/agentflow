@@ -74,7 +74,11 @@ from framework.memory.recall import (
     build_archival_recall_metadata,
 )
 from framework.mentions.models import MENTION_KEY_PATTERN
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, ReflectionAttemptCount
+from framework.models.agent_models import (
+    AGENT_TOOL_COUNT_DESCRIPTION,
+    ReflectionAttemptCount,
+    ReflectionCriteria,
+)
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
     PROMPT_CHIP_MAX_ITEMS,
@@ -1718,7 +1722,9 @@ class AgentConfigResponse(BaseModel):
     default_prompt_chips: list[PromptChip]
     enable_reflection: bool
     max_reflection_attempts: int
-    reflection_model: JsonSchemaModelId
+    # Stored value: null for an inheriting agent, a concrete id when pinned.
+    reflection_model: JsonSchemaModelId | None
+    reflection_criteria: str | None = None
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
@@ -1747,7 +1753,10 @@ class AgentConfigUpdate(BaseModel):
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     enable_reflection: bool | SkipJsonSchema[None] = None
     max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    reflection_model: JsonSchemaModelId | SkipJsonSchema[None] = None
+    # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
+    # judge. Exempted from the null-guard below.
+    reflection_model: JsonSchemaModelId | None = None
+    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
     tool_ids: list[str] | SkipJsonSchema[None] = None
     kb_ids: list[str] | SkipJsonSchema[None] = None
     skill_ids: list[str] | SkipJsonSchema[None] = None
@@ -1757,8 +1766,13 @@ class AgentConfigUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_ambiguous_null_updates(self) -> Self:
-        """Keep omission distinct from the two explicit reset operations."""
-        nullable_fields = {"prompt_chips", "mention_type_keys"}
+        """Keep omission distinct from the explicit reset operations.
+
+        ``reflection_model`` is exempt: null is a real value (switch to inherit
+        the tenant/global judge), not "leave unchanged". ``reflection_criteria``
+        is exempt too: null clears the rubric addendum.
+        """
+        nullable_fields = {"prompt_chips", "mention_type_keys", "reflection_model", "reflection_criteria"}
         invalid_fields = sorted(
             field_name for field_name in self.model_fields_set - nullable_fields if getattr(self, field_name) is None
         )

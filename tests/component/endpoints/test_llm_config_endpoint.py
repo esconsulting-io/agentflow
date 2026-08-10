@@ -184,6 +184,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
@@ -205,6 +206,8 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "enabled_models": ["openai/gpt-5.4-mini"],
         "available_chat_models": ["openai/gpt-5.4-mini"],
         "helper_models": _HELPER_MODELS,
+        "default_reflection_model": None,
+        "resolved_reflection_model": "openai/gpt-5.4-mini",
         "disabled_providers": [],
         "provider_options": expected_provider_options,
     }
@@ -614,6 +617,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
                 disabled_providers=frozenset({"xai"}),
                 disabled_models=frozenset(),
@@ -657,6 +661,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openrouter/openai/gpt-5.4-nano"}),
                 disabled_providers=frozenset({"openrouter"}),
                 disabled_models=frozenset(),
@@ -739,6 +744,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
             SimpleNamespace(
                 mode="platform",
                 allowed_models=frozenset(),
+                default_reflection_model=None,
                 enabled_models=frozenset({"openai/gpt-5.4-mini"}),
                 disabled_providers=frozenset(),
                 disabled_models=frozenset(),
@@ -761,6 +767,26 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
         _HELPER_MODELS,
         updated_by=_MACHINE_USER_ID,
     )
+
+
+def test_set_llm_reflection_default_returns_unprocessable_for_invalid_model(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_default_reflection_model = AsyncMock(
+        side_effect=ValueError("Model 'openai/not-in-the-catalog' is not available in this tenant.")
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/reflection-default",
+        json={"default_reflection_model": "openai/not-in-the-catalog"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Model 'openai/not-in-the-catalog' is not available in this tenant."}
 
 
 def test_delete_llm_configuration_returns_validation_error(monkeypatch):
