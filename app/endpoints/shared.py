@@ -43,6 +43,7 @@ from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import invalidate_agent_artifact_names
 from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -54,6 +55,7 @@ from framework.database.base import (
     ConversationPartData,
     validate_conversation_grant_values,
 )
+from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
@@ -2153,6 +2155,14 @@ async def invalidate_runtime_caches_after_commit(
 ) -> None:
     """Best-effort cache invalidation after an irreversible database commit."""
     unique_agent_ids = list(dict.fromkeys(agent_ids))
+
+    # Every agent, sub-agent and agent-resource mutation funnels through here
+    # after committing, so this is where the per-agent artifact-name cache is
+    # dropped: an artifact attach/detach, an agent's replaced artifact selection
+    # and a deleted artifact type all change what the agent may author. Drops
+    # the whole tenant, so a caller that passes no agent id still clears. Runs
+    # first — the registry branch below can return early.
+    invalidate_agent_artifact_names(get_current_tenant())
 
     def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
         data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}

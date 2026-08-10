@@ -477,7 +477,9 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     _assert_tenant_scoped_database(db)
 
     from config.settings import AGENTFLOW_STRICT_DISCOVERY
+    from framework.artifacts import invalidate_agent_artifact_names
     from framework.artifacts.defaults import load_artifact_defaults
+    from framework.database.connection import get_current_tenant
     from framework.extensions.contributions import extension_contribution_registry
     from framework.skills.defaults import load_skill_defaults
 
@@ -510,8 +512,6 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     name_to_agent_id: dict[str, str] = {}
     if needed:
         async with db.async_session_factory() as session:
-            from framework.database.connection import get_current_tenant
-
             tenant_database = get_current_tenant() or _configured_database_name(db)
             lookup_sql = (
                 "SELECT name, id FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
@@ -623,6 +623,11 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
         skill_assignments=skill_grants,
         artifact_assignments=resolved_artifact_grants,
     )
+
+    # Convergence upserts ``artifacts`` rows and grants ``agent_artifacts`` rows,
+    # so any entry this process already holds for the tenant is now stale. A
+    # re-run against an already-warm process is the case that matters.
+    invalidate_agent_artifact_names(get_current_tenant())
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
 

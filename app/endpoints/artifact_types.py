@@ -30,7 +30,14 @@ from app.endpoints.shared import (
     invalidate_tenant_runtime_caches,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
+from framework.artifacts import (
+    Artifact,
+    get_all_schemas,
+    get_artifact,
+    get_event_actions,
+    invalidate_agent_artifact_names,
+    list_artifacts,
+)
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
@@ -55,17 +62,18 @@ from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type
 
 
 def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
-    """Invalidate both the streaming-type parser cache and the tenant's
-    prompt block cache.
+    """Invalidate every cache a tenant artifact-type mutation can stale.
 
     The streaming cache (``invalidate_tenant_artifact_type_cache``) keeps the
     artifact parser state fresh; the prompt block cache drives the
-    ``<available_artifacts>`` catalog the LLM sees. Mutations to tenant
-    artifact types must bust both across every user in the tenant (not just
-    the caller) to avoid up-to-5-minute staleness on either path.
+    ``<available_artifacts>`` catalog the LLM sees; the agent artifact-name
+    cache drives which types the agent is told it may hand-author. Mutations to
+    tenant artifact types must bust all three across every user in the tenant
+    (not just the caller) to avoid up-to-5-minute staleness on any path.
     """
     invalidate_tenant_artifact_type_cache(tenant_name)
     invalidate_tenant_prompt_block_cache(tenant_name)
+    invalidate_agent_artifact_names(tenant_name)
 
 
 router = APIRouter(tags=["artifact-types"])

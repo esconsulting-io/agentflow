@@ -72,7 +72,7 @@ from framework.context.tool_context import (
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -1010,11 +1010,17 @@ class Agent(PromptMixin, Executable):
         tool through ``force_streaming_artifact_types`` and must never be parsed
         out of model-authored prose, which would let the model fabricate their
         bodies.
+
+        This runs on every turn, so ``list_artifact_names`` caches per
+        ``(tenant, agent)``. The tenant comes from the same context var
+        ``get_database()`` routes on, so the cached names always belong to the
+        database they were read from; an unbound tenant reads uncached.
         """
         if not self._db_agent_id:
             return None
         artifact_names = await list_artifact_names(
             db=await get_database(),
+            tenant_id=get_current_tenant(),
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )

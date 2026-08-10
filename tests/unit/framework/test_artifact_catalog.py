@@ -285,63 +285,71 @@ class TestGetArtifact:
 
 
 class TestListArtifactNames:
-    """Prompt assembly reads this on every turn, so it must stay a narrow read."""
+    """Prompt assembly reads this on every turn, so it must stay a narrow read.
+
+    A fake session is the only seam at unit level, so the query's shape is
+    asserted as SQL text. Each clause asserted here is one the query cannot lose
+    without a production bug: dropping ``a.available = true`` tells the agent it
+    may author a type the tenant switched off, and re-selecting ``body`` /
+    ``render_spec`` / ``example_content`` puts the teaching prompt, renderer
+    definition and worked example on the wire to read two columns.
+    """
 
     @pytest.mark.asyncio
-    async def test_selects_only_the_name_column(self) -> None:
-        """The heavy catalog columns must never re-enter this query.
-
-        ``body``, ``example_content`` and ``render_spec`` carry the teaching
-        prompt, a worked example and the renderer definition. Selecting them to
-        read a set of names transfers roughly sixteen times the bytes used and
-        holds a tenant connection for the whole transfer.
-        """
-        session = _FakeSession(_FakeResult(rows=[("report",), ("calendar",)]))
+    async def test_reads_only_the_id_and_name_of_the_agents_available_assignments(self) -> None:
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
         db = _FakeDb(session)
 
-        names = await list_artifact_names(db=db, agent_id="agent-123")
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123")
 
         assert names == frozenset({"report", "calendar"})
-        statement = session.executed[0].statement
-        assert "SELECT a.name FROM artifacts a" in " ".join(statement.split())
-        for heavy_column in ("body", "example_content", "render_spec", "description", "actions"):
-            assert heavy_column not in statement
-
-    @pytest.mark.asyncio
-    async def test_restricts_to_the_agents_active_available_assignments(self) -> None:
-        session = _FakeSession(_FakeResult(rows=[("report",)]))
-        db = _FakeDb(session)
-
-        await list_artifact_names(db=db, agent_id="agent-123")
-
-        statement = session.executed[0].statement
-        assert "JOIN agent_artifacts j ON a.id = j.artifact_id" in statement
-        assert "j.agent_id = :agent_id" in statement
-        assert "j.is_active = true" in statement
-        assert "a.is_active = true" in statement
-        assert "a.available = true" in statement
+        statement = " ".join(session.executed[0].statement.split())
+        assert statement == (
+            "SELECT a.id::text, a.name FROM artifacts a "
+            "JOIN agent_artifacts j ON a.id = j.artifact_id "
+            "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
+            "AND a.available = true"
+        )
         assert session.executed[0].params == {"agent_id": "agent-123"}
 
     @pytest.mark.asyncio
-    async def test_applies_scope_in_sql_rather_than_after_fetching(self) -> None:
-        """Filtering in Python would still transfer every assigned artifact."""
-        session = _FakeSession(_FakeResult(rows=[("report",)]))
+    async def test_scope_never_reaches_sql_so_the_cached_row_set_stays_reusable(self) -> None:
+        """``scope`` is per-request state; the cached entry must outlive it.
+
+        Pushing the allowlist into the query would make the fetched rows answer
+        only that one request's narrowing, which is exactly what cannot be
+        shared with the next turn.
+        """
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report"), ("id-calendar", "calendar")]))
         db = _FakeDb(session)
 
-        names = await list_artifact_names(db=db, agent_id="agent-123", scope=["id-report"])
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=["id-report"])
 
         assert names == frozenset({"report"})
-        assert "a.id::text IN" in session.executed[0].statement
-        assert session.executed[0].params == {"agent_id": "agent-123", "scope": ["id-report"]}
+        assert "id::text IN" not in session.executed[0].statement
+        assert session.executed[0].params == {"agent_id": "agent-123"}
 
     @pytest.mark.asyncio
     async def test_empty_scope_narrows_to_nothing_instead_of_everything(self) -> None:
         """An empty allowlist grants no artifacts — it must not read as 'unscoped'."""
-        session = _FakeSession(_FakeResult(rows=[]))
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
         db = _FakeDb(session)
 
-        names = await list_artifact_names(db=db, agent_id="agent-123", scope=[])
+        names = await list_artifact_names(db=db, tenant_id="tenant-a", agent_id="agent-123", scope=[])
 
         assert names == frozenset()
-        assert "a.id::text IN" in session.executed[0].statement
-        assert session.executed[0].params == {"agent_id": "agent-123", "scope": []}
+
+    @pytest.mark.asyncio
+    async def test_scope_cannot_grant_an_artifact_the_agent_is_not_assigned(self) -> None:
+        """The allowlist intersects the junction result; it never adds to it."""
+        session = _FakeSession(_FakeResult(rows=[("id-report", "report")]))
+        db = _FakeDb(session)
+
+        names = await list_artifact_names(
+            db=db,
+            tenant_id="tenant-a",
+            agent_id="agent-123",
+            scope=["id-report", "id-not-assigned"],
+        )
+
+        assert names == frozenset({"report"})

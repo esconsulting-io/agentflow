@@ -372,6 +372,21 @@ def _clear_tenant_litellm_credential_cache():
 
 
 @pytest.fixture(scope="function", autouse=True)
+def _clear_agent_artifact_name_cache():
+    """Drop the per-(tenant, agent) artifact-name cache around every test.
+
+    It is process-global and keyed on tenant names tests reuse freely
+    (``tenant-a``, ``t1``), so an entry written by one test would otherwise
+    answer another test's read and make failures collection-order dependent.
+    """
+    from framework.artifacts import clear_agent_artifact_names_cache
+
+    clear_agent_artifact_names_cache()
+    yield
+    clear_agent_artifact_names_cache()
+
+
+@pytest.fixture(scope="function", autouse=True)
 def _restore_artifact_defaults():
     """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
 
