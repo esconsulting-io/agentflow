@@ -1482,6 +1482,61 @@ class PostgreSQLDatabase(
         await notify_conversation_stream_changed(str(row.conversation_id))
         return self._conversation_run_to_data(db_run) if db_run else None
 
+    async def fail_stale_conversation_runs(
+        self,
+        *,
+        cutoff: datetime,
+        error_info: dict[str, Any],
+        metadata: dict[str, Any],
+        limit: int,
+    ) -> list[str]:
+        """Fail every in-flight run whose last liveness stamp predates *cutoff*.
+
+        One statement regardless of how many rows match, so sweep cost stays
+        flat as run volume grows. Returns the distinct conversation ids that
+        changed so the caller can wake their streams; that list is empty on a
+        healthy deployment, which is the normal case.
+
+        ``updated_at`` is the heartbeat column, so this selects runs whose
+        owning process stopped stamping — never runs that are merely long.
+        """
+        async with self.async_session_factory() as session:
+            result = await session.execute(
+                text(
+                    """
+                    UPDATE conversation_runs
+                    SET status = 'failed',
+                        error_info = CAST(:error_info AS jsonb),
+                        extra_metadata = extra_metadata || CAST(:metadata AS jsonb),
+                        completed_at = :now,
+                        updated_at = :now
+                    WHERE id IN (
+                        SELECT id
+                        FROM conversation_runs
+                        WHERE status IN ('queued', 'running')
+                          AND updated_at < :cutoff
+                        ORDER BY updated_at
+                        LIMIT :limit
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING conversation_id
+                    """
+                ),
+                {
+                    "cutoff": cutoff,
+                    "now": utc_now_naive(),
+                    "error_info": json.dumps(error_info),
+                    "metadata": json.dumps(metadata),
+                    "limit": limit,
+                },
+            )
+            rows = result.fetchall()
+            if not rows:
+                await session.rollback()
+                return []
+            await session.commit()
+        return list(dict.fromkeys(str(row.conversation_id) for row in rows))
+
     async def update_conversation_run_guardrail_evaluation_if_status(
         self,
         run_id: str,

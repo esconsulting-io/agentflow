@@ -156,6 +156,9 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
 
+        app.state.worker_tasks.append(asyncio.create_task(_run_conversation_run_reaper()))
+        logger.info("Conversation run reaper started")
+
         from config.settings import MCP_TOKEN_REFRESH_WORKER_ENABLED
 
         if MCP_TOKEN_REFRESH_WORKER_ENABLED:
@@ -721,6 +724,44 @@ async def _run_outbox_worker() -> None:
             raise
         except Exception:
             logger.error("Outbox worker poll error", exc_info=True)
+
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _run_conversation_run_reaper() -> None:
+    """Terminalise abandoned conversation runs across all known tenants.
+
+    Shape mirrors ``_run_outbox_worker``. The poll interval is deliberately
+    coarse: the staleness window is measured in minutes, so a sweep that lags
+    it by a minute costs nothing, while a tight loop would spend queries on a
+    table that is empty of stale rows on a healthy deployment.
+    """
+    from framework.database.connection import tenant_context
+    from framework.workers.conversation_run_reaper import poll_tenant
+
+    POLL_INTERVAL = 60
+    PER_TENANT_TIMEOUT = 30
+    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
+
+    while True:
+        try:
+            tenant_names = _get_all_tenant_names()
+
+            async def _poll_one(name: str) -> None:
+                async with sem, tenant_context(name):
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"Conversation run reaper timed out for tenant {name}")
+                    except Exception:
+                        logger.error(f"Conversation run reaper failed for tenant {name}", exc_info=True)
+
+            if tenant_names:
+                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Conversation run reaper poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
 

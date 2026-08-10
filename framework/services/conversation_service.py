@@ -4,7 +4,7 @@ Conversation service for managing conversations, messages, and chat history.
 
 import asyncio
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Any
@@ -24,6 +24,7 @@ from framework.database.base import (
     CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
@@ -61,6 +62,29 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 SYSTEM_CHAT_ORIGIN_TYPE = "system_chat"
+
+# How long an in-flight run may go without a liveness stamp before recovery
+# treats it as abandoned. This is *not* a run duration budget: a live run
+# refreshes ``updated_at`` every ``CONVERSATION_RUN_FRESHNESS_INTERVAL`` (60s)
+# for as long as it executes, so a legitimately long run is never stale. The
+# window is a multiple of that heartbeat, so tripping it means the owning
+# process stopped stamping entirely — it crashed, was cancelled mid-shutdown,
+# or lost its host.
+STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
+
+# Both recovery paths — the targeted compare-and-set and the bulk sweep — write
+# the same shape, so a recovered run is indistinguishable by whichever noticed
+# it first.
+STALE_RUN_ERROR_INFO = {
+    "error_type": "StaleConversationRun",
+    "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
+    "recovered": True,
+}
+STALE_RUN_RECOVERY_METADATA = {"stale_recovered": True}
+
+# Ceiling on rows a single sweep pass will terminalise for one tenant.
+STALE_RUN_REAP_LIMIT = 500
+
 _ACCESS_GRANT_INPUT_FIELDS = frozenset(
     {
         "grantee_type",
@@ -79,6 +103,22 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
         "metadata",
     }
 )
+
+
+def is_stale_conversation_run(run: ConversationRunData) -> bool:
+    """Whether an in-flight run has missed liveness stamps long enough to be abandoned.
+
+    Compares ``updated_at`` — refreshed on a heartbeat while the run executes —
+    rather than ``started_at``, so run duration alone never makes a run stale.
+    """
+    if run.status not in CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES:
+        return False
+    last_seen = run.updated_at or run.started_at
+    if last_seen is None:
+        return False
+    if last_seen.tzinfo is not None and last_seen.utcoffset() is not None:
+        last_seen = last_seen.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc_now_naive() - last_seen > STALE_CONVERSATION_RUN_AFTER
 
 
 def _validate_conversation_list_read_filters(
@@ -872,12 +912,30 @@ class ConversationService:
             run.id,
             expected_status=run.status,
             expected_updated_at=run.updated_at,
-            error_info={
-                "error_type": "StaleConversationRun",
-                "error_message": "Conversation run was marked failed after exceeding the stale-run timeout.",
-                "recovered": True,
-            },
-            metadata={"stale_recovered": True},
+            error_info=dict(STALE_RUN_ERROR_INFO),
+            metadata=dict(STALE_RUN_RECOVERY_METADATA),
+        )
+
+    @staticmethod
+    async def reap_stale_runs(*, limit: int = STALE_RUN_REAP_LIMIT) -> list[str]:
+        """Fail abandoned in-flight runs for the current tenant; return woken conversations.
+
+        Lazy recovery only heals a run when something happens to read it, which
+        leaves runs belonging to unattended conversations wedged indefinitely.
+        This is the unconditional sweep, so recovery no longer depends on a
+        caller arriving.
+
+        Bounded per pass so one tenant with a large backlog cannot monopolise a
+        sweep; the remainder is picked up on the next tick.
+        """
+        if limit <= 0:
+            raise ValueError("limit must be > 0")
+        db = await get_database()
+        return await db.fail_stale_conversation_runs(
+            cutoff=utc_now_naive() - STALE_CONVERSATION_RUN_AFTER,
+            error_info=dict(STALE_RUN_ERROR_INFO),
+            metadata=dict(STALE_RUN_RECOVERY_METADATA),
+            limit=limit,
         )
 
     @staticmethod

@@ -52,6 +52,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ConversationPartData,
+    ConversationRunData,
     validate_conversation_grant_values,
 )
 from framework.execution.runtime_context import AgentInvocationMode
@@ -103,7 +104,7 @@ from framework.services.agent_resource_tool_requirements import (
     attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
 )
 from framework.services.artifact_service import ArtifactService
-from framework.services.conversation_service import ConversationService
+from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.execution_service import ExecutionService
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
@@ -2493,6 +2494,45 @@ def _no_run_row_replay_status(existing_part: ConversationPartData) -> tuple[str,
     return "unknown", False
 
 
+async def _recover_stale_replay_run(
+    conversation_id: str,
+    message_id: str,
+    run: ConversationRunData,
+) -> ConversationRunData:
+    """Terminalise an abandoned run before a dedup replay reports it as in-flight.
+
+    Without this, a run whose owning process died replays ``in_progress: true``
+    on every poll forever: the status column never advances on its own, and the
+    only other stale-run recovery runs inside the conversation stream, which an
+    unattended caller never reads. An automated client polling this endpoint
+    would then wait out its own retry budget against a run that is never coming
+    back — the same wedge ``_no_run_row_replay_status`` prevents for the
+    sibling case where no run row was ever created.
+
+    Recovery is a compare-and-set on the exact revision observed, so a run that
+    legitimately finishes between the read and the write keeps its own terminal
+    outcome; a lost CAS re-reads rather than reporting the stale snapshot.
+    """
+    if not is_stale_conversation_run(run):
+        return run
+
+    recovered = await ConversationService.fail_stale_run(run)
+    if recovered is not None:
+        logger.warning(
+            f"Recovered stale conversation run {run.id} during dedup replay",
+            data={
+                "conversation_id": conversation_id,
+                "message_id": message_id,
+                "run_id": run.id,
+                "observed_status": run.status,
+            },
+        )
+        return recovered
+
+    refreshed = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
+    return refreshed[0] if refreshed else run
+
+
 def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | None) -> str | None:
     if not isinstance(origin_metadata, dict):
         return None
@@ -2647,6 +2687,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
     )
     run = runs[0] if runs else None
     if run is not None:
+        run = await _recover_stale_replay_run(conversation_id, message_id, run)
         run_status = run.status
         in_progress = run_status not in CONVERSATION_RUN_TERMINAL_STATUSES
         root_call_id = run.root_call_id
