@@ -5676,9 +5676,18 @@ class LiteLLMService:
     ) -> bool:
         if not isinstance(previous_response_id, str) or not previous_response_id.strip():
             return False
-        message = str(error).lower()
-        response_marker = f"response with id={previous_response_id}".lower()
-        return "not found" in message and (response_marker in message or "response with id=" in message)
+        message = str(error)
+        escaped_id = re.escape(previous_response_id)
+        return bool(
+            re.search(
+                rf"(?i:response with id=){escaped_id}(?i:\s+not found\b)",
+                message,
+            )
+            or re.search(
+                rf"(?i:response with id\s+'){escaped_id}'(?i:\s+not found\b)",
+                message,
+            )
+        )
 
     @staticmethod
     def _normalize_message_role(raw_role: Any) -> str:

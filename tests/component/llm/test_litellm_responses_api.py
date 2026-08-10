@@ -2357,7 +2357,14 @@ class TestCreateResponse:
             ]
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_not_found_raises_specific_error(self):
+    @pytest.mark.parametrize(
+        "provider_error_message",
+        [
+            "Response with id=resp_prev not found",
+            "Previous response with id 'resp_prev' not found.",
+        ],
+    )
+    async def test_previous_response_id_not_found_raises_specific_error(self, provider_error_message):
         """Missing chained response ids surface as invalid continuation pointers."""
         service = LiteLLMService()
 
@@ -2365,9 +2372,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
-            mock_litellm.aresponses = AsyncMock(
-                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
-            )
+            mock_litellm.aresponses = AsyncMock(side_effect=FakePreviousResponseNotFoundError(provider_error_message))
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
@@ -2395,7 +2400,14 @@ class TestCreateResponse:
         assert usage_payload["metadata"]["invalid_previous_response_id"] is True
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_not_found_records_non_stream_failure_usage(self):
+    @pytest.mark.parametrize(
+        "provider_error_message",
+        [
+            "Response with id=resp_prev not found",
+            "Previous response with id 'resp_prev' not found.",
+        ],
+    )
+    async def test_previous_response_id_not_found_records_non_stream_failure_usage(self, provider_error_message):
         """Non-stream stale continuations must settle the budget reservation before raising."""
         service = LiteLLMService()
 
@@ -2403,9 +2415,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         ):
-            mock_litellm.aresponses = AsyncMock(
-                side_effect=FakePreviousResponseNotFoundError("Response with id=resp_prev not found")
-            )
+            mock_litellm.aresponses = AsyncMock(side_effect=FakePreviousResponseNotFoundError(provider_error_message))
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
             mock_litellm.max_budget = 100
