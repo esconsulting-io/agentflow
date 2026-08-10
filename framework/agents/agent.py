@@ -4161,6 +4161,10 @@ class Agent(PromptMixin, Executable):
                         if run_state.params.max_tokens is not None
                         else self.config.llm_config.get("max_tokens")
                     ),
+                    # The executor records its internal phases as children of
+                    # this phase, so the largest span in a turn stops being a
+                    # single opaque bar.
+                    trace_parent_call_id=dispatch_phase.call_id,
                 ):
                     if context.cancellation_token and context.cancellation_token.is_set():
                         # The executor drains the in-flight batch on cancel so every

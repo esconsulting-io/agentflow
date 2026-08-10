@@ -17,6 +17,7 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded, count_me
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
+from framework.agents.trace_phases import TracePhase, TracePhaseRecorder, persist_trace_phase_completion
 from framework.batch.job_store import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
@@ -928,6 +929,152 @@ def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     return max(timeout, default_timeout)
 
 
+def _persist_dispatch_child_phase(context: ExecutionContext, event: Event) -> None:
+    """Persist one dispatch child phase off the tool-execution critical path.
+
+    Trace-phase rows carry explicit ``seq``/``response_seq``, so rehydration does
+    not depend on write order. Backgrounding the write keeps a concurrent tool
+    batch from serialising on N diagnostic INSERTs against the small per-tenant
+    pool. Failures land on the context error channel, never on the tool result.
+    """
+    if event.type != EventType.END or not context.persist_trace_phases or not context.conversation_id:
+        return
+
+    async def _persist() -> None:
+        try:
+            await persist_trace_phase_completion(context, event)
+        except Exception as exc:  # noqa: BLE001 — diagnostics must never break a tool turn
+            _record_context_error(context, "ToolExecutor.persist trace phase", exc)
+
+    coro = _persist()
+    try:
+        fire_and_forget(coro, description="dispatch trace phase persistence")
+    except RuntimeError as exc:
+        # Phases close in a ``finally`` that can run while the task is being
+        # torn down; scheduling onto a loop that is already closing must not
+        # replace the exception that is unwinding through it.
+        coro.close()
+        _record_context_error(context, "ToolExecutor.schedule trace phase persistence", exc)
+
+
+@dataclasses.dataclass
+class _DispatchChildSpan:
+    """Handle for an open dispatch child phase.
+
+    ``call_id`` is ``None`` when tracing is off, so a nested phase that parents
+    to it falls back to the same "no tracing" branch instead of silently
+    re-parenting to the agent call.
+    """
+
+    call_id: str | None
+    result: dict[str, Any] = dataclasses.field(default_factory=dict)
+    success: bool = True
+    error_type: str | None = None
+    error_message: str | None = None
+
+    def fail(self, error_type: str, error_message: str) -> None:
+        """Mark the phase failed for a failure that is recorded, not raised.
+
+        ``_run_single_tool`` converts every tool failure into a result row
+        instead of an exception, so without this a span would report success for
+        a tool that errored and the trace would hide the turns worth reading.
+        """
+        self.success = False
+        self.error_type = error_type
+        self.error_message = error_message
+
+
+def _mark_tool_span_outcome(
+    span: _DispatchChildSpan,
+    tool_result: dict[str, Any] | None,
+    tool_name: str | None,
+) -> None:
+    """Copy a tool's recorded outcome onto its dispatch span."""
+    display_name = tool_name or "<unknown>"
+    if tool_result is None:
+        span.fail("ToolResultMissing", f"Tool '{display_name}' produced no recorded result")
+        return
+    payload = tool_result.get("result")
+    # A user-stopped tool is recorded as a successful result row (the cancelled
+    # outcome IS the result), so reading ``success`` alone would draw a green
+    # span over work that never finished.
+    if isinstance(payload, dict) and (
+        payload.get("cancelled") is True or payload.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+    ):
+        span.fail("OperationCancelled", f"Tool '{display_name}' was stopped before it completed")
+        return
+    if tool_result.get("success"):
+        return
+    error_type = payload.get("error_type") if isinstance(payload, dict) else None
+    error_message = payload.get("error_message") if isinstance(payload, dict) else None
+    span.fail(
+        error_type if isinstance(error_type, str) and error_type else "ToolExecutionFailed",
+        error_message if isinstance(error_message, str) and error_message else f"Tool '{display_name}' failed",
+    )
+
+
+def _drain_dispatch_phase_events(
+    context: ExecutionContext,
+    recorder: TracePhaseRecorder | None,
+    phase_events: list[Event],
+) -> list[Event]:
+    """Return the phase events collected around one awaited block, inner first.
+
+    ``phase_events`` came from ``_dispatch_child_phase``, which already persisted
+    its own completion; only the recorder's inner phases still need a row. Both
+    lists are fully populated on the success and the failure path alike.
+    """
+    inner_events = list(recorder.events) if recorder is not None else []
+    for event in inner_events:
+        _persist_dispatch_child_phase(context, event)
+    return inner_events + phase_events
+
+
+@contextlib.asynccontextmanager
+async def _dispatch_child_phase(
+    *,
+    context: ExecutionContext,
+    parent_call_id: str | None,
+    emit: Callable[[Event], None],
+    name: str,
+    label: str,
+    input_data: dict[str, Any] | None = None,
+) -> "AsyncIterator[_DispatchChildSpan]":
+    """Record one trace phase nested under the ``dispatch_tool_calls`` phase.
+
+    ``emit`` is deliberately synchronous: the phase closes inside a ``finally``
+    that can run while a tool task is being cancelled, and an ``await`` there
+    would introduce a new suspension point in the cancellation path. Callers
+    pass either ``list.append`` (generator-side phases, drained by a later
+    ``yield``) or a non-blocking ``Queue.put_nowait`` wrapper (task-side phases).
+
+    A cancelled or failed body still closes the phase, marked failed — a span
+    that only appears on success would hide exactly the turns worth explaining.
+    """
+    span = _DispatchChildSpan(call_id=None)
+    if parent_call_id is None:
+        yield span
+        return
+    phase = TracePhase.start(context, name, label, input_data=input_data, parent_call_id=parent_call_id)
+    span.call_id = phase.call_id
+    emit(phase.start_event())
+    try:
+        yield span
+    except (Exception, asyncio.CancelledError) as exc:
+        span.fail(type(exc).__name__, str(exc))
+        raise
+    finally:
+        end_event = phase.end_event(
+            context,
+            result=span.result,
+            success=span.success,
+            error_type=span.error_type,
+            error_message=span.error_message,
+        )
+        emit(end_event)
+        _persist_dispatch_child_phase(context, end_event)
+
+
 async def _emit_non_blocking_start(
     *,
     event_queue: "asyncio.Queue[Event | None]",
@@ -1098,8 +1245,15 @@ class ToolExecutor:
         runtime_context_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         response_reserve_tokens: int | None = None,
+        trace_parent_call_id: str | None = None,
     ) -> "AsyncIterator[Event]":
-        """Execute tool calls concurrently and yield events."""
+        """Execute tool calls concurrently and yield events.
+
+        ``trace_parent_call_id`` is the caller's open ``dispatch_tool_calls``
+        trace phase. When set, the executor records its internal phases as
+        children of it so a tool turn explains where its wall clock went; when
+        ``None`` (direct callers, tests) no diagnostic rows are produced.
+        """
         if not tool_calls:
             return
         if not isinstance(mcp_use_user_credential, bool):
@@ -1162,24 +1316,41 @@ class ToolExecutor:
         recheck_tools = self.agent_id is not None and bool(requested_tool_names)
         recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
         if recheck_tools or recheck_relationships:
-            db = await get_database()
-            async with session_scope(db, None) as recheck_session:
-                if recheck_tools:
-                    await require_active_agent_tools(
-                        db,
-                        self.agent_id,
-                        requested_tool_names,
-                        self.expected_tool_fingerprints,
-                        session=recheck_session,
-                    )
-                if recheck_relationships:
-                    await require_active_sub_agent_relationships(
-                        db,
-                        self.sub_agent_parent_id,
-                        requested_sub_agent_ids,
-                        self.expected_sub_agent_fingerprints,
-                        session=recheck_session,
-                    )
+            # A DB round trip that every tool in the batch waits behind, on the
+            # deliberately small per-tenant pool. It is the serial head of the
+            # dispatch phase, so time spent here is not time spent in any tool.
+            authorization_events: list[Event] = []
+            async with _dispatch_child_phase(
+                context=context,
+                parent_call_id=trace_parent_call_id,
+                emit=authorization_events.append,
+                name="authorize_tool_batch",
+                label="Authorize tool batch",
+                input_data={
+                    "tool_names": sorted(requested_tool_names),
+                    "sub_agent_ids": sorted(requested_sub_agent_ids),
+                },
+            ):
+                db = await get_database()
+                async with session_scope(db, None) as recheck_session:
+                    if recheck_tools:
+                        await require_active_agent_tools(
+                            db,
+                            self.agent_id,
+                            requested_tool_names,
+                            self.expected_tool_fingerprints,
+                            session=recheck_session,
+                        )
+                    if recheck_relationships:
+                        await require_active_sub_agent_relationships(
+                            db,
+                            self.sub_agent_parent_id,
+                            requested_sub_agent_ids,
+                            self.expected_sub_agent_fingerprints,
+                            session=recheck_session,
+                        )
+            for authorization_event in authorization_events:
+                yield authorization_event
 
         turn_params = dataclasses.replace(
             params,
@@ -1276,7 +1447,7 @@ class ToolExecutor:
                     "retrieval_source": _response_part_type_for_dispatch(False),
                 }
                 if request_cancelled:
-                    _enqueue_terminal_event_nowait(
+                    _enqueue_event_nowait(
                         Event.end(
                             call_id=tool_call_id,
                             result=result,
@@ -1289,7 +1460,7 @@ class ToolExecutor:
                         )
                     )
                     return
-                _enqueue_terminal_event_nowait(
+                _enqueue_event_nowait(
                     Event.error(
                         call_id=tool_call_id,
                         error_message=result["error_message"],
@@ -1301,21 +1472,64 @@ class ToolExecutor:
                     )
                 )
 
-            def _enqueue_terminal_event_nowait(event: Event) -> None:
-                # The finally below runs under ``asyncio.shield`` so it survives a
-                # force-cancel of the tool task, but a shielded ``await queue.put``
-                # on a full (maxsize=200) queue would block past the abort drain's
-                # bounded gather and wedge teardown. The terminal ``tool_results``
-                # entry (set by the caller) already keeps history/DB consistent;
-                # this event only unsticks the client spinner, so drop it on the
-                # rare full-queue race rather than risk a hang.
+            def _enqueue_event_nowait(event: Event) -> None:
+                # Used where blocking on the queue would be worse than dropping
+                # the event. Terminal events: the ``finally`` below runs under
+                # ``asyncio.shield`` so it survives a force-cancel of the tool
+                # task, but a shielded ``await queue.put`` on a full
+                # (maxsize=200) queue would block past the abort drain's bounded
+                # gather and wedge teardown — and the terminal ``tool_results``
+                # entry already keeps history/DB consistent, so the event only
+                # unsticks the client spinner. Trace phases: a diagnostic span
+                # must never stall a tool task, and its row is written
+                # independently by ``_persist_dispatch_child_phase``, so a
+                # dropped stream event costs live visibility only.
                 with contextlib.suppress(asyncio.QueueFull):
                     batch.event_queue.put_nowait(event)
 
             async def _run_throttled(call: dict[str, Any]) -> None:
+                # ``tool_calls`` is the filtered well-formed set, so both are present.
+                call_tool_name = _tool_call_function_name(call)
+                call_id = call["id"]
                 try:
+                    # A tool only waits for a slot when the batch is wider than
+                    # the concurrency cap. Opening this span unconditionally
+                    # would attach a zero-length row to every tool call and
+                    # measure nothing; opening it only when the semaphore is
+                    # already saturated makes "queued behind a sibling"
+                    # distinguishable from "running" and costs nothing
+                    # otherwise.
+                    slot_wait_phase = (
+                        TracePhase.start(
+                            context,
+                            "wait_for_tool_slot",
+                            "Wait for tool slot",
+                            input_data={
+                                "tool_name": call_tool_name,
+                                "max_concurrent_tools": MAX_CONCURRENT_TOOLS,
+                                "batch_size": len(tool_calls),
+                            },
+                            parent_call_id=trace_parent_call_id,
+                        )
+                        if trace_parent_call_id is not None and tool_semaphore.locked()
+                        else None
+                    )
                     async with tool_semaphore:
-                        await self._run_single_tool(call, batch)
+                        if slot_wait_phase is not None:
+                            _enqueue_event_nowait(slot_wait_phase.start_event())
+                            slot_wait_end_event = slot_wait_phase.end_event(context)
+                            _enqueue_event_nowait(slot_wait_end_event)
+                            _persist_dispatch_child_phase(context, slot_wait_end_event)
+                        async with _dispatch_child_phase(
+                            context=context,
+                            parent_call_id=trace_parent_call_id,
+                            emit=_enqueue_event_nowait,
+                            name="dispatch_tool",
+                            label=call_tool_name or "Tool call",
+                            input_data={"tool_name": call_tool_name, "tool_call_id": call_id},
+                        ) as tool_span:
+                            await self._run_single_tool(call, batch)
+                            _mark_tool_span_outcome(tool_span, batch.tool_results.get(call_id), call_tool_name)
                 except Exception as exc:  # noqa: BLE001 — wrapper failures must not wedge the event drain
                     _record_context_error(context, "ToolExecutor._run_throttled", exc)
                 finally:
@@ -1592,23 +1806,44 @@ class ToolExecutor:
             nonlocal background_compaction_scheduled
             background_compaction_scheduled = True
 
+        # The serial tail of the dispatch phase: every tool has finished, and the
+        # turn is still inside ``dispatch_tool_calls`` while history is counted,
+        # fitted, checkpointed and — above the threshold — summarised by another
+        # LLM call. The memory manager already records that work as phases; it
+        # was simply never handed a recorder on the tool-turn path, so the most
+        # expensive tail in a dispatch was invisible.
+        history_phase_events: list[Event] = []
+        memory_trace_recorder = TracePhaseRecorder(context) if trace_parent_call_id is not None else None
         try:
-            context.conversation_history = await self.memory_manager.manage_conversation_history(
-                context.conversation_history or [],
-                conversation_id=context.conversation_id,
-                persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
-                checkpoint_scope_key=checkpoint_scope_key,
-                force_refresh_summary=False,
-                allow_background_cold_start=proactive_compaction,
-                parent_call_id=context.call_id if is_sub_agent else None,
-                root_call_id=context.root_call_id,
-                active_model=batch.params.model or context.active_model,
-                trigger_reason="context_usage_threshold" if proactive_compaction else None,
-                on_background_summarization_scheduled=(
-                    _mark_background_compaction_scheduled if proactive_compaction else None
-                ),
-            )
+            async with _dispatch_child_phase(
+                context=context,
+                parent_call_id=trace_parent_call_id,
+                emit=history_phase_events.append,
+                name="manage_tool_turn_history",
+                label="Manage tool-turn history",
+                input_data={"message_count": len(context.conversation_history or [])},
+            ) as history_span:
+                context.conversation_history = await self.memory_manager.manage_conversation_history(
+                    context.conversation_history or [],
+                    conversation_id=context.conversation_id,
+                    persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
+                    checkpoint_scope_key=checkpoint_scope_key,
+                    force_refresh_summary=False,
+                    allow_background_cold_start=proactive_compaction,
+                    parent_call_id=context.call_id if is_sub_agent else None,
+                    root_call_id=context.root_call_id,
+                    active_model=batch.params.model or context.active_model,
+                    trigger_reason="context_usage_threshold" if proactive_compaction else None,
+                    on_background_summarization_scheduled=(
+                        _mark_background_compaction_scheduled if proactive_compaction else None
+                    ),
+                    trace_recorder=memory_trace_recorder,
+                    trace_parent_call_id=history_span.call_id,
+                )
+                history_span.result["message_count"] = len(context.conversation_history)
         except HistoryBudgetExceeded as exc:
+            for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
+                yield trace_event
             yield Event.error(
                 call_id=context.call_id,
                 error_message=str(exc),
@@ -1619,6 +1854,8 @@ class ToolExecutor:
                 metadata=context.metadata,
             )
             raise
+        for trace_event in _drain_dispatch_phase_events(context, memory_trace_recorder, history_phase_events):
+            yield trace_event
         if background_compaction_scheduled:
             yield progress_delta_event(
                 ToolProgress(
