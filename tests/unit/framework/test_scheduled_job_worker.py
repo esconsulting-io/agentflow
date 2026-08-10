@@ -25,6 +25,22 @@ def test_scheduled_job_worker_imports_without_missing_session_helper():
     _load_scheduled_job_worker()
 
 
+def test_scheduled_job_handler_registration_is_idempotent_and_rejects_replacement():
+    scheduled_job_worker = _load_scheduled_job_worker()
+
+    async def owner(_tenant_id, _config):
+        return None
+
+    async def replacement(_tenant_id, _config):
+        return None
+
+    scheduled_job_worker.register_job_handler("customer_refresh", owner)
+    scheduled_job_worker.register_job_handler("customer_refresh", owner)
+
+    with pytest.raises(ValueError, match="already registered"):
+        scheduled_job_worker.register_job_handler("customer_refresh", replacement)
+
+
 def test_execution_key_uses_scheduled_occurrence_not_processing_minute():
     scheduled_job_worker = _load_scheduled_job_worker()
     scheduled_run_at = datetime(2026, 4, 25, 12, 34, 56, 789000, tzinfo=timezone.utc)
@@ -74,6 +90,7 @@ class _FakeSession:
         self.advance_rowcount = advance_rowcount
         self.executions: list[dict] = []
         self.statements: list[str] = []
+        self.statement_params: list[object] = []
         self.updates: list[dict] = []
         self.committed = False
         self.rolled_back = False
@@ -81,6 +98,7 @@ class _FakeSession:
     async def execute(self, statement, params=None):
         sql = str(statement)
         self.statements.append(sql)
+        self.statement_params.append(params)
         params = params or {}
         if "SELECT id, job_type" in sql:
             return _FakeMappingResult(self.due_rows)
@@ -134,6 +152,11 @@ async def test_claim_due_jobs_locks_and_keys_execution_by_scheduled_occurrence(m
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
     monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
 
+    async def _handler(_tenant_id, _config):
+        return None
+
+    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
+
     claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
 
     assert len(claimed) == 1
@@ -149,6 +172,8 @@ async def test_claim_due_jobs_locks_and_keys_execution_by_scheduled_occurrence(m
         }
     ]
     assert any("FOR UPDATE SKIP LOCKED" in statement for statement in session.statements)
+    assert "job_type = ANY" in session.statements[0]
+    assert session.statement_params[0]["registered_job_types"] == ["account_summary_refresh"]
     assert any("'queued', now()" in statement for statement in session.statements)
     assert session.committed is True
     assert session.rolled_back is False
@@ -171,6 +196,11 @@ async def test_claim_due_jobs_skips_null_scheduled_run_at(monkeypatch):
     )
 
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
+
+    async def _handler(_tenant_id, _config):
+        return None
+
+    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
 
     claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
 
@@ -201,6 +231,11 @@ async def test_claim_due_jobs_leaves_config_shape_validation_to_poll_tenant(monk
 
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
     monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
+
+    async def _handler(_tenant_id, _config):
+        return None
+
+    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
 
     claimed = await scheduled_job_worker._claim_due_jobs("tenant-a")
 
@@ -241,6 +276,11 @@ async def test_claim_due_jobs_rolls_back_when_advance_update_does_not_match(monk
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
     monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
 
+    async def _handler(_tenant_id, _config):
+        return None
+
+    scheduled_job_worker.register_job_handler("account_summary_refresh", _handler)
+
     with pytest.raises(RuntimeError, match="changed before its due occurrence"):
         await scheduled_job_worker._claim_due_jobs("tenant-a")
 
@@ -255,6 +295,18 @@ async def test_claim_due_jobs_rolls_back_when_advance_update_does_not_match(monk
     ]
     assert session.committed is False
     assert session.rolled_back is True
+
+
+@pytest.mark.asyncio
+async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
+    scheduled_job_worker = _load_scheduled_job_worker()
+
+    def fail_session():
+        raise AssertionError("stale jobs without code handlers must not reach the database")
+
+    monkeypatch.setattr(scheduled_job_worker, "get_async_session", fail_session)
+
+    assert await scheduled_job_worker._claim_due_jobs("tenant-a") == []
 
 
 def test_poll_timeout_exceeds_handler_budget_for_all_claims():

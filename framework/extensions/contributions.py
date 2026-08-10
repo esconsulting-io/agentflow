@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
+import inspect
 import re
 import threading
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter
 
 from framework.base_client import BaseClientSingleton, register_client
 from framework.security.redaction import redact_text
 
 ExtensionReadinessCheck = Callable[[], None]
+ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -21,6 +27,7 @@ _SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_JOB_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class ExtensionContributionError(ValueError):
@@ -48,6 +55,16 @@ class ExtensionApiRouterContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtensionScheduledJobContribution:
+    """One extension-owned scheduled job definition and its async handler."""
+
+    job_type: str
+    schedule: str
+    timezone: str
+    handler: ExtensionScheduledJobHandler
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
@@ -56,6 +73,7 @@ class ExtensionContributionSnapshot:
     new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
     client_overrides: Mapping[str, BaseClientSingleton]
+    scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
 
 
 class ExtensionContributionRegistry:
@@ -69,6 +87,7 @@ class ExtensionContributionRegistry:
         self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._client_overrides: dict[str, BaseClientSingleton] = {}
+        self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
         self._lock = threading.RLock()
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
@@ -190,6 +209,51 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"extension client {client_name!r} is already registered")
             self._client_overrides[client_name] = singleton
 
+    def register_scheduled_job(
+        self,
+        job_type: str,
+        *,
+        schedule: str,
+        timezone: str,
+        handler: ExtensionScheduledJobHandler,
+    ) -> None:
+        if not isinstance(job_type, str) or not _JOB_TYPE_RE.fullmatch(job_type):
+            raise ExtensionContributionError("job_type must be a lowercase snake_case identifier")
+        if (
+            not isinstance(schedule, str)
+            or not schedule
+            or schedule != " ".join(schedule.split())
+            or len(schedule.split(" ")) != 5
+            or not croniter.is_valid(schedule)
+        ):
+            raise ExtensionContributionError("schedule must be an exact valid 5-field cron expression")
+        if not isinstance(timezone, str) or not timezone or timezone != timezone.strip():
+            raise ExtensionContributionError("timezone must be an exact non-empty IANA timezone name")
+        try:
+            resolved_timezone = ZoneInfo(timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ExtensionContributionError(f"timezone is not a valid IANA timezone name: {timezone!r}") from exc
+        try:
+            croniter(schedule, datetime.now(resolved_timezone)).get_next(datetime)
+        except CroniterBadDateError as exc:
+            raise ExtensionContributionError("schedule must have a future occurrence in the declared timezone") from exc
+        if not callable(handler) or not inspect.iscoroutinefunction(handler):
+            raise ExtensionContributionError("scheduled job handler must be an async callable")
+
+        contribution = ExtensionScheduledJobContribution(
+            job_type=job_type,
+            schedule=schedule,
+            timezone=timezone,
+            handler=handler,
+        )
+        with self._lock:
+            existing = self._scheduled_jobs.get(job_type)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension scheduled job {job_type!r} is already registered")
+            self._scheduled_jobs[job_type] = contribution
+
     def apply_client_overrides(self) -> None:
         """Install extension clients after built-in import-time discovery completes."""
         with self._lock:
@@ -200,6 +264,10 @@ class ExtensionContributionRegistry:
     def client_overrides(self) -> Mapping[str, BaseClientSingleton]:
         with self._lock:
             return dict(self._client_overrides)
+
+    def scheduled_jobs(self) -> tuple[ExtensionScheduledJobContribution, ...]:
+        with self._lock:
+            return tuple(self._scheduled_jobs[job_type] for job_type in sorted(self._scheduled_jobs))
 
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
@@ -297,6 +365,7 @@ class ExtensionContributionRegistry:
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
                 client_overrides=dict(self._client_overrides),
+                scheduled_jobs=dict(self._scheduled_jobs),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -315,6 +384,8 @@ class ExtensionContributionRegistry:
             self._readiness_checks.update(snapshot.readiness_checks)
             self._client_overrides.clear()
             self._client_overrides.update(snapshot.client_overrides)
+            self._scheduled_jobs.clear()
+            self._scheduled_jobs.update(snapshot.scheduled_jobs)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -360,18 +431,37 @@ def register_extension_client(client_name: str, singleton: BaseClientSingleton) 
     extension_contribution_registry.register_client_override(client_name, singleton)
 
 
+def register_extension_scheduled_job(
+    job_type: str,
+    *,
+    schedule: str,
+    timezone: str,
+    handler: ExtensionScheduledJobHandler,
+) -> None:
+    """Register one extension-owned scheduled job definition and handler."""
+    extension_contribution_registry.register_scheduled_job(
+        job_type,
+        schedule=schedule,
+        timezone=timezone,
+        handler=handler,
+    )
+
+
 __all__ = [
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
     "ExtensionContributionError",
     "ExtensionReadinessCheck",
     "ExtensionReadinessError",
+    "ExtensionScheduledJobContribution",
+    "ExtensionScheduledJobHandler",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",
     "register_agent_tool_defaults",
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",
+    "register_extension_scheduled_job",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",
 ]

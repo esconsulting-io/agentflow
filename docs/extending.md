@@ -344,6 +344,7 @@ from framework.extensions import (
     register_agent_tool_defaults,
     register_extension_api_router,
     register_extension_readiness_check,
+    register_extension_scheduled_job,
     register_new_agent_skill_defaults,
     register_new_agent_tool_recommendations,
     register_integration_manifest,
@@ -363,6 +364,10 @@ async def get_customer_account(account_id: str) -> dict[str, str]:
 
 
 async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult:
+    ...
+
+
+async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]:
     ...
 
 
@@ -424,6 +429,12 @@ def register() -> None:
         )
     )
     register_extension_readiness_check("customer_system.configuration", require_configuration)
+    register_extension_scheduled_job(
+        "customer_account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=refresh_customer_accounts,
+    )
 
 
 extension = AgentFlowExtension(
@@ -470,6 +481,7 @@ Supported extension capabilities are:
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
 | Default agent-tool assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
+| Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
@@ -527,9 +539,13 @@ all built-in tool modules have loaded, so a later import cannot silently
 reclaim the client name. Re-registering the same object is idempotent; two
 extension owners for one client name fail startup deterministically.
 
-Database migrations and lifecycle hooks remain intentionally unsupported
-extension capabilities because they change host-owned schema and process
-lifecycle contracts.
+Scheduled-job contributions are deterministic code ownership, not arbitrary
+lifecycle hooks. AgentFlow validates their exact five-field cron and IANA
+timezone, rejects duplicate or built-in job types, seeds the job through normal
+tenant bootstrap, and binds the async handler during worker startup. Existing
+tenant rows remain operator-owned and are not overwritten. Removing an extension
+leaves its job rows intact but excludes them from worker claims while no handler
+is registered; reinstalling the extension resumes them.
 
 At most one extension may register a request user-profile provider. The async
 provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow

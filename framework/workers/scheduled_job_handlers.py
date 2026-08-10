@@ -22,6 +22,11 @@ from config.settings import (
 )
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
+from framework.extensions.contributions import (
+    ExtensionContributionError,
+    ExtensionScheduledJobContribution,
+    extension_contribution_registry,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.workers.scheduled_job_worker import register_job_handler
@@ -53,6 +58,24 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
 )
+
+
+def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]:
+    """Return validated extension jobs, rejecting ownership collisions."""
+    builtin_job_types = {spec["job_type"] for spec in DEFAULT_SCHEDULED_JOBS}
+    extension_jobs = extension_contribution_registry.scheduled_jobs()
+    conflicts = sorted(job.job_type for job in extension_jobs if job.job_type in builtin_job_types)
+    if conflicts:
+        raise ExtensionContributionError(f"extension scheduled jobs collide with built-in job types: {conflicts}")
+    return extension_jobs
+
+
+def get_scheduled_job_specs() -> tuple[dict[str, Any], ...]:
+    """Return built-in and extension job specs in deterministic order."""
+    return DEFAULT_SCHEDULED_JOBS + tuple(
+        {"job_type": job.job_type, "schedule": job.schedule, "timezone": job.timezone}
+        for job in _extension_scheduled_jobs()
+    )
 
 
 def _resolve_batch_size(config: dict[str, Any], default: int = ACCOUNT_BATCH_SIZE) -> int:
@@ -596,6 +619,7 @@ async def handle_kb_creation_recovery(tenant_id: str, _config: dict[str, Any]) -
 
 
 def register_all_handlers() -> None:
+    extension_jobs = _extension_scheduled_jobs()
     register_job_handler("account_summary_refresh", handle_account_summary_refresh)
     register_job_handler("account_news_refresh", handle_account_news_refresh)
     register_job_handler("recommendation_generation", handle_recommendation_generation)
@@ -603,3 +627,5 @@ def register_all_handlers() -> None:
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
+    for job in extension_jobs:
+        register_job_handler(job.job_type, job.handler)

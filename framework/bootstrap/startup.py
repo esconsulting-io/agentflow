@@ -222,6 +222,7 @@ class Application:
         from framework.integrations.manifests import validate_integration_manifest_agent_bindings
         from framework.integrations.probes import validate_integration_probe_bindings
         from framework.registry import tool_registry
+        from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
         registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
         validate_integration_manifest_agent_bindings(registered_agents.keys())
@@ -239,6 +240,7 @@ class Application:
                 default.name for default in load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
             },
         )
+        get_scheduled_job_specs()
         validate_integration_probe_bindings()
 
     @staticmethod

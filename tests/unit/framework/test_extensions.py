@@ -29,6 +29,7 @@ from framework.extensions import (
     load_extensions,
     register_extension_api_router,
     register_extension_client,
+    register_extension_scheduled_job,
     register_new_agent_tool_recommendations,
     register_shared_integration_provider,
     register_workflow_event_provider,
@@ -112,6 +113,10 @@ class _NamedClientSingleton(BaseClientSingleton[str]):
         self._is_initialized = True
 
 
+async def _scheduled_job_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+    return {"processed": 0}
+
+
 def test_configured_extension_providers_own_optional_runtime_contracts() -> None:
     shared_provider = _SharedIntegrationProvider()
     workflow_provider = _WorkflowEventProvider()
@@ -157,6 +162,97 @@ def test_core_does_not_install_shared_integration_or_workflow_event_providers() 
         shared_integration_provider_registry.require()
     with pytest.raises(WorkflowEventProviderUnavailableError, match="external event waits are unavailable"):
         workflow_event_provider_registry.require()
+
+
+def test_extension_registers_strict_scheduled_jobs_in_deterministic_order() -> None:
+    register_extension_scheduled_job(
+        "weekly_digest",
+        schedule="0 8 * * 1",
+        timezone="Asia/Dubai",
+        handler=_scheduled_job_handler,
+    )
+    register_extension_scheduled_job(
+        "account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=_scheduled_job_handler,
+    )
+    register_extension_scheduled_job(
+        "weekly_digest",
+        schedule="0 8 * * 1",
+        timezone="Asia/Dubai",
+        handler=_scheduled_job_handler,
+    )
+
+    contributions = extension_contribution_registry.scheduled_jobs()
+
+    assert [contribution.job_type for contribution in contributions] == ["account_refresh", "weekly_digest"]
+    assert contributions[1].schedule == "0 8 * * 1"
+    assert contributions[1].timezone == "Asia/Dubai"
+    assert contributions[1].handler is _scheduled_job_handler
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    (
+        (
+            {"job_type": "AccountRefresh", "schedule": "0 6 * * *", "timezone": "UTC"},
+            "lowercase snake_case",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0  6 * * *", "timezone": "UTC"},
+            "exact valid 5-field cron",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 6 * * * *", "timezone": "UTC"},
+            "exact valid 5-field cron",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 6 * * *", "timezone": "Mars/Olympus"},
+            "valid IANA timezone",
+        ),
+        (
+            {"job_type": "account_refresh", "schedule": "0 0 31 2 *", "timezone": "UTC"},
+            "future occurrence",
+        ),
+    ),
+)
+def test_extension_scheduled_jobs_reject_ambiguous_contracts(kwargs, message) -> None:
+    with pytest.raises(ExtensionContributionError, match=message):
+        register_extension_scheduled_job(**kwargs, handler=_scheduled_job_handler)
+
+
+def test_extension_scheduled_jobs_reject_different_duplicate_owners() -> None:
+    async def replacement(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 1}
+
+    register_extension_scheduled_job(
+        "account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=_scheduled_job_handler,
+    )
+
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_scheduled_job(
+            "account_refresh",
+            schedule="0 6 * * *",
+            timezone="UTC",
+            handler=replacement,
+        )
+
+
+def test_extension_scheduled_jobs_require_async_handlers() -> None:
+    def sync_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 0}
+
+    with pytest.raises(ExtensionContributionError, match="async callable"):
+        register_extension_scheduled_job(
+            "account_refresh",
+            schedule="0 6 * * *",
+            timezone="UTC",
+            handler=sync_handler,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.parametrize(

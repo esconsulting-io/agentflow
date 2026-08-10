@@ -39,6 +39,11 @@ STALE_QUEUED_EXECUTION_AFTER_SECONDS = POLL_TENANT_TIMEOUT_SECONDS + 300
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
+    existing = _HANDLERS.get(job_type)
+    if existing is handler:
+        return
+    if existing is not None:
+        raise ValueError(f"scheduled job handler {job_type!r} is already registered")
     _HANDLERS[job_type] = handler
 
 
@@ -75,6 +80,10 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
     if limit < 1:
         raise ValueError("limit must be >= 1")
 
+    registered_job_types = sorted(_HANDLERS)
+    if not registered_job_types:
+        return []
+
     now = datetime.now(timezone.utc)
     claimed_jobs: list[dict[str, Any]] = []
 
@@ -88,12 +97,18 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                     WHERE tenant_id = :tenant_id
                       AND active = true
                       AND next_run_at <= :now
+                      AND job_type = ANY(CAST(:registered_job_types AS text[]))
                     ORDER BY next_run_at ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
                     """
                 ),
-                {"tenant_id": tenant_id, "now": now, "limit": limit},
+                {
+                    "tenant_id": tenant_id,
+                    "now": now,
+                    "limit": limit,
+                    "registered_job_types": registered_job_types,
+                },
             )
             due_jobs = [dict(row) for row in result.mappings().all()]
 

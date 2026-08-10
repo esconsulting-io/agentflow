@@ -357,7 +357,7 @@ lineages and catalog bootstrap.
   typed provider contracts in `framework.plugins`.
 - **Integrations and composition.** Integration manifests, probes, default
   agent-tool and agent-artifact assignments, new-agent tool/skill selections,
-  native integration provisioners, and readiness checks register through
+  native integration provisioners, scheduled-job specs/handlers, and readiness checks register through
   `framework.extensions`; startup validates them against the composed agent,
   tool, and artifact catalogs. A native provisioner has one exact owner per
   integration id and exposes only state, install, and connection-test
@@ -376,10 +376,10 @@ See `docs/extending.md` for worked examples and
 `.cursor/rules/02-agents-and-tools.mdc` for the full decorator
 reference.
 
-The extension contract deliberately limits HTTP composition to validated,
-deterministically mounted FastAPI routers. It does not expose database
-migrations or lifecycle hooks; those alter host-owned schema and process
-lifecycle and remain core changes.
+The extension contract limits HTTP composition to validated, deterministically
+mounted FastAPI routers. It also supports isolated extension migration lineages
+and validated scheduled jobs while keeping the migration runner, tenant
+bootstrap, worker lifecycle, and readiness orchestration under core ownership.
 
 ## 8. Further reading
 

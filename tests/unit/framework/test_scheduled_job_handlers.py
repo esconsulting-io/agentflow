@@ -7,6 +7,7 @@ no real API calls.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
@@ -647,6 +648,75 @@ def test_recommendation_generation_handler_registered():
     assert scheduled_job_worker._HANDLERS["recommendation_generation"] is handlers.handle_recommendation_generation
 
 
+@pytest.mark.asyncio
+async def test_extension_scheduled_job_specs_and_handlers_compose_deterministically():
+    from framework.extensions import register_extension_scheduled_job
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.workers import scheduled_job_worker
+
+    async def z_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 0}
+
+    async def a_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 0}
+
+    snapshot = extension_contribution_registry.snapshot()
+    handler_snapshot = dict(scheduled_job_worker._HANDLERS)
+    scheduled_job_worker._HANDLERS.clear()
+    try:
+        register_extension_scheduled_job("z_customer_refresh", schedule="0 9 * * *", timezone="UTC", handler=z_handler)
+        register_extension_scheduled_job("a_customer_refresh", schedule="0 8 * * *", timezone="UTC", handler=a_handler)
+
+        specs = handlers.get_scheduled_job_specs()
+        handlers.register_all_handlers()
+
+        assert [spec["job_type"] for spec in specs[-2:]] == ["a_customer_refresh", "z_customer_refresh"]
+        assert scheduled_job_worker._HANDLERS["a_customer_refresh"] is a_handler
+        assert scheduled_job_worker._HANDLERS["z_customer_refresh"] is z_handler
+        assert await scheduled_job_worker._HANDLERS["a_customer_refresh"]("tenant-a", {}) == {"processed": 0}
+    finally:
+        scheduled_job_worker._HANDLERS.clear()
+        scheduled_job_worker._HANDLERS.update(handler_snapshot)
+        extension_contribution_registry.restore(snapshot)
+
+
+def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch):
+    from framework.bootstrap.startup import Application
+    from framework.extensions import ExtensionContributionError, register_extension_scheduled_job
+    from framework.extensions.contributions import extension_contribution_registry
+    from framework.workers import scheduled_job_worker
+
+    async def replacement(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
+        return {"processed": 0}
+
+    snapshot = extension_contribution_registry.snapshot()
+    handler_snapshot = dict(scheduled_job_worker._HANDLERS)
+    try:
+        register_extension_scheduled_job(
+            "kb_processing_reaper", schedule="0 8 * * *", timezone="UTC", handler=replacement
+        )
+
+        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+            handlers.get_scheduled_job_specs()
+        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+            handlers.register_all_handlers()
+
+        tool_defaults = import_module("agents.tool_defaults")
+        integration_manifests = import_module("framework.integrations.manifests")
+        integration_probes = import_module("framework.integrations.probes")
+        artifact_defaults = import_module("framework.artifacts.defaults")
+        monkeypatch.setattr(tool_defaults, "validate_system_agent_tool_defaults", lambda _tools: None)
+        monkeypatch.setattr(integration_manifests, "validate_integration_manifest_agent_bindings", lambda _agents: None)
+        monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
+        monkeypatch.setattr(artifact_defaults, "load_artifact_defaults", lambda **_kwargs: [])
+        with pytest.raises(ExtensionContributionError, match="collide.*kb_processing_reaper"):
+            Application._validate_composed_registries({})
+    finally:
+        scheduled_job_worker._HANDLERS.clear()
+        scheduled_job_worker._HANDLERS.update(handler_snapshot)
+        extension_contribution_registry.restore(snapshot)
+
+
 def test_retention_resolvers_honor_defaults_and_reject_invalid(monkeypatch):
     class RetentionDays(int):
         pass
@@ -714,5 +784,5 @@ def test_default_scheduled_jobs_cover_all_registered_handlers():
     scheduled_job_worker._HANDLERS.clear()
     handlers.register_all_handlers()
 
-    seeded_types = {spec["job_type"] for spec in handlers.DEFAULT_SCHEDULED_JOBS}
+    seeded_types = {spec["job_type"] for spec in handlers.get_scheduled_job_specs()}
     assert seeded_types == set(scheduled_job_worker._HANDLERS.keys())

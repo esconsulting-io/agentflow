@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import json
 from typing import TYPE_CHECKING, Any
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
@@ -417,7 +418,7 @@ async def _sync_prompt_defaults(db: Any) -> int:
 async def _seed_scheduled_jobs(db: Any) -> int:
     """Seed the canonical per-tenant scheduled jobs when they do not yet exist.
 
-    Inserts one row per code-defined job type (``DEFAULT_SCHEDULED_JOBS``),
+    Inserts one row per composed code-defined job type,
     relying on the ``(tenant_id, job_type)`` unique constraint with
     ``ON CONFLICT DO NOTHING`` for race-safe idempotency under concurrent
     bootstraps. Existing rows — including operator edits to schedule/active/config
@@ -426,34 +427,38 @@ async def _seed_scheduled_jobs(db: Any) -> int:
     every job at once on deploy.
     """
     from framework.database.connection import get_current_tenant
-    from framework.workers.scheduled_job_handlers import DEFAULT_SCHEDULED_JOBS
+    from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
     from framework.workers.scheduled_job_worker import _calculate_next_run
 
     tenant_id = get_current_tenant()
     if not tenant_id:
         raise RuntimeError("Cannot seed scheduled jobs without a current tenant")
 
-    seeded = 0
+    specs = get_scheduled_job_specs()
+    rows = [
+        {
+            "job_type": spec["job_type"],
+            "schedule": spec["schedule"],
+            "timezone": spec["timezone"],
+            "next_run_at": _calculate_next_run(spec["schedule"], spec["timezone"]).isoformat(),
+        }
+        for spec in specs
+    ]
     async with db.async_session_factory() as session:
-        for spec in DEFAULT_SCHEDULED_JOBS:
-            next_run_at = _calculate_next_run(spec["schedule"], spec["timezone"])
-            result = await session.execute(
-                text(
-                    "INSERT INTO scheduled_jobs "
-                    "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
-                    "VALUES (gen_random_uuid(), :tenant_id, :job_type, :schedule, :timezone, true, :next_run_at, "
-                    "now(), now()) "
-                    "ON CONFLICT (tenant_id, job_type) DO NOTHING"
-                ),
-                {
-                    "tenant_id": tenant_id,
-                    "job_type": spec["job_type"],
-                    "schedule": spec["schedule"],
-                    "timezone": spec["timezone"],
-                    "next_run_at": next_run_at,
-                },
-            )
-            seeded += result.rowcount or 0
+        result = await session.execute(
+            text(
+                "INSERT INTO scheduled_jobs "
+                "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
+                "SELECT gen_random_uuid(), :tenant_id, spec.job_type, spec.schedule, spec.timezone, true, "
+                "spec.next_run_at, now(), now() "
+                "FROM jsonb_to_recordset(CAST(:job_specs AS jsonb)) AS spec("
+                "job_type text, schedule text, timezone text, next_run_at timestamptz) "
+                "ON CONFLICT (tenant_id, job_type) DO NOTHING "
+                "RETURNING id"
+            ),
+            {"tenant_id": tenant_id, "job_specs": json.dumps(rows, separators=(",", ":"))},
+        )
+        seeded = len(result.all())
         await session.commit()
     return seeded
 
