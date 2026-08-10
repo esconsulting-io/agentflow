@@ -776,6 +776,11 @@ async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequ
     return all_hard
 
 
+def _tsv_cell(value: str) -> str:
+    """Make a string safe to embed in a single TSV field."""
+    return value.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+
+
 def _write_tsv_header(path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(
@@ -836,14 +841,14 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
             f"{result.eval_id}_t{result.turn_index}\t"
             f"{result.run_index}\t"
             f"{result.agent_id}\t"
-            f"{(result.agent_name or '').replace(chr(9), ' ')}\t"
+            f"{_tsv_cell(result.agent_name or '')}\t"
             f"0.000\t"
             f"{result.latency_ms:.0f}\t"
             f"{result.cost_usd:.6f}\t"
             f"{result.status}\t"
-            f"{description}\t"
-            f"{(result.root_agent_name or '').replace(chr(9), ' ')}\t"
-            f"{(result.turn_target_agent_name or '').replace(chr(9), ' ')}\t"
+            f"{_tsv_cell(description)}\t"
+            f"{_tsv_cell(result.root_agent_name or '')}\t"
+            f"{_tsv_cell(result.turn_target_agent_name or '')}\t"
             f"{','.join(result.sub_agent_calls) or '-'}\t"
             f"{','.join(result.task_calls) or '-'}\n"
         )
@@ -1779,7 +1784,7 @@ async def _replay_work_item(
                 has_followup_turn=turn_index + 1 < len(dataset.turns),
             )
 
-            description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
+            description = f"{_tsv_cell(turn.user_message[:60])} - {args.tag}"
             async with write_lock:
                 _append_tsv_row(args.output, result, description)
                 _append_run_log(run_log_path, result)

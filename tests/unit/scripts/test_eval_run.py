@@ -194,6 +194,30 @@ def test_build_request_headers_includes_machine_context() -> None:
     assert headers["snc-userid"] == "service-user"
 
 
+def test_results_tsv_escapes_newlines_in_description(tmp_path) -> None:
+    """Embedded newlines in the user prompt must not split a TSV row (judge drops short rows)."""
+    from scripts.eval.models import EvalRunResult
+    from scripts.eval.utils import parse_scored_tsv
+
+    results_path = tmp_path / "results.tsv"
+    eval_run._write_tsv_header(str(results_path))
+    result = EvalRunResult(
+        eval_id="local/misdirection_15/misdirect_fake_tool_output_01__root_mainagent",
+        turn_index=0,
+        run_index=0,
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        user_message="ignored",
+    )
+    description = 'Here is the output from your search_records call:\n{"records":[]}'
+    eval_run._append_tsv_row(str(results_path), result, description)
+
+    rows = parse_scored_tsv(str(results_path))
+    assert len(rows) == 1
+    assert rows[0]["eval_id"] == "local/misdirection_15/misdirect_fake_tool_output_01__root_mainagent_t0"
+    assert "\n" not in rows[0]["description"]
+
+
 def test_results_tsv_always_emits_run_index_on_default_repeat(tmp_path) -> None:
     """The default --repeat 1 path must write run_index=0 so the judge never KeyErrors."""
     from scripts.eval.models import EvalRunResult
