@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from datetime import datetime
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -4194,6 +4195,12 @@ async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(
         await execution_task
 
     assert source_closed.is_set()
+    # ``completed_at`` is the endpoint's own clock reading — stamped when the
+    # tool finished so the outbox worker cannot date the row with its apply
+    # time — and is pinned in ``test_trace_duration_excludes_waiting.py``. The
+    # pop fails loudly if the producer stops sending it; this assertion is
+    # about the cancellation mapping, so it compares everything else exactly.
+    datetime.fromisoformat(completion_payloads[0][1].pop("completed_at"))
     assert completion_payloads == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,

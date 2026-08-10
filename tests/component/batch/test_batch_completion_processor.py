@@ -765,7 +765,7 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
         patch("framework.batch.processor.save_results", new=AsyncMock()),
         patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
         patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
-        patch("framework.batch.processor.ExecutionService.update_execution_part_status", new=AsyncMock()),
+        patch("framework.batch.processor.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
     ):
         await process_tool_job(
             job_id="tool_job_heartbeat",

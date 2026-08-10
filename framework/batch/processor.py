@@ -122,7 +122,7 @@ from framework.tools.clean_validation import (
 from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_aware
+from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:
@@ -3263,7 +3263,11 @@ async def _execute_background_job(
         )
         return
     try:
-        await ExecutionService.update_execution_part_status(tool_call_id, "running")
+        # The job has just been claimed and nothing runs between here and the
+        # runner, so this is when the work begins. The request row's
+        # ``started_at`` is still queue-entry time from dispatch; leaving it
+        # there makes ``duration_ms`` the queue wait plus the work.
+        await ExecutionService.begin_queued_execution_part(tool_call_id, started_at=utc_now_naive())
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Failed to mark {role} job as running (tool_call_id={tool_call_id}): {e}")
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=role, stop_event=heartbeat_stop)

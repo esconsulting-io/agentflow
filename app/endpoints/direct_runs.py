@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+from datetime import datetime
 from typing import Any
 import uuid
 
@@ -104,6 +105,7 @@ from framework.streaming.artifact_parsers import prime_tenant_artifact_types_bes
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
 from framework.utils.request_dedup import RequestLockUnavailable
 from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT
@@ -171,6 +173,7 @@ async def _complete_direct_tool_execution_part(
     result: Any,
     error_info: dict[str, Any] | None,
     status: str,
+    completed_at: datetime,
     extra_metadata: dict[str, Any] | None = None,
 ) -> None:
     output_data = _execution_output_data(result)
@@ -185,11 +188,17 @@ async def _complete_direct_tool_execution_part(
         # reserves the response seq at apply time, so a live event seq that
         # is stale by the time the outbox applies can never collide with the
         # unique conversation-seq index and park the row.
+        #
+        # ``completed_at`` is the caller's instant, not the applier's: the
+        # apply is fire-and-forget and a failed one is retried by the outbox
+        # worker on exponential backoff, so letting the handler stamp its own
+        # clock folds that lag into the row's ``duration_ms``.
         payload = {
             "part_id": call_id,
             "output_data": output_data,
             "error_info": error_info if status == "failed" else None,
             "status": status,
+            "completed_at": completed_at.isoformat(),
         }
         if extra_metadata is not None:
             payload["extra_metadata"] = extra_metadata
@@ -221,6 +230,10 @@ async def _direct_tool_persisting_stream(
         nonlocal completion_attempted, completion_recorded
         if completion_recorded or not execution_part_started:
             return
+        # The tool is finished by the time this is reached — the terminal event
+        # was just observed, or the stream just raised. Everything from here on
+        # is the write, and the write is deferred.
+        completed_at = utc_now_naive()
         completion_attempted = True
         await _complete_direct_tool_execution_part(
             conversation_id=conversation_id,
@@ -228,6 +241,7 @@ async def _direct_tool_persisting_stream(
             result=result,
             error_info=error_info,
             status=status,
+            completed_at=completed_at,
             extra_metadata=extra_metadata,
         )
         completion_recorded = True

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,24 @@ from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
+
+
+def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Drop each completion payload's ``completed_at``, failing if it is absent.
+
+    The endpoint stamps when the tool finished so the outbox worker cannot date
+    the row with its own apply time. That instant is a real clock reading and is
+    pinned on its own in ``test_trace_duration_excludes_waiting.py``; the
+    assertions here are about the status / error / output mapping, so they
+    compare everything else exactly.
+    """
+    stripped: list[tuple[str, dict]] = []
+    for handler_name, payload in payloads:
+        remaining = dict(payload)
+        datetime.fromisoformat(remaining.pop("completed_at"))
+        stripped.append((handler_name, remaining))
+    return stripped
+
 
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
@@ -977,7 +996,7 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
     ]
 
     assert len(events) == 1
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1023,7 +1042,7 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
     ]
 
     assert len(events) == 1
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1067,7 +1086,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
         ):
             pass
 
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -1110,7 +1129,7 @@ async def test_direct_tool_persisting_stream_records_cancellation_terminal_metad
         ):
             pass
 
-    assert payloads == [
+    assert _without_completion_instant(payloads) == [
         (
             HANDLER_COMPLETE_EXECUTION_PART,
             {
