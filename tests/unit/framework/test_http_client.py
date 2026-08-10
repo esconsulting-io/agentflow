@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -95,6 +96,78 @@ async def test_install_shared_http_client_falls_back_when_h2_missing(monkeypatch
     assert client is not None
     assert [kwargs["http2"] for kwargs in captured_kwargs] == [True, False]
     assert fake_litellm.aclient_session is client
+
+
+@pytest.mark.asyncio
+async def test_responses_client_wraps_the_same_pool_as_the_chat_path():
+    """One pool, two call paths.
+
+    The chat path reads ``litellm.aclient_session``; the Responses path
+    only ever sees the ``AsyncHTTPHandler`` we hand it. If the handler
+    held its own httpx we would be running two unrelated pools with two
+    sets of limits, and prewarm would warm only one of them.
+    """
+    fake_litellm = _FakeLiteLLMModule()
+    handler = http_client.install_shared_responses_client(fake_litellm)
+
+    assert handler is not None
+    assert handler.client is http_client._shared_client
+    assert handler.client is fake_litellm.aclient_session
+
+    await http_client.close_shared_http_client()
+
+
+@pytest.mark.asyncio
+async def test_responses_client_is_reused_not_rebuilt_per_request():
+    """``create_response`` installs on every request; rebuilding the
+    handler each time would hand LiteLLM a new object per call.
+    """
+    fake_litellm = _FakeLiteLLMModule()
+    first = http_client.install_shared_responses_client(fake_litellm)
+    second = http_client.install_shared_responses_client(fake_litellm)
+
+    assert first is second
+    assert first.client is second.client
+
+    await http_client.close_shared_http_client()
+
+
+@pytest.mark.asyncio
+async def test_responses_client_follows_a_rebuilt_shared_client(monkeypatch):
+    """When the OpenAI client library closes our httpx out from under us,
+    ``install_shared_http_client`` rebuilds it — the Responses handler
+    must bind to the replacement rather than keep serving the dead pool.
+    """
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            self.is_closed = False
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    first = http_client.install_shared_responses_client(fake_litellm)
+    assert first is not None
+    first.client.is_closed = True
+
+    second = http_client.install_shared_responses_client(fake_litellm)
+
+    assert second is not first
+    assert second.client is http_client._shared_client
+    assert second.client is not first.client
+
+
+@pytest.mark.asyncio
+async def test_close_drops_the_responses_client():
+    fake_litellm = _FakeLiteLLMModule()
+    assert http_client.install_shared_responses_client(fake_litellm) is not None
+
+    await http_client.close_shared_http_client()
+
+    assert http_client._shared_responses_client is None
 
 
 @pytest.mark.asyncio
@@ -379,3 +452,88 @@ async def test_install_after_close_clears_litellm_client_cache(monkeypatch):
 
     http_client.install_shared_http_client(fake_litellm)
     assert fake_litellm.in_memory_llm_clients_cache.cache_dict == {}
+
+
+@pytest.mark.asyncio
+async def test_responses_client_is_none_when_litellm_drops_async_http_handler(monkeypatch):
+    """Losing LiteLLM's handler must degrade to its default client, not fail the request.
+
+    The Responses path only accepts an ``AsyncHTTPHandler``. If LiteLLM ever
+    moves or removes that class, binding is impossible — the request must still
+    go out on LiteLLM's own client instead of raising into the agent turn.
+    """
+    fake_litellm = _FakeLiteLLMModule()
+    real_import = builtins.__import__
+
+    def _hide_async_http_handler(name, *args, **kwargs):
+        if name == "litellm.llms.custom_httpx.http_handler":
+            raise ImportError("AsyncHTTPHandler moved")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _hide_async_http_handler)
+
+    assert http_client.install_shared_responses_client(fake_litellm) is None
+    assert http_client._shared_responses_client is None
+    # The chat path is unaffected: the shared httpx is still installed.
+    assert fake_litellm.aclient_session is http_client._shared_client
+
+
+@pytest.mark.asyncio
+async def test_responses_handler_does_not_hand_out_the_shared_pool_for_retries():
+    """``create_client`` must stay LiteLLM's own, or one dropped connection closes the pool.
+
+    LiteLLM calls ``create_client`` again inside ``post`` to build a throwaway
+    single-connection client after a ``RemoteProtocolError``, then closes it in
+    a ``finally``. If that returned the shared client, the ``finally`` would
+    close the pool every worker is using.
+    """
+    fake_litellm = _FakeLiteLLMModule()
+    handler = http_client.install_shared_responses_client(fake_litellm)
+
+    assert handler is not None
+    retry_client = handler.create_client(timeout=httpx.Timeout(1.0, connect=1.0), event_hooks=None)
+
+    assert retry_client is not http_client._shared_client
+    await retry_client.aclose()
+    assert not http_client._shared_client.is_closed
+    await http_client.close_shared_http_client()
+
+
+@pytest.mark.asyncio
+async def test_responses_path_warns_per_request_when_it_falls_back_to_litellms_pool(monkeypatch):
+    """Degrading to LiteLLM's own pool must never be silent.
+
+    ``client=None`` does not mean "use the default we configured" — the
+    Responses handler builds its own per-provider pool with none of our limits,
+    timeouts, HTTP/2 setting or prewarm. That is the exact condition this path
+    exists to fix, so a request running that way has to say so.
+
+    Asserted on the logger rather than ``caplog``: ``EnhancedLogger`` does not
+    propagate to the root logger, so a caplog-based assertion passes whether or
+    not the warning is ever emitted.
+    """
+    from framework.llm import litellm_service
+
+    warnings: list[str] = []
+    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: None)
+    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+
+    request_client = litellm_service._install_shared_http_client_for_request(None, path="responses_api")
+
+    assert request_client is None
+    assert any("running on LiteLLM's own HTTP client" in message for message in warnings)
+
+
+@pytest.mark.asyncio
+async def test_responses_path_is_quiet_when_the_shared_client_is_in_use(monkeypatch):
+    """The warning must mark the degraded case only, or it stops meaning anything."""
+    from framework.llm import litellm_service
+
+    warnings: list[str] = []
+    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: object())
+    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+
+    request_client = litellm_service._install_shared_http_client_for_request(None, path="responses_api")
+
+    assert request_client is not None
+    assert not [message for message in warnings if "running on LiteLLM's own HTTP client" in message]

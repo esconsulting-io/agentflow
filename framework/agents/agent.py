@@ -1924,7 +1924,14 @@ class Agent(PromptMixin, Executable):
             stream_diagnostics = None
             if not chainable_response:
                 stream_diagnostics = {
-                    "open_model_stream": _trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
+                    "prepare_model_stream": _trace_diagnostic_fields(
+                        response_metadata,
+                        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                    ),
+                    "provider_stream_open": _trace_diagnostic_fields(
+                        response_metadata,
+                        _PROVIDER_STREAM_OPEN_DIAGNOSTIC,
+                    ),
                     "stream_model_response": {
                         **stream_diagnostic_fields,
                         "content_characters": len(processed_buffer),

@@ -51,7 +51,7 @@ import random
 import re
 import time
 from types import SimpleNamespace
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 from urllib.parse import urlparse
 import uuid
 import warnings
@@ -95,7 +95,7 @@ from framework.llm._prompt_cache import (
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
 )
-from framework.llm.http_client import install_shared_http_client
+from framework.llm.http_client import install_shared_http_client, install_shared_responses_client
 from framework.llm.model_registry import (
     get_canonical_model_id,
     get_model_context_window,
@@ -1053,16 +1053,52 @@ LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = (
 _litellm_any = cast(Any, litellm)
 
 
-def _install_shared_http_client_for_request(response_metadata: dict[str, Any] | None) -> None:
+def _install_shared_http_client_for_request(
+    response_metadata: dict[str, Any] | None,
+    *,
+    path: Literal["chat_completion", "responses_api"],
+) -> Any | None:
+    """Install/heal the shared HTTP client and return the client *this*
+    request will actually use, or ``None`` if it will fall back to one of
+    LiteLLM's own.
+
+    The two call paths reach the pool differently, so the span reports
+    per-path truth rather than "we installed something somewhere". The
+    chat path reads back ``litellm.aclient_session`` because that is the
+    attribute ``BaseOpenAILLM._get_async_http_client`` consults; the
+    Responses path reports the handler the caller is about to pass as
+    ``client=``, which is the only way that path sees our pool.
+    """
     with _diagnostic_span(
         response_metadata,
         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
         "http_client_setup",
         "HTTP client setup",
     ) as http_client_span:
-        shared_client = install_shared_http_client(_litellm_any)
+        if path == "responses_api":
+            request_client = install_shared_responses_client(_litellm_any)
+            if request_client is None:
+                # ``client=None`` is not "use the default we configured" — the
+                # Responses handler falls back to its own per-provider pool,
+                # which is the exact condition this whole path exists to fix,
+                # so it must not degrade quietly. Warned rather than raised:
+                # the only way to get here is LiteLLM moving AsyncHTTPHandler,
+                # and failing every request over an internal layout change
+                # turns a degradation into an outage.
+                logger.warning(
+                    "Responses API request is running on LiteLLM's own HTTP client — "
+                    "the shared pool's connection limits, timeouts, HTTP/2 setting and prewarm do not apply",
+                    event="llm.responses_shared_client_unavailable",
+                )
+        else:
+            install_shared_http_client(_litellm_any)
+            request_client = getattr(_litellm_any, "aclient_session", None)
         if http_client_span is not None:
-            http_client_span["result"] = {"shared_client_present": shared_client is not None}
+            http_client_span["result"] = {
+                "path": path,
+                "request_client_present": request_client is not None,
+            }
+        return request_client
 
 
 def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, text: str | None = None) -> int:
@@ -3489,7 +3525,10 @@ class LiteLLMService:
         # Install shared HTTP/2-enabled client on LiteLLM so all provider
         # calls reuse a single connection pool. Idempotent across service
         # instances; first caller wins and subsequent services inherit.
-        install_shared_http_client(_litellm_any)
+        # ``install_shared_responses_client`` installs the shared client too
+        # and additionally builds the handler ``create_response`` hands to
+        # ``aresponses`` — the Responses path ignores ``aclient_session``.
+        install_shared_responses_client(_litellm_any)
 
         # Cap concurrent outbound LLM calls to avoid flooding provider rate
         # limits. Sourced from config.settings so ops can tune via
@@ -4612,7 +4651,7 @@ class LiteLLMService:
         # call is a fast no-op when the client is alive; on a closed client
         # it rebuilds and clears LiteLLM's cached OpenAI clients so the next
         # ``litellm.acompletion`` doesn't reuse a dead instance.
-        _install_shared_http_client_for_request(response_metadata)
+        _install_shared_http_client_for_request(response_metadata, path="chat_completion")
 
         # Keep JSON-mode guidance out of the first system/developer slot so
         # Anthropic prompt-cache tagging still lands on the durable prompt.
@@ -6397,9 +6436,6 @@ class LiteLLMService:
         _validate_tool_support(target_model, tools)
         tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
 
-        # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
-        _install_shared_http_client_for_request(response_metadata)
-
         # Native Responses API path only (non-chaining providers returned above via
         # create_chat_completion, which owns its own key). Resolve the usage-event
         # idempotency key once here so the usage event and the request snapshot
@@ -6750,7 +6786,11 @@ class LiteLLMService:
                             # like the non-stream chat path. The slot is
                             # scoped to this single await, so retries/backoff
                             # don't pin it beyond this call.
-                            result = await _litellm_any.aresponses(**params)
+                            responses_http_client = _install_shared_http_client_for_request(
+                                response_metadata,
+                                path="responses_api",
+                            )
+                            result = await _litellm_any.aresponses(**params, client=responses_http_client)
 
                     request_duration = time.perf_counter() - request_start
                     expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
@@ -7048,9 +7088,14 @@ class LiteLLMService:
                             "Await model response",
                             input_data={"operation": "responses_api", "model": target_model},
                         ):
+                            responses_http_client = _install_shared_http_client_for_request(
+                                response_metadata,
+                                path="responses_api",
+                            )
                             raw_stream = await _litellm_any.aresponses(
                                 **params,
                                 num_retries=0,
+                                client=responses_http_client,
                             )
 
                         request_duration = time.perf_counter() - request_start

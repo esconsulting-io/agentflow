@@ -1687,6 +1687,99 @@ class TestCreateResponse:
             )
 
     @pytest.mark.asyncio
+    async def test_non_stream_response_uses_the_shared_handler_selected_after_governance(self):
+        """Credential/capacity waits must not leave the provider call holding a stale handler."""
+        service = LiteLLMService()
+        stale_handler = object()
+        current_handler = {"value": stale_handler}
+        replacement_handler = object()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output_text="ok",
+            output=[],
+            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+        )
+
+        async def resolve_governance(*_args, **_kwargs):
+            current_handler["value"] = replacement_handler
+            return SimpleNamespace(
+                credentials=SimpleNamespace(params={}),
+                budget_reservations=SimpleNamespace(has_reservations=False),
+            )
+
+        with (
+            mocked_non_stream_responses(fake_result) as mock_litellm,
+            patch(
+                "framework.llm.litellm_service._resolve_litellm_credentials_with_governance",
+                new=resolve_governance,
+            ),
+            patch(
+                "framework.llm.litellm_service._install_shared_http_client_for_request",
+                side_effect=lambda *_args, **_kwargs: current_handler["value"],
+            ),
+        ):
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+            )
+
+        assert mock_litellm.aresponses.call_args.kwargs["client"] is replacement_handler
+
+    @pytest.mark.asyncio
+    async def test_stream_retry_reacquires_the_shared_responses_handler(self):
+        """A pool rebuilt after one failed open must be used by the next provider attempt."""
+        service = LiteLLMService()
+        first_handler = object()
+        current_handler = {"value": first_handler}
+        replacement_handler = object()
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_test", output=[]),
+            )
+
+        async def reopen_after_pool_rebuild(open_fn, *, response_metadata=None):  # noqa: ARG001
+            try:
+                return await open_fn()
+            except OSError:
+                current_handler["value"] = replacement_handler
+                return await open_fn()
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch.object(service, "_open_stream_with_retry", new=reopen_after_pool_rebuild),
+            patch(
+                "framework.llm.litellm_service._install_shared_http_client_for_request",
+                side_effect=lambda *_args, **_kwargs: current_handler["value"],
+            ),
+        ):
+            mock_litellm.aresponses = AsyncMock(side_effect=[OSError("connection dropped"), fake_stream()])
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+        assert [call.kwargs["client"] for call in mock_litellm.aresponses.call_args_list] == [
+            first_handler,
+            replacement_handler,
+        ]
+
+    @pytest.mark.asyncio
     async def test_max_tokens_maps_to_max_output_tokens_on_responses_path(self):
         """max_tokens becomes max_output_tokens on the aresponses() path; None sends no cap."""
         service = LiteLLMService()

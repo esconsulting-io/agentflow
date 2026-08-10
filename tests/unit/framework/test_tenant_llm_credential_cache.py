@@ -67,7 +67,7 @@ def _stub_resolver(monkeypatch, *, params_by_tenant: dict[str, dict[str, str]]) 
 
 
 def _credential_span(response_metadata: dict) -> dict:
-    spans = response_metadata["_trace_diagnostics"]["open_model_stream"]["spans"]
+    spans = response_metadata["_trace_diagnostics"]["prepare_model_stream"]["spans"]
     credential_spans = [span for span in spans if span["name"] == "credential_lookup"]
     assert len(credential_spans) == 1, f"expected exactly one credential_lookup span, got {len(credential_spans)}"
     return credential_spans[0]
