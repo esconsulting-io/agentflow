@@ -101,6 +101,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
@@ -2292,7 +2293,7 @@ async def process_artifact_goal_follow_up_job(
 def _is_cancelled_result(result: Any) -> bool:
     return isinstance(result, dict) and (
         result.get("cancelled") is True
-        or result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        or result.get("terminal_outcome") in {TERMINAL_OUTCOME_USER_STOPPED, TERMINAL_OUTCOME_BLOCKED}
         or result.get("error_type") == "OperationCancelled"
     )
 

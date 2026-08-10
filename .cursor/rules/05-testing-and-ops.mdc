@@ -74,6 +74,7 @@ marked `<!-- ci-test-report -->`.
 - **Tests of test source**: using `inspect.getsource()` or text matching to infer whether another test is meaningful
 - **Wall-clock correctness tests**: using real sleeps or elapsed-time thresholds when a clock, waiter, or backoff seam can be controlled
 - **Manual programs under `tests/`**: CLI diagnostics and live readiness reports belong under `scripts/manual/`
+- **Local-state passthroughs**: asserting an in-memory field or helper return without asserting the consumer-visible event, persisted status, or scored taxonomy operators see (these stay green while production mislabels)
 
 ### ALWAYS Write These Tests
 - **Business logic tests**: validate state changes and workflows
@@ -94,6 +95,7 @@ marked `<!-- ci-test-report -->`.
   automated mutation gate exists.
 - **Static lint scope**: a small repository-policy scan may guard conventions, but it never substitutes for execution
   coverage of the same runtime contract.
+- **Contract-to-consumer regressions**: when a label/status crosses boundaries (e.g. cancel reason → root END → eval status → judge failure), assert the boundary that failed in production, not only the first helper that set a field
 - **Deterministic time tests**: configure retry, timeout, and polling seams to complete without real waiting
 - **Blocking-gate tests**: selected CI tests either execute their contract or fail prerequisite setup; they do not become runtime skips
 - **Exact-contract tests**: when changing schemas, models, migrations, or service boundaries, include rejection tests

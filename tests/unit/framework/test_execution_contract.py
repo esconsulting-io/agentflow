@@ -5,6 +5,7 @@ from framework.database.base import (
     is_trace_phase_response_part_type,
 )
 from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -91,6 +92,7 @@ def test_validate_execution_status_rejects_processing_for_conversation_parts():
     [
         (TERMINAL_OUTCOME_QUESTION_TIMEOUT, "completed"),
         (TERMINAL_OUTCOME_USER_STOPPED, "cancelled"),
+        (TERMINAL_OUTCOME_BLOCKED, "cancelled"),
         (TERMINAL_OUTCOME_EXECUTION_TIMEOUT, "failed"),
     ],
 )

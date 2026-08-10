@@ -19,6 +19,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import GuardrailExecutionPlan, GuardrailRuntime
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy, TenantModelPolicyError
 
 pytestmark = pytest.mark.unit
@@ -1128,6 +1129,40 @@ async def test_policy_native_does_not_retry_timeouts_or_cancellation(monkeypatch
 
     call_guardrail_model.assert_awaited_once()
     metric.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_cancels_all_target_calls_as_blocked(monkeypatch) -> None:
+    """Guardrail apply must cancel with terminal_outcome=blocked, not user_stopped.
+
+    Without this kwarg, Executable labels the root END as user_stopped and eval
+    scores empty guardrail stops as agent failures (CORE-100 research/refuse).
+    """
+    cancel = AsyncMock(return_value=True)
+    monkeypatch.setattr(prompt_guardrails, "_target_is_latest_visible_user", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", cancel)
+    monkeypatch.setattr(prompt_guardrails, "wait_for_call_inactive", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "_replace_or_insert_blocked_assistant_part", AsyncMock(return_value=True))
+    monkeypatch.setattr(prompt_guardrails, "_claim_prompt_guardrail_block_application", AsyncMock(return_value=True))
+
+    job = replace(_job(), variant_targets=(("call_2", 3),))
+    outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
+
+    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert cancel.await_args_list == [
+        call(
+            "call_1",
+            tenant=job.tenant,
+            user_id=job.user_id,
+            terminal_outcome=TERMINAL_OUTCOME_BLOCKED,
+        ),
+        call(
+            "call_2",
+            tenant=job.tenant,
+            user_id=job.user_id,
+            terminal_outcome=TERMINAL_OUTCOME_BLOCKED,
+        ),
+    ]
 
 
 @pytest.mark.asyncio

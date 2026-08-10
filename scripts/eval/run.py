@@ -1101,6 +1101,7 @@ async def _replay_turn(
     total_cost = 0.0
     model_used = model or ""
     error_msg: str | None = None
+    blocked = False
     events: list[dict] = []
     returned_conversation_id = conversation_id
 
@@ -1163,7 +1164,9 @@ async def _replay_turn(
                             content = content or {}
                             if isinstance(content, dict):
                                 result = content.get("result", "")
-                                if isinstance(result, str) and result:
+                                if isinstance(result, dict) and result.get("terminal_outcome") == "blocked":
+                                    blocked = True
+                                elif isinstance(result, str) and result:
                                     response_text = result
                                 tokens_in = content.get("input_tokens", 0) or 0
                                 tokens_out = content.get("output_tokens", 0) or 0
@@ -1225,8 +1228,8 @@ async def _replay_turn(
         tokens_out=tokens_out,
         model=model_used,
         tag=tag,
-        status="crash" if (error_msg and not response_text) else tag,
-        error=error_msg,
+        status="blocked" if blocked else "crash" if (error_msg and not response_text) else tag,
+        error="blocked" if blocked else error_msg,
         conversation_id=returned_conversation_id,
         message_id=message_id,
         events=events,

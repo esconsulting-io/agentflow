@@ -28,7 +28,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
-    TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
@@ -352,8 +351,9 @@ def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, A
         return None
     call_id, _, event_root_call_id = event_call_ids(event)
     effective_root_call_id = root_call_id or event_root_call_id
+    metadata_outcome, _status = terminal_outcome_from_metadata(event_metadata(event))
     return {
-        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+        "terminal_outcome": metadata_outcome,
         "call_id": call_id,
         "root_call_id": effective_root_call_id,
     }

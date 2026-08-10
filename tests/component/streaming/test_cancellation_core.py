@@ -24,6 +24,7 @@ from framework.cancellation import (
     register_call,
     wait_for_call_inactive,
 )
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED
 
 pytestmark = [pytest.mark.core, pytest.mark.slow]
 
@@ -244,24 +245,98 @@ class TestCancellationCore:
     async def test_distributed_cancellation_poll_survives_transient_redis_error(self, monkeypatch):
         attempts = 0
 
-        async def _is_distributed_cancelled(_call_id, _generation=None):
+        async def _distributed_cancel_outcome(_call_id, _generation=None):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
                 raise RuntimeError("redis blip")
-            return True
+            return TERMINAL_OUTCOME_USER_STOPPED
 
         async def _fast_sleep(_seconds):
             return None
 
-        monkeypatch.setattr(cancellation_module, "_is_distributed_cancelled", _is_distributed_cancelled)
+        monkeypatch.setattr(cancellation_module, "_distributed_cancel_outcome", _distributed_cancel_outcome)
         monkeypatch.setattr(cancellation_module.asyncio, "sleep", _fast_sleep)
 
         token = asyncio.Event()
+        ACTIVE_CALLS["call-after-blip"] = cancellation_module._ActiveCall(
+            token=token,
+            registered_at=0,
+            tenant=None,
+            user_id=None,
+        )
         await cancellation_module._poll_distributed_cancel("call-after-blip", token)
 
         assert token.is_set()
         assert attempts == 2
+
+    @pytest.mark.asyncio
+    async def test_remote_blocked_cancel_preserves_terminal_outcome_on_receiving_worker(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        await redis.setex(
+            cancellation_module._active_key("remote-blocked"),
+            3600,
+            json.dumps({"tenant": "tenant-a", "user_id": "user-a", "generation": "gen-a"}),
+        )
+
+        assert (
+            await cancel_call(
+                "remote-blocked",
+                tenant="tenant-a",
+                user_id="user-a",
+                terminal_outcome=TERMINAL_OUTCOME_BLOCKED,
+            )
+            is True
+        )
+
+        token = asyncio.Event()
+        ACTIVE_CALLS["remote-blocked"] = cancellation_module._ActiveCall(
+            token=token,
+            registered_at=0,
+            tenant="tenant-a",
+            user_id="user-a",
+            generation="gen-a",
+        )
+        await cancellation_module._poll_distributed_cancel("remote-blocked", token, "gen-a")
+
+        assert token.is_set()
+        assert OperationCancelled("remote-blocked").terminal_outcome == TERMINAL_OUTCOME_BLOCKED
+
+    @pytest.mark.asyncio
+    async def test_legacy_generation_only_cancel_marker_remains_user_stopped(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        await redis.setex(cancellation_module._cancel_key("legacy-cancel"), 3600, "gen-a")
+
+        assert (
+            await cancellation_module._distributed_cancel_outcome("legacy-cancel", "gen-a")
+            == TERMINAL_OUTCOME_USER_STOPPED
+        )
+
+    @pytest.mark.asyncio
+    async def test_malformed_distributed_terminal_outcome_does_not_cancel(self, monkeypatch):
+        redis = _FakeRedis()
+
+        async def _get_redis():
+            return redis
+
+        monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
+        await redis.setex(
+            cancellation_module._cancel_key("bad-outcome"),
+            3600,
+            json.dumps({"generation": "gen-a", "terminal_outcome": "not-a-contract-outcome"}),
+        )
+
+        assert await cancellation_module._distributed_cancel_outcome("bad-outcome", "gen-a") is None
 
     @pytest.mark.asyncio
     async def test_remote_cancel_returns_false_when_distributed_delivery_fails(self, monkeypatch):
@@ -307,7 +382,11 @@ class TestCancellationCore:
 
         monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
 
-        await redis.setex(cancellation_module._cancel_key("call-reused"), 3600, "old-generation")
+        await redis.setex(
+            cancellation_module._cancel_key("call-reused"),
+            3600,
+            json.dumps({"generation": "old-generation", "terminal_outcome": TERMINAL_OUTCOME_BLOCKED}),
+        )
         token = await register_call("call-reused", tenant="tenant-a", user_id="user-a")
 
         try:

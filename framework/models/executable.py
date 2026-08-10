@@ -32,7 +32,6 @@ from framework.services.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.services.execution_contract import (
-    TERMINAL_OUTCOME_USER_STOPPED,
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
     validate_terminal_outcome,
@@ -944,10 +943,11 @@ class Executable(ABC):
             if success:
                 self.success_count += 1
 
-        except OperationCancelled:
+        except OperationCancelled as cancelled:
             success = False
             execution_status = "cancelled"
             final_result = None
+            cancel_outcome = cancelled.terminal_outcome
             terminal_error_type = "OperationCancelled"
             terminal_error_message = "Operation cancelled by user request"
 
@@ -977,7 +977,7 @@ class Executable(ABC):
                         seq=context.next_seq(),
                         extra_metadata={
                             "cancelled": True,
-                            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                            "terminal_outcome": cancel_outcome,
                         },
                         status="cancelled",
                     )
@@ -990,13 +990,13 @@ class Executable(ABC):
                 result={
                     "cancelled": True,
                     "status": "cancelled",
-                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                    "terminal_outcome": cancel_outcome,
                 },
                 parent_call_id=parent_call_id,
                 root_call_id=context.root_call_id,
                 metadata=(context.metadata or EventMetadata(content_type="json"))
                 .with_content_type("json")
-                .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
+                .with_terminal_outcome(cancel_outcome, execution_status="cancelled"),
                 seq=context.next_seq(),
             )
             return

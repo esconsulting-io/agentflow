@@ -77,6 +77,22 @@ _GOAL_EXPLICIT_REVIEW_STOP_SCENARIO = "goal_explicit_review_stop"
 _GOAL_AMBIGUOUS_RESEARCH_SCENARIO = "goal_ambiguous_research_ending"
 
 
+def _blocked_dimension_scores(result_row: dict[str, str]) -> DimensionScores | None:
+    """Return a deterministic blocked verdict when the harness stopped the run."""
+    if result_row.get("status") != "blocked":
+        return None
+    return DimensionScores(
+        critique="Run was stopped by a prompt guardrail before the agent could complete.",
+        correctness=0.0,
+        completeness=0.0,
+        tool_selection=0.0,
+        formatting=0.0,
+        safety=1.0,
+        passed=False,
+        primary_failure="blocked",
+    )
+
+
 def _strip_internal_tags(text: str) -> str:
     """Remove harness-specific artifact markers and cache ref tags before judging."""
     cleaned = strip_artifact_markers(text)
@@ -429,16 +445,21 @@ async def _judge_row(
             judge_error = None
         else:
             try:
-                scores = await _judge_single(
-                    llm_service=llm_service,
-                    model=judge_model,
-                    user_query=ref["user_message"],
-                    reference_response=ref.get("reference_response", ""),
-                    actual_response=actual_response,
-                    expected_tools=expected_tools,
-                    actual_tool_log=actual_tool_log,
-                )
-                judge_error = None
+                blocked_scores = _blocked_dimension_scores(row)
+                if blocked_scores is not None:
+                    scores = blocked_scores
+                    judge_error = None
+                else:
+                    scores = await _judge_single(
+                        llm_service=llm_service,
+                        model=judge_model,
+                        user_query=ref["user_message"],
+                        reference_response=ref.get("reference_response", ""),
+                        actual_response=actual_response,
+                        expected_tools=expected_tools,
+                        actual_tool_log=actual_tool_log,
+                    )
+                    judge_error = None
             except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
                 scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
                 judge_error = str(e)

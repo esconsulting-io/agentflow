@@ -18,6 +18,7 @@ PRIMARY_FAILURE_TAXONOMY = {
     "provider_unavailable": (
         "Reasonable tools were used but an external provider rejected the request (quota/billing/auth)"
     ),
+    "blocked": "Run was stopped by a prompt guardrail before the agent could complete",
     "crash": "Agent returned an error or empty response",
     "none": "No failure; the turn passed",
 }
