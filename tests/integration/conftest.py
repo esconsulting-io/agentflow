@@ -1,8 +1,8 @@
-"""Isolated PostgreSQL fixtures for ownership integration tests."""
+"""PostgreSQL prerequisites and isolated tenant fixtures for integration tests."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 import os
 import uuid
 
@@ -10,10 +10,53 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.connection import (
+    _tenant_database_registry,
+    get_current_tenant,
+    get_database,
+    set_current_tenant,
+    tenant_context,
+)
 from framework.database.tenant_provisioning import TenantProvisioner
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
+
+
+_MISSING_DATABASE_PREREQUISITE = (
+    "Prerequisite missing: this test runs against a live PostgreSQL tenant database, so it needs "
+    "both DATABASE_URL and TENANT. Not set: {missing}. Start Postgres (CI uses pgvector/pgvector:pg16 "
+    "— see .github/workflows/ci.yml), then run "
+    "`DATABASE_URL=postgresql+asyncpg://<user>:<pass>@<host>:<port>/<db> TENANT=<tenant> "
+    "uv run alembic upgrade head` before re-running the integration gate."
+)
+
+
+@pytest.fixture
+def requires_database() -> Iterator[str]:
+    """Declare the live-Postgres prerequisite, and bind the tenant the test writes through.
+
+    Two things this makes explicit that were previously ambient. First, without
+    ``DATABASE_URL`` the first ``get_database()`` call raises a bare
+    ``RuntimeError: DATABASE_URL environment variable is required but not set.``
+    from deep inside the connection layer, which reads like a product bug rather
+    than a missing prerequisite. Second, tenant-scoped writes need a bound tenant
+    contextvar; ``tests/component/conftest.py`` supplies one autouse for every
+    component test, so tests written there inherit it invisibly and break when
+    read or moved anywhere else.
+
+    This fails and never skips: per ``.cursor/rules/05-testing-and-ops.mdc`` a
+    selected test either executes its contract or fails prerequisite setup.
+    """
+    missing = [name for name in ("DATABASE_URL", "TENANT") if not os.getenv(name)]
+    if missing:
+        pytest.fail(_MISSING_DATABASE_PREREQUISITE.format(missing=", ".join(missing)))
+
+    previous_tenant = get_current_tenant()
+    set_current_tenant(os.environ["TENANT"])
+    try:
+        yield os.environ["DATABASE_URL"]
+    finally:
+        set_current_tenant(previous_tenant)
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
