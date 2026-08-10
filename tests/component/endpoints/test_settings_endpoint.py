@@ -388,7 +388,7 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
             "followUpEnabled",
             "titleRegenerationInterval",
         },
-        "personalization": {"aboutUser"},
+        "personalization": {"aboutUser", "nickname", "role", "location"},
         "appearance": {"chatBackgroundCss"},
         "capabilities": {"memoryEnabled"},
         "model": {

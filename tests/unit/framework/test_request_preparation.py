@@ -416,3 +416,27 @@ def test_browser_location_absent_when_not_provided():
         session_context={"page": {"page_id": "x"}},
     )
     assert context.browser_location is None
+
+
+def test_build_request_context_extracts_personalization_profile_fields():
+    context = _build_request_context(
+        current_user=_user(),
+        user_settings={
+            "capabilities": {"memoryEnabled": True},
+            "personalization": {
+                "aboutUser": "Works on enterprise sales",
+                "nickname": "Ace",
+                "role": "Head of Sales",
+                "location": "Remote (EU)",
+            },
+        },
+        client_timezone="America/New_York",
+        user_profile=RequestUserProfile(title="Account Executive", is_manager=True),
+    )
+
+    assert context.personalization == {
+        "aboutUser": "Works on enterprise sales",
+        "nickname": "Ace",
+        "role": "Head of Sales",
+        "location": "Remote (EU)",
+    }

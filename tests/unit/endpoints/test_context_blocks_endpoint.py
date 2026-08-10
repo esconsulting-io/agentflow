@@ -239,7 +239,10 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert all(call["knowledge_bases"] == ["kb-a", "kb-b"] for call in build_calls)
     # User identity context is always provided; the agent's about_user block
     # assignment decides whether it renders. Response shaping is agent-owned.
-    assert all(call["personalization"] == {"aboutUser": "Sales leader"} for call in build_calls)
+    assert all(
+        call["personalization"] == {"aboutUser": "Sales leader", "nickname": "", "role": "", "location": ""}
+        for call in build_calls
+    )
     assert all(call["available_tool_names"] == frozenset({"load_wiki", "retrieval"}) for call in build_calls)
 
     by_name = {block["name"]: block for block in result["blocks"]}

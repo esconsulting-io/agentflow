@@ -58,6 +58,26 @@ def _patch(settings: dict[str, Any]) -> SettingsPatch:
     return SettingsPatch.model_validate(settings)
 
 
+def test_personalization_patch_accepts_structured_profile_fields():
+    patch = _patch(
+        {
+            "personalization": {
+                "aboutUser": "CSM leader",
+                "nickname": "Jay",
+                "role": "Head of Sales",
+                "location": "Austin",
+            }
+        }
+    )
+    dumped = patch.to_update_dict()["personalization"]
+    assert dumped == {
+        "aboutUser": "CSM leader",
+        "nickname": "Jay",
+        "role": "Head of Sales",
+        "location": "Austin",
+    }
+
+
 def test_defaults_include_portable_client_and_memory_preferences():
     assert DEFAULT_SETTINGS["general"]["showReasoning"] is True
     assert DEFAULT_SETTINGS["capabilities"]["memoryEnabled"] is True
@@ -118,12 +138,27 @@ async def test_update_user_settings_writes_typed_patch(monkeypatch):
         "invalidate_user_prompt_block_cache",
         lambda **kwargs: invalidations.append(kwargs),
     )
-    service, database = await _make_service(monkeypatch, override={"personalization": {"aboutUser": "old"}})
+    service, database = await _make_service(
+        monkeypatch,
+        override={
+            "personalization": {
+                "aboutUser": "old",
+                "nickname": "Old Nickname",
+                "role": "Old Role",
+                "location": "Old Location",
+            }
+        },
+    )
 
     selected_chat_agent_id = str(uuid4())
     patch = _patch(
         {
-            "personalization": {"aboutUser": "new"},
+            "personalization": {
+                "aboutUser": "new",
+                "nickname": "Ace",
+                "role": "Head of Sales",
+                "location": "Austin",
+            },
             "general": {"showReasoning": False},
             "model": {"selectedChatAgentId": selected_chat_agent_id},
         }
@@ -136,6 +171,9 @@ async def test_update_user_settings_writes_typed_patch(monkeypatch):
     assert database.upserts == [("user-1", patch.to_update_dict())]
     assert database.get_calls == 2
     assert current["personalization"]["aboutUser"] == "new"
+    assert current["personalization"]["nickname"] == "Ace"
+    assert current["personalization"]["role"] == "Head of Sales"
+    assert current["personalization"]["location"] == "Austin"
     assert current["model"]["selectedChatAgentId"] == selected_chat_agent_id
     assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
 

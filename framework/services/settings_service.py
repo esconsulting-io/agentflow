@@ -37,6 +37,9 @@ class GeneralSettingsPatch(_SettingsSectionPatch):
 
 class PersonalizationSettingsPatch(_SettingsSectionPatch):
     about_user: str = Field(default=DEFAULT_PERSONALIZATION["aboutUser"], alias="aboutUser")
+    nickname: str = Field(default=DEFAULT_PERSONALIZATION["nickname"], alias="nickname")
+    role: str = Field(default=DEFAULT_PERSONALIZATION["role"], alias="role")
+    location: str = Field(default=DEFAULT_PERSONALIZATION["location"], alias="location")
 
     @model_validator(mode="before")
     @classmethod
@@ -115,6 +118,9 @@ class GeneralSettings(_SettingsSectionPatch):
 
 class PersonalizationSettings(_SettingsSectionPatch):
     about_user: str = Field(alias="aboutUser")
+    nickname: str = Field(alias="nickname")
+    role: str = Field(alias="role")
+    location: str = Field(alias="location")
 
     @model_validator(mode="before")
     @classmethod

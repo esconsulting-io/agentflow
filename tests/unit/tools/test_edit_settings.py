@@ -139,6 +139,7 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
     updated = deepcopy(DEFAULT_SETTINGS)
     updated["general"]["showReasoning"] = False
     updated["appearance"]["chatBackgroundCss"] = "linear-gradient(red, blue)"
+    updated["personalization"].update({"nickname": "Ace", "role": "Head of Sales", "location": "Austin"})
     update_user_settings = AsyncMock(return_value=updated)
     service = SimpleNamespace(update_user_settings=update_user_settings)
     get_database = AsyncMock()
@@ -150,6 +151,9 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
         changes=[
             _change("general.showReasoning", False),
             _change("appearance.chatBackgroundCss", "linear-gradient(red, blue)"),
+            _change("personalization.nickname", "Ace"),
+            _change("personalization.role", "Head of Sales"),
+            _change("personalization.location", "Austin"),
         ],
         runtime=_runtime(user_id=user_id),
     )
@@ -160,6 +164,9 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
         "values": [
             {"path": "general.showReasoning", "value": False},
             {"path": "appearance.chatBackgroundCss", "value": "linear-gradient(red, blue)"},
+            {"path": "personalization.nickname", "value": "Ace"},
+            {"path": "personalization.role", "value": "Head of Sales"},
+            {"path": "personalization.location", "value": "Austin"},
         ],
     }
     update_user_settings.assert_awaited_once()
@@ -169,6 +176,7 @@ async def test_user_scope_updates_only_authenticated_users_canonical_settings(
     assert patch.to_update_dict() == {
         "general": {"showReasoning": False},
         "appearance": {"chatBackgroundCss": "linear-gradient(red, blue)"},
+        "personalization": {"nickname": "Ace", "role": "Head of Sales", "location": "Austin"},
     }
     get_database.assert_not_awaited()
 

@@ -13,9 +13,11 @@ DEFAULT_VERBOSITY: Final[str] = "medium"
 # User-level personalization is identity context only. Response shaping
 # (voice / style / verbosity / custom instructions) is agent-owned: the
 # ``agents`` table columns are the single source, overridable per call.
-DEFAULT_PERSONALIZATION: Final[dict[str, str]] = {
-    "aboutUser": "",
-}
+# One canonical field list drives the default shape, normalization,
+# validation, and extraction below.
+_PERSONALIZATION_FIELDS: Final[tuple[str, ...]] = ("aboutUser", "nickname", "role", "location")
+
+DEFAULT_PERSONALIZATION: Final[dict[str, str]] = dict.fromkeys(_PERSONALIZATION_FIELDS, "")
 
 DEFAULT_SUB_AGENT_VERBOSITY: Final[str] = "low"
 
@@ -100,9 +102,16 @@ def normalize_personalization_update(personalization: Any) -> dict[str, Any]:
         return {}
 
     normalized: dict[str, Any] = {}
-    if "aboutUser" in personalization:
-        value = personalization.get("aboutUser")
-        normalized["aboutUser"] = value.strip() if isinstance(value, str) else ""
+    for field in _PERSONALIZATION_FIELDS:
+        if field not in personalization:
+            continue
+        value = personalization.get(field)
+        if not isinstance(value, str):
+            normalized[field] = ""
+        elif field == "aboutUser":
+            normalized[field] = value.strip()
+        else:
+            normalized[field] = value
 
     return normalized
 
@@ -119,11 +128,16 @@ def validate_personalization_update(personalization: Any) -> dict[str, Any]:
             "Response shaping (voice, style, verbosity, custom instructions) is configured per agent."
         )
 
-    validated = dict(personalization)
-    if "aboutUser" in validated and not isinstance(validated["aboutUser"], str):
-        raise ValueError("settings.personalization.aboutUser must be a string")
+    for field in _PERSONALIZATION_FIELDS:
+        if field not in personalization:
+            continue
+        value = personalization[field]
+        if not isinstance(value, str):
+            raise ValueError(f"settings.personalization.{field} must be a string")
+        if field != "aboutUser" and value != value.strip():
+            raise ValueError(f"settings.personalization.{field} must not have surrounding whitespace")
 
-    return normalize_personalization_update(validated)
+    return normalize_personalization_update(personalization)
 
 
 def personalization_cache_scope_key(personalization: Any) -> str | None:
@@ -132,7 +146,7 @@ def personalization_cache_scope_key(personalization: Any) -> str | None:
         return None
 
     normalized = normalize_personalization_update(personalization)
-    serialized = json.dumps({"aboutUser": normalized.get("aboutUser") or ""}, sort_keys=True, separators=(",", ":"))
+    serialized = json.dumps({"aboutUser": normalized.get("aboutUser") or ""}, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 
 
@@ -143,8 +157,7 @@ def extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | N
         return None
 
     normalized = normalize_personalization_update(personalization)
-    about_user = normalized.get("aboutUser")
-    return {"aboutUser": about_user if isinstance(about_user, str) else ""}
+    return {field: normalized.get(field, "") for field in _PERSONALIZATION_FIELDS}
 
 
 def voice_label_and_description(voice: str) -> tuple[str, str] | None:

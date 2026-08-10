@@ -9,6 +9,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.personalization import (
     extract_personalization,
     normalize_personalization_update,
+    personalization_cache_scope_key,
     validate_personalization_update,
 )
 from framework.prompts.block_registry import prompt_block_registry
@@ -17,7 +18,7 @@ from prompts.dynamic.about_user.PROMPT import render
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def test_personalization_normalizer_keeps_about_user_only():
+def test_personalization_normalizer_strips_about_user():
     normalized = normalize_personalization_update({"aboutUser": " CSM leader "})
 
     assert normalized == {"aboutUser": "CSM leader"}
@@ -34,8 +35,51 @@ def test_personalization_update_rejects_agent_owned_response_shaping_keys():
 def test_extract_personalization_returns_identity_context_only():
     personalization = extract_personalization({"personalization": {"aboutUser": "CSM leader"}})
 
-    assert personalization == {"aboutUser": "CSM leader"}
+    assert personalization == {"aboutUser": "CSM leader", "nickname": "", "role": "", "location": ""}
     assert extract_personalization({}) is None
+
+
+def test_personalization_profile_fields_round_trip():
+    """The structured profile fields are accepted and surfaced by extraction."""
+    validated = validate_personalization_update({"nickname": "Jay", "role": "Head of Sales", "location": "Austin, TX"})
+    assert validated == {"nickname": "Jay", "role": "Head of Sales", "location": "Austin, TX"}
+
+    extracted = extract_personalization(
+        {
+            "personalization": {
+                "aboutUser": "CSM leader",
+                "nickname": "Jay",
+                "role": "Head of Sales",
+                "location": "Austin",
+            }
+        }
+    )
+    assert extracted == {"aboutUser": "CSM leader", "nickname": "Jay", "role": "Head of Sales", "location": "Austin"}
+
+
+def test_personalization_update_rejects_unknown_key():
+    with pytest.raises(ValueError, match="Unsupported personalization setting"):
+        validate_personalization_update({"pronouns": "they/them"})
+
+
+def test_personalization_update_rejects_non_string_profile_field():
+    with pytest.raises(ValueError, match="settings.personalization.role must be a string"):
+        validate_personalization_update({"role": 42})
+
+
+@pytest.mark.parametrize("field", ["nickname", "role", "location"])
+def test_personalization_update_rejects_surrounding_whitespace(field: str):
+    with pytest.raises(ValueError, match="must not have surrounding whitespace"):
+        validate_personalization_update({field: " value "})
+
+
+def test_about_user_cache_scope_ignores_unrelated_profile_fields():
+    base = {"aboutUser": "CSM leader", "nickname": "", "role": "", "location": ""}
+    base_key = personalization_cache_scope_key(base)
+
+    assert base_key
+    for field in ("nickname", "role", "location"):
+        assert personalization_cache_scope_key({**base, field: "changed"}) == base_key
 
 
 @pytest.mark.asyncio

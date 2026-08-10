@@ -693,22 +693,36 @@ class PromptMixin:
         user_session_parts: list[str] = []
         memory_parts: list[str] = []
 
+        personalization = request_context.personalization or {}
+        personalization_nickname = personalization.get("nickname", "")
+        personalization_role = personalization.get("role", "")
+        personalization_location = personalization.get("location", "")
+
         context_lines: list[str] = []
         if request_context.user_name:
             context_lines.append(f"Name: {escape(request_context.user_name)}")
+        if personalization_nickname:
+            context_lines.append(f"Nickname: {escape(personalization_nickname)}")
         if request_context.user_email:
             context_lines.append(f"Email: {escape(request_context.user_email)}")
         if request_context.user_company:
             context_lines.append(f"Company: {escape(request_context.user_company)}")
-        if request_context.user_title:
-            context_lines.append(f"Title: {escape(request_context.user_title)}")
+        # One unified Role line: a self-declared role takes precedence over the
+        # Core-API job title, labeled Role: in both cases for tenant consistency.
+        role_value = personalization_role or request_context.user_title
+        if role_value:
+            context_lines.append(f"Role: {escape(role_value)}")
         if request_context.user_department:
             context_lines.append(f"Department: {escape(request_context.user_department)}")
         if request_context.user_is_manager:
-            context_lines.append("Role: Manager")
+            context_lines.append("Manages a team: Yes")
         if request_context.user_timezone:
             context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
-        if request_context.browser_location:
+        if personalization_location:
+            # A self-declared location takes precedence over the browser's
+            # coarse city/region/country; only one Location line is rendered.
+            context_lines.append(f"Location: {escape(personalization_location)}")
+        elif request_context.browser_location:
             location_parts = [
                 escape(str(request_context.browser_location[key]))
                 for key in ("city", "region", "country")
