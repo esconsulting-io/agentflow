@@ -8,6 +8,7 @@ without it and must capture nothing.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from types import SimpleNamespace
 
@@ -39,10 +40,10 @@ _MESSAGES = [
 ]
 
 
-async def _record() -> bool:
+async def _record(*, context: SimpleNamespace | None = None) -> bool:
     return await snapshot_service.record_llm_request_snapshot(
         tenant_id="tenant_a",
-        context=SimpleNamespace(call_id="call_1"),
+        context=context or SimpleNamespace(call_id="call_1"),
         usage_event_key="uek_1",
         messages=_MESSAGES,
         tools=None,
@@ -69,3 +70,53 @@ async def test_snapshot_captured_when_debug_flag_set(_recording_enqueue):
     handler, payload = _recording_enqueue[0]
     assert payload["usage_event_key"] == "uek_1"
     assert payload["call_id"] == "call_1"
+
+
+@pytest.mark.asyncio
+async def test_scoped_sub_agent_capture_is_skipped_until_scope_is_persisted(_recording_enqueue):
+    token = request_debug_capture.set(True)
+    try:
+        context = SimpleNamespace(call_id="call_child", parent_call_id="call_parent", conversation_id="conv_1")
+        assert await _record(context=context) is False
+    finally:
+        request_debug_capture.reset(token)
+
+    assert _recording_enqueue == []
+
+
+@pytest.mark.asyncio
+async def test_capture_rebuild_timeout_returns_unknown(monkeypatch):
+    async def _slow_rebuild(_conversation_id):
+        await asyncio.sleep(0.01)
+        return []
+
+    import framework.agents.history_rebuilder as history_rebuilder
+
+    monkeypatch.setattr(history_rebuilder, "rebuild", _slow_rebuild)
+    monkeypatch.setattr(snapshot_service, "_CAPTURE_REBUILD_TIMEOUT_S", 0.001)
+
+    assert (
+        await snapshot_service._rebuild_matched_at_capture(
+            conversation_id="conv_1", system_prefix=[], messages_hash=b"not-a-match"
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("matched_at_capture", "matches_now", "expected"),
+    [
+        (None, True, "unknown"),
+        (None, False, "unknown"),
+        (True, False, "conversation_advanced"),
+        (False, True, "mismatch_at_capture"),
+    ],
+)
+def test_snapshot_fidelity_does_not_turn_unknown_into_conversation_advanced(matched_at_capture, matches_now, expected):
+    assert (
+        snapshot_service._snapshot_fidelity(
+            matched_at_capture=matched_at_capture,
+            matches_now=matches_now,
+        )
+        == expected
+    )

@@ -77,7 +77,8 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 messages_hash="123",
                 reconstructed_messages=[{"role": "system", "content": "Be useful"}],
                 reconstructed_messages_hash="123",
-                messages_hash_matches=True,
+                rebuild_hash_matched_at_capture=True,
+                fidelity="verified_at_capture",
             )
         }
 

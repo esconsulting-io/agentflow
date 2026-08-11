@@ -5031,34 +5031,28 @@ class LiteLLMService:
             },
         )
 
-        # Durable request-input snapshot, enqueued off the critical path (the
-        # provider call is already committed past preflight here). Shares
-        # ``usage_event_key`` / ``call_id`` with the usage event recorded after
-        # the response. Captures the assembled message array as the agent built
-        # it (``messages``) plus the tool schema — the reconstructable input —
-        # rather than transport decorations (cache tags) added downstream.
-        fire_and_forget(
-            record_llm_request_snapshot(
-                tenant_id=tenant_id,
-                context=context,
-                usage_event_key=usage_event_key,
-                messages=messages,
-                tools=tools,
-                params={
-                    "model": target_model,
-                    "stream": stream,
-                    "temperature": litellm_params.get("temperature"),
-                    "max_tokens": litellm_params.get("max_tokens"),
-                    "top_p": litellm_params.get("top_p"),
-                    "frequency_penalty": litellm_params.get("frequency_penalty"),
-                    "presence_penalty": litellm_params.get("presence_penalty"),
-                    "reasoning_effort": sent_reasoning_effort,
-                    "tool_choice": litellm_params.get("tool_choice"),
-                    "service_tier": effective_service_tier,
-                    "response_format": litellm_params.get("response_format"),
-                },
-            ),
-            description="llm_request_snapshot.capture",
+        # Capture the agent-built request before provider output can advance the
+        # conversation. The recorder is debug-gated and skips delegated calls
+        # whose scoped replay contract is not persisted.
+        await record_llm_request_snapshot(
+            tenant_id=tenant_id,
+            context=context,
+            usage_event_key=usage_event_key,
+            messages=messages,
+            tools=tools,
+            params={
+                "model": target_model,
+                "stream": stream,
+                "temperature": litellm_params.get("temperature"),
+                "max_tokens": litellm_params.get("max_tokens"),
+                "top_p": litellm_params.get("top_p"),
+                "frequency_penalty": litellm_params.get("frequency_penalty"),
+                "presence_penalty": litellm_params.get("presence_penalty"),
+                "reasoning_effort": sent_reasoning_effort,
+                "tool_choice": litellm_params.get("tool_choice"),
+                "service_tier": effective_service_tier,
+                "response_format": litellm_params.get("response_format"),
+            },
         )
 
         _llm_span_tags = {
@@ -6748,37 +6742,28 @@ class LiteLLMService:
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = params.get("reasoning_effort")
 
-        # Durable request-input snapshot, off the critical path. Captures the
-        # assembled chat-format ``messages`` / ``tools`` the agent built — the
-        # same reconstructable input the chat path captures — not the Responses
-        # ``input`` items the provider ultimately receives. The system content and
-        # tool schema are byte-identical to what create_response converts and
-        # sends (instructions + responses-format tools); a chained call whose wire
-        # input is trimmed to the pending turn is expected to reconstruct cleanly
-        # here because ``messages`` still carries the full history. Shares
-        # ``usage_event_key`` / ``call_id`` with the usage event below.
-        fire_and_forget(
-            record_llm_request_snapshot(
-                tenant_id=tenant_id,
-                context=context,
-                usage_event_key=usage_event_key,
-                messages=messages,
-                tools=tools,
-                params={
-                    "api": "responses",
-                    "model": target_model,
-                    "stream": stream,
-                    "temperature": params.get("temperature"),
-                    "max_tokens": max_tokens,
-                    "top_p": params.get("top_p"),
-                    "reasoning_effort": sent_reasoning_effort,
-                    "tool_choice": params.get("tool_choice"),
-                    "service_tier": effective_service_tier,
-                    "response_format": response_format,
-                    "uses_previous_response_id": bool(previous_response_id),
-                },
-            ),
-            description="llm_request_snapshot.capture",
+        # Capture the agent-built request before provider output can advance the
+        # conversation. The recorder is debug-gated and skips delegated calls
+        # whose scoped replay contract is not persisted.
+        await record_llm_request_snapshot(
+            tenant_id=tenant_id,
+            context=context,
+            usage_event_key=usage_event_key,
+            messages=messages,
+            tools=tools,
+            params={
+                "api": "responses",
+                "model": target_model,
+                "stream": stream,
+                "temperature": params.get("temperature"),
+                "max_tokens": max_tokens,
+                "top_p": params.get("top_p"),
+                "reasoning_effort": sent_reasoning_effort,
+                "tool_choice": params.get("tool_choice"),
+                "service_tier": effective_service_tier,
+                "response_format": response_format,
+                "uses_previous_response_id": bool(previous_response_id),
+            },
         )
 
         _set_diagnostic_fields(

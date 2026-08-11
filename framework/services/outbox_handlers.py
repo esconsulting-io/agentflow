@@ -553,9 +553,24 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "system_hash": bytes.fromhex(payload["system_hash"]),
             "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
             "messages_hash": bytes.fromhex(payload["messages_hash"]),
+            "rebuild_hash_matched_at_capture": _outbox_bool(
+                payload.get("rebuild_hash_matched_at_capture"), "rebuild_hash_matched_at_capture"
+            ),
             "params": json.dumps(params),
         }
-        columns = ["usage_event_key", "call_id", "system_hash", "tools_hash", "messages_hash", "params"]
+        # The capture-time HistoryRebuilder verdict is computed at capture (where
+        # the rebuild and the as-sent history are defined to agree) and carried in
+        # the payload; NULL means no capture-time proof is available, including
+        # older queued payloads created before this field existed.
+        columns = [
+            "usage_event_key",
+            "call_id",
+            "system_hash",
+            "tools_hash",
+            "messages_hash",
+            "rebuild_hash_matched_at_capture",
+            "params",
+        ]
         if created_at is not None:
             snapshot_params["created_at"] = created_at
             columns.append("created_at")
