@@ -612,6 +612,7 @@ async def get_agent_mention_manifest(
 
 
 MAX_MENTION_RESOLVE_REFS = 100
+MENTION_RESOLVE_MAX_CONCURRENCY = 8
 
 
 class MentionResolveRef(BaseModel):
@@ -661,9 +662,12 @@ class MentionResolveResponse(BaseModel):
     results: list[MentionResolveResult]
 
 
-async def _resolve_one_mention(db: Any, ref: MentionResolveRef) -> MentionResolveResult:
+async def _resolve_one_mention(
+    definitions_by_id_or_key: dict[str, MentionDefinition],
+    ref: MentionResolveRef,
+) -> MentionResolveResult:
     unavailable = MentionResolveResult(type=ref.type, id=ref.id, status="unavailable")
-    definition = await get_mention_type(db, ref.type)
+    definition = definitions_by_id_or_key.get(ref.type)
     if definition is None or not definition.is_enabled:
         return unavailable
     try:
@@ -709,7 +713,7 @@ async def mention_hover(
     their labels are read live, so a renamed field updates hovers on transcripts
     already written.
     """
-    set_request_tool_context(current_user, credentials)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
     definition = await get_mention_type(db, request.type)
     if definition is None or not definition.is_enabled:
@@ -746,8 +750,18 @@ async def resolve_mentions(
     definition rather than the persisted tag, so a tenant retitling a drawer or
     recoloring a badge applies retroactively to transcripts already written.
     """
-    set_request_tool_context(current_user, credentials)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
     deduped = list({(ref.type, ref.id): ref for ref in request.refs}.values())
-    results = await asyncio.gather(*(_resolve_one_mention(db, ref) for ref in deduped))
+    definitions = await list_mention_types(db, enabled_only=False)
+    definitions_by_id_or_key = {
+        id_or_key: definition for definition in definitions for id_or_key in (definition.id, definition.key)
+    }
+    semaphore = asyncio.Semaphore(MENTION_RESOLVE_MAX_CONCURRENCY)
+
+    async def _resolve_bounded(ref: MentionResolveRef) -> MentionResolveResult:
+        async with semaphore:
+            return await _resolve_one_mention(definitions_by_id_or_key, ref)
+
+    results = await asyncio.gather(*(_resolve_bounded(ref) for ref in deduped))
     return MentionResolveResponse(results=list(results))

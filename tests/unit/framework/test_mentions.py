@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import get_args
 
@@ -53,6 +54,12 @@ from framework.mentions.providers import (
 
 def _fake_get_database():
     class _Db:
+        async def list_db_mention_types(self):
+            return []
+
+        async def list_db_mention_type_availability(self):
+            return {}
+
         async def get_db_mention_type_availability(self, _key):
             return None
 
@@ -63,6 +70,10 @@ def _fake_get_database():
         return _Db()
 
     return _get
+
+
+async def _noop_request_tool_context(*, current_user, credentials) -> None:
+    _ = (current_user, credentials)
 
 
 class _MentionDb:
@@ -1690,7 +1701,7 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
         MentionResolveRequest(
@@ -1723,7 +1734,7 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
 
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-1")]),
@@ -1763,13 +1774,14 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
             _ = (definition, ref)
             return MentionHydrationResult(id=ref_id, name="Printer is on fire")
 
-    async def _get_mention_type(_db, _key):
-        return definition
+    async def _list_mention_types(_db, *, enabled_only=False):
+        assert enabled_only is False
+        return [definition]
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("app.endpoints.mention_types.list_mention_types", _list_mention_types)
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
         MentionResolveRequest(refs=[MentionResolveRef(type="support_ticket", id="T-1")]),
@@ -1801,7 +1813,7 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
 
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await resolve_mentions(
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-gone")]),
@@ -1811,6 +1823,83 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
 
     assert response.results[0].status == "unavailable"
     assert response.results[0].drawer is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurrency(monkeypatch):
+    from app.endpoints.mention_types import (
+        MENTION_RESOLVE_MAX_CONCURRENCY,
+        MentionResolveRef,
+        MentionResolveRequest,
+        resolve_mentions,
+    )
+
+    class _CatalogDb:
+        def __init__(self):
+            self.custom_list_calls = 0
+            self.availability_list_calls = 0
+
+        async def list_db_mention_types(self):
+            self.custom_list_calls += 1
+            return []
+
+        async def list_db_mention_type_availability(self):
+            self.availability_list_calls += 1
+            return {}
+
+        async def get_db_mention_type(self, **_kwargs):
+            raise AssertionError("mention resolution must not query one definition per reference")
+
+        async def get_db_mention_type_availability(self, _key):
+            raise AssertionError("mention resolution must not query availability per reference")
+
+    class _Provider(MentionSearchProvider):
+        key = "knowledge_base"
+        label = "Knowledge bases"
+        description = ""
+
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+            self.reached_limit = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def hydrate(self, definition, *, ref_id, ref=None):
+            _ = (definition, ref)
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active == MENTION_RESOLVE_MAX_CONCURRENCY:
+                self.reached_limit.set()
+            await self.release.wait()
+            self.active -= 1
+            return MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}")
+
+    db = _CatalogDb()
+    provider = _Provider()
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _get_database)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+
+    refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(20)]
+    resolution = asyncio.create_task(
+        resolve_mentions(
+            MentionResolveRequest(refs=refs),
+            SimpleNamespace(user_id="u1", is_tenant_admin=True),
+            None,
+        )
+    )
+    await asyncio.wait_for(provider.reached_limit.wait(), timeout=1)
+    assert provider.max_active == MENTION_RESOLVE_MAX_CONCURRENCY
+    provider.release.set()
+    response = await resolution
+
+    assert db.custom_list_calls == 1
+    assert db.availability_list_calls == 1
+    assert [result.id for result in response.results] == [ref.id for ref in refs]
 
 
 @pytest.mark.asyncio
@@ -1895,7 +1984,7 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
     monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
         MentionResolveRef(type="ticket", id="TICK-1"),
@@ -1924,7 +2013,7 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
     monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
     monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", lambda *_args: None)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
 
     response = await mention_hover(
         MentionResolveRef(type="ticket", id="TICK-1"),
