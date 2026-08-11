@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import asynccontextmanager
+from unittest.mock import Mock
 
 import pytest
 
@@ -234,32 +235,53 @@ async def test_get_attachment_content_rejects_mismatched_prefetched_metadata(mon
 
 @pytest.mark.asyncio
 async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
-    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+    file_id = "file-password-secret"
+    tenant = "tenant-password-secret"
+    s3_key = "attachments/password-secret"
+    log_error = Mock()
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: tenant)
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        return {"file_id": file_id, "s3_key": "attachments/key"}
+        return {"file_id": file_id, "s3_key": s3_key}
 
     class _FakeS3Service:
         async def download_file(self, _s3_key: str):
-            raise RuntimeError("s3 down")
+            raise RuntimeError("api_key=provider-secret")
 
     monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
+    monkeypatch.setattr(ingestion_module.logger, "error", log_error)
 
-    with pytest.raises(RuntimeError, match="Failed to read attachment content for file-1"):
-        await ingestion_module.get_attachment_content("file-1")
+    with pytest.raises(RuntimeError, match=f"Failed to read attachment content for {file_id}"):
+        await ingestion_module.get_attachment_content(file_id)
+
+    log_error.assert_called_once_with(
+        "Attachment content retrieval from S3 failed",
+        event="attachment.content.read_failed",
+        data={"include_vision_image": False},
+        exc_info=True,
+    )
+    logged = repr(log_error.call_args)
+    assert file_id not in logged
+    assert tenant not in logged
+    assert s3_key not in logged
+    assert "provider-secret" not in logged
 
 
 @pytest.mark.asyncio
 async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch):
-    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+    file_id = "file-password-secret"
+    temp_file_path = "/tmp/password-secret.txt"
+    log_info = Mock()
+    log_warning = Mock()
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-password-secret")
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
         return {"file_id": file_id, "s3_key": "attachments/key", "original_name": "a.txt"}
 
     class _FakeS3Service:
         async def download_file(self, _s3_key: str):
-            return "/tmp/file-1.txt"
+            return temp_file_path
 
     class _FakeParser:
         async def parse(self, _file_path: str):
@@ -269,10 +291,26 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
     monkeypatch.setattr(ingestion_module, "get_parser", lambda _file_path: _FakeParser())
     monkeypatch.setattr(ingestion_module.os, "remove", lambda _path: (_ for _ in ()).throw(OSError("nope")))
+    monkeypatch.setattr(ingestion_module.logger, "info", log_info)
+    monkeypatch.setattr(ingestion_module.logger, "warning", log_warning)
 
-    payload = await ingestion_module.get_attachment_content("file-1")
+    payload = await ingestion_module.get_attachment_content(file_id)
     assert payload is not None
     assert payload["content"]["text"] == "hello"
+    log_warning.assert_called_once_with(
+        "Failed to clean up temporary attachment file",
+        event="attachment.content.cleanup_failed",
+        exc_info=True,
+    )
+    log_info.assert_called_once_with(
+        "Attachment content retrieved from S3",
+        event="attachment.content.retrieved",
+        data={"include_vision_image": False, "vision_image_included": False},
+    )
+    logged = f"{log_warning.call_args!r} {log_info.call_args!r}"
+    assert file_id not in logged
+    assert temp_file_path not in logged
+    assert "password-secret" not in logged
 
 
 @pytest.mark.asyncio

@@ -671,9 +671,20 @@ async def get_attachment_content(
                 try:
                     os.remove(temp_file_path)
                 except OSError:
-                    logger.warning(f"Failed to cleanup temp attachment file {temp_file_path}", exc_info=True)
+                    logger.warning(
+                        "Failed to clean up temporary attachment file",
+                        event="attachment.content.cleanup_failed",
+                        exc_info=True,
+                    )
 
-            logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
+            logger.info(
+                "Attachment content retrieved from S3",
+                event="attachment.content.retrieved",
+                data={
+                    "include_vision_image": include_vision_image,
+                    "vision_image_included": vision_image is not None,
+                },
+            )
 
             payload = {"metadata": resolved_metadata, "content": content}
             if vision_image is not None:
@@ -681,8 +692,9 @@ async def get_attachment_content(
             return payload
         except Exception as e:
             logger.error(
-                f"Error reading attachment from S3 file_id={normalized_file_id} "
-                f"s3_key={s3_key} tenant={normalized_tenant}",
+                "Attachment content retrieval from S3 failed",
+                event="attachment.content.read_failed",
+                data={"include_vision_image": include_vision_image},
                 exc_info=True,
             )
             raise RuntimeError(f"Failed to read attachment content for {normalized_file_id}") from e
