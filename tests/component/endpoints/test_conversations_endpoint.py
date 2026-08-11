@@ -413,7 +413,7 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
     )
 
 
-def test_conversation_summary_payload_exposes_active_goal_projection():
+def test_conversation_summary_payload_exposes_open_goal_summary():
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
@@ -430,7 +430,7 @@ def test_conversation_summary_payload_exposes_active_goal_projection():
     assert payload["active_goal_version"] == 3
 
 
-def test_conversation_summary_payload_does_not_treat_paused_goal_as_active():
+def test_conversation_summary_payload_treats_paused_goal_as_open():
     conversation = _make_conversation(
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
@@ -441,10 +441,10 @@ def test_conversation_summary_payload_does_not_treat_paused_goal_as_active():
 
     payload = conversations._conversation_summary_payload(conversation)
 
-    assert payload["has_active_goal"] is False
-    assert payload["active_goal_id"] is None
-    assert payload["active_goal_status"] is None
-    assert payload["active_goal_version"] is None
+    assert payload["has_active_goal"] is True
+    assert payload["active_goal_id"] == "goal_1"
+    assert payload["active_goal_status"] == "paused"
+    assert payload["active_goal_version"] == 3
 
 
 def _make_run(
@@ -1900,12 +1900,13 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_events_waits_for_active_goal_projection_before_completing():
+@pytest.mark.parametrize("goal_status", ["in_progress", "paused"])
+async def test_conversation_stream_events_waits_for_open_goal_before_completing(goal_status: str):
     active_goal_conv = _make_conversation(
         conversation_id="conv_stream_goal_watch",
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
-            GOAL_METADATA_ACTIVE_STATUS_KEY: "in_progress",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: goal_status,
             GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
         },
         replay_version=1,
@@ -1989,12 +1990,12 @@ async def test_conversation_stream_events_waits_for_active_goal_projection_befor
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_events_does_not_wait_for_inactive_goal_projection():
+async def test_conversation_stream_events_does_not_wait_for_terminal_goal_summary():
     conv = _make_conversation(
         conversation_id="conv_stream_inactive_goal_watch",
         metadata={
             GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
-            GOAL_METADATA_ACTIVE_STATUS_KEY: "paused",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "cancelled",
             GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
         },
     )
@@ -2003,7 +2004,7 @@ async def test_conversation_stream_events_does_not_wait_for_inactive_goal_projec
         conversation_id="conv_stream_inactive_goal_watch",
         part_type="user",
         seq=0,
-        content="Pause the goal",
+        content="Cancel the goal",
     )
     run = _make_run(conversation_id="conv_stream_inactive_goal_watch", status="completed")
     mock_db = AsyncMock()

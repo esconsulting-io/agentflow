@@ -101,7 +101,7 @@ from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_VERSION_KEY,
     validate_goal_metadata_update,
 )
-from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalRunStatus, GoalSnapshot
+from framework.goals.models import GOAL_OPEN_STATUSES, GoalRunStatus, GoalSnapshot
 from framework.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
@@ -481,7 +481,7 @@ class ConversationUpdateRequest(BaseModel):
 
     @field_validator("metadata")
     @classmethod
-    def _reject_goal_projection_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _reject_goal_summary_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         validate_goal_metadata_update(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
@@ -977,14 +977,14 @@ def _build_timeline_from_parts(
     ).build()
 
 
-def _active_goal_projection(metadata: Mapping[str, Any]) -> dict[str, Any]:
+def _goal_summary(metadata: Mapping[str, Any]) -> dict[str, Any]:
     goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
     status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
     version = metadata.get(GOAL_METADATA_ACTIVE_VERSION_KEY)
 
     active_goal_id = goal_id if isinstance(goal_id, str) and goal_id else None
     active_goal_status = (
-        cast(GoalRunStatus, status) if isinstance(status, str) and status in GOAL_ACTIVE_STATUSES else None
+        cast(GoalRunStatus, status) if isinstance(status, str) and status in GOAL_OPEN_STATUSES else None
     )
     active_goal_version = version if isinstance(version, int) and not isinstance(version, bool) else None
     has_active_goal = active_goal_id is not None and active_goal_status is not None
@@ -1018,7 +1018,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
-        **_active_goal_projection(metadata),
+        **_goal_summary(metadata),
         "access_level": getattr(conversation, "access_level", None),
     }
 
@@ -1852,7 +1852,7 @@ async def _conversation_stream_events(
             last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"]:
-                if watch_goal and _conversation_stream_has_active_goal(snapshot):
+                if watch_goal and _conversation_stream_has_open_goal(snapshot):
                     await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     snapshot = None
                     continue
@@ -1880,14 +1880,14 @@ async def _conversation_stream_events(
                 logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
 
 
-def _conversation_stream_has_active_goal(snapshot: dict[str, Any]) -> bool:
+def _conversation_stream_has_open_goal(snapshot: dict[str, Any]) -> bool:
     conversation = snapshot.get("conversation")
     if not isinstance(conversation, dict):
         return False
-    metadata = conversation.get("metadata")
-    if not isinstance(metadata, dict):
+    has_active_goal = conversation.get("has_active_goal")
+    if not isinstance(has_active_goal, bool):
         return False
-    return bool(_active_goal_projection(metadata)["has_active_goal"])
+    return has_active_goal
 
 
 # Router with authentication required for all routes

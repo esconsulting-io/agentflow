@@ -54,7 +54,7 @@ from framework.execution.request_preparation import _build_request_context, _fet
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
-from framework.goals.models import GoalSnapshot
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
 from framework.goals.turn_context import (
     ACTIVE_GOAL_REMINDER_BLOCK_NAME,
     ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
@@ -1014,13 +1014,13 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
-def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
+def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
     metadata = getattr(conversation, "metadata", None)
     if not isinstance(metadata, dict):
         return False
     goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
     status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
-    return bool(goal_id) and isinstance(goal_id, str) and bool(status) and isinstance(status, str)
+    return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
 
 
 async def _add_active_goal_runtime_prompt_block(
@@ -1107,7 +1107,7 @@ async def _prepare_active_goal_review_target(
     surface: str,
 ) -> _PreparedActiveGoal:
     """Prepare the goal snapshot that controls tool visibility and post-run review."""
-    if not _conversation_has_active_goal_projection(conversation):
+    if not _conversation_has_agent_active_goal(conversation):
         return _PreparedActiveGoal(snapshot=None, duration_ms=None)
     started_at = time.perf_counter()
     snapshot = await GoalService.get_active_goal(conversation_id)

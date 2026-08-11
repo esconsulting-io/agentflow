@@ -39,6 +39,7 @@ from framework.goals.models import (
     GOAL_ACTOR_TYPE_VALUES,
     GOAL_JOURNAL_MAX_CHARS,
     GOAL_OPEN_STATUS_VALUES,
+    GOAL_OPEN_STATUSES,
     GOAL_TERMINAL_STATUSES,
     GoalActorType,
     GoalCheckpoint,
@@ -351,7 +352,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=payload.conversation_id,
                     goal_id=goal_id,
@@ -544,7 +545,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal.id,
@@ -552,7 +553,6 @@ class GoalService:
                     version=archived_goal.version,
                     event_sequence=event_sequence,
                     now=now,
-                    active=False,
                     remember_as_last=False,
                 )
                 await GoalService._project_goal_attention_marker(session, goal=archived_goal, now=now)
@@ -624,7 +624,7 @@ class GoalService:
                     evidence=evidence,
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal.id,
@@ -765,7 +765,7 @@ class GoalService:
                     evidence=evidence,
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal_id,
@@ -888,7 +888,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal_id,
@@ -1002,7 +1002,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal_id,
@@ -1093,7 +1093,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal.id,
@@ -1319,7 +1319,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal.id,
@@ -1427,7 +1427,7 @@ class GoalService:
                         actor_id=actor_id,
                         now=now,
                     )
-                    await GoalService._project_conversation_goal_snapshot(
+                    await GoalService._refresh_conversation_goal_summary(
                         session,
                         conversation_id=continuation.conversation_id,
                         goal_id=continuation.goal_id,
@@ -1674,7 +1674,7 @@ class GoalService:
                         actor_id=existing_actor_id,
                         now=now,
                     )
-                    await GoalService._project_conversation_goal_snapshot(
+                    await GoalService._refresh_conversation_goal_summary(
                         session,
                         conversation_id=goal.conversation_id,
                         goal_id=goal.id,
@@ -1763,15 +1763,16 @@ class GoalService:
                     actor_id=actor_id,
                     now=now,
                 )
-        await GoalService._project_conversation_goal_snapshot(
-            session,
-            conversation_id=goal.conversation_id,
-            goal_id=goal.id,
-            status=goal.status,
-            version=goal.version,
-            event_sequence=event_sequence,
-            now=now,
-        )
+        if goal.archived_at is None:
+            await GoalService._refresh_conversation_goal_summary(
+                session,
+                conversation_id=goal.conversation_id,
+                goal_id=goal.id,
+                status=goal.status,
+                version=goal.version,
+                event_sequence=event_sequence,
+                now=now,
+            )
         snapshot = await GoalService._fetch_snapshot(session, goal.id)
         return _GoalContinuationRequestMutation(
             record=GoalContinuationRequestRecord(
@@ -1892,7 +1893,7 @@ class GoalService:
                         actor_id=actor_id,
                         now=now,
                     )
-                    await GoalService._project_conversation_goal_snapshot(
+                    await GoalService._refresh_conversation_goal_summary(
                         session,
                         conversation_id=continuation.conversation_id,
                         goal_id=continuation.goal_id,
@@ -1971,7 +1972,7 @@ class GoalService:
                     evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal.id,
@@ -2097,7 +2098,7 @@ class GoalService:
                     evidence=payload.evidence,
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
+                await GoalService._refresh_conversation_goal_summary(
                     session,
                     conversation_id=goal.conversation_id,
                     goal_id=goal_id,
@@ -3065,7 +3066,7 @@ class GoalService:
         return GoalService._event_from_row(row)
 
     @staticmethod
-    async def _project_conversation_goal_snapshot(
+    async def _refresh_conversation_goal_summary(
         session: Any,
         *,
         conversation_id: str,
@@ -3074,28 +3075,9 @@ class GoalService:
         version: int,
         event_sequence: int,
         now: Any,
-        active: bool | None = None,
         remember_as_last: bool = True,
     ) -> None:
-        is_active = status in GOAL_ACTIVE_STATUSES if active is None else active
-        if is_active:
-            statement = sa.text(
-                f"""
-                UPDATE conversations
-                SET extra_metadata = (
-                    COALESCE(extra_metadata::jsonb, '{{}}'::jsonb)
-                    || jsonb_build_object(
-                        '{GOAL_METADATA_ACTIVE_ID_KEY}', CAST(:goal_id AS text),
-                        '{GOAL_METADATA_ACTIVE_STATUS_KEY}', CAST(:status AS text),
-                        '{GOAL_METADATA_ACTIVE_VERSION_KEY}', CAST(:version AS bigint),
-                        '{GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY}', CAST(:event_sequence AS bigint)
-                    )
-                ),
-                updated_at = :updated_at
-                WHERE id = :conversation_id
-                """
-            )
-        elif not remember_as_last:
+        if not remember_as_last:
             statement = sa.text(
                 f"""
                 UPDATE conversations
@@ -3109,6 +3091,23 @@ class GoalService:
                     - '{GOAL_METADATA_LAST_STATUS_KEY}'
                     - '{GOAL_METADATA_LAST_VERSION_KEY}'
                     - '{GOAL_METADATA_LAST_EVENT_SEQUENCE_KEY}'
+                ),
+                updated_at = :updated_at
+                WHERE id = :conversation_id
+                """
+            )
+        elif status in GOAL_OPEN_STATUSES:
+            statement = sa.text(
+                f"""
+                UPDATE conversations
+                SET extra_metadata = (
+                    COALESCE(extra_metadata::jsonb, '{{}}'::jsonb)
+                    || jsonb_build_object(
+                        '{GOAL_METADATA_ACTIVE_ID_KEY}', CAST(:goal_id AS text),
+                        '{GOAL_METADATA_ACTIVE_STATUS_KEY}', CAST(:status AS text),
+                        '{GOAL_METADATA_ACTIVE_VERSION_KEY}', CAST(:version AS bigint),
+                        '{GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY}', CAST(:event_sequence AS bigint)
+                    )
                 ),
                 updated_at = :updated_at
                 WHERE id = :conversation_id
@@ -3152,7 +3151,7 @@ class GoalService:
             },
         )
         if getattr(result, "rowcount", None) == 0:
-            raise GoalServiceError(f"Conversation {conversation_id} not found while projecting goal {goal_id}")
+            raise GoalServiceError(f"Conversation {conversation_id} not found while refreshing goal summary {goal_id}")
 
     @staticmethod
     async def _project_goal_attention_marker(

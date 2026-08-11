@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -78,7 +79,29 @@ def _continuation() -> GoalContinuationData:
     )
 
 
-async def test_active_goal_runtime_context_loads_from_projected_goal(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_paused_goal_summary_does_not_prepare_agent_active_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_active_goal = AsyncMock()
+    monkeypatch.setattr(prep_mod.GoalService, "get_active_goal", get_active_goal)
+
+    prepared = await prep_mod._prepare_active_goal_review_target(
+        SimpleNamespace(
+            metadata={
+                "active_goal_id": "goal_1",
+                "active_goal_status": "paused",
+            }
+        ),
+        conversation_id="conv_1",
+        surface="chat",
+    )
+
+    assert prepared.snapshot is None
+    assert prepared.duration_ms is None
+    get_active_goal.assert_not_awaited()
+
+
+async def test_active_goal_runtime_context_loads_from_goal_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     request_context = RuntimeContext(runtime_prompt_blocks={"page": "<page_context>Account</page_context>"})
     snapshot = _snapshot()
     get_active_goal = AsyncMock(return_value=snapshot)
