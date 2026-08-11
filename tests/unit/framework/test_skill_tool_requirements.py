@@ -38,7 +38,6 @@ def test_filter_skills_hides_unsatisfied_skills() -> None:
 
 def test_all_tool_dependent_framework_skills_declare_capability_requirements(monkeypatch) -> None:
     monkeypatch.setenv("ATSCALE_DEMO_ENABLED", "1")
-    monkeypatch.setenv("XPLOR_DEMO_ENABLED", "1")
     skills = {skill.name: skill for skill in load_skill_defaults(strict=True)}
     expected = {
         "atscale-bmw-plant-health-check",
@@ -47,7 +46,6 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
         "motion-html-canvas",
         "podcast-production",
         "workflow-authoring",
-        "xplor-mariana-tek",
     }
 
     declared = {name for name, skill in skills.items() if skill.required_tools}

@@ -800,11 +800,16 @@ def test_overlay_keeps_code_owned_fields(monkeypatch):
 
 def test_allowlist_unaffected_by_overlay(monkeypatch):
     ids_before = get_supported_model_ids()
-    schema_before = SupportedModelId.__metadata__[1].json_schema_extra["enum"]
+    schema_extra = SupportedModelId.__metadata__[1].json_schema_extra
+    assert callable(schema_extra)
+    schema_before: dict[str, object] = {}
+    schema_extra(schema_before)
     _patch_sources(monkeypatch)
     _refresh(ModelCatalogService())
     assert get_supported_model_ids() == ids_before
-    assert SupportedModelId.__metadata__[1].json_schema_extra["enum"] == schema_before
+    schema_after: dict[str, object] = {}
+    schema_extra(schema_after)
+    assert schema_after == schema_before
     assert is_supported_model("openai/gpt-5.5")
     assert not is_supported_model("openai/not-a-model")
 

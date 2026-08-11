@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from types import ModuleType
 
+from pydantic import BaseModel
 import pytest
 
 from framework import base_client as base_client_module, content_paths
@@ -29,6 +30,7 @@ from framework.extensions import (
     load_extensions,
     register_extension_api_router,
     register_extension_client,
+    register_extension_platform_model_policy,
     register_extension_scheduled_job,
     register_new_agent_tool_recommendations,
     register_shared_integration_provider,
@@ -47,6 +49,15 @@ from framework.extensions.contributions import (
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
+from framework.llm.model_registry import (
+    ModelSpec,
+    SupportedModelId,
+    get_agentflow_model_catalog_ids,
+    get_default_enabled_model_ids,
+    get_model_spec,
+    get_supported_model_ids,
+    is_supported_model,
+)
 from framework.plugins import AuthPrincipal, PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
 
@@ -683,6 +694,73 @@ def test_extension_client_override_rejects_invalid_or_duplicate_ownership() -> N
         register_extension_client("Customer Runtime", _NamedClientSingleton("invalid"))
     with pytest.raises(ExtensionContributionError, match="BaseClientSingleton"):
         register_extension_client("other_runtime", object())  # type: ignore[arg-type]
+
+
+def test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support() -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    profile_spec = ModelSpec(
+        name="Bedrock Claude Haiku 4.5",
+        context_window=200_000,
+        provider="bedrock",
+        description="US cross-region inference profile",
+        max_tokens=64_000,
+        supports_tools=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-10-15",
+    )
+
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={profile_model_id: profile_spec},
+        platform_model_replacements={direct_model_id: profile_model_id},
+    )
+
+    assert direct_model_id in get_supported_model_ids()
+    assert is_supported_model(direct_model_id)
+    assert profile_model_id in get_supported_model_ids()
+    assert get_model_spec(profile_model_id) is profile_spec
+    assert direct_model_id not in get_agentflow_model_catalog_ids()
+    assert profile_model_id in get_agentflow_model_catalog_ids()
+    assert direct_model_id not in get_default_enabled_model_ids()
+    assert profile_model_id in get_default_enabled_model_ids()
+
+    class _ExtensionModelRequest(BaseModel):
+        model: SupportedModelId
+
+    assert _ExtensionModelRequest(model=profile_model_id).model == profile_model_id
+    assert profile_model_id in _ExtensionModelRequest.model_json_schema()["properties"]["model"]["enum"]
+
+
+def test_extension_platform_model_policy_rejects_unknown_targets_and_duplicate_ownership() -> None:
+    direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    profile_model_id = "bedrock/us.customer-profile"
+    profile_spec = ModelSpec(
+        name="Customer profile",
+        context_window=200_000,
+        provider="bedrock",
+        supports_tools=True,
+        released_at="2026-01-01",
+    )
+
+    with pytest.raises(ExtensionContributionError, match="unknown_targets"):
+        register_extension_platform_model_policy(
+            "unknown-target",
+            model_specs={},
+            platform_model_replacements={direct_model_id: profile_model_id},
+        )
+
+    register_extension_platform_model_policy(
+        "customer-bedrock",
+        model_specs={profile_model_id: profile_spec},
+        platform_model_replacements={direct_model_id: profile_model_id},
+    )
+    with pytest.raises(ExtensionContributionError, match="replacement sources already have an owner"):
+        register_extension_platform_model_policy(
+            "other-customer-bedrock",
+            model_specs={"bedrock/us.other-profile": profile_spec},
+            platform_model_replacements={direct_model_id: "bedrock/us.other-profile"},
+        )
 
 
 def test_extension_api_router_rejects_implicit_or_malformed_registration() -> None:

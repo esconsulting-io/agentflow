@@ -1212,6 +1212,11 @@ def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], 
         )
 
 
+def validate_model_specs(specs: Mapping[str, ModelSpec], *, source: str) -> None:
+    """Validate model-spec invariants shared by core and extension registries."""
+    _validate_default_reasoning_effort_contract(specs, source=source)
+
+
 _validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
 
 
@@ -1256,6 +1261,22 @@ _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
+def _extension_model_specs() -> dict[str, ModelSpec]:
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.platform_model_specs()
+
+
+def _platform_model_replacements() -> dict[str, str]:
+    from framework.extensions.contributions import extension_contribution_registry
+
+    return extension_contribution_registry.platform_model_replacements()
+
+
+def _code_model_specs() -> dict[str, ModelSpec]:
+    return {**_CANONICAL_REGISTRY, **_extension_model_specs()}
+
+
 def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
     if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
         return False
@@ -1296,10 +1317,11 @@ def set_catalog_model_specs(
     exist so BYO/admin policy can opt into future models without waiting for a
     code release, while user-facing defaults stay curated.
     """
-    unknown_overrides = sorted(set(overrides) - set(_CANONICAL_REGISTRY))
+    code_model_ids = set(_code_model_specs())
+    unknown_overrides = sorted(set(overrides) - code_model_ids)
     if unknown_overrides:
         raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown_overrides)}")
-    duplicate_discovered = sorted(set(discovered) & set(_CANONICAL_REGISTRY))
+    duplicate_discovered = sorted(set(discovered) & code_model_ids)
     if duplicate_discovered:
         raise ValueError(
             f"Discovered specs duplicate code-owned canonical model ids: {', '.join(duplicate_discovered)}"
@@ -1338,7 +1360,7 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     Raises:
         KeyError: If ``canonical_id`` is not a canonical registry key.
     """
-    return _CANONICAL_REGISTRY[canonical_id]
+    return _code_model_specs()[canonical_id]
 
 
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
@@ -1365,7 +1387,7 @@ def get_default_reasoning_effort(model: str) -> str | None:
 
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
-    return list(_SUPPORTED_MODEL_ID_VALUES)
+    return [*_SUPPORTED_MODEL_ID_VALUES, *sorted(_extension_model_specs())]
 
 
 def get_catalog_model_ids() -> list[str]:
@@ -1396,9 +1418,13 @@ def get_agentflow_model_catalog_ids() -> list[str]:
     the user-facing model picker consume the same catalog instead of
     re-implementing capability filters.
     """
-    return sort_model_ids_for_display(
-        model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id)
-    )
+    eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
+    return sort_model_ids_for_display(_apply_platform_model_replacements(eligible_ids))
+
+
+def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, ...]:
+    replacements = _platform_model_replacements()
+    return tuple(dict.fromkeys(replacements.get(model_id, model_id) for model_id in model_ids))
 
 
 def is_agentflow_model_catalog_id(model_id: str) -> bool:
@@ -1412,7 +1438,7 @@ def is_agentflow_model_catalog_id(model_id: str) -> bool:
 
 def get_default_enabled_model_ids() -> tuple[str, ...]:
     """Return the immutable initial selection used for tenant provisioning."""
-    return tuple(sort_model_ids_for_display(DEFAULT_ENABLED_MODEL_IDS))
+    return tuple(sort_model_ids_for_display(_apply_platform_model_replacements(DEFAULT_ENABLED_MODEL_IDS)))
 
 
 def _release_date_sort_rank(released_at: str | None) -> int:
@@ -1459,7 +1485,7 @@ def is_supported_model(model: object) -> bool:
         return False
     if "/" not in model:
         return False
-    return model in _CANONICAL_REGISTRY
+    return model in _code_model_specs()
 
 
 def is_catalog_model(model: object) -> bool:
@@ -1480,6 +1506,8 @@ def get_canonical_model_id(model: str) -> str | None:
     unknown provider IDs and unsupported snapshot dates return ``None``.
     """
     if model in _CANONICAL_REGISTRY:
+        return model
+    if model in _extension_model_specs():
         return model
     if model in _CATALOG_REGISTRY:
         return model
@@ -1527,12 +1555,14 @@ def _validate_supported_model_id_for_schema(model: object) -> str:
     return normalized
 
 
-_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA: dict[str, Any] = {"enum": get_supported_model_ids()}
+def _add_supported_model_id_json_schema(schema: dict[str, Any]) -> None:
+    schema["enum"] = get_supported_model_ids()
+
 
 SupportedModelId: TypeAlias = Annotated[
     str,
     BeforeValidator(_validate_supported_model_id_for_schema),
-    Field(json_schema_extra=_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA),
+    Field(json_schema_extra=_add_supported_model_id_json_schema),
 ]
 
 
@@ -1715,7 +1745,7 @@ def get_model_spec(model: str) -> ModelSpec | None:
     discovered = _CATALOG_REGISTRY.get(canonical_model)
     if discovered is not None:
         return discovered
-    return _CANONICAL_REGISTRY[canonical_model]
+    return _code_model_specs()[canonical_model]
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:

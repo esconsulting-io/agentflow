@@ -9,7 +9,8 @@ from enum import StrEnum
 import inspect
 import re
 import threading
-from typing import Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import CroniterBadDateError, croniter
@@ -17,6 +18,9 @@ from fastapi import APIRouter
 
 from framework.base_client import BaseClientSingleton, register_client
 from framework.security.redaction import redact_text
+
+if TYPE_CHECKING:
+    from framework.llm.model_registry import ModelSpec
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -67,6 +71,15 @@ class ExtensionScheduledJobContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtensionPlatformModelPolicyContribution:
+    """Code-owned model specs and platform-only replacements from one extension."""
+
+    policy_id: str
+    model_specs: Mapping[str, ModelSpec]
+    platform_model_replacements: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
@@ -78,6 +91,7 @@ class ExtensionContributionSnapshot:
     client_overrides: Mapping[str, BaseClientSingleton]
     scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
     shutdown_hooks: Mapping[str, ExtensionShutdownHook]
+    platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
 
 
 class ExtensionContributionRegistry:
@@ -94,7 +108,120 @@ class ExtensionContributionRegistry:
         self._client_overrides: dict[str, BaseClientSingleton] = {}
         self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
         self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
+        self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
         self._lock = threading.RLock()
+
+    def register_platform_model_policy(
+        self,
+        policy_id: str,
+        *,
+        model_specs: Mapping[str, ModelSpec],
+        platform_model_replacements: Mapping[str, str],
+    ) -> None:
+        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+            raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
+        if not isinstance(model_specs, Mapping) or not isinstance(platform_model_replacements, Mapping):
+            raise ExtensionContributionError("model_specs and platform_model_replacements must be mappings")
+
+        specs = dict(model_specs)
+        replacements = dict(platform_model_replacements)
+        if not specs and not replacements:
+            raise ExtensionContributionError("a platform model policy must contribute specs or replacements")
+
+        from framework.llm.model_registry import (
+            ModelSpec,
+            get_code_model_spec,
+            get_model_category,
+            get_supported_model_ids,
+            is_provider_qualified_catalog_model_id,
+            validate_model_specs,
+        )
+
+        invalid_spec_ids = sorted(
+            repr(model_id) for model_id in specs if not is_provider_qualified_catalog_model_id(model_id)
+        )
+        if invalid_spec_ids:
+            raise ExtensionContributionError(f"model_specs must use exact provider-qualified ids: {invalid_spec_ids}")
+        invalid_specs = sorted(model_id for model_id, spec in specs.items() if not isinstance(spec, ModelSpec))
+        if invalid_specs:
+            raise ExtensionContributionError(f"model_specs values must be ModelSpec instances: {invalid_specs}")
+        invalid_spec_providers = sorted(
+            model_id
+            for model_id, spec in specs.items()
+            if spec.provider != ("google" if model_id.startswith("gemini/") else model_id.partition("/")[0])
+        )
+        if invalid_spec_providers:
+            raise ExtensionContributionError(
+                f"model_specs provider must own the model route prefix: {invalid_spec_providers}"
+            )
+        validate_model_specs(specs, source=f"Extension platform model policy {policy_id!r}")
+
+        invalid_replacements = sorted(
+            repr(source_id)
+            for source_id, target_id in replacements.items()
+            if not is_provider_qualified_catalog_model_id(source_id)
+            or not is_provider_qualified_catalog_model_id(target_id)
+        )
+        if invalid_replacements:
+            raise ExtensionContributionError(
+                f"platform_model_replacements must map exact provider-qualified ids: {invalid_replacements}"
+            )
+        self_replacements = sorted(source_id for source_id, target_id in replacements.items() if source_id == target_id)
+        if self_replacements:
+            raise ExtensionContributionError(
+                f"platform_model_replacements cannot replace an id with itself: {self_replacements}"
+            )
+
+        with self._lock:
+            existing = self._platform_model_policies.get(policy_id)
+            contribution = ExtensionPlatformModelPolicyContribution(
+                policy_id=policy_id,
+                model_specs=MappingProxyType(specs),
+                platform_model_replacements=MappingProxyType(replacements),
+            )
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension platform model policy {policy_id!r} is already registered")
+
+            existing_specs = {
+                model_id for registered in self._platform_model_policies.values() for model_id in registered.model_specs
+            }
+            duplicate_specs = sorted(set(specs) & (set(get_supported_model_ids()) | existing_specs))
+            if duplicate_specs:
+                raise ExtensionContributionError(
+                    f"extension model specs duplicate existing code-owned model ids: {duplicate_specs}"
+                )
+            existing_sources = {
+                source_id
+                for registered in self._platform_model_policies.values()
+                for source_id in registered.platform_model_replacements
+            }
+            duplicate_sources = sorted(set(replacements) & existing_sources)
+            if duplicate_sources:
+                raise ExtensionContributionError(
+                    f"platform model replacement sources already have an owner: {duplicate_sources}"
+                )
+
+            available_ids = set(get_supported_model_ids()) | set(specs)
+            unknown_sources = sorted(set(replacements) - available_ids)
+            unknown_targets = sorted(set(replacements.values()) - available_ids)
+            if unknown_sources or unknown_targets:
+                raise ExtensionContributionError(
+                    "platform model replacements reference unknown model ids: "
+                    f"unknown_sources={unknown_sources}, unknown_targets={unknown_targets}"
+                )
+            invalid_targets = sorted(
+                target_id
+                for target_id in set(replacements.values())
+                if get_model_category(target_id) != "chat"
+                or not (specs.get(target_id) or get_code_model_spec(target_id)).supports_tools
+            )
+            if invalid_targets:
+                raise ExtensionContributionError(
+                    f"platform model replacement targets must be tool-capable chat models: {invalid_targets}"
+                )
+            self._platform_model_policies[policy_id] = contribution
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
         if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
@@ -313,6 +440,22 @@ class ExtensionContributionRegistry:
         with self._lock:
             return tuple(sorted(self._shutdown_hooks.items()))
 
+    def platform_model_specs(self) -> dict[str, ModelSpec]:
+        with self._lock:
+            return {
+                model_id: spec
+                for policy_id in sorted(self._platform_model_policies)
+                for model_id, spec in self._platform_model_policies[policy_id].model_specs.items()
+            }
+
+    def platform_model_replacements(self) -> dict[str, str]:
+        with self._lock:
+            return {
+                source_id: target_id
+                for policy_id in sorted(self._platform_model_policies)
+                for source_id, target_id in self._platform_model_policies[policy_id].platform_model_replacements.items()
+            }
+
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
             return dict(self._agent_tool_defaults)
@@ -432,6 +575,7 @@ class ExtensionContributionRegistry:
                 client_overrides=dict(self._client_overrides),
                 scheduled_jobs=dict(self._scheduled_jobs),
                 shutdown_hooks=dict(self._shutdown_hooks),
+                platform_model_policies=dict(self._platform_model_policies),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -456,6 +600,8 @@ class ExtensionContributionRegistry:
             self._scheduled_jobs.update(snapshot.scheduled_jobs)
             self._shutdown_hooks.clear()
             self._shutdown_hooks.update(snapshot.shutdown_hooks)
+            self._platform_model_policies.clear()
+            self._platform_model_policies.update(snapshot.platform_model_policies)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -527,6 +673,20 @@ def register_extension_shutdown_hook(hook_id: str, hook: ExtensionShutdownHook) 
     extension_contribution_registry.register_shutdown_hook(hook_id, hook)
 
 
+def register_extension_platform_model_policy(
+    policy_id: str,
+    *,
+    model_specs: Mapping[str, ModelSpec],
+    platform_model_replacements: Mapping[str, str],
+) -> None:
+    """Contribute code-owned specs and platform-only model-id replacements."""
+    extension_contribution_registry.register_platform_model_policy(
+        policy_id,
+        model_specs=model_specs,
+        platform_model_replacements=platform_model_replacements,
+    )
+
+
 __all__ = [
     "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
@@ -536,6 +696,7 @@ __all__ = [
     "ExtensionScheduledJobContribution",
     "ExtensionScheduledJobHandler",
     "ExtensionShutdownHook",
+    "ExtensionPlatformModelPolicyContribution",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
@@ -543,6 +704,7 @@ __all__ = [
     "register_extension_api_router",
     "register_extension_client",
     "register_extension_readiness_check",
+    "register_extension_platform_model_policy",
     "register_extension_scheduled_job",
     "register_extension_shutdown_hook",
     "register_new_agent_skill_defaults",

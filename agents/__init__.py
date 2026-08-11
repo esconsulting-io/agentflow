@@ -82,8 +82,3 @@ if os.getenv("ATSCALE_DEMO_ENABLED") == "1":
     from demos.atscale_bmw import register_demo  # noqa: E402
 
     register_demo()
-
-if os.getenv("XPLOR_DEMO_ENABLED") == "1":
-    from demos.xplor_mariana_tek import register_demo as register_xplor_demo  # noqa: E402
-
-    register_xplor_demo()

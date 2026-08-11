@@ -499,10 +499,47 @@ Supported extension capabilities are:
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
+| Installation platform-model policy | `register_extension_platform_model_policy(...)` with code-owned specs and exact platform replacements |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Platform model policy
+
+An installation whose platform credentials require provider-specific routing IDs
+can contribute those exact specs and replace only the platform catalog/default
+selection. The replaced core IDs remain registered, so tenants using their own
+provider credentials can still select them explicitly:
+
+```python
+from framework.extensions import register_extension_platform_model_policy
+from framework.llm.model_registry import ModelSpec
+
+PROFILE_ID = "bedrock/us.vendor.model-profile"
+
+register_extension_platform_model_policy(
+    "customer-bedrock",
+    model_specs={
+        PROFILE_ID: ModelSpec(
+            name="Vendor model profile",
+            context_window=200_000,
+            provider="bedrock",
+            supports_tools=True,
+            released_at="2026-01-01",
+        )
+    },
+    platform_model_replacements={
+        "bedrock/vendor.direct-model-id": PROFILE_ID,
+    },
+)
+```
+
+Both sides of every replacement must be registered code-owned model IDs. Model
+IDs and replacement sources have one extension owner; duplicate ownership fails
+startup. Use this seam only for installation-level platform credentials. Do not
+remove direct IDs from the generic registry or use it to constrain tenant BYO
+credentials.
 
 ### Extension eval fixture packs
 

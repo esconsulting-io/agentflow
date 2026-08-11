@@ -36,6 +36,7 @@ concurrency:
 jobs:
   publish:
     name: Publish ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }} image
+    if: github.repository == 'esconsulting-io/agentflow'
     runs-on: ubicloud-standard-2
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
     timeout-minutes: 120

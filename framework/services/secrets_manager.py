@@ -143,7 +143,7 @@ class SecretsManagerService:
 
     def _fetch_secret(self, provider: str) -> str | None:
         """Synchronous boto3 fetch — always called via asyncio.to_thread."""
-        secret_prefix = os.getenv("AGENTFLOW_SECRET_PREFIX", "syncly").strip("/") or "syncly"
+        secret_prefix = os.getenv("AGENTFLOW_SECRET_PREFIX", "agentflow").strip("/") or "agentflow"
         secret_name = f"{secret_prefix}/{self.environment}/llm/{provider}"
 
         try:

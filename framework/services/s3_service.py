@@ -31,6 +31,7 @@ _S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
 _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
+_DEFAULT_BUCKET_PREFIX = "agentflow"
 
 
 def is_s3_object_missing_error(error: Exception) -> bool:
@@ -71,7 +72,8 @@ def get_tenant_s3_bucket_name(
     """Return the tenant-scoped S3 bucket name used by AgentFlow storage paths."""
     tenant = validate_tenant_name(tenant)
     effective_environment = environment if environment is not None else os.getenv("ENVIRONMENT", "dev")
-    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX", "syncly")
+    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX")
+    effective_bucket_prefix = effective_bucket_prefix or _DEFAULT_BUCKET_PREFIX
     reserved_length = len(effective_bucket_prefix) + len(effective_environment) + len("pipeline") + 3
     bucket_tenant = _s3_bucket_tenant_segment(tenant, reserved_length=reserved_length)
     return f"{effective_bucket_prefix}-{effective_environment}-{bucket_tenant}-pipeline"

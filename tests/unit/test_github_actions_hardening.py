@@ -201,6 +201,7 @@ def test_publish_image_workflow_is_dev_first_with_manual_prod() -> None:
     assert dispatch_inputs["environment"]["options"] == ["dev", "prod"]
 
     job = workflow["jobs"]["publish"]
+    assert job["if"] == "github.repository == 'esconsulting-io/agentflow'"
     assert job["environment"] == "${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}"
     assert job["env"]["DEPLOY_ENV"] == "${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}"
 
