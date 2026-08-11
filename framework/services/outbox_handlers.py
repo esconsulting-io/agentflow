@@ -60,6 +60,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import OutboxPostCommit, register_outbox_handler
+from framework.services.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
@@ -743,6 +744,13 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
     register_outbox_handler(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up)
     register_outbox_handler(HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, _trigger_child_message_wake)
+    # Registered here, not merely at its own module's import, because the whole
+    # point of the outbox is that a row is drained by a replica other than the
+    # one that enqueued it. Relying on the enqueue path's function-local import
+    # means a drain-only replica has never imported the module, so the row hits
+    # "unknown handler" and parks with exponential backoff to the one-hour cap
+    # — against a caller whose deadline is fifteen minutes.
+    register_outbox_handler(RUN_CALLBACK_HANDLER, deliver_run_callback)
 
 
 # Register at import time so any module that imports

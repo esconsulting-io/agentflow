@@ -81,6 +81,37 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
 )
 
 
+async def _notify_run_terminal(settled: ConversationRunData | None) -> None:
+    """Queue a completion callback for a run this caller just terminalised.
+
+    ``settled`` is ``None`` when the compare-and-set matched nothing — the run
+    was already terminal, so another caller owns its notification and this one
+    stays silent. That is what makes delivery once-per-run without a separate
+    guard.
+
+    Failures never propagate. The run's durable outcome is already committed,
+    and a lost notification degrades to the receiver's own deadline rather than
+    corrupting the run it describes.
+    """
+    if settled is None or settled.status not in CONVERSATION_RUN_TERMINAL_STATUSES:
+        return
+    from framework.services.run_callback_delivery import enqueue_run_completion_callback
+
+    try:
+        await enqueue_run_completion_callback(
+            run_id=settled.id,
+            conversation_id=settled.conversation_id,
+            message_id=settled.message_id,
+            run_status=settled.status,
+        )
+    except Exception:  # noqa: BLE001 — a lost notification must not fail the run it describes
+        logger.warning(
+            f"Failed to queue completion callback for run {settled.id}",
+            event="run_callback.enqueue_failed",
+            data={"run_id": settled.id, "conversation_id": settled.conversation_id},
+        )
+
+
 def _validate_conversation_list_read_filters(
     *,
     access_level: str | None,
@@ -862,13 +893,15 @@ class ConversationService:
         if status not in CONVERSATION_RUN_TERMINAL_STATUSES:
             raise ValueError(f"Conversation run final status must be terminal: {status!r}")
         db = await get_database()
-        return await db.finalize_conversation_run_if_open(run_id, status=status, error_info=error_info)
+        settled = await db.finalize_conversation_run_if_open(run_id, status=status, error_info=error_info)
+        await _notify_run_terminal(settled)
+        return settled
 
     @staticmethod
     async def fail_stale_run(run: ConversationRunData) -> ConversationRunData | None:
         """Fail only the exact in-flight run revision read by stale detection."""
         db = await get_database()
-        return await db.fail_conversation_run_if_stale(
+        settled = await db.fail_conversation_run_if_stale(
             run.id,
             expected_status=run.status,
             expected_updated_at=run.updated_at,
@@ -879,6 +912,8 @@ class ConversationService:
             },
             metadata={"stale_recovered": True},
         )
+        await _notify_run_terminal(settled)
+        return settled
 
     @staticmethod
     async def update_guardrail_evaluation_if_status(

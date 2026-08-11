@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
+import os
 import re
 from typing import Annotated, Any, Literal, Self, cast
+from urllib.parse import urlparse
 import uuid
 
 from fastapi import HTTPException, status
@@ -190,6 +192,11 @@ PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
 PROMPT_BLOCK_NAME_MAX_CHARS = 128
 ORIGIN_METADATA_MAX_BYTES = 20_000
 TOOL_ARGUMENTS_MAX_BYTES = 50_000
+# Floor on the per-run HMAC key. Not a strength estimate — callers are expected
+# to send high-entropy random values — but short enough secrets usually mean a
+# placeholder or a fixed string shared across runs, and both defeat the point of
+# signing per run.
+CALLBACK_SECRET_MIN_CHARS = 32
 TOOL_SCHEMA_MAX_BYTES = 50_000
 TOOL_FUNCTION_CODE_MAX_CHARS = 50_000
 TOOL_TEXT_MAX_CHARS = 4_000
@@ -335,6 +342,31 @@ def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[st
     if v is None:
         return None
     return validate_sandbox_network_allowlist(v, field_name=field_name)
+
+
+def _validate_callback_url(url: str) -> None:
+    """Reject a callback destination that cannot work, at the boundary.
+
+    Delivery rejects a non-public host and treats that rejection as terminal —
+    the outbox row is dropped, the receiver is never told, and the caller waits
+    out its deadline hours later. The most likely misconfiguration is also the
+    quietest one: an internal load balancer or service-discovery name, which
+    resolves to a private address. Catching the shape here turns a silent,
+    delayed, total failure into a 422 on the request that configured it.
+
+    Scheme is restricted to https because the body carries conversation and run
+    identifiers; plaintext http is allowed only where explicitly enabled for
+    local development.
+    """
+    parsed = urlparse(url)
+    if not parsed.hostname:
+        raise ValueError("'callback_url' must be an absolute URL with a host")
+    allow_insecure = os.getenv("AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL", "").strip().lower() == "true"
+    allowed_schemes = {"https", "http"} if allow_insecure else {"https"}
+    if parsed.scheme not in allowed_schemes:
+        raise ValueError(f"'callback_url' scheme must be one of: {', '.join(sorted(allowed_schemes))}")
+    if parsed.username or parsed.password:
+        raise ValueError("'callback_url' must not embed credentials")
 
 
 def _validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
@@ -1089,6 +1121,19 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # back to inferring it from the origin type (see execution.py).
     automated: bool | None = None
 
+    # Where to deliver this turn's terminal outcome, for callers that do not
+    # hold the request open. Without it an automated caller has to poll the
+    # dedup replay to find out whether the run finished, which means choosing a
+    # polling budget and treating its expiry as an outcome. With it the caller
+    # can stop watching the clock entirely.
+    #
+    # ``callback_secret`` keys the HMAC over the delivered body so the receiver
+    # can prove the callback came from this run rather than from anyone who
+    # learned the URL. Both are write-only: they are never echoed in a response
+    # or persisted anywhere a conversation reader can reach.
+    callback_url: str | None = None
+    callback_secret: str | None = None
+
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 
@@ -1330,6 +1375,35 @@ class BaseAgentRequest(AgentRuntimeOverrides):
             selected_tools=self.selected_tools,
             tool_approval_policies=self.tool_approval_policies,
         )
+        return self
+
+    @model_validator(mode="after")
+    def validate_completion_callback(self) -> "BaseAgentRequest":
+        """Reject a half-configured callback rather than silently downgrading it.
+
+        A URL without a secret would be delivered unsigned, leaving the receiver
+        no way to distinguish a real completion from anyone who guessed the
+        endpoint — and a caller that parks on an unauthenticated callback is
+        exactly the caller that cannot afford to be woken by a forgery. A secret
+        without a URL is a caller that believes it configured delivery and will
+        wait for something that is never sent. Both are better discovered here
+        than hours later.
+        """
+        if (self.callback_url is None) != (self.callback_secret is None):
+            raise ValueError("'callback_url' and 'callback_secret' must be provided together")
+        if self.callback_url is None:
+            return self
+        for field_name in ("callback_url", "callback_secret"):
+            _validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
+        if len(self.callback_secret) < CALLBACK_SECRET_MIN_CHARS:
+            raise ValueError(f"'callback_secret' must be at least {CALLBACK_SECRET_MIN_CHARS} characters")
+        # Only the buffered path registers a callback. Accepting the field on a
+        # surface that silently drops it is the worst outcome available: the
+        # caller believes delivery is configured and waits out its whole
+        # deadline for something that was never going to be sent.
+        if self.stream:
+            raise ValueError("'callback_url' is only supported on non-streaming requests")
+        _validate_callback_url(self.callback_url)
         return self
 
 

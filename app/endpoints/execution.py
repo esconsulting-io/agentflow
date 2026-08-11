@@ -164,6 +164,7 @@ from framework.utils.request_dedup import (
     get_request_lock_owner_token,
     try_acquire_request_lock,
 )
+from framework.utils.run_callback_registry import register_run_callback
 from framework.utils.sse import (
     DEFAULT_SSE_CONNECTION_TIMEOUT,
     SseSlotLease,
@@ -2296,6 +2297,28 @@ async def prewarm_agent_cache(
     return {"status": "scheduled", "model": target_model}
 
 
+async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> None:
+    """Record where this turn's terminal outcome should be delivered.
+
+    Registered against the run id, and only once the run row exists, so the
+    record cannot outlive a turn that never started. Registration precedes
+    execution because a run can finish — and try to deliver — before the caller
+    regains control.
+
+    Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
+    already sits at the analyser's complexity ceiling, and three more branches
+    tipped it over. Keeping this out of it also keeps the callback feature
+    reviewable as one unit.
+    """
+    if not request.callback_url or not run_id:
+        return
+    await register_run_callback(
+        run_id,
+        url=request.callback_url,
+        secret=request.callback_secret,
+    )
+
+
 async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
@@ -2903,6 +2926,7 @@ async def _chat_with_agent_impl(
             origin_type=origin_type,
             client_call_id=request.call_id,
         )
+        await _register_completion_callback(request, lifecycle.run_id)
         # Run row exists (or run tracking is down and this turn proceeds
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
