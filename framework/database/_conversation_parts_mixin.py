@@ -482,8 +482,7 @@ class _ConversationPartsMixin:
                         conversation_id=part.conversation_id,
                     ):
                         unlinked_ids.append(attachment_id)
-                        if attachment.conversation_id == part.conversation_id:
-                            already_linked_ids.append(attachment_id)
+                        already_linked_ids.append(attachment_id)
 
                 if unlinked_ids:
                     raise AttachmentLinkingError(
