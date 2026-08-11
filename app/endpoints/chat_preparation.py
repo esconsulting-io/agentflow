@@ -40,6 +40,7 @@ from framework.context.tool_context import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
+    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     WORKFLOW_CHAT_ORIGIN_TYPE,
     AttachmentLinkingError,
@@ -539,6 +540,53 @@ async def _persist_user_message(
             extra={"conversation_id": conversation_id, "message_id": message_id},
         ) from e
     except AttachmentLinkingError as e:
+        attachment_snapshots = user_turn_metadata.get("attachments") if isinstance(user_turn_metadata, dict) else None
+        snapshot_ids = (
+            [snapshot.get("file_id") for snapshot in attachment_snapshots if isinstance(snapshot, dict)]
+            if isinstance(attachment_snapshots, list)
+            else []
+        )
+        failed_ids = set(e.attachment_ids)
+        already_linked_ids = set(e.already_linked_ids)
+        requested_ids = set(attachment_ids or [])
+        if (
+            failed_ids
+            and failed_ids == already_linked_ids
+            and failed_ids.issubset(requested_ids)
+            and failed_ids.issubset(snapshot_ids)
+        ):
+            reference_metadata = dict(extra_metadata or {})
+            existing_reference_ids = reference_metadata.get(ATTACHMENT_REFERENCE_IDS_METADATA_KEY, [])
+            if not isinstance(existing_reference_ids, list) or not all(
+                isinstance(attachment_id, str) for attachment_id in existing_reference_ids
+            ):
+                raise HTTPException(status_code=400, detail="Invalid attachment reference metadata") from None
+            reference_id_set = {*existing_reference_ids, *already_linked_ids}
+            reference_metadata[ATTACHMENT_REFERENCE_IDS_METADATA_KEY] = [
+                attachment_id for attachment_id in snapshot_ids if attachment_id in reference_id_set
+            ]
+            remaining_attachment_ids = [
+                attachment_id for attachment_id in attachment_ids or [] if attachment_id not in already_linked_ids
+            ]
+            logger.info(
+                f"Persisting previously linked attachments as user message references "
+                f"conversation_id={conversation_id} message_id={message_id} "
+                f"reference_attachment_ids={list(e.already_linked_ids)} "
+                f"link_attachment_ids={remaining_attachment_ids}"
+            )
+            return await _persist_user_message(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content=content,
+                seq=seq,
+                log_label=log_label,
+                root_call_id=root_call_id,
+                user_turn_metadata=user_turn_metadata,
+                extra_metadata=reference_metadata,
+                turn_input=turn_input,
+                attachment_ids=remaining_attachment_ids or None,
+            )
+
         logger.error(
             f"Failed to link attachments to user message conversation_id={conversation_id} "
             f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"

@@ -470,18 +470,26 @@ class _ConversationPartsMixin:
                     select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
                 )
                 attachments_by_id = {attachment.id: attachment for attachment in result.scalars().all()}
-                unlinked_ids = [
-                    attachment_id
-                    for attachment_id in attachment_ids
-                    if attachment_id not in attachments_by_id
-                    or _attachment_link_conflicts(
-                        attachments_by_id[attachment_id],
+                unlinked_ids: list[str] = []
+                already_linked_ids: list[str] = []
+                for attachment_id in attachment_ids:
+                    attachment = attachments_by_id.get(attachment_id)
+                    if attachment is None:
+                        unlinked_ids.append(attachment_id)
+                    elif _attachment_link_conflicts(
+                        attachment,
                         part_id=part.id,
                         conversation_id=part.conversation_id,
-                    )
-                ]
+                    ):
+                        unlinked_ids.append(attachment_id)
+                        if attachment.conversation_id == part.conversation_id:
+                            already_linked_ids.append(attachment_id)
+
                 if unlinked_ids:
-                    raise AttachmentLinkingError(unlinked_ids)
+                    raise AttachmentLinkingError(
+                        unlinked_ids,
+                        already_linked_ids=already_linked_ids,
+                    )
 
                 db_part = self._conversation_part_model_from_data(part)
                 session.add(db_part)

@@ -18,7 +18,12 @@ from app.endpoints import (
     execution as exec_mod,
     shared as shared_mod,
 )
-from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
+    AttachmentLinkingError,
+    ConversationPartData,
+)
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.enums import ExecutionType
@@ -167,6 +172,27 @@ def _assert_non_stream_response(
     assert response["run_status"] == run_status
     if run_status == "completed":
         assert response["error"] is None
+
+
+def _attachment_persistence_mock(*failures: AttachmentLinkingError) -> AsyncMock:
+    remaining_failures = iter(failures)
+
+    async def _add_user_message_part(**kwargs: Any) -> ConversationPartData:
+        try:
+            failure = next(remaining_failures)
+        except StopIteration:
+            return ConversationPartData(
+                id=kwargs["part_id"],
+                conversation_id=kwargs["conversation_id"],
+                part_type="user",
+                seq=kwargs["seq"],
+                content=kwargs["content"],
+                enrichment_data=kwargs.get("enrichment_data"),
+                extra_metadata=kwargs.get("extra_metadata", {}),
+            )
+        raise failure
+
+    return AsyncMock(side_effect=_add_user_message_part)
 
 
 def _patch_automated_in_progress_response(monkeypatch, exec_mod) -> None:
@@ -647,9 +673,148 @@ async def test_persist_user_message_links_attachments_before_return(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_persist_user_message_preserves_references_when_retry_finds_another_conflict(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    add_message_mock = _attachment_persistence_mock(
+        AttachmentLinkingError(["file-reused"], already_linked_ids=["file-reused"]),
+        AttachmentLinkingError(["file-fresh"], already_linked_ids=["file-fresh"]),
+    )
+    monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
+
+    await prep_mod._persist_user_message(
+        conversation_id="conv-attach",
+        message_id="msg-attach",
+        content="compare the uploaded notes",
+        seq=7,
+        log_label="test",
+        user_turn_metadata={
+            "attachments": [
+                {"file_id": "file-reused", "filename": "old.md", "file_type": ".md"},
+                {"file_id": "file-fresh", "filename": "new.txt", "file_type": ".txt"},
+            ]
+        },
+        attachment_ids=["file-reused", "file-fresh"],
+    )
+
+    calls = [item.kwargs for item in add_message_mock.await_args_list]
+    assert "attachment_ids" not in calls[2]
+    assert calls[2]["extra_metadata"][ATTACHMENT_REFERENCE_IDS_METADATA_KEY] == [
+        "file-reused",
+        "file-fresh",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_rejects_missing_attachment_found_during_retry(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    add_message_mock = _attachment_persistence_mock(
+        AttachmentLinkingError(["file-reused"], already_linked_ids=["file-reused"]),
+        AttachmentLinkingError(["file-missing"]),
+    )
+    monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await prep_mod._persist_user_message(
+            conversation_id="conv-attach",
+            message_id="msg-attach",
+            content="compare the uploaded notes",
+            seq=7,
+            log_label="test",
+            user_turn_metadata={
+                "attachments": [
+                    {"file_id": "file-reused"},
+                    {"file_id": "file-missing"},
+                ]
+            },
+            attachment_ids=["file-reused", "file-missing"],
+        )
+
+    assert exc_info.value.status_code == 400
+    assert add_message_mock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_rejects_malformed_accumulated_reference_metadata(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    add_message_mock = _attachment_persistence_mock(
+        AttachmentLinkingError(["file-reused"], already_linked_ids=["file-reused"])
+    )
+    monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await prep_mod._persist_user_message(
+            conversation_id="conv-attach",
+            message_id="msg-attach",
+            content="review the uploaded notes",
+            seq=7,
+            log_label="test",
+            user_turn_metadata={"attachments": [{"file_id": "file-reused"}]},
+            extra_metadata={ATTACHMENT_REFERENCE_IDS_METADATA_KEY: ["file-reused", 7]},
+            attachment_ids=["file-reused"],
+        )
+
+    assert exc_info.value.status_code == 400
+    add_message_mock.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("user_turn_metadata", "attachment_ids", "failed_ids", "already_linked_ids"),
+    [
+        pytest.param(
+            {"attachments": [{"file_id": "different-file"}]},
+            ["file-reused"],
+            ["file-reused"],
+            ["file-reused"],
+            id="reused-file-without-authorized-snapshot",
+        ),
+        pytest.param(
+            {"attachments": [{"file_id": "file-reused"}, {"file_id": "file-missing"}]},
+            ["file-reused", "file-missing"],
+            ["file-reused", "file-missing"],
+            ["file-reused"],
+            id="reused-file-mixed-with-missing-file",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_persist_user_message_rejects_unverified_attachment_references(
+    monkeypatch,
+    user_turn_metadata,
+    attachment_ids,
+    failed_ids,
+    already_linked_ids,
+):
+    from app.endpoints import execution as exec_mod
+
+    add_message_mock = AsyncMock(
+        side_effect=AttachmentLinkingError(
+            failed_ids,
+            already_linked_ids=already_linked_ids,
+        )
+    )
+    monkeypatch.setattr(exec_mod.ConversationService, "add_user_message_part", add_message_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await prep_mod._persist_user_message(
+            conversation_id="conv-attach",
+            message_id="msg-attach",
+            content="review the uploaded notes",
+            seq=7,
+            log_label="test",
+            user_turn_metadata=user_turn_metadata,
+            attachment_ids=attachment_ids,
+        )
+
+    assert exc_info.value.status_code == 400
+    add_message_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_persist_user_message_rejects_failed_attachment_link(monkeypatch):
     from app.endpoints import execution as exec_mod
-    from framework.database.base import AttachmentLinkingError
 
     monkeypatch.setattr(
         exec_mod.ConversationService,

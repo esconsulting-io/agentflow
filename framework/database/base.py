@@ -186,11 +186,20 @@ ArtifactSystemEventBuilder: TypeAlias = Callable[
 ]
 
 
-class AttachmentLinkingError(ValueError):
-    """Raised when a conversation part cannot atomically claim its attachments."""
+ATTACHMENT_REFERENCE_IDS_METADATA_KEY = "attachment_reference_ids"
 
-    def __init__(self, attachment_ids: Sequence[str]):
+
+class AttachmentLinkingError(ValueError):
+    """Raised when a conversation part cannot atomically claim its attachments.
+
+    ``already_linked_ids`` contains only same-conversation conflicts that can
+    be represented as message references. Cross-conversation conflicts remain
+    in ``attachment_ids`` and fail closed at the request boundary.
+    """
+
+    def __init__(self, attachment_ids: Sequence[str], *, already_linked_ids: Sequence[str] = ()):
         self.attachment_ids = tuple(attachment_ids)
+        self.already_linked_ids = tuple(already_linked_ids)
         super().__init__("One or more attachments could not be linked to the message.")
 
 
