@@ -23,7 +23,6 @@ import litellm.exceptions
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
-    DEFAULT_TOOL_TIMEOUT,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
 from framework.agent_request_options import validate_selected_tools
@@ -83,7 +82,6 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
@@ -940,8 +938,7 @@ class Agent(PromptMixin, Executable):
             icon=self.config.icon,
         )
 
-        self._tool_timeout = getattr(self, "_tool_timeout", DEFAULT_TOOL_TIMEOUT)
-        self._llm_timeout = getattr(self, "_llm_timeout", DEFAULT_LLM_TIMEOUT)
+        self._llm_timeout = DEFAULT_LLM_TIMEOUT
         self._llm_service = llm_service
         self._initialized = False
         # Prompt-config driven toggle for runtime datetime injection.
@@ -992,7 +989,7 @@ class Agent(PromptMixin, Executable):
             self._initialized = True
 
     def _agent_context_id(self) -> str | None:
-        return getattr(self, "_db_agent_id", None) or self.config.id
+        return self._db_agent_id or self.config.id
 
     def _bind_agent_context(self) -> None:
         set_agent_id(self._agent_context_id())
@@ -5826,17 +5823,6 @@ class Agent(PromptMixin, Executable):
                 f"seq={reasoning_seq} len={len(content)}",
                 exc_info=True,
             )
-
-    # =========================================================================
-    # Capabilities — reflect / KB registration
-    # =========================================================================
-
-    async def register_knowledge_base(self, knowledge_base) -> None:
-        """Register a knowledge base on this agent."""
-        if not isinstance(knowledge_base, _RuntimeKnowledgeBase):
-            raise ValueError(f"Expected KnowledgeBase instance, got {type(knowledge_base)}")
-        if knowledge_base.name not in self._registered_knowledge_bases:
-            self._registered_knowledge_bases.append(knowledge_base.name)
 
     async def _run_reflection_tool(
         self,

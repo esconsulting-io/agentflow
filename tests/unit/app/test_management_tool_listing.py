@@ -268,7 +268,10 @@ async def test_build_tool_info_includes_catalog_visible_integration_dependencies
         def get_effective_approval_config(_name: str):
             return None
 
-    agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
+    agent = SimpleNamespace(
+        name="MainAgent",
+        tool_manager=FakeToolManager(),
+    )
 
     result = await management._build_tool_info(runtime_tool, agent, agent_id="agent-main")
 
@@ -449,7 +452,11 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
             assert format == "objects"
             return [runtime_tool]
 
-    agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
+    agent = SimpleNamespace(
+        name="MainAgent",
+        tool_manager=FakeToolManager(),
+        get_tools=lambda: FakeToolManager.list_tools("objects"),
+    )
 
     async def fake_get_agent_by_id(_agent_id: str):
         return agent
@@ -545,6 +552,7 @@ async def test_list_tools_hides_unassigned_runtime_tools_for_user_agents(monkeyp
         name="UI Helper",
         config=SimpleNamespace(is_system_agent=False),
         tool_manager=FakeToolManager(),
+        get_tools=lambda: FakeToolManager.list_tools("objects"),
     )
 
     async def fake_get_agent_by_id(_agent_id: str):
@@ -574,7 +582,12 @@ async def test_list_tools_hides_internal_capabilities_and_unassigned_tools(monke
             assert format == "objects"
             return [internal_capability, unassigned_tool]
 
-    agent = SimpleNamespace(name="MainAgent", config=None, tool_manager=FakeToolManager())
+    agent = SimpleNamespace(
+        name="MainAgent",
+        config=None,
+        tool_manager=FakeToolManager(),
+        get_tools=lambda: FakeToolManager.list_tools("objects"),
+    )
 
     async def fake_get_agent_by_id(_agent_id: str):
         return agent
@@ -608,6 +621,7 @@ async def test_list_tools_requires_active_assignment_even_without_runtime_config
         name="MainAgent",
         config=None,
         tool_manager=FakeToolManager(),
+        get_tools=lambda: FakeToolManager.list_tools("objects"),
     )
 
     async def fake_get_agent_by_id(_agent_id: str):
@@ -773,7 +787,11 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
                 "unloaded_active_tool": unloaded_active_tool,
             }.get(name)
 
-    agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
+    agent = SimpleNamespace(
+        name="MainAgent",
+        tool_manager=FakeToolManager(),
+        get_tools=lambda: FakeToolManager.list_tools("objects"),
+    )
 
     async def fake_get_agent_by_id(_agent_id: str):
         return agent

@@ -5,7 +5,7 @@ import json
 from typing import Any
 import uuid
 
-from sqlalchemy import and_, desc, func, or_, select, text
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -515,34 +515,6 @@ class _AgentCatalogMixin:
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert agent: {e}")
-            raise
-
-    async def search_agents(self, query: str, limit: int = 20) -> list[AgentConfig]:
-        """Search agents by name or description."""
-        try:
-            async with self.async_session_factory() as session:
-                search_stmt = (
-                    select(Agent)
-                    .where(
-                        and_(
-                            Agent.is_active,
-                            or_(
-                                Agent.name.ilike(f"%{query}%"),
-                                Agent.description.ilike(f"%{query}%"),
-                            ),
-                        )
-                    )
-                    .order_by(desc(Agent.updated_at))
-                    .limit(limit)
-                )
-
-                result = await session.execute(search_stmt)
-                agents = result.scalars().all()
-
-                return [self._agent_to_data(agent) for agent in agents]
-
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to search agents: {e}")
             raise
 
     async def count_agents(self) -> int:

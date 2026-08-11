@@ -766,36 +766,6 @@ class DatabaseBackedRegistry:
                 operation="get_agent_count",
             ) from exc
 
-    async def search_agents(self, query: str, limit: int = 20) -> list[AgentConfig]:
-        """
-        Search agents by name or description.
-
-        Args:
-            query: Search query string
-            limit: Maximum number of results
-
-        Returns:
-            List of matching agent configurations
-
-        Raises:
-            AgentRegistryUnavailable: If registry infrastructure cannot search agents
-        """
-        await self._ensure_tenant_initialized()
-
-        db = await self._require_database(
-            operation="search_agents",
-            message="Agent registry could not search agents.",
-        )
-        try:
-            return await db.search_agents(query, limit=limit)
-        except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error searching agents: {exc}")
-            raise AgentRegistryUnavailable(
-                "Agent registry could not search agents.",
-                tenant_key=self._tenant_key(),
-                operation="search_agents",
-            ) from exc
-
     def get_cache_stats(self) -> dict[str, Any]:
         """
         Get statistics about the cache for the current tenant.
@@ -814,13 +784,3 @@ class DatabaseBackedRegistry:
             "name_cache_size": len(tenant_name_cache),
             "total_tenants_cached": len(self._cache),
         }
-
-    def set_llm_service(self, llm_service: Any) -> None:
-        """
-        Set or update the LLM service for agent creation.
-
-        Args:
-            llm_service: LLM service to inject into created agents
-        """
-        self._llm_service = llm_service
-        logger.debug("Updated LLM service for registry")

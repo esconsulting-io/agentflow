@@ -59,26 +59,6 @@ _SYSTEM_INSTRUCTION_TAGS = {"response_preferences"}
 _PUBLIC_CATEGORY_KEYS = frozenset({"id", "label", "tokens", "item_count"})
 
 
-def record_context_usage_snapshot(
-    context: Any,
-    *,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]] | None,
-    model: str,
-) -> None:
-    """Attach a summary and private detail payload for the final LLM request attempt."""
-    try:
-        snapshot = build_context_usage_snapshot(messages=messages, tools=tools, model=model)
-    except Exception as exc:  # noqa: BLE001 - diagnostics must never block a response
-        logger.warning(
-            f"Failed to build context usage snapshot for call_id={getattr(context, 'call_id', None)}: {exc}",
-            event="agent.context_usage_snapshot_failed",
-            data={"call_id": getattr(context, "call_id", None), "model": model},
-        )
-        return
-    attach_context_usage_snapshot(context, snapshot)
-
-
 def attach_context_usage_snapshot(context: Any, snapshot: dict[str, Any]) -> None:
     """Attach a prebuilt context-usage snapshot to execution metrics."""
     context.add_custom_metric(CONTEXT_USAGE_SUMMARY_METRIC_KEY, snapshot["summary"])

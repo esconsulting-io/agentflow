@@ -756,7 +756,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
             keep_messages=5,
             memory_policy=MemoryPolicy(),
         )
-        config_as_json = None
         _db_agent_id: str | None = None
 
         def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:

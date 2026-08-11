@@ -143,6 +143,10 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
     assert final["turns_run"] == 2
 
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert {delta["artifact_type"] for delta in result_deltas} == {"model_election"}
+    progress_deltas = [r for r in results if r.get("type") == "artifact_progress"]
+    assert progress_deltas
+    assert {delta["artifact_type"] for delta in progress_deltas} == {"model_election"}
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["tally"]["winners"] == ["Ship"]
     phases_seen = [r.get("phase") for r in results if "phase" in r]

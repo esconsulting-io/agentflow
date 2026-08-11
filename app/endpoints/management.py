@@ -1564,7 +1564,7 @@ async def list_tools(
 
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
-    runtime_tools = list(agent.tool_manager.list_tools(format="objects"))
+    runtime_tools = list(agent.get_tools())
     db = await get_database()
     assignment_statuses, assignments_by_agent_id = await asyncio.gather(
         _get_agent_tool_assignments(agent_id),

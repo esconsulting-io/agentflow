@@ -271,7 +271,6 @@ class FakeBrowsePgVectorDB:
 class FakeChatAgent:
     name = "ChatKBTestAgent"
     config = SimpleNamespace(memory_policy=MemoryPolicy())
-    config_as_json = None
     _db_agent_id = "agent-db-id"
 
     def __init__(self) -> None:

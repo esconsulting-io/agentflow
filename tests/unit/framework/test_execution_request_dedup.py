@@ -87,7 +87,6 @@ class _FakeAgent:
         self.name = "TestAgent"
         self.role = ExecutionType.AGENT
         self.config = SimpleNamespace(memory_policy=MemoryPolicy())
-        self.config_as_json = None
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
         self.run_kwargs: list[dict] = []

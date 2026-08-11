@@ -950,14 +950,12 @@ class Tool(Executable):
         """Get OpenAI parameters schema for compatibility."""
         return self._openai_parameters_schema
 
-    def register_with_agent(self, agent) -> None:
-        """Register this tool with an agent."""
-        if hasattr(agent, "register_tool"):
-            agent.register_tool(self)
-        elif hasattr(agent, "register_executable"):
-            agent.register_executable(self)
-        else:
+    def register_with_agent(self, agent: Any) -> None:
+        """Register this tool with an agent-like object that exposes ``register_tool``."""
+        register_tool = getattr(agent, "register_tool", None)
+        if not callable(register_tool):
             raise ValueError("Agent does not support tool registration")
+        register_tool(self)
 
     async def run(
         self,
@@ -1076,8 +1074,8 @@ class Tool(Executable):
         ):
             yield event
 
-    def register_with_agents(self, agents: list) -> None:
-        """Register this tool with multiple agents."""
+    def register_with_agents(self, agents: list[Any]) -> None:
+        """Register this tool with multiple agent-like objects."""
         for agent in agents:
             self.register_with_agent(agent)
 
