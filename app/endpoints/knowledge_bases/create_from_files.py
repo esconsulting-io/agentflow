@@ -49,6 +49,7 @@ from framework.utils.file_utils import (
     SUPPORTED_FILE_TYPES,
     ZipExtractionError,
     determine_source_type,
+    resolve_kb_upload_dir,
     safe_extract_zip,
     save_temp_file,
     save_uploaded_files,
@@ -620,7 +621,7 @@ async def create_kb_from_files(
 
         # Cleanup on error
         try:
-            dir_path = Path("uploads/knowledge_bases") / name
+            dir_path = resolve_kb_upload_dir(name)
             if dir_path.exists():
                 shutil.rmtree(dir_path, ignore_errors=True)
         except OSError as cleanup_error:

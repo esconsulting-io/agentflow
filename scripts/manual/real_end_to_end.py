@@ -127,7 +127,7 @@ class RealEndToEndTester:
         if not api_key.startswith("sk-"):
             raise RuntimeError("OPENAI_API_KEY does not appear to be valid")
 
-        print(f"   ✅ OpenAI API key validated: {api_key[:10]}...")
+        print(f"   ✅ OpenAI API key validated: configured ({len(api_key)} chars)")
 
         # 2. Clear any existing services (especially mocks!)
         ServiceRegistry.clear()

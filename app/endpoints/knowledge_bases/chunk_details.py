@@ -43,7 +43,7 @@ async def get_chunk_details(
             "chunk_id": chunk_id,
             "kb_name": id,
             "status": "error",
-            "message": f"Error retrieving chunk details: {str(e)}",
+            "message": "Error retrieving chunk details",
         }
 
     logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{id}'")

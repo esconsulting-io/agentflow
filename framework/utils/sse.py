@@ -913,7 +913,8 @@ def create_sse_response(
 
             # Send standardized error event using the tracked root call_id so the
             # frontend can match it to the active operation and clear loading state.
-            error_event = create_error_event(e, call_id=last_root_call_id)
+            # create_error_event redacts and bounds the message before exposing it.
+            error_event = create_error_event(e, call_id=last_root_call_id)  # codeql[py/stack-trace-exposure]
             if last_root_call_id:
                 error_event["root_call_id"] = last_root_call_id
             error_event["seq"] = _next_terminal_seq()

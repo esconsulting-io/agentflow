@@ -906,7 +906,13 @@ async def preview_prompt_block(
         try:
             wrapped = wrap_prompt_block(block_name, body)
         except ValueError as exc:
-            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+            # wrap_prompt_block raises code-owned validation messages only.
+            return {
+                "name": block_name,
+                "status": "error",
+                "error": str(exc),  # codeql[py/stack-trace-exposure]
+                "wrapped": "",
+            }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
 
     reg = prompt_block_registry.get_block(block_name)
@@ -917,7 +923,13 @@ async def preview_prompt_block(
         try:
             wrapped = wrap_prompt_block(block_name, body)
         except ValueError as exc:
-            return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+            # wrap_prompt_block raises code-owned validation messages only.
+            return {
+                "name": block_name,
+                "status": "error",
+                "error": str(exc),  # codeql[py/stack-trace-exposure]
+                "wrapped": "",
+            }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
 
     try:
@@ -937,8 +949,8 @@ async def preview_prompt_block(
         )
     except asyncio.TimeoutError:
         return {"name": block_name, "status": "timeout", "wrapped": ""}
-    except Exception as exc:  # noqa: BLE001 - preview should expose render status
-        return {"name": block_name, "status": "error", "error": str(exc), "wrapped": ""}
+    except Exception:  # noqa: BLE001 - preview should expose render status
+        return {"name": block_name, "status": "error", "error": "Prompt block preview failed", "wrapped": ""}
     wrapped = built.get(block_name, "")
     return {"name": block_name, "status": "ok" if wrapped else "empty", "wrapped": wrapped}
 

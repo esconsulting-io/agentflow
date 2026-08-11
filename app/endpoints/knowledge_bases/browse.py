@@ -237,7 +237,7 @@ async def browse_kb_content(
             "total_pages": 0,
             "has_next": False,
             "has_previous": False,
-            "error": str(e),
+            "error": "Error browsing knowledge base content",
         }
     logger.info(f"Returning page {page} of content for knowledge base '{id}'")
     return content_result

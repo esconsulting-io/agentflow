@@ -439,8 +439,8 @@ async def preview_knowledge_base(
                         }
                     }
                     yield f"event: done\ndata: {_json.dumps(done)}\n\n"
-                except (RuntimeError, OSError) as e:
-                    err = {"error": str(e)}
+                except (RuntimeError, OSError):
+                    err = {"error": "Preview stream failed"}
                     yield f"event: error\ndata: {_json.dumps(err)}\n\n"
                 finally:
                     _cleanup_preview_materialized(temp_files, temp_dirs)
@@ -805,7 +805,14 @@ async def preview_website_knowledge_base(
             },
             "supported_strategies": get_supported_chunking_strategies(),
             "warnings": warnings,
-            "crawl_errors": source.crawl_errors[:10],
+            "crawl_errors": [
+                {
+                    "url": str(error.get("url") or ""),
+                    "status": error.get("status", "error"),
+                    "error": "Page could not be crawled",
+                }
+                for error in source.crawl_errors[:10]
+            ],
         },
         "suggestions": _base_preview_suggestions(
             metadata_keys,

@@ -1557,16 +1557,18 @@ async def test_api_key(
             credential_params = (
                 openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
             )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
+    except ValueError as exc:
+        # This exception is produced by strict, code-owned credential-shape validation.
+        return {"valid": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
     try:
         test_models = _models_to_test(
             request.models,
             provider,
             additional_supported_model_ids=additional_supported_model_ids,
         )
-    except ValueError as e:
-        return {"valid": False, "error": str(e)}
+    except ValueError as exc:
+        # This exception is produced by strict, code-owned model-id validation.
+        return {"valid": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 

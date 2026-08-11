@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -196,8 +197,8 @@ async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
     await http_client.prewarm_provider_connections(providers=["openai", "anthropic"])
 
     assert len(calls) == 2
-    assert any("api.openai.com" in u for u in calls)
-    assert any("api.anthropic.com" in u for u in calls)
+    assert any(urlparse(u).hostname == "api.openai.com" for u in calls)
+    assert any(urlparse(u).hostname == "api.anthropic.com" for u in calls)
     assert "Prewarmed openai connection" in log_messages
     assert "Prewarmed anthropic connection" in log_messages
     assert all("status=" not in message for message in log_messages)

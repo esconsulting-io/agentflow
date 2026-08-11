@@ -82,6 +82,43 @@ def test_normalizes_app_mention_and_strips_leading_bot_mentions() -> None:
     assert turn.context_refs[0]["ref_type"] == "public_channel"
 
 
+def test_app_mention_parser_handles_many_mentions_without_regex_backtracking() -> None:
+    mentions = " ".join(f"<@U{index}>" for index in range(2_000))
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "app_mention",
+                "channel": "C123",
+                "user": "U234",
+                "text": f"{mentions} summarize this",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+
+    assert turn is not None
+    assert turn.text == "summarize this"
+
+
+def test_app_mention_parser_leaves_malformed_leading_mention_unchanged() -> None:
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "app_mention",
+                "channel": "C123",
+                "user": "U234",
+                "text": "<@UAPP summarize this",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+
+    assert turn is not None
+    assert turn.text == "<@UAPP summarize this"
+
+
 def test_normalizes_message_file_ids() -> None:
     turn = normalize_slack_event(
         {

@@ -162,5 +162,5 @@ async def test_get_chunk_details_distinguishes_fetch_errors_from_missing_chunks(
     )
 
     assert result["status"] == "error"
-    assert "database unavailable" in result["message"]
+    assert result["message"] == "Error retrieving chunk details"
     kb.search.assert_not_awaited()

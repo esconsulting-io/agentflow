@@ -385,6 +385,9 @@ class EnhancedLogger:
         }
         extra_context = {k: v for k, v in extra_context.items() if v is not None}
 
+        # This is the framework's logging sink. Callers must redact externally
+        # supplied diagnostics before passing them here.
+        # codeql[py/clear-text-logging-sensitive-data]
         self.logger.log(level, msg, exc_info=exc_info, extra=extra_context, stacklevel=2)
 
     def debug(

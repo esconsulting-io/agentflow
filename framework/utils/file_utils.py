@@ -9,6 +9,7 @@ import contextlib
 from datetime import datetime, timezone
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 from typing import Any
 import uuid
@@ -59,6 +60,7 @@ SUPPORTED_FILE_TYPES = {
     ".png",
     ".webp",
 }
+_SAFE_UPLOAD_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 class ZipExtractionError(Exception):
@@ -84,6 +86,32 @@ def _validate_zip_member_path(member_name: str) -> PurePosixPath:
         raise ZipExtractionError(f"Unsafe zip entry path: {member_name}")
 
     return member_path
+
+
+def safe_upload_filename(filename: str | None) -> str:
+    """Return a single path-safe filename segment for user supplied upload names."""
+    basename = Path(filename or "upload").name
+    sanitized = _SAFE_UPLOAD_FILENAME_RE.sub("_", basename).strip("._")
+    return sanitized or "upload"
+
+
+def resolve_path_under_root(root: Path, *path_parts: str, detail: str = "Path cannot escape root") -> Path:
+    """Resolve a descendant path using real paths and enforce root containment."""
+    root_path = os.path.realpath(root)
+    candidate_path = os.path.realpath(os.path.join(root_path, *path_parts))
+    try:
+        is_contained = os.path.commonpath([root_path, candidate_path]) == root_path
+    except ValueError:
+        is_contained = False
+    if not is_contained:
+        raise HTTPException(status_code=400, detail=detail)
+    return Path(candidate_path)
+
+
+def resolve_kb_upload_dir(kb_name: str) -> Path:
+    """Resolve a KB upload directory and keep it under the configured upload root."""
+    upload_root = Path("uploads/knowledge_bases").resolve()
+    return resolve_path_under_root(upload_root, kb_name, detail="KB name cannot escape upload root")
 
 
 def safe_extract_zip(
@@ -307,8 +335,8 @@ async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
     """Save an uploaded file to the KB directory."""
     # Generate unique filename to avoid conflicts
     file_id = uuid.uuid4().hex[:8]
-    filename = f"{file_id}_{file.filename}"
-    file_path = kb_dir / filename
+    filename = f"{file_id}_{safe_upload_filename(file.filename)}"
+    file_path = resolve_path_under_root(kb_dir, filename, detail="Upload filename cannot escape KB directory")
 
     # Save file
     content = await file.read()
@@ -327,12 +355,7 @@ async def save_uploaded_files(files: list[UploadFile], kb_name: str) -> list[str
     accepted the source and leave no exact object identity for compensation.
     """
     # Create directory for this KB
-    upload_dir = Path("uploads/knowledge_bases")
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    upload_root = upload_dir.resolve()
-    kb_dir = (upload_dir / kb_name).resolve()
-    if not kb_dir.is_relative_to(upload_root):
-        raise HTTPException(status_code=400, detail="KB name cannot escape upload root")
+    kb_dir = resolve_kb_upload_dir(kb_name)
     kb_dir.mkdir(parents=True, exist_ok=True)
 
     saved_files = []
@@ -349,6 +372,10 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
     This helper is used by tests that expect a function to materialize temp files.
     """
     import tempfile
+
+    for label, value in (("suffix", suffix), ("prefix", prefix)):
+        if Path(value).name != value or any(separator in value for separator in ("/", "\\")):
+            raise ValueError(f"Temporary file {label} must be a single path segment")
 
     fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
     os.close(fd)
@@ -390,8 +417,7 @@ async def cleanup_kb_data(kb_name: str) -> None:
     """Clean up all data associated with a knowledge base."""
     try:
         # Remove uploaded files directory
-        upload_dir = Path("uploads/knowledge_bases")
-        kb_dir = upload_dir / kb_name
+        kb_dir = resolve_kb_upload_dir(kb_name)
         if kb_dir.exists():
             import shutil
 

@@ -193,6 +193,39 @@ async def test_save_uploaded_files_only_stages_local_files(
 
 
 @pytest.mark.asyncio
+async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    from framework.utils import file_utils
+
+    monkeypatch.setattr(file_utils, "get_current_tenant", lambda: "tenant-a")
+
+    paths = await file_utils.save_uploaded_files(
+        [UploadFile(file=io.BytesIO(b"staged content"), filename="../../../../escaped.txt")],
+        "kb-a",
+    )
+
+    kb_directory = (tmp_path / "uploads" / "knowledge_bases" / "kb-a").resolve()
+    saved_path = Path(paths[0]).resolve()
+    assert saved_path.is_relative_to(kb_directory)
+    assert saved_path.name.endswith("_escaped.txt")
+    assert saved_path.read_bytes() == b"staged content"
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prefix", "suffix"), [("../escape_", ".txt"), ("kb_", "/escape.txt")])
+async def test_save_temp_file_rejects_path_components(prefix: str, suffix: str) -> None:
+    from framework.utils.file_utils import save_temp_file
+
+    with pytest.raises(ValueError, match="must be a single path segment"):
+        await save_temp_file(b"content", prefix=prefix, suffix=suffix)
+
+
+@pytest.mark.asyncio
 async def test_multipart_replace_cleans_request_staging_after_indexing_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,

@@ -19,7 +19,6 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
-import hashlib
 import os
 import time
 from typing import cast
@@ -55,6 +54,7 @@ from framework.integrations.manifests import (
     normalize_external_api_key_provider,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text
 from framework.utils.encryption import get_encryption_service
 
@@ -171,7 +171,7 @@ class TenantExternalApiKeyService:
     @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
         stripped = api_key.strip()
-        return stripped[-4:] if len(stripped) >= 4 else stripped, hashlib.sha256(stripped.encode()).hexdigest()
+        return stripped[-4:] if len(stripped) >= 4 else stripped, credential_fingerprint(stripped)
 
     def invalidate_tenant_cache(self, tenant_id: str, key_id: str | None = None) -> None:
         """Invalidate cached resolutions for a tenant.

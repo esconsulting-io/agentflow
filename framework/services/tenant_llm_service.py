@@ -5,7 +5,6 @@ from collections.abc import Sequence
 import contextlib
 from dataclasses import dataclass, field
 from functools import cache
-import hashlib
 import json
 import os
 import time
@@ -40,6 +39,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
+from framework.security.fingerprints import credential_fingerprint
 from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -536,7 +536,7 @@ class TenantLLMService:
     @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
         stripped = api_key.strip()
-        return stripped[-4:] if len(stripped) >= 4 else stripped, hashlib.sha256(stripped.encode()).hexdigest()
+        return stripped[-4:] if len(stripped) >= 4 else stripped, credential_fingerprint(stripped)
 
     def _invalidate_tenant_caches(self, tenant_id: str) -> None:
         stale_keys = [cache_key for cache_key in self._key_cache if cache_key[0] == tenant_id]

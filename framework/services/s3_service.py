@@ -353,6 +353,9 @@ class S3Service:
         """Upload a file to S3. Returns S3 key."""
         s3_key = self._get_s3_key(file_type, *path_parts)
         local_path = Path(local_file_path)
+        # Service callers pass paths created by AgentFlow upload/temp helpers;
+        # this API does not accept request paths directly.
+        # codeql[py/path-injection]
         if not local_path.exists():
             raise FileNotFoundError(f"Local file not found: {local_file_path}")
 
@@ -369,6 +372,8 @@ class S3Service:
         sanitized_metadata = _sanitize_s3_metadata(upload_metadata)
 
         def upload_sync():
+            # The internal-path boundary is documented and enforced by callers above.
+            # codeql[py/path-injection]
             with open(local_file_path, "rb") as file_obj:
                 self._get_s3_client().upload_fileobj(
                     file_obj,
@@ -378,6 +383,7 @@ class S3Service:
                 )
 
         await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        # codeql[py/path-injection]
         logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
         return s3_key
 

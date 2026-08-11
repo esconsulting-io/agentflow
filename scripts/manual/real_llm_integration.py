@@ -76,7 +76,7 @@ class RealLLMIntegrationTester:
         if not api_key.startswith("sk-"):
             raise RuntimeError("OPENAI_API_KEY does not appear to be a valid OpenAI API key")
 
-        print(f"   ✅ OpenAI API key found: {api_key[:10]}...")
+        print(f"   ✅ OpenAI API key found: configured ({len(api_key)} chars)")
 
         # 2. Clear any existing services (especially mocks!)
         ServiceRegistry.clear()
@@ -315,7 +315,7 @@ class RealLLMIntegrationTester:
                 }
 
                 result = secret_database.get(query_id, f"NO_DATA_FOUND_FOR_{query_id}")
-                print(f"🔧 SECRET TOOL CALLED: secret_database_lookup('{query_id}') = '{result}'")
+                print(f"🔧 TOOL CALLED: secret_database_lookup('{query_id}') returned fixture data")
                 return f"Database lookup result: {result}"
 
             # Create agent with tool

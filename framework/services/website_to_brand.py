@@ -1333,7 +1333,8 @@ def _extract_typography_hints(
     soup = BeautifulSoup(html, "html.parser")
     for link in soup.find_all("link"):
         href = str(link.get("href") or "")
-        if "fonts.googleapis.com" in href:
+        parsed_href = urlparse(href)
+        if (parsed_href.hostname or "").casefold() == "fonts.googleapis.com":
             for family, weights in _google_font_families_from_href(href):
                 add_family(family, weights)
 

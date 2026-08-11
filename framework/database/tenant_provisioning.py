@@ -58,6 +58,12 @@ def _first_env_value(*names: str) -> str | None:
     return None
 
 
+def _quote_database_identifier(identifier: str) -> str:
+    """Quote a PostgreSQL database identifier after tenant-name validation."""
+    normalized = validate_tenant_name(identifier)
+    return '"' + normalized.replace('"', '""') + '"'
+
+
 class TenantProvisioner:
     """
     Service for provisioning new tenant databases.
@@ -160,7 +166,7 @@ class TenantProvisioner:
             # Create database with proper escaping
             # asyncpg doesn't support parameterized DDL, so we use format
             # but the tenant name is validated above
-            await conn.execute(f'CREATE DATABASE "{tenant}"')
+            await conn.execute("CREATE DATABASE " + _quote_database_identifier(tenant))
             logger.info(f"Created database for tenant '{tenant}'")
             return True
         finally:
@@ -388,7 +394,7 @@ class TenantProvisioner:
                     tenant,
                 )
 
-            await conn.execute(f'DROP DATABASE "{tenant}"')
+            await conn.execute("DROP DATABASE " + _quote_database_identifier(tenant))
             logger.info(f"Dropped database for tenant '{tenant}'")
             return TenantDeprovisionResult(
                 tenant=tenant,

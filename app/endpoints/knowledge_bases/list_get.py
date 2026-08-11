@@ -87,6 +87,9 @@ async def list_knowledge_bases(
             where_clause += " AND (k.name ILIKE :search OR k.description ILIKE :search)"
             params["search"] = f"%{escaped_search}%"
         result = await session.execute(
+            # ``where_clause`` is assembled only from fixed SQL fragments above;
+            # user search text is bound through ``:search``.
+            # codeql[py/sql-injection]
             text(
                 f"""
                 SELECT

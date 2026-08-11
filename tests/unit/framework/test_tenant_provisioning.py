@@ -34,7 +34,7 @@ from sqlalchemy.engine.url import make_url
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database import tenant_provisioning as tenant_provisioning_module
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.database.tenant_provisioning import TenantProvisioner
+from framework.database.tenant_provisioning import TenantProvisioner, _quote_database_identifier
 from framework.services.s3_service import S3Service, get_tenant_s3_bucket_name
 
 
@@ -49,6 +49,16 @@ def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(None)
     yield
     set_current_tenant(None)
+
+
+def test_quote_database_identifier_accepts_valid_tenant_name() -> None:
+    assert _quote_database_identifier("acme-prod_1") == '"acme-prod_1"'
+
+
+@pytest.mark.parametrize("tenant", ['acme"; DROP DATABASE postgres; --', "../acme", "acme.prod"])
+def test_quote_database_identifier_rejects_invalid_tenant_name(tenant: str) -> None:
+    with pytest.raises(ValueError, match="Invalid tenant name"):
+        _quote_database_identifier(tenant)
 
 
 @pytest.mark.asyncio

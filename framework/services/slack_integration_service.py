@@ -14,7 +14,6 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
-import hashlib
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 import uuid
@@ -43,6 +42,7 @@ from framework.integrations.shared_grants import (
     resolve_shared_integration_grants,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.fingerprints import credential_fingerprint
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 from framework.utils.datetime_utils import utc_now_aware
@@ -349,7 +349,7 @@ def _token_fingerprint(token: str | None) -> str | None:
     normalized = _normalize_optional(token)
     if normalized is None:
         return None
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return credential_fingerprint(normalized)
 
 
 def _token_last_four(token: str | None) -> str | None:
@@ -361,7 +361,7 @@ def _token_last_four(token: str | None) -> str | None:
 
 def _credential_metadata(value: str) -> tuple[str, str]:
     stripped = _normalize_non_empty(value, field_name="credential")
-    return stripped[-4:], hashlib.sha256(stripped.encode("utf-8")).hexdigest()
+    return stripped[-4:], credential_fingerprint(stripped)
 
 
 def _credentials_dict(value: Any) -> dict[str, Any]:

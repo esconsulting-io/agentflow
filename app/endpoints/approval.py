@@ -429,22 +429,28 @@ async def bulk_respond_to_approvals(
                 result["error"] = "Approval request is expired, unavailable, or already processed"
             results.append(result)
 
-        except ApprovalNotFoundError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalPermissionError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalInvalidStatusError as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
-        except ApprovalOrphanedError as e:
+        except ApprovalNotFoundError as exc:
+            # Domain exception contains only the caller-supplied approval ID.
             results.append(
-                {
-                    "approval_id": approval_id,
-                    "success": False,
-                    "error": str(e),
-                }
+                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
             )
-        except (RuntimeError, OSError) as e:
-            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalPermissionError as exc:
+            # Domain exception contains only authenticated/caller-supplied identifiers.
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+            )
+        except ApprovalInvalidStatusError as exc:
+            # Domain exception contains only a validated approval status.
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+            )
+        except ApprovalOrphanedError as exc:
+            # Domain exception contains only the caller-supplied approval ID.
+            results.append(
+                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+            )
+        except (RuntimeError, OSError):
+            results.append({"approval_id": approval_id, "success": False, "error": "Failed to process approval"})
 
     successful = len([r for r in results if r.get("success", False)])
     failed = len(results) - successful

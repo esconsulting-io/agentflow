@@ -22,6 +22,7 @@ from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.file_utils import resolve_kb_upload_dir, resolve_path_under_root
 
 
 def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:
@@ -140,19 +141,17 @@ def _parse_remove_filenames_form(value: str | None) -> list[str]:
 
 def _validate_kb_update_file_paths(paths_raw: list[str], *, kb_name: str) -> list[str]:
     """Resolve append/replace paths and keep them inside this KB's upload directory."""
-    kb_root = (PathLib("uploads/knowledge_bases") / kb_name).resolve(strict=False)
-    upload_root = PathLib("uploads/knowledge_bases").resolve(strict=False)
-    if not kb_root.is_relative_to(upload_root):
-        raise HTTPException(status_code=400, detail="KB name cannot escape upload root")
+    kb_root = resolve_kb_upload_dir(kb_name)
 
     validated: list[str] = []
     for raw_path in paths_raw:
         path = PathLib(raw_path)
-        resolved = (
-            (PathLib.cwd() / path).resolve(strict=False) if not path.is_absolute() else path.resolve(strict=False)
+        # Accept only paths that resolve back under this KB's upload directory.
+        resolved = resolve_path_under_root(
+            kb_root,
+            str(PathLib.cwd() / path) if not path.is_absolute() else str(path),
+            detail="Path not allowed for this KB",
         )
-        if not resolved.is_relative_to(kb_root):
-            raise HTTPException(status_code=400, detail="Path not allowed for this KB")
         validated.append(str(resolved))
     return validated
 

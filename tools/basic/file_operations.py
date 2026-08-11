@@ -626,6 +626,8 @@ async def read_file(
                 # If not a query result UUID, treat as attachment UUID.
                 tenant_id = get_tenant_id()
                 if not tenant_id:
+                    # UUIDs are opaque resource identifiers, not credentials.
+                    # codeql[py/clear-text-logging-sensitive-data]
                     raise ToolError(
                         tool_name="read_file",
                         message=f"Tenant context is required to read attachment UUID '{path}'",
@@ -672,20 +674,28 @@ async def read_file(
                         limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
                         full_content = "\n".join(limited_lines)
 
+                # The authorized filename and UUID are resource metadata, not credentials.
+                # codeql[py/clear-text-logging-sensitive-data]
                 logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
                 return full_content
 
+            # The resolved workspace path is tenant-scoped resource metadata.
+            # codeql[py/clear-text-logging-sensitive-data]
             logger.info(f"Reading query result file: {file_path} ({file_type})")
         else:
             # Regular file path
             try:
                 file_path = _resolve_workspace_path(path)
             except FileNotFoundError:
+                # Workspace paths are validated relative resource identifiers.
+                # codeql[py/clear-text-logging-sensitive-data]
                 raise _not_found_error(
                     tool_name="read_file",
                     message=_workspace_file_not_found_message(path),
                 ) from None
             except ValueError as exc:
+                # Validation errors describe path grammar and contain no credentials.
+                # codeql[py/clear-text-logging-sensitive-data]
                 raise ToolError(
                     tool_name="read_file",
                     message=str(exc),

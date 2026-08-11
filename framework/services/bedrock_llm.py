@@ -3,7 +3,6 @@
 import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
-import hashlib
 import json
 import time
 from typing import Any, Literal, cast
@@ -13,6 +12,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 import httpx
 
 from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display
+from framework.security.fingerprints import credential_fingerprint
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
@@ -231,7 +231,7 @@ def bedrock_secret_metadata(payload: BedrockCredentialPayload) -> tuple[str, str
         secret = validate_bedrock_secret_value(payload.api_key, "api_key")
     else:
         secret = validate_bedrock_secret_value(payload.aws_access_key_id, "aws_access_key_id")
-    return secret[-4:] if len(secret) >= 4 else secret, hashlib.sha256(secret.encode()).hexdigest()
+    return secret[-4:] if len(secret) >= 4 else secret, credential_fingerprint(secret)
 
 
 def bedrock_discovered_model_id_set(models: list[BedrockDiscoveredModel]) -> set[str]:
@@ -294,7 +294,7 @@ class BedrockModelDiscovery:
     @staticmethod
     def _cache_key(tenant_id: str, credentials: BedrockCredentialPayload) -> str:
         secret_marker = credentials.api_key or credentials.aws_access_key_id or ""
-        fingerprint = hashlib.sha256(secret_marker.encode()).hexdigest() if secret_marker else "platform"
+        fingerprint = credential_fingerprint(secret_marker) if secret_marker else "platform"
         return f"{tenant_id}:{credentials.auth_mode}:{credentials.aws_region}:{fingerprint}"
 
     @staticmethod

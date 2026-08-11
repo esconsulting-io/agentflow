@@ -113,7 +113,7 @@ def validate_real_api_environment(require_server: bool = False, server_optional:
     # Validate OpenAI API key
     try:
         openai_key = validate_openai_api_key()
-        print(f"✅ OpenAI API key validated: {openai_key[:10]}...")
+        print(f"✅ OpenAI API key validated: configured ({len(openai_key)} chars)")
     except EnvironmentValidationError as e:
         errors.append(str(e))
 
@@ -121,7 +121,7 @@ def validate_real_api_environment(require_server: bool = False, server_optional:
     try:
         perplexity_key = validate_perplexity_api_key()
         if perplexity_key:
-            print(f"✅ Perplexity API key validated: {perplexity_key[:10]}...")
+            print(f"✅ Perplexity API key validated: configured ({len(perplexity_key)} chars)")
         else:
             print("⚠️  Perplexity API key not found (optional)")
     except EnvironmentValidationError as e:

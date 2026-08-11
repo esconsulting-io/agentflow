@@ -257,7 +257,8 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     try:
         block_ids = validate_prompt_block_ids(blocks_config.get("block_ids", []), field_name="block_ids")
     except ValueError as exc:
-        errors.append(str(exc))
+        # This exception is produced by strict, code-owned prompt-block ID validation.
+        errors.append(str(exc))  # codeql[py/stack-trace-exposure]
         return {"valid": False, "errors": errors, "warnings": warnings}
     prompt_block_overrides = blocks_config.get("prompt_block_overrides")
     effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None
