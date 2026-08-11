@@ -1136,12 +1136,12 @@ def _sanitize_provider_error(error: Exception) -> str:
     return "API key validation failed."
 
 
-def _models_to_test(
+def _model_test_plan(
     models: list[str] | None,
     provider: str,
     *,
     additional_supported_model_ids: set[str] | frozenset[str] | None = None,
-) -> list[str]:
+) -> tuple[list[str], str | None]:
     _require_supported_llm_provider(provider)
     test_models = {
         "openai": "openai/gpt-5.4-nano",
@@ -1156,13 +1156,13 @@ def _models_to_test(
                 model for model in additional_supported_model_ids or [] if _is_priced_chat_model(model)
             )[:1]
             if not candidates:
-                raise ValueError("No priced Bedrock chat models were returned by discovery.")
+                return [], "No priced Bedrock chat models were returned by discovery."
         else:
             default_model = test_models.get(provider)
             candidates = [default_model] if default_model else []
     else:
         if not models:
-            raise ValueError("Provide at least one model to test, or omit models to use the provider default.")
+            return [], "Provide at least one model to test, or omit models to use the provider default."
         candidates = models
 
     supported = set(get_supported_byo_model_ids(provider))
@@ -1172,19 +1172,36 @@ def _models_to_test(
     for raw_model in candidates:
         model = raw_model
         if not model:
-            raise ValueError("Model id cannot be empty.")
+            return [], "Model id cannot be empty."
         if model != model.strip():
-            raise ValueError("Model id cannot include leading or trailing whitespace.")
+            return [], "Model id cannot include leading or trailing whitespace."
         if model not in supported or get_model_provider(model, default="") != provider:
-            raise ValueError(f"Model {model!r} is not supported for provider {provider!r}.")
+            return [], f"Model {model!r} is not supported for provider {provider!r}."
         if get_model_category(model) == "chat" and not has_model_pricing(model):
-            raise ValueError(f"Model {model!r} does not have configured pricing.")
+            return [], f"Model {model!r} does not have configured pricing."
         if model in validated:
-            raise ValueError(f"Duplicate model id: {model!r}.")
+            return [], f"Duplicate model id: {model!r}."
         validated.append(model)
     if len(validated) > API_KEY_TEST_MAX_MODELS:
-        raise ValueError(f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check.")
-    return validated
+        return [], f"Test at most {API_KEY_TEST_MAX_MODELS} models per API key check."
+    return validated, None
+
+
+def _models_to_test(
+    models: list[str] | None,
+    provider: str,
+    *,
+    additional_supported_model_ids: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Build a model test plan for internal callers that use exception semantics."""
+    test_models, error = _model_test_plan(
+        models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if error is not None:
+        raise ValueError(error)
+    return test_models
 
 
 def _bedrock_payload_from_request(request: SaveLLMConfigRequest | TestAPIKeyRequest) -> BedrockCredentialPayload:
@@ -1557,18 +1574,15 @@ async def test_api_key(
             credential_params = (
                 openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
             )
-    except ValueError as exc:
-        # This exception is produced by strict, code-owned credential-shape validation.
-        return {"valid": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
-    try:
-        test_models = _models_to_test(
-            request.models,
-            provider,
-            additional_supported_model_ids=additional_supported_model_ids,
-        )
-    except ValueError as exc:
-        # This exception is produced by strict, code-owned model-id validation.
-        return {"valid": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+    except ValueError:
+        return {"valid": False, "error": "Provider credentials are invalid."}
+    test_models, model_error = _model_test_plan(
+        request.models,
+        provider,
+        additional_supported_model_ids=additional_supported_model_ids,
+    )
+    if model_error is not None:
+        return {"valid": False, "error": model_error}
     if not test_models:
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 

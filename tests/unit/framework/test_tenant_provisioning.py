@@ -34,7 +34,7 @@ from sqlalchemy.engine.url import make_url
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database import tenant_provisioning as tenant_provisioning_module
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.database.tenant_provisioning import TenantProvisioner, _quote_database_identifier
+from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.s3_service import S3Service, get_tenant_s3_bucket_name
 
 
@@ -51,14 +51,50 @@ def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(None)
 
 
-def test_quote_database_identifier_accepts_valid_tenant_name() -> None:
-    assert _quote_database_identifier("acme-prod_1") == '"acme-prod_1"'
+@pytest.mark.asyncio
+async def test_create_database_uses_composable_identifier(monkeypatch: pytest.MonkeyPatch) -> None:
+    provisioner = TenantProvisioner()
+    execute = AsyncMock()
+    close = AsyncMock()
+    connection = SimpleNamespace(execute=execute, close=close)
+    monkeypatch.setattr(provisioner, "_connect_admin_database", AsyncMock(return_value=connection))
+    monkeypatch.setattr(provisioner, "database_exists", AsyncMock(return_value=False))
+
+    assert await provisioner.create_database("acme-prod_1") is True
+
+    statement = execute.await_args.args[0]
+    assert statement.as_string() == 'CREATE DATABASE "acme-prod_1"'
+    close.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_create_database_identifier_escapes_even_if_validation_regresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    malicious_name = 'acme"; DROP DATABASE postgres; --'
+    provisioner = TenantProvisioner()
+    execute = AsyncMock()
+    connection = SimpleNamespace(execute=execute, close=AsyncMock())
+    monkeypatch.setattr(tenant_provisioning_module, "validate_tenant_name", lambda value: value)
+    monkeypatch.setattr(provisioner, "database_exists", AsyncMock(return_value=False))
+    monkeypatch.setattr(provisioner, "_connect_admin_database", AsyncMock(return_value=connection))
+
+    assert await provisioner.create_database(malicious_name) is True
+
+    assert execute.await_args.args[0].as_string() == 'CREATE DATABASE "acme""; DROP DATABASE postgres; --"'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tenant", ['acme"; DROP DATABASE postgres; --', "../acme", "acme.prod"])
-def test_quote_database_identifier_rejects_invalid_tenant_name(tenant: str) -> None:
+async def test_create_database_rejects_invalid_tenant_name_before_connecting(
+    tenant: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provisioner = TenantProvisioner()
+    connect = AsyncMock()
+    monkeypatch.setattr(provisioner, "_connect_admin_database", connect)
+
     with pytest.raises(ValueError, match="Invalid tenant name"):
-        _quote_database_identifier(tenant)
+        await provisioner.create_database(tenant)
+
+    connect.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -204,10 +240,7 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
         async def close(self) -> None:
             return None
 
-    monkeypatch.setattr(
-        "framework.database.tenant_provisioning.asyncpg.connect",
-        AsyncMock(return_value=FakeConnection()),
-    )
+    monkeypatch.setattr(provisioner, "_connect_admin_database", AsyncMock(return_value=FakeConnection()))
     with (
         patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
         patch.object(
@@ -219,10 +252,10 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
         result = await provisioner.deprovision_tenant("Acme", force=True)
 
     terminate_call, drop_call = execute_calls
-    assert "$1" in str(terminate_call[0])
+    assert "%s" in str(terminate_call[0])
     assert "'acme'" not in str(terminate_call[0])
-    assert terminate_call[1:] == ("acme",)
-    assert drop_call == ('DROP DATABASE "acme"',)
+    assert terminate_call[1:] == (("acme",),)
+    assert drop_call[0].as_string() == 'DROP DATABASE "acme"'
     assert result.database_dropped is True
     assert result.s3_bucket == "syncly-dev-acme-pipeline"
     assert result.s3_bucket_deleted is True
@@ -244,10 +277,7 @@ async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
         async def close(self) -> None:
             return None
 
-    monkeypatch.setattr(
-        "framework.database.tenant_provisioning.asyncpg.connect",
-        AsyncMock(return_value=FakeConnection()),
-    )
+    monkeypatch.setattr(provisioner, "_connect_admin_database", AsyncMock(return_value=FakeConnection()))
     with (
         patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
         patch.object(provisioner, "deprovision_s3_bucket", _deprovision_s3_bucket),
@@ -262,7 +292,7 @@ async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
 async def test_deprovision_tenant_keeps_database_when_s3_deletion_fails(monkeypatch):
     provisioner = TenantProvisioner()
     connect = AsyncMock()
-    monkeypatch.setattr("framework.database.tenant_provisioning.asyncpg.connect", connect)
+    monkeypatch.setattr(provisioner, "_connect_admin_database", connect)
 
     with (
         patch.object(provisioner, "database_exists", AsyncMock(return_value=True)),
@@ -294,7 +324,8 @@ async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monk
             return None
 
     monkeypatch.setattr(
-        "framework.database.tenant_provisioning.asyncpg.connect",
+        provisioner,
+        "_connect_admin_database",
         AsyncMock(side_effect=[FakeConnection(), FakeConnection()]),
     )
     deprovision_s3_bucket = AsyncMock(
@@ -321,7 +352,7 @@ async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monk
 async def test_deprovision_tenant_removes_orphan_bucket_when_database_is_absent(monkeypatch):
     provisioner = TenantProvisioner()
     connect = AsyncMock()
-    monkeypatch.setattr("framework.database.tenant_provisioning.asyncpg.connect", connect)
+    monkeypatch.setattr(provisioner, "_connect_admin_database", connect)
 
     with (
         patch.object(provisioner, "database_exists", AsyncMock(return_value=False)),

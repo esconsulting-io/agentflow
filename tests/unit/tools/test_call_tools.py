@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -290,7 +290,7 @@ async def test_rest_poll_ignores_non_terminal_status_after_terminal() -> None:
 
 class TestPhoneNumberHardening:
     """make_call routes the raw phone string through ``normalize_phone_number``
-    so outbound Vapi payloads and log lines only ever see strict E.164."""
+    so outbound Vapi payloads only ever see strict E.164."""
 
     def test_normalizes_formatted_international_number(self) -> None:
         assert normalize_phone_number("+1 (415) 555-1234", tool_name="make_call") == "+14155551234"
@@ -309,14 +309,6 @@ class TestPhoneNumberHardening:
     def test_rejects_empty(self) -> None:
         with pytest.raises(ToolError, match="required"):
             normalize_phone_number("   ", tool_name="make_call")
-
-    def test_mask_keeps_only_last_four(self) -> None:
-        masked = call_tools._mask_phone_number("+14155559876")
-        assert masked == "+***9876"
-        assert "415555" not in masked
-
-    def test_mask_short_value_fully_redacted(self) -> None:
-        assert call_tools._mask_phone_number("12") == "[redacted]"
 
 
 def test_make_call_declares_framework_async_control() -> None:
@@ -446,6 +438,7 @@ def test_make_call_schema_rejects_malformed_phone_number() -> None:
 async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
     update_progress = AsyncMock(return_value=object())
+    log_info = MagicMock()
 
     async def fake_initiate_call(*_args, **_kwargs) -> dict[str, object]:
         return {"id": "vapi_call_hidden_ids", "status": "queued"}
@@ -458,6 +451,7 @@ async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pyte
     monkeypatch.setattr(call_tools, "_initiate_call", fake_initiate_call)
     monkeypatch.setattr(call_tools, "_poll_call_status", fake_poll_call_status)
     monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
+    monkeypatch.setattr(call_tools.logger, "info", log_info)
 
     try:
         result = await call_tools.make_call(
@@ -491,6 +485,11 @@ async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pyte
     assert output_data["type"] == "tool_result_delta"
     assert output_data["call_id"] == "vapi_call_hidden_ids"
     assert output_data["status_path"] == "/api/v1/calls/vapi_call_hidden_ids"
+    initiating_log = next(
+        call for call in log_info.call_args_list if call.kwargs.get("event") == "voice.call.initiating"
+    )
+    assert initiating_log.args == ("Initiating voice call",)
+    assert "+14155551234" not in repr(initiating_log)
 
 
 class TestVapiErrorRedaction:

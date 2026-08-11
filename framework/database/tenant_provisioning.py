@@ -21,6 +21,8 @@ import os
 import sys
 
 import asyncpg
+import psycopg
+from psycopg import sql
 from sqlalchemy.engine.url import URL, make_url
 
 from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
@@ -56,12 +58,6 @@ def _first_env_value(*names: str) -> str | None:
         if name in os.environ:
             return os.environ[name]
     return None
-
-
-def _quote_database_identifier(identifier: str) -> str:
-    """Quote a PostgreSQL database identifier after tenant-name validation."""
-    normalized = validate_tenant_name(identifier)
-    return '"' + normalized.replace('"', '""') + '"'
 
 
 class TenantProvisioner:
@@ -118,6 +114,17 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
         return self._build_connection_url(tenant).render_as_string(hide_password=False)
 
+    async def _connect_admin_database(self) -> psycopg.AsyncConnection:
+        """Open an autocommit admin connection for database-level DDL."""
+        return await psycopg.AsyncConnection.connect(
+            host=self.host,
+            port=self.port,
+            user=self.username,
+            password=self.password,
+            dbname=self.admin_database,
+            autocommit=True,
+        )
+
     async def database_exists(self, tenant: str) -> bool:
         """Check if a database already exists for the tenant."""
         tenant = validate_tenant_name(tenant)
@@ -152,21 +159,11 @@ class TenantProvisioner:
             logger.info(f"Database for tenant '{tenant}' already exists")
             return False
 
-        # Connect to admin database to create new database
-        # Note: CREATE DATABASE cannot be run inside a transaction block
-        conn = await asyncpg.connect(
-            host=self.host,
-            port=self.port,
-            user=self.username,
-            password=self.password,
-            database=self.admin_database,
-            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
-        )
+        # CREATE DATABASE cannot run inside a transaction block.
+        conn = await self._connect_admin_database()
         try:
-            # Create database with proper escaping
-            # asyncpg doesn't support parameterized DDL, so we use format
-            # but the tenant name is validated above
-            await conn.execute("CREATE DATABASE " + _quote_database_identifier(tenant))
+            create_database_sql = sql.SQL("CREATE DATABASE {}").format(sql.Identifier(tenant))
+            await conn.execute(create_database_sql)
             logger.info(f"Created database for tenant '{tenant}'")
             return True
         finally:
@@ -373,14 +370,7 @@ class TenantProvisioner:
                 s3_bucket_deleted=s3_bucket_deleted,
             )
 
-        conn = await asyncpg.connect(
-            host=self.host,
-            port=self.port,
-            user=self.username,
-            password=self.password,
-            database=self.admin_database,
-            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
-        )
+        conn = await self._connect_admin_database()
         try:
             if force:
                 # Terminate existing connections
@@ -388,13 +378,14 @@ class TenantProvisioner:
                     """
                     SELECT pg_terminate_backend(pg_stat_activity.pid)
                     FROM pg_stat_activity
-                    WHERE pg_stat_activity.datname = $1
+                    WHERE pg_stat_activity.datname = %s
                     AND pid <> pg_backend_pid()
                 """,
-                    tenant,
+                    (tenant,),
                 )
 
-            await conn.execute("DROP DATABASE " + _quote_database_identifier(tenant))
+            drop_database_sql = sql.SQL("DROP DATABASE {}").format(sql.Identifier(tenant))
+            await conn.execute(drop_database_sql)
             logger.info(f"Dropped database for tenant '{tenant}'")
             return TenantDeprovisionResult(
                 tenant=tenant,

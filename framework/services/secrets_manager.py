@@ -151,26 +151,44 @@ class SecretsManagerService:
             secret = json.loads(response["SecretString"])
             api_key = secret.get("api_key")
             if not api_key:
-                logger.warning(f"No api_key field found in secret {secret_name}")
+                logger.warning(
+                    "No api_key field found in configured secret",
+                    event="secrets_manager.api_key_missing",
+                )
                 return None
             return api_key
 
         except ClientError as e:
             error_code = e.response.get("Error", {}).get("Code", "Unknown")
             if error_code == "ResourceNotFoundException":
-                logger.debug(f"Secret not found: {secret_name}")
+                logger.debug("Configured secret not found", event="secrets_manager.secret_not_found")
             elif error_code == "AccessDeniedException":
-                logger.error(f"Access denied to secret {secret_name}. Check AWS permissions.")
+                logger.error(
+                    "Access denied to configured secret. Check AWS permissions.",
+                    event="secrets_manager.access_denied",
+                )
             else:
-                logger.error(f"AWS error fetching secret {secret_name}: {error_code} - {e}")
+                logger.error(
+                    "AWS error fetching configured secret",
+                    event="secrets_manager.aws_error",
+                    data={"error_code": error_code, "error_type": type(e).__name__},
+                )
             return None
 
         except BotoCoreError as e:
-            logger.warning(f"AWS unavailable fetching secret for {provider}: {type(e).__name__}: {e}")
+            logger.warning(
+                "AWS unavailable while fetching configured secret",
+                event="secrets_manager.aws_unavailable",
+                data={"error_type": type(e).__name__},
+            )
             return None
 
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.error(f"Unexpected error fetching secret for {provider}: {type(e).__name__}: {e}")
+            logger.error(
+                "Unexpected error fetching configured secret",
+                event="secrets_manager.fetch_failed",
+                data={"error_type": type(e).__name__},
+            )
             return None
 
     def invalidate_cache(self):

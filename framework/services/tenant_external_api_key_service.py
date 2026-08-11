@@ -204,17 +204,15 @@ class TenantExternalApiKeyService:
     def _log_decryption_failure(
         *,
         tenant_id: str,
-        key_id: str,
         integration_id: str,
         field_id: str,
         exc: Exception,
     ) -> None:
         logger.error(
-            f"Tenant integration credential decryption failed for {tenant_id}/{key_id}",
+            "Tenant integration credential decryption failed",
             event="tenant_external_api_key.decrypt_failed",
             data={
                 "tenant_id": tenant_id,
-                "key_id": key_id,
                 "integration_id": integration_id,
                 "field_id": field_id,
                 "error_type": type(exc).__name__,
@@ -256,7 +254,10 @@ class TenantExternalApiKeyService:
         if tenant_id:
             tenant_key = await self._get_tenant_key(tenant_id, key_id)
             if tenant_key:
-                logger.debug(f"Using tenant external API key for {tenant_id}/{key_id}")
+                logger.debug(
+                    "Using tenant external API key",
+                    event="tenant_external_api_key.resolved",
+                )
                 return self._api_key_resolution(
                     key_id,
                     source=CredentialSource.TENANT,
@@ -418,7 +419,6 @@ class TenantExternalApiKeyService:
         except Exception as exc:
             self._log_decryption_failure(
                 tenant_id=tenant_id,
-                key_id=field_id,
                 integration_id=integration_id,
                 field_id=field_id,
                 exc=exc,
@@ -558,7 +558,10 @@ class TenantExternalApiKeyService:
                     return {cast(str, row.integration_id): row for row in result.scalars().all()}
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
-                    logger.debug(f"tenant_integrations table not found. No tenant integrations for {tenant_id}.")
+                    logger.debug(
+                        "tenant_integrations table not found. No tenant integrations available.",
+                        event="tenant_external_api_key.table_missing",
+                    )
                     return {}
                 raise
 
@@ -599,8 +602,8 @@ class TenantExternalApiKeyService:
                     encrypted_credentials = integration.encrypted_credentials
                     if not isinstance(encrypted_credentials, dict):
                         logger.error(
-                            f"Malformed tenant integration credential row for {tenant_id}/{key_id}: "
-                            "encrypted_credentials is not an object"
+                            "Malformed tenant integration credential row: encrypted_credentials is not an object",
+                            event="tenant_external_api_key.malformed_storage",
                         )
                         raise RuntimeError(
                             f"Tenant external API key for {tenant_id}/{key_id} has malformed credential storage."
@@ -611,8 +614,8 @@ class TenantExternalApiKeyService:
                     encrypted_value = encrypted_credentials[field_id]
                     if not isinstance(encrypted_value, str) or not encrypted_value.strip():
                         logger.error(
-                            f"Malformed tenant integration credential row for {tenant_id}/{key_id}: "
-                            f"field {field_id!r} does not contain encrypted text"
+                            "Malformed tenant integration credential row: field does not contain encrypted text",
+                            event="tenant_external_api_key.malformed_storage",
                         )
                         raise RuntimeError(
                             f"Tenant external API key for {tenant_id}/{key_id} has malformed credential storage."
@@ -623,7 +626,6 @@ class TenantExternalApiKeyService:
                     except ValueError as exc:
                         self._log_decryption_failure(
                             tenant_id=tenant_id,
-                            key_id=key_id,
                             integration_id=integration_id,
                             field_id=field_id,
                             exc=exc,
@@ -634,7 +636,6 @@ class TenantExternalApiKeyService:
                     except (TypeError, RuntimeError) as exc:
                         self._log_decryption_failure(
                             tenant_id=tenant_id,
-                            key_id=key_id,
                             integration_id=integration_id,
                             field_id=field_id,
                             exc=exc,
@@ -649,8 +650,8 @@ class TenantExternalApiKeyService:
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(
-                        f"tenant_integrations table not found. No tenant external API key available for "
-                        f"{tenant_id}/{key_id}."
+                        "tenant_integrations table not found. No tenant external API key available.",
+                        event="tenant_external_api_key.table_missing",
                     )
                     return None
                 raise

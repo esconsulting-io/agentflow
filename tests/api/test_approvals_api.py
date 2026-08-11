@@ -330,6 +330,20 @@ async def test_bulk_respond_to_approvals_reports_already_processed_request(
 
 
 @pytest.mark.asyncio
+async def test_bulk_respond_to_approvals_does_not_expose_domain_exception_details(api_client: AsyncClient):
+    response = await api_client.post(
+        "/api/v1/approvals/bulk-respond",
+        json={
+            "approval_ids": ["password=caller-controlled-diagnostic"],
+            "status": "approved",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["results"][0]["error"] == "Approval request not found"
+
+
+@pytest.mark.asyncio
 async def test_get_tool_approval_stats_uses_tool_id(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,

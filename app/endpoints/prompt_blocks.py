@@ -905,12 +905,11 @@ async def preview_prompt_block(
         body = request.body if request.body is not None else db_row.body
         try:
             wrapped = wrap_prompt_block(block_name, body)
-        except ValueError as exc:
-            # wrap_prompt_block raises code-owned validation messages only.
+        except ValueError:
             return {
                 "name": block_name,
                 "status": "error",
-                "error": str(exc),  # codeql[py/stack-trace-exposure]
+                "error": "Prompt block content is invalid",
                 "wrapped": "",
             }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}
@@ -922,12 +921,11 @@ async def preview_prompt_block(
         body = request.body if request.body is not None else reg.content
         try:
             wrapped = wrap_prompt_block(block_name, body)
-        except ValueError as exc:
-            # wrap_prompt_block raises code-owned validation messages only.
+        except ValueError:
             return {
                 "name": block_name,
                 "status": "error",
-                "error": str(exc),  # codeql[py/stack-trace-exposure]
+                "error": "Prompt block content is invalid",
                 "wrapped": "",
             }
         return {"name": block_name, "status": "ok" if wrapped else "empty", "body": body, "wrapped": wrapped}

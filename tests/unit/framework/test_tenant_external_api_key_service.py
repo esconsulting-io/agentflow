@@ -257,13 +257,12 @@ async def test_fetch_tenant_key_decryption_failure_logs_structured_redacted_cont
     assert "could not be decrypted" in str(exc_info.value)
     assert secret not in str(exc_info.value)
     log_error.assert_called_once()
-    assert log_error.call_args.args == ("Tenant integration credential decryption failed for tenant-a/perplexity",)
+    assert log_error.call_args.args == ("Tenant integration credential decryption failed",)
     assert log_error.call_args.kwargs["event"] == "tenant_external_api_key.decrypt_failed"
     assert log_error.call_args.kwargs["exc_info"] is True
     log_data = log_error.call_args.kwargs["data"]
     assert log_data == {
         "tenant_id": "tenant-a",
-        "key_id": "perplexity",
         "integration_id": "perplexity",
         "field_id": "api_key",
         "error_type": "ValueError",

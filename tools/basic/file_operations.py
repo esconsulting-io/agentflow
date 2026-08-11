@@ -218,12 +218,11 @@ _KB_DOCUMENT_NOT_FOUND_MESSAGE = (
 )
 
 
-def _workspace_file_not_found_message(path: str) -> str:
-    return (
-        f"Workspace file not found at '{path}'. "
-        "Use the exact relative path returned when the file was created or listed. "
-        "For attachments or KB documents, use the exact identifier returned by an available search result."
-    )
+_WORKSPACE_FILE_NOT_FOUND_MESSAGE = (
+    "Workspace file not found. "
+    "Use the exact relative path returned when the file was created or listed. "
+    "For attachments or KB documents, use the exact identifier returned by an available search result."
+)
 
 
 def _not_found_error(*, tool_name: str, message: str) -> ToolError:
@@ -626,11 +625,9 @@ async def read_file(
                 # If not a query result UUID, treat as attachment UUID.
                 tenant_id = get_tenant_id()
                 if not tenant_id:
-                    # UUIDs are opaque resource identifiers, not credentials.
-                    # codeql[py/clear-text-logging-sensitive-data]
                     raise ToolError(
                         tool_name="read_file",
-                        message=f"Tenant context is required to read attachment UUID '{path}'",
+                        message="Tenant context is required to read an attachment UUID",
                     )
 
                 metadata = await get_attachment_metadata(path, tenant=tenant_id)
@@ -674,31 +671,23 @@ async def read_file(
                         limited_lines.append(f"... [truncated, showing first {max_lines} lines] ...")
                         full_content = "\n".join(limited_lines)
 
-                # The authorized filename and UUID are resource metadata, not credentials.
-                # codeql[py/clear-text-logging-sensitive-data]
-                logger.info(f"Read uploaded attachment: {metadata['original_name']} (ID: {path})")
+                logger.info("Read uploaded attachment", event="file.read.uploaded_attachment")
                 return full_content
 
-            # The resolved workspace path is tenant-scoped resource metadata.
-            # codeql[py/clear-text-logging-sensitive-data]
-            logger.info(f"Reading query result file: {file_path} ({file_type})")
+            logger.info("Reading query result file", event="file.read.query_result")
         else:
             # Regular file path
             try:
                 file_path = _resolve_workspace_path(path)
             except FileNotFoundError:
-                # Workspace paths are validated relative resource identifiers.
-                # codeql[py/clear-text-logging-sensitive-data]
                 raise _not_found_error(
                     tool_name="read_file",
-                    message=_workspace_file_not_found_message(path),
+                    message=_WORKSPACE_FILE_NOT_FOUND_MESSAGE,
                 ) from None
-            except ValueError as exc:
-                # Validation errors describe path grammar and contain no credentials.
-                # codeql[py/clear-text-logging-sensitive-data]
+            except ValueError:
                 raise ToolError(
                     tool_name="read_file",
-                    message=str(exc),
+                    message="File path is invalid; use a relative workspace path",
                     error_type="VALIDATION_ERROR",
                     is_retryable=False,
                 ) from None
@@ -707,10 +696,10 @@ async def read_file(
         if not file_path.exists():
             raise _not_found_error(
                 tool_name="read_file",
-                message=_workspace_file_not_found_message(path),
+                message=_WORKSPACE_FILE_NOT_FOUND_MESSAGE,
             )
         if not file_path.is_file():
-            raise ToolError(tool_name="read_file", message=f"{path} is not a file")
+            raise ToolError(tool_name="read_file", message="Workspace path is not a file")
 
         def read_sync():
             with open(file_path, encoding="utf-8", errors="replace") as f:
@@ -754,13 +743,17 @@ async def read_file(
             header += "**Content:**\n"
             content = header + content
 
-        logger.info(f"Read file: Successfully read {len(content)} characters from {file_path}")
+        logger.info(
+            "Read file",
+            event="file.read.completed",
+            data={"character_count": len(content), "file_type": file_type},
+        )
         return content
     except ToolError:
         raise
-    except Exception as e:
-        logger.error(f"Error reading file {path}: {e}")
-        raise ToolError(tool_name="read_file", message=f"Error reading {path}: {e}") from e
+    except Exception as exc:
+        logger.error("Error reading file", event="file.read.failed", exc_info=True)
+        raise ToolError(tool_name="read_file", message="Unable to read file") from exc
 
 
 @tool(

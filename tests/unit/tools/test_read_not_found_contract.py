@@ -85,12 +85,14 @@ async def test_read_file_unknown_uuid_is_not_found_with_exact_identifier_guidanc
 async def test_read_file_missing_workspace_path_is_not_found_with_next_step():
     """Prod: missing workspace path was wrapped as generic ToolError."""
 
-    error = _error(await _run(_READ_FILE, {"path": "missing-notes.txt"}))
+    secret_path = "password=caller-controlled-diagnostic.txt"
+    error = _error(await _run(_READ_FILE, {"path": secret_path}))
     message = str(error.get("error_message") or error)
 
     assert error.get("error_type") == "NOT_FOUND"
     assert "Workspace file not found" in message
     assert "exact relative path" in message
+    assert secret_path not in message
     assert "search_attachments" not in message
 
 

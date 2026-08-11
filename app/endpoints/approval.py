@@ -429,25 +429,19 @@ async def bulk_respond_to_approvals(
                 result["error"] = "Approval request is expired, unavailable, or already processed"
             results.append(result)
 
-        except ApprovalNotFoundError as exc:
-            # Domain exception contains only the caller-supplied approval ID.
+        except ApprovalNotFoundError:
+            results.append({"approval_id": approval_id, "success": False, "error": "Approval request not found"})
+        except ApprovalPermissionError:
             results.append(
-                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+                {"approval_id": approval_id, "success": False, "error": "Not authorized to respond to approval request"}
             )
-        except ApprovalPermissionError as exc:
-            # Domain exception contains only authenticated/caller-supplied identifiers.
+        except ApprovalInvalidStatusError:
             results.append(
-                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+                {"approval_id": approval_id, "success": False, "error": "Approval request has an invalid status"}
             )
-        except ApprovalInvalidStatusError as exc:
-            # Domain exception contains only a validated approval status.
+        except ApprovalOrphanedError:
             results.append(
-                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
-            )
-        except ApprovalOrphanedError as exc:
-            # Domain exception contains only the caller-supplied approval ID.
-            results.append(
-                {"approval_id": approval_id, "success": False, "error": str(exc)}  # codeql[py/stack-trace-exposure]
+                {"approval_id": approval_id, "success": False, "error": "Approval request is no longer active"}
             )
         except (RuntimeError, OSError):
             results.append({"approval_id": approval_id, "success": False, "error": "Failed to process approval"})

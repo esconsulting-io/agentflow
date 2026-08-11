@@ -248,7 +248,7 @@ class TestPromptValidation:
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["block_ids at index 0 cannot contain leading or trailing whitespace"]
+        assert result["errors"] == ["Prompt block IDs are invalid"]
 
         result = validate_prompt_configuration(
             "MainAgent",
@@ -259,7 +259,7 @@ class TestPromptValidation:
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["duplicate block_ids value 'available_skills'"]
+        assert result["errors"] == ["Prompt block IDs are invalid"]
 
     def test_validate_accepts_mixed_static_and_dynamic_order(self):
         result = validate_prompt_configuration(

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -688,6 +688,29 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
     assert result["status"] == "ok"
     assert result["wrapped"] == "<dynamic_context>\nruntime body\n</dynamic_context>"
+
+
+@pytest.mark.asyncio
+async def test_preview_static_prompt_block_does_not_expose_validation_exception(fake_db, monkeypatch):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = _make_prompt_block(name="tenant_role", body="Tenant role.")
+    secret = "password=caller-controlled-diagnostic"
+    monkeypatch.setattr(prompt_blocks_endpoint, "wrap_prompt_block", Mock(side_effect=ValueError(secret)))
+
+    result = await preview_prompt_block(
+        "tenant_role",
+        PromptBlockPreviewRequest(agent_name="MainAgent"),
+        current_user=_user(),
+        credentials=None,
+    )
+
+    assert result == {
+        "name": "tenant_role",
+        "status": "error",
+        "error": "Prompt block content is invalid",
+        "wrapped": "",
+    }
+    assert secret not in result["error"]
 
 
 def test_preview_prompt_block_request_rejects_blank_agent_name():
