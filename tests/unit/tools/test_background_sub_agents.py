@@ -10,7 +10,12 @@ from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from framework.tools.runtime_context import (
+    ToolConversationContext,
+    ToolExecutionContext,
+    ToolRuntimeContext,
+    build_tool_runtime_context,
+)
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import background_sub_agents
@@ -462,6 +467,210 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
         "source_agent_name": "MainAgent",
         "message_mode": "send",
         "continue_after_reply": True,
+    }
+
+
+def _runnable_task(*, task_id: str, tool_name: str | None = None) -> dict[str, str]:
+    task = {"task_id": task_id}
+    if tool_name is not None:
+        task["tool_name"] = tool_name
+    return task
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_lists_runnable_task_ids(monkeypatch):
+    """REGRESSION (Datadog: ``Background task not found: Research Agent``): a lookup
+    miss on a display label must fail loudly with the exact set of runnable task_ids
+    from the authoritative catalog — no fuzzy match, no invented id. The error
+    contract must carry ``error_type='VALIDATION_ERROR'`` and structured
+    ``details.available_tasks`` so an agent can self-correct on the next call."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    queued_row = _runnable_task(task_id="sub_agent_call_queued", tool_name="ResearchAgent")
+    processing_row = _runnable_task(task_id="sub_agent_call_processing", tool_name="AnalystAgent")
+
+    async def _list_runnable_tasks(*, user_id, tenant_id, conversation_id, agent_id, limit):
+        assert user_id == canonical_test_user_id("user_1")
+        assert tenant_id == "tenant_1"
+        assert conversation_id == "conv_1"
+        assert agent_id == "parent_agent"
+        assert limit == 5
+        return [queued_row, processing_row], 2
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent",
+                "Any update?",
+                mode="send",
+                runtime=_runtime(),
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert error.error_type == "VALIDATION_ERROR"
+    assert error.tool_name == "message_sub_agent"
+    # The rejected label is quoted so the agent sees exactly what it passed.
+    assert "'Research Agent'" in error.message
+    # Both runnable task ids are surfaced, each paired with the delegating tool name
+    # so the agent can map "Research Agent" -> the actual id without a fuzzy match.
+    assert "sub_agent_call_queued (ResearchAgent)" in error.message
+    assert "sub_agent_call_processing (AnalystAgent)" in error.message
+    assert "not a display label" in error.message
+    assert "showing all" in error.message
+    assert error.details == {
+        "requested_task_id": "Research Agent",
+        "available_tasks": [
+            {"task_id": "sub_agent_call_processing", "tool_name": "AnalystAgent"},
+            {"task_id": "sub_agent_call_queued", "tool_name": "ResearchAgent"},
+        ],
+        "available_tasks_total": 2,
+        "available_tasks_truncated": False,
+    }
+    serialized_details = error.to_error_info().details
+    assert isinstance(serialized_details["available_tasks"], list)
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_reports_truncated_runnable_catalog(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    async def _list_runnable_tasks(**_kwargs):
+        return [_runnable_task(task_id="sub_agent_recent", tool_name="ResearchAgent")], 11
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent", "Any update?", mode="send", runtime=_runtime()
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert "showing 1 of 11" in error.message
+    assert error.details["available_tasks"] == [
+        {"task_id": "sub_agent_recent", "tool_name": "ResearchAgent"},
+    ]
+    assert error.details["available_tasks_total"] == 11
+    assert error.details["available_tasks_truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_scopes_runnable_list_to_current_agent(monkeypatch):
+    """The runnable catalog query receives the runtime principal and conversation scope."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    mine = _runnable_task(task_id="sub_agent_mine", tool_name="ResearchAgent")
+    runtime = build_tool_runtime_context(
+        call_id="tool_call_1",
+        conversation_id="runtime_conv_1",
+        user_id=canonical_test_user_id("runtime_user"),
+        tenant_id="runtime_tenant",
+        agent_id="runtime_parent_agent",
+    )
+
+    async def _list_runnable_tasks(*, user_id, tenant_id, conversation_id, agent_id, limit):
+        assert user_id == canonical_test_user_id("runtime_user")
+        assert tenant_id == "runtime_tenant"
+        assert conversation_id == "runtime_conv_1"
+        assert agent_id == "runtime_parent_agent"
+        assert limit == 5
+        return [mine], 1
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent("Research Agent", "Any update?", mode="send", runtime=runtime)
+    finally:
+        clear_context()
+
+    assert excinfo.value.details["available_tasks"] == [
+        {"task_id": "sub_agent_mine", "tool_name": "ResearchAgent"},
+    ]
+    assert excinfo.value.details["available_tasks_total"] == 1
+    assert excinfo.value.details["available_tasks_truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_fails_closed_without_runtime_identity(monkeypatch):
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+    list_runnable_tasks = AsyncMock(return_value=([], 0))
+    monkeypatch.setattr(background_sub_agents, "get_status", AsyncMock(return_value=None))
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", list_runnable_tasks)
+    runtime = ToolRuntimeContext(
+        execution=ToolExecutionContext(call_id="tool_call_1"),
+        conversation=ToolConversationContext(conversation_id="conv_1"),
+    )
+
+    try:
+        with pytest.raises(ToolError):
+            await background_sub_agents.message_sub_agent("Research Agent", "Any update?", mode="send", runtime=runtime)
+    finally:
+        clear_context()
+
+    list_runnable_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_message_sub_agent_not_found_when_no_runnable_tasks(monkeypatch):
+    """When the parent has no runnable sub-agents in the conversation, the error
+    still fails loudly with ``VALIDATION_ERROR`` and an empty ``available_tasks``
+    list — no fabricated fallback and no silent no-op."""
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
+
+    async def _get_status(_task_id: str):
+        return None
+
+    async def _list_runnable_tasks(**_kwargs):
+        return [], 0
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "list_runnable_sub_agent_jobs", _list_runnable_tasks)
+
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await background_sub_agents.message_sub_agent(
+                "Research Agent", "Any update?", mode="send", runtime=_runtime()
+            )
+    finally:
+        clear_context()
+
+    error = excinfo.value
+    assert error.error_type == "VALIDATION_ERROR"
+    assert "No runnable sub-agent tasks" in error.message
+    assert error.details == {
+        "requested_task_id": "Research Agent",
+        "available_tasks": [],
+        "available_tasks_total": 0,
+        "available_tasks_truncated": False,
     }
 
 

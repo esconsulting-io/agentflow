@@ -1693,6 +1693,73 @@ async def list_jobs(
         return [dict(row._mapping) for row in result.fetchall()], total
 
 
+async def list_runnable_sub_agent_jobs(
+    *,
+    user_id: str,
+    tenant_id: str,
+    conversation_id: str,
+    agent_id: str,
+    limit: int,
+) -> tuple[list[dict[str, str]], int]:
+    """List messageable sub-agent jobs with one bounded, narrow query.
+
+    The total is returned with the page so callers can distinguish a complete
+    catalog from a deliberately bounded one without a second COUNT query.
+    """
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+
+    clauses = [
+        "created_by_user_id IS NOT DISTINCT FROM :user_id",
+        "status IN ('queued', 'processing')",
+        "metadata->>'operation' = 'sub_agent_async'",
+        "metadata->>'tenant_id' = :tenant_id",
+        "metadata->'config'->>'conversation_id' = :conversation_id",
+        "metadata->'config'->>'agent_id' = :agent_id",
+        "btrim(metadata->'config'->>'tool_call_id') <> ''",
+        "btrim(metadata->'config'->>'tool_call_id') = metadata->'config'->>'tool_call_id'",
+        "btrim(metadata->'config'->>'tool_name') <> ''",
+        "btrim(metadata->'config'->>'tool_name') = metadata->'config'->>'tool_name'",
+    ]
+    params: dict[str, Any] = {
+        "user_id": user_id,
+        "conversation_id": conversation_id,
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "limit": limit,
+    }
+    where_clause = " AND ".join(clauses)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT id,
+                       metadata->'config'->>'tool_name' AS tool_name,
+                       COUNT(*) OVER () AS total_count
+                FROM batch_jobs
+                WHERE {where_clause}
+                ORDER BY created_at DESC, id
+                LIMIT :limit
+                """
+            ),
+            params,
+        )
+        rows = result.mappings().all()
+
+    total = int(rows[0]["total_count"] or 0) if rows else 0
+    jobs: list[dict[str, str]] = []
+    for row in rows:
+        task_id = row["id"]
+        entry = {"task_id": task_id}
+        tool_name = row["tool_name"]
+        if isinstance(tool_name, str) and tool_name:
+            entry["tool_name"] = tool_name
+        jobs.append(entry)
+    return jobs, total
+
+
 async def delete_job(job_id: str) -> bool:
     """Delete a batch job and its items."""
     db = await get_database()
@@ -2309,6 +2376,7 @@ __all__ = [
     "JobMetadata",
     "async_job_id",
     "sub_agent_async_job_id",
+    "list_runnable_sub_agent_jobs",
     "PendingJobItem",
     "is_running_async_job_status",
     "is_terminal_async_job_status",
