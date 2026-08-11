@@ -187,6 +187,21 @@ async def test_filter_required_integration_tools_hides_unconfigured_required_too
     assert [tool.name for tool in filtered] == ["company_news", "resolve_users"]
 
 
+async def test_filter_required_integration_tools_hides_partial_required_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("reddit", tenant_fields={"client_id"})])
+    tool = SimpleNamespace(
+        name="search_company_reddit",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="reddit", capability="social_discussions"),),
+    )
+
+    filtered = await filter_required_integration_tools([tool], tenant_id="tenant-a")
+
+    assert filtered == []
+
+
 async def test_filter_required_integration_tools_keeps_required_tools_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
