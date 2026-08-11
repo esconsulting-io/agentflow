@@ -2004,67 +2004,6 @@ class KnowledgeBase:
                 include_unavailable=include_unavailable,
             )
 
-    # ---- Registry delegation (canonical implementation in kb_registry.py) ----
-
-    @classmethod
-    async def register(cls, knowledge_base: "KnowledgeBase", auto_initialize: bool = True) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        await kb_registry.register(knowledge_base, auto_initialize=auto_initialize)
-
-    @classmethod
-    def unregister(cls, kb_id: str, kb_name: str) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        kb_registry.unregister(kb_id, kb_name)
-
-    @classmethod
-    def get_all(cls) -> list["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_all()
-
-    @classmethod
-    def get_by_name(cls, name: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_by_name(name)
-
-    @classmethod
-    def get_by_id(cls, id: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get_by_id(id)
-
-    @classmethod
-    def clear(cls, global_clear: bool = False) -> None:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        kb_registry.clear(global_clear=global_clear)
-
-    @classmethod
-    def count(cls) -> int:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.count()
-
-    @classmethod
-    def is_registered(cls, name: str) -> bool:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.is_registered(name)
-
-    @classmethod
-    async def search_all(  # noqa: D102
-        cls,
-        query: str,
-        exclude_kbs: list[str] | None = None,
-        **search_kwargs,
-    ) -> dict[str, list[Document]]:
-        from framework.knowledge import kb_registry
-
-        return await kb_registry.search_all(query, exclude_kbs=exclude_kbs, **search_kwargs)
-
     async def list_documents(
         self,
         metadata_filters: dict[str, Any] | None = None,
@@ -2139,15 +2078,3 @@ class KnowledgeBase:
     def created_by_user_id(self) -> str | None:
         """Get user ID that created this KB."""
         return self._created_by_user_id
-
-    @classmethod
-    def list(cls, search_params: dict[str, str] | None = None) -> list["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.list_knowledge_bases(search_params)
-
-    @classmethod
-    def get(cls, id: str) -> Optional["KnowledgeBase"]:  # noqa: D102
-        from framework.knowledge import kb_registry
-
-        return kb_registry.get(id)

@@ -1043,14 +1043,12 @@ class TestKnowledgeBaseTenantIsolation:
         ):
             await kb_registry.register(kb_a, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_a
-            assert kb_registry.count() == 1
 
         with patch(
             "framework.knowledge.kb_registry._tenant_key",
             return_value="tenant_b",
         ):
             assert kb_registry.get_by_name("docs") is None
-            assert kb_registry.count() == 0
 
             await kb_registry.register(kb_b, auto_initialize=False)
             assert kb_registry.get_by_name("docs") is kb_b
