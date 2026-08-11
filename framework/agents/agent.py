@@ -86,7 +86,9 @@ from framework.guardrails.execution import (
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
+    _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
+    DiagnosticPhaseChannel,
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
@@ -223,6 +225,78 @@ def _provider_call_started_at(response_metadata: dict[str, Any]) -> datetime | N
     return datetime.fromisoformat(spans[0]["started_at"]) if spans else None
 
 
+def _parse_trace_diagnostic_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _build_diagnostic_detail_phase(
+    context: ExecutionContext,
+    *,
+    parent_phase: TracePhase | None,
+    span: dict[str, Any],
+    names_by_span_id: dict[int, str],
+) -> TracePhase | None:
+    name = span.get("name")
+    label = span.get("label")
+    started_at = _parse_trace_diagnostic_datetime(span.get("started_at"))
+    span_id = span.get("span_id")
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(label, str)
+        or not label
+        or started_at is None
+        or not isinstance(span_id, int)
+        or isinstance(span_id, bool)
+    ):
+        return None
+
+    container_call_id = context.call_id if parent_phase is None else parent_phase.call_id
+    segment = "phase" if parent_phase is None else "detail"
+
+    def _span_call_id(span_value: int, span_name: str) -> str:
+        return f"{container_call_id}:{segment}:{span_value}:{span_name.replace(' ', '_')}"
+
+    parent_span_id = span.get("parent_span_id")
+    parent_call_id = container_call_id
+    if isinstance(parent_span_id, int):
+        parent_name = names_by_span_id.get(parent_span_id)
+        if parent_name is not None:
+            parent_call_id = _span_call_id(parent_span_id, parent_name)
+    input_data = span.get("input")
+    if not isinstance(input_data, dict):
+        input_data = {}
+    return TracePhase(
+        call_id=_span_call_id(span_id, name),
+        name=name,
+        label=label,
+        parent_call_id=parent_call_id,
+        root_call_id=context.root_call_id,
+        started_at=started_at,
+        start_seq=context.next_seq(),
+        input_data=input_data,
+    )
+
+
+def _diagnostic_detail_end_event(context: ExecutionContext, phase: TracePhase, span: dict[str, Any]) -> Event | None:
+    completed_at = _parse_trace_diagnostic_datetime(span.get("completed_at"))
+    if completed_at is None:
+        return None
+    return phase.end_event(
+        context,
+        result=span.get("result") if isinstance(span.get("result"), dict) else {},
+        success=span.get("success") is not False,
+        error_type=span.get("error_type") if isinstance(span.get("error_type"), str) else None,
+        error_message=span.get("error_message") if isinstance(span.get("error_message"), str) else None,
+        ended_at=completed_at,
+    )
+
+
 def _trace_diagnostic_phase_events(
     context: ExecutionContext,
     *,
@@ -246,12 +320,6 @@ def _trace_diagnostic_phase_events(
     # so a child appears earlier in the list than its parent. Resolving the call
     # id from ``span_id`` rather than from emission order is what lets a child
     # name a parent it has not reached yet.
-    container_call_id = context.call_id if parent_phase is None else parent_phase.call_id
-    segment = "phase" if parent_phase is None else "detail"
-
-    def _span_call_id(span_id: int, name: str) -> str:
-        return f"{container_call_id}:{segment}:{span_id}:{name.replace(' ', '_')}"
-
     names_by_span_id = {
         item["span_id"]: item["name"]
         for item in spans
@@ -262,44 +330,80 @@ def _trace_diagnostic_phase_events(
     for item in spans:
         if not isinstance(item, dict):
             continue
-        name = item.get("name")
-        label = item.get("label")
-        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
+        if _parse_trace_diagnostic_datetime(item.get("completed_at")) is None:
             continue
-        started_at = datetime.fromisoformat(item["started_at"])
-        completed_at = datetime.fromisoformat(item["completed_at"])
-        span_id = item.get("span_id")
-        if not isinstance(span_id, int):
-            continue
-        parent_span_id = item.get("parent_span_id")
-        parent_name = names_by_span_id.get(parent_span_id)
-        input_data = item.get("input")
-        parent_call_id = _span_call_id(parent_span_id, parent_name) if parent_name is not None else container_call_id
-        start_seq = context.next_seq()
-        phase = TracePhase(
-            call_id=_span_call_id(span_id, name),
-            name=name,
-            label=label,
-            # A span whose parent is not in this section belongs directly to the
-            # container phase — that is the outermost span, not an orphan.
-            parent_call_id=parent_call_id,
-            root_call_id=context.root_call_id,
-            started_at=started_at,
-            start_seq=start_seq,
-            input_data=input_data if isinstance(input_data, dict) else {},
+        phase = _build_diagnostic_detail_phase(
+            context,
+            parent_phase=parent_phase,
+            span=item,
+            names_by_span_id=names_by_span_id,
         )
+        if phase is None:
+            continue
+        end_event = _diagnostic_detail_end_event(context, phase, item)
+        if end_event is None:
+            continue
         events.append(phase.start_event())
-        events.append(
-            phase.end_event(
-                context,
-                result=item.get("result") if isinstance(item.get("result"), dict) else {},
-                success=item.get("success") is not False,
-                error_type=item.get("error_type") if isinstance(item.get("error_type"), str) else None,
-                error_message=item.get("error_message") if isinstance(item.get("error_message"), str) else None,
-                ended_at=completed_at,
-            )
-        )
+        events.append(end_event)
     return events
+
+
+async def _stream_live_open_diagnostics(
+    *,
+    channel: DiagnosticPhaseChannel,
+    open_task: "asyncio.Task[Any]",
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """Yield open-window diagnostic phase events as the LLM client records them.
+
+    Selects between the diagnostic channel and the pending open task and returns
+    transitions as they arrive. The caller turns them into trace events so it can
+    assign sequence numbers after any phase that precedes the live span.
+    """
+    transition_task: asyncio.Task[tuple[str, dict[str, Any]]] | None = None
+    try:
+        while not open_task.done():
+            transition_task = asyncio.ensure_future(channel.next_transition())
+            try:
+                done, _pending = await asyncio.wait(
+                    {transition_task, open_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if transition_task not in done:
+                    continue
+                transition = transition_task.result()
+            finally:
+                if transition_task is not None:
+                    if not transition_task.done():
+                        transition_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await transition_task
+                    transition_task = None
+            yield transition
+        for transition in channel.drain_pending():
+            yield transition
+    finally:
+        if transition_task is not None:
+            if not transition_task.done():
+                transition_task.cancel()
+            with contextlib.suppress(BaseException):
+                await transition_task
+
+
+async def _discard_orphaned_open_stream(open_task: "asyncio.Task[Any]") -> None:
+    """Cancel a still-pending open task and close any stream it already produced.
+
+    If the agent generator is torn down while diagnostics are draining, the open
+    may have already handed back a stream that owns an LLM concurrency slot; close
+    it so the slot is released (``aclose`` is idempotent).
+    """
+    if not open_task.done():
+        open_task.cancel()
+    with contextlib.suppress(BaseException):
+        await open_task
+    if open_task.cancelled() or open_task.exception() is not None:
+        return
+    with contextlib.suppress(BaseException):
+        await open_task.result().aclose()
 
 
 class AgentStreamEventError(RuntimeError):
@@ -1471,9 +1575,12 @@ class Agent(PromptMixin, Executable):
 
         def _clear_response_metadata_for_reopen() -> None:
             trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
+            diagnostic_channel = response_metadata.get(_TRACE_DIAGNOSTIC_CHANNEL_KEY)
             response_metadata.clear()
             if isinstance(trace_diagnostics, dict):
                 response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
+            if diagnostic_channel is not None:
+                response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = diagnostic_channel
 
         async def _open_stream() -> Any:
             nonlocal working_messages
@@ -1542,6 +1649,36 @@ class Agent(PromptMixin, Executable):
         prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
         yield prepare_stream_phase.start_event(), None
         open_stream_result = {"attempts": 0}
+        # Debug / agent-lab streams deliver open-window diagnostics live so the
+        # provider-connect window is not silent. The default path keeps the inline
+        # await (those events are filtered at the SSE boundary anyway) and never
+        # registers a channel, so it pays no extra cost.
+        live_diagnostics_channel: DiagnosticPhaseChannel | None = None
+        if context.persist_trace_phases:
+            live_diagnostics_channel = DiagnosticPhaseChannel()
+            response_metadata[_TRACE_DIAGNOSTIC_CHANNEL_KEY] = live_diagnostics_channel
+
+        live_diagnostic_events_emitted = False
+        prepare_phase_completed = False
+
+        def _prepare_stream_phase_end(
+            *,
+            success: bool = True,
+            error_type: str | None = None,
+            error_message: str | None = None,
+            ended_at: datetime | None = None,
+        ) -> Event:
+            return prepare_stream_phase.end_event(
+                context,
+                result={
+                    **open_stream_result,
+                    **_trace_diagnostic_fields(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC),
+                },
+                success=success,
+                error_type=error_type,
+                error_message=error_message,
+                ended_at=ended_at or _provider_call_started_at(response_metadata),
+            )
 
         def _stream_open_phase_events(
             *,
@@ -1556,18 +1693,10 @@ class Agent(PromptMixin, Executable):
                 section_name=_PREPARE_MODEL_STREAM_DIAGNOSTIC,
             )
             events.append(
-                prepare_stream_phase.end_event(
-                    context,
-                    result={
-                        **open_stream_result,
-                        **_trace_diagnostic_fields(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC),
-                    },
+                _prepare_stream_phase_end(
                     success=success,
                     error_type=error_type,
                     error_message=error_message,
-                    # Preparation ends when the provider call starts; the wall
-                    # clock beyond that point belongs to the provider phase.
-                    ended_at=_provider_call_started_at(response_metadata),
                 )
             )
             events.extend(
@@ -1580,9 +1709,89 @@ class Agent(PromptMixin, Executable):
             )
             return events
 
+        live_phases: dict[int, TracePhase] = {}
+        names_by_span_id: dict[int, str] = {}
+
+        def _live_diagnostic_events(
+            transition: str,
+            span: dict[str, Any],
+        ) -> tuple[list[Event], Event | None]:
+            nonlocal prepare_phase_completed
+            if transition == "start":
+                span_id = span.get("span_id")
+                name = span.get("name")
+                label = span.get("label")
+                started_at = _parse_trace_diagnostic_datetime(span.get("started_at"))
+                if (
+                    not isinstance(span_id, int)
+                    or isinstance(span_id, bool)
+                    or not isinstance(name, str)
+                    or not name
+                    or not isinstance(label, str)
+                    or not label
+                    or started_at is None
+                ):
+                    return [], None
+                names_by_span_id[span_id] = name
+                phase_events: list[Event] = []
+                if not prepare_phase_completed:
+                    phase_events = _trace_diagnostic_phase_events(
+                        context,
+                        parent_phase=prepare_stream_phase,
+                        response_metadata=response_metadata,
+                        section_name=_PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                    )
+                    phase_events.append(_prepare_stream_phase_end(ended_at=started_at))
+                    prepare_phase_completed = True
+                phase = _build_diagnostic_detail_phase(
+                    context,
+                    parent_phase=None,
+                    span=span,
+                    names_by_span_id=names_by_span_id,
+                )
+                if phase is None:
+                    raise RuntimeError("live diagnostic span violated its producer contract")
+                live_phases[span_id] = phase
+                return phase_events, phase.start_event()
+
+            if transition != "finish":
+                raise ValueError(f"unknown live diagnostic transition: {transition}")
+            span_id = span.get("span_id")
+            if not isinstance(span_id, int) or isinstance(span_id, bool):
+                return [], None
+            phase = live_phases.pop(span_id, None)
+            if phase is None:
+                return [], None
+            return [], _diagnostic_detail_end_event(context, phase, span)
+
         try:
-            stream_generator = await _open_stream()
+            if live_diagnostics_channel is not None:
+                open_task = asyncio.ensure_future(_open_stream())
+                try:
+                    async for transition, span in _stream_live_open_diagnostics(
+                        channel=live_diagnostics_channel,
+                        open_task=open_task,
+                    ):
+                        phase_events, diagnostic_event = _live_diagnostic_events(transition, span)
+                        for phase_event in phase_events:
+                            yield phase_event, None
+                        if diagnostic_event is not None:
+                            live_diagnostic_events_emitted = True
+                            yield diagnostic_event, None
+                except BaseException:
+                    await _discard_orphaned_open_stream(open_task)
+                    raise
+                stream_generator = open_task.result()
+            else:
+                stream_generator = await _open_stream()
         except HistoryBudgetExceeded as exc:
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events(
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                ):
+                    yield phase_event, None
             yield (
                 Event.error(
                     call_id=context.call_id,
@@ -1602,17 +1811,24 @@ class Agent(PromptMixin, Executable):
             )
             raise
         except Exception as exc:
-            for phase_event in _stream_open_phase_events(
-                success=False,
-                error_type=type(exc).__name__,
-                error_message=str(exc),
-            ):
-                yield phase_event, None
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events(
+                    success=False,
+                    error_type=type(exc).__name__,
+                    error_message=str(exc),
+                ):
+                    yield phase_event, None
             raise
-        for phase_event in _stream_open_phase_events():
-            yield phase_event, None
-        model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
-        yield model_stream_phase.start_event(), None
+        try:
+            if not live_diagnostic_events_emitted:
+                for phase_event in _stream_open_phase_events():
+                    yield phase_event, None
+            model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
+            yield model_stream_phase.start_event(), None
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                await stream_generator.aclose()
+            raise
         stream_phase_started = time.perf_counter()
         first_chunk_seconds: float | None = None
         async with contextlib.aclosing(stream_generator):

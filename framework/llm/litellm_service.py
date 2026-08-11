@@ -312,6 +312,8 @@ class ResponseMetadata(TypedDict, total=False):
     - ``_trace_diagnostics`` (output): internal latency breakdown consumed by
       the agent trace phase emitter. Contains only timings and non-secret
       request shape fields.
+    - ``_trace_diagnostic_channel`` (input): internal live-transition channel
+      used by persisted trace streams while the provider stream is opening.
     """
 
     previous_response_id: str
@@ -322,13 +324,62 @@ class ResponseMetadata(TypedDict, total=False):
     _usage: dict[str, int]
     _responses_terminal: dict[str, Any]
     _trace_diagnostics: dict[str, Any]
+    _trace_diagnostic_channel: DiagnosticPhaseChannel
 
 
 _TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
+_TRACE_DIAGNOSTIC_CHANNEL_KEY = "_trace_diagnostic_channel"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
+
+
+class DiagnosticPhaseChannel:
+    """Live hand-off of open-window diagnostic phases from the LLM client to the agent.
+
+    ``create_response`` opens the provider stream inside a single ``await`` in the
+    agent's event generator, so every diagnostic span it records
+    (``http_client_setup``, budget/credential reservations, ``provider_stream_open``,
+    …) would otherwise reach the stream only *after* that await returns — the whole
+    provider-connect window streams zero bytes. When the agent runs the open as a task
+    it registers a channel here; the span helpers enqueue each phase's ``start`` and
+    ``finish`` as they happen and the agent drains them into trace-phase events within
+    their own await window.
+
+    Only registered for debug / agent-lab streams (``persist_trace_phases``); the
+    default path never creates a channel and the span helpers pay no cost.
+    """
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
+
+    def publish_start(self, span: dict[str, Any]) -> None:
+        self._queue.put_nowait(("start", span))
+
+    def publish_finish(self, span: dict[str, Any]) -> None:
+        self._queue.put_nowait(("finish", span))
+
+    async def next_transition(self) -> tuple[str, dict[str, Any]]:
+        return await self._queue.get()
+
+    def drain_pending(self) -> list[tuple[str, dict[str, Any]]]:
+        pending: list[tuple[str, dict[str, Any]]] = []
+        while True:
+            try:
+                pending.append(self._queue.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        return pending
+
+
+def _diagnostic_channel_for_section(
+    response_metadata: dict[str, Any] | None, section: str
+) -> DiagnosticPhaseChannel | None:
+    if section != _OPEN_MODEL_STREAM_DIAGNOSTIC or response_metadata is None:
+        return None
+    channel = response_metadata.get(_TRACE_DIAGNOSTIC_CHANNEL_KEY)
+    return channel if isinstance(channel, DiagnosticPhaseChannel) else None
 
 
 def _diagnostics_section(response_metadata: dict[str, Any] | None, section: str) -> dict[str, Any] | None:
@@ -400,7 +451,7 @@ def _start_diagnostic_span(
     open_span_ids = _OPEN_DIAGNOSTIC_SPAN_IDS.get()
     span_id = next(_diagnostic_span_ids)
     _OPEN_DIAGNOSTIC_SPAN_IDS.set((*open_span_ids, span_id))
-    return {
+    span = {
         "name": name,
         "label": label,
         "started_at": (started_at or datetime.now(timezone.utc)).isoformat(),
@@ -412,6 +463,11 @@ def _start_diagnostic_span(
         "_started_perf": time.perf_counter() if started_perf is None else started_perf,
         "_section_payload": section_payload,
     }
+    channel = _diagnostic_channel_for_section(response_metadata, section)
+    if channel is not None:
+        span["_channel"] = channel
+        channel.publish_start(span)
+    return span
 
 
 def _finish_diagnostic_span(
@@ -435,6 +491,7 @@ def _finish_diagnostic_span(
         )
     started_perf = span.pop("_started_perf", None)
     section_payload = span.pop("_section_payload", None)
+    channel = span.pop("_channel", None)
     duration_seconds = time.perf_counter() - started_perf if isinstance(started_perf, float) else 0.0
     span["completed_at"] = completed_at.isoformat()
     span["duration_ms"] = int(max(0.0, duration_seconds) * 1000)
@@ -446,13 +503,17 @@ def _finish_diagnostic_span(
         span["result"] = result
     elif "result" not in span:
         span["result"] = {}
-    if not isinstance(section_payload, dict):
-        return
-    spans = section_payload.get("spans")
-    if not isinstance(spans, list):
-        spans = []
-        section_payload["spans"] = spans
-    spans.append(span)
+    if isinstance(section_payload, dict):
+        spans = section_payload.get("spans")
+        if not isinstance(spans, list):
+            spans = []
+            section_payload["spans"] = spans
+        spans.append(span)
+    if isinstance(channel, DiagnosticPhaseChannel):
+        # The queue delivers the transition live, while the completed span is
+        # still retained as the canonical diagnostics record for retries,
+        # duration boundaries, and terminal metadata.
+        channel.publish_finish(span)
 
 
 @contextlib.contextmanager
