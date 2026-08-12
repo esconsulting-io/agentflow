@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 import pytest
 
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, set_conversation_id
 from framework.exceptions import ToolError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
@@ -272,6 +272,18 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
 
 async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
+    ingested: dict = {}
+
+    async def _ingest_bytes(**kwargs):
+        ingested.update(kwargs)
+        return {
+            "file_id": "attachment-notes",
+            "name": kwargs["filename"],
+            "size": len(kwargs["content_bytes"]),
+            "content_type": kwargs["content_type"],
+        }
+
+    monkeypatch.setattr(file_operations, "ingest_bytes", _ingest_bytes)
     clear_context()
     set_full_context_fixture(
         bearer_token=None,
@@ -279,6 +291,7 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
         user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
+    set_conversation_id("conversation-1")
 
     try:
         write_result = await file_operations.write_file("notes.txt", "hello world")
@@ -291,7 +304,18 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     finally:
         clear_context()
 
-    assert "Successfully wrote" in write_result
+    assert write_result["message"] == "Successfully wrote 11 characters to notes.txt"
+    assert write_result["path"] == "notes.txt"
+    assert write_result["bytes_written"] == 11
+    assert write_result["attachment"] == {
+        "file_id": "attachment-notes",
+        "name": "notes.txt",
+        "size": 11,
+        "content_type": "text/plain",
+    }
+    assert ingested["content_bytes"] == b"hello world"
+    assert ingested["conversation_id"] == "conversation-1"
+    assert ingested["source"] == "workspace_file"
     assert "Successfully edited" in edit_result
     assert read_result == "hello"
     workspace = (
@@ -305,6 +329,16 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
 
 async def test_list_directory_allows_workspace_root(monkeypatch, tmp_path):
     monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
+
+    async def _ingest_bytes(**kwargs):
+        return {
+            "file_id": "attachment-notes",
+            "name": kwargs["filename"],
+            "size": len(kwargs["content_bytes"]),
+            "content_type": kwargs["content_type"],
+        }
+
+    monkeypatch.setattr(file_operations, "ingest_bytes", _ingest_bytes)
     clear_context()
     set_full_context_fixture(
         bearer_token=None,

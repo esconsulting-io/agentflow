@@ -72,7 +72,7 @@ class TestFileOperationsAcrossModelProviders:
         try:
             # Write file
             write_result = await write_file(test_file, test_content)
-            assert "Successfully wrote" in write_result, f"write_file failed for {model_provider}"
+            assert "Successfully wrote" in write_result["message"], f"write_file failed for {model_provider}"
 
             # Read file back
             read_result = await read_file(test_file)
@@ -108,7 +108,7 @@ class TestToolCallSequencesWithFiles:
             )
 
             write_result = await write_file("readme_analysis.txt", analysis_content)
-            assert "Successfully wrote" in write_result, "Should write analysis file"
+            assert "Successfully wrote" in write_result["message"], "Should write analysis file"
 
             # Step 4: Verify analysis file was created
             verify_result = await read_file("readme_analysis.txt")

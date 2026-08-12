@@ -5,6 +5,7 @@ from __future__ import annotations
 from framework.artifacts.defaults import ArtifactExportFormat, get_artifact_default, load_artifact_defaults
 
 CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
+WORKSPACE_FILE_SOURCE_TAG = "workspace_file"
 
 
 def artifact_export_formats(artifact_type: str) -> frozenset[ArtifactExportFormat]:
@@ -39,7 +40,11 @@ def attachment_source_tags() -> frozenset[str]:
     artifact_tags = {
         artifact_source_tag(default.name, fmt) for default in load_artifact_defaults() for fmt in default.export_formats
     }
-    return frozenset(artifact_tags) | frozenset(cache_source_tag(fmt) for fmt in CACHE_FORMATS)
+    return (
+        frozenset(artifact_tags)
+        | frozenset(cache_source_tag(fmt) for fmt in CACHE_FORMATS)
+        | frozenset({WORKSPACE_FILE_SOURCE_TAG})
+    )
 
 
 __all__ = [
@@ -50,4 +55,5 @@ __all__ = [
     "attachment_source_tags",
     "cache_source_tag",
     "exportable_artifact_types",
+    "WORKSPACE_FILE_SOURCE_TAG",
 ]

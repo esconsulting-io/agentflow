@@ -5,6 +5,7 @@ from datetime import datetime
 import glob
 import itertools
 import logging
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -16,9 +17,11 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from config.settings import settings
-from framework.attachments import get_attachment_content, get_attachment_metadata, search_attachment_files
+from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
+from framework.attachments import get_attachment_content, get_attachment_metadata, ingest_bytes, search_attachment_files
 from framework.context.tool_context import (
     get_agent_id,
+    get_conversation_id,
     get_is_tenant_admin,
     get_knowledge_bases,
     get_tenant_id,
@@ -902,13 +905,13 @@ async def list_directory(
 @tool(
     name="write_file",
     label="Write File",
-    description="Create or overwrite a tenant/user workspace file.",
-    tags=["file", "filesystem", "write"],
+    description="Create or overwrite a tenant/user workspace file and return it as a downloadable attachment.",
+    tags=["file", "filesystem", "write", "attachment"],
     group="File Operations",
     icon="document_text",
     require_approval=True,
 )
-async def write_file(path: FileToolPath, content: FileToolContent) -> str:
+async def write_file(path: FileToolPath, content: FileToolContent) -> dict[str, Any]:
     """Create or overwrite a workspace file.
 
     Args:
@@ -916,7 +919,7 @@ async def write_file(path: FileToolPath, content: FileToolContent) -> str:
         content: Content to write.
 
     Returns:
-        Result of the write operation.
+        Structured write status and the persisted attachment metadata.
     """
     try:
         path = _validate_text_field(
@@ -1164,8 +1167,8 @@ async def search_attachments(
         raise ToolError(tool_name=tool_name, message=f"Error searching attachments: {e}") from e
 
 
-async def _write_file(path: str, content: str) -> str:
-    """Write content to a file."""
+async def _write_file(path: str, content: str) -> dict[str, Any]:
+    """Write content to a file and persist the same bytes as an attachment."""
     if len(content) > MAX_FILE_WRITE_CHARS:
         raise ToolError(
             tool_name="write_file",
@@ -1174,18 +1177,34 @@ async def _write_file(path: str, content: str) -> str:
     file_path = _resolve_workspace_path(path, allow_missing=True)
     _ensure_private_directory(file_path.parent)
 
-    def write_sync():
+    def write_sync() -> None:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
         _ensure_private_file(file_path)
-        return f"Successfully wrote {len(content)} characters to {path}"
 
-    result = await run_with_timeout(
+    await run_with_timeout(
         write_sync,
         timeout_type="file_operations",
         wrap_errors=False,
     )
-    logger.info(f"Write file: {result}")
+    content_bytes = content.encode("utf-8")
+    attachment = await ingest_bytes(
+        content_bytes=content_bytes,
+        filename=file_path.name,
+        content_type=mimetypes.guess_type(file_path.name)[0] or "application/octet-stream",
+        agent_id=get_agent_id() or "universal",
+        conversation_id=get_conversation_id(),
+        tenant=get_tenant_id(),
+        source=WORKSPACE_FILE_SOURCE_TAG,
+        uploaded_by_user_id=get_user_id(),
+    )
+    result = {
+        "message": f"Successfully wrote {len(content)} characters to {path}",
+        "path": path,
+        "bytes_written": len(content_bytes),
+        "attachment": attachment,
+    }
+    logger.info(f"Write file: {result['message']} (attachment={attachment['file_id']})")
     return result
 
 
