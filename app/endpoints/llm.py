@@ -48,7 +48,8 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
-    is_agentflow_model_catalog_id,
+    is_catalog_model,
+    is_model_currently_available,
     sort_model_ids_for_display,
     supports_tools,
     supports_vision,
@@ -80,6 +81,7 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
+    bedrock_discovered_model_ids_from_preferences,
     get_available_chat_model_ids,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
@@ -1005,13 +1007,25 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         region_value = model_preferences.get(BEDROCK_REGION_KEY)
         auth_mode = auth_value if isinstance(auth_value, str) else None
         aws_region = region_value if isinstance(region_value, str) else None
+    if provider == BEDROCK_PROVIDER_ID:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if model_id in bedrock_discovered_model_ids_from_preferences(model_preferences)
+        ]
+    else:
+        visible_allowed_models = [
+            model_id
+            for model_id in config.allowed_models
+            if is_model_currently_available(model_id) or is_catalog_model(model_id)
+        ]
     return LLMConfigResponse(
         uuid=config.uuid,
         provider=provider,
         provider_type=_provider_type(provider),
         has_custom_key=config.key_source == "tenant" and bool(config.encrypted_api_key),
         model_preferences=model_preferences,
-        allowed_models=list(config.allowed_models),
+        allowed_models=visible_allowed_models,
         key_last_four=getattr(config, "key_last_four", None),
         auth_mode=auth_mode,
         aws_region=aws_region,
@@ -1029,6 +1043,15 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     catalog_model_ids = set(get_agentflow_model_catalog_ids())
     enabled_model_ids = set(policy.enabled_models) & catalog_model_ids
     available_chat_model_ids = get_available_chat_model_ids(policy)
+    visible_helper_models = {
+        helper: model if model is None or model in catalog_model_ids else None
+        for helper, model in helper_models.items()
+    }
+    visible_default_reflection_model = (
+        policy.default_reflection_model
+        if policy.default_reflection_model and policy.default_reflection_model in catalog_model_ids
+        else None
+    )
     # The judge an agent actually runs when it leaves ``reflection_model`` unset,
     # resolved through the same chain as the runtime (tenant default → platform
     # default → cheapest enabled schema-capable model). ``None`` only when the
@@ -1038,14 +1061,19 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
     except TenantModelPolicyError:
         resolved_reflection_model = None
+    if resolved_reflection_model not in catalog_model_ids:
+        resolved_reflection_model = None
+    configuration_responses = [_configuration_response(config) for config in llm_configs]
     return LLMConfigListResponse(
         mode=policy.mode,
-        configurations=[_configuration_response(config) for config in llm_configs],
-        allowed_models=sort_model_ids_for_display(policy.allowed_models),
+        configurations=configuration_responses,
+        allowed_models=sort_model_ids_for_display(
+            model_id for config in configuration_responses for model_id in config.allowed_models
+        ),
         enabled_models=sort_model_ids_for_display(enabled_model_ids),
         available_chat_models=sort_model_ids_for_display(available_chat_model_ids),
-        helper_models=helper_models,
-        default_reflection_model=policy.default_reflection_model,
+        helper_models=visible_helper_models,
+        default_reflection_model=visible_default_reflection_model,
         resolved_reflection_model=resolved_reflection_model,
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(),
@@ -1103,8 +1131,12 @@ async def _model_options_for_tenant(
     credential_model_ids = {
         model_id
         for model_id in credential_candidates
-        if get_model_category(model_id) != "chat"
-        or (_is_priced_chat_model(model_id) and is_agentflow_model_catalog_id(model_id))
+        if (
+            is_model_currently_available(model_id)
+            or is_catalog_model(model_id)
+            or (model_id in discovered_model_ids and _is_priced_chat_model(model_id))
+        )
+        and (get_model_category(model_id) != "chat" or (_is_priced_chat_model(model_id) and supports_tools(model_id)))
     }
     agentflow_catalog_models = [_model_option_from_id(model_id) for model_id in get_agentflow_model_catalog_ids()]
     byo_credential_models = [
@@ -1119,7 +1151,7 @@ async def _byo_model_options_for_bedrock_payload(
     service = get_tenant_llm_service()
     discovered = await service.discover_bedrock_models_from_payload(payload)
     credential_model_ids = {
-        model.id for model in discovered if _is_priced_chat_model(model.id) and is_agentflow_model_catalog_id(model.id)
+        model.id for model in discovered if _is_priced_chat_model(model.id) and supports_tools(model.id)
     }
     return [_model_option_from_id(model_id) for model_id in sorted(credential_model_ids)]
 

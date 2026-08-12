@@ -14,9 +14,10 @@ from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
+    get_supported_model_ids,
     set_catalog_model_specs,
 )
-from framework.services.bedrock_llm import BedrockDiscoveredModel
+from framework.services.bedrock_llm import BEDROCK_DISCOVERED_MODEL_IDS_KEY, BedrockDiscoveredModel
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _MACHINE_USER_ID = PrincipalRef(
@@ -219,6 +220,48 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     assert "theirstack" not in returned_providers
 
 
+def test_get_llm_configuration_hides_stale_helper_and_reflection_models(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    stale_model = "anthropic/claude-sonnet-4-20250514"
+    current_model = "openai/gpt-5.4-mini"
+    helper_models = dict.fromkeys(_HELPER_MODELS, stale_model)
+    tenant_service = AsyncMock()
+    tenant_service.get_model_configuration_snapshot = AsyncMock(
+        return_value=(
+            [],
+            SimpleNamespace(
+                mode="platform",
+                allowed_models=frozenset(),
+                default_reflection_model=stale_model,
+                enabled_models=frozenset({current_model, stale_model}),
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+                is_model_enabled=lambda model_id: model_id in {current_model, stale_model},
+            ),
+            helper_models,
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={current_model},
+        snapshot_id="catalog:test",
+    )
+    try:
+        response = client.get("/llm/config")
+    finally:
+        clear_spec_overrides()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert all(model is None for model in body["helper_models"].values())
+    assert body["default_reflection_model"] is None
+    assert body["resolved_reflection_model"] is None
+
+
 def test_configuration_response_does_not_claim_missing_tenant_key():
     config = SimpleNamespace(
         uuid="cfg-corrupt",
@@ -232,6 +275,33 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
     )
 
     assert llm._configuration_response(config).has_custom_key is False
+
+
+def test_configuration_response_hides_models_missing_from_live_catalog():
+    current_model = "openai/gpt-5.4-mini"
+    sunset_model = "anthropic/claude-sonnet-4-20250514"
+    config = SimpleNamespace(
+        uuid="cfg-live-filter",
+        provider="openai",
+        key_source="tenant",
+        encrypted_api_key="encrypted-openai",
+        model_preferences={},
+        allowed_models=[current_model, sunset_model],
+        key_last_four="test",
+        is_active=True,
+    )
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={current_model},
+        snapshot_id="catalog:test",
+    )
+    try:
+        response = llm._configuration_response(config)
+    finally:
+        clear_spec_overrides()
+
+    assert response.allowed_models == [current_model]
 
 
 def test_byo_model_category_distinguishes_provider_locked_models():
@@ -366,6 +436,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         model_preferences={
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         },
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         key_last_four="test",
@@ -394,6 +465,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         "model_preferences": {
             llm.BEDROCK_AUTH_MODE_KEY: "api_key",
             llm.BEDROCK_REGION_KEY: "us-east-1",
+            BEDROCK_DISCOVERED_MODEL_IDS_KEY: ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         },
         "allowed_models": ["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
         "key_last_four": "test",
@@ -868,6 +940,10 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
                     supports_tools=False,
                 ),
             },
+            available_model_ids=(
+                set(get_supported_model_ids()) - {"anthropic/claude-sonnet-4-20250514"}
+                | {"openai/text-embedding-3-small"}
+            ),
             snapshot_id="catalog:test",
         )
 
@@ -883,7 +959,7 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
         model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/openai/gpt-5.4-nano"
     )
     discovered_model = next(
-        model for model in body["agentflow_catalog_models"] if model["id"] == "openrouter/example/future-model"
+        model for model in body["byo_credential_models"] if model["id"] == "openrouter/example/future-model"
     )
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
@@ -891,7 +967,9 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert openrouter_model["provider"] == "openrouter"
     assert openrouter_model["category"] == "chat"
     assert discovered_model["catalog_source"] == "openrouter"
+    assert not any(model["id"] == "openrouter/example/future-model" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["agentflow_catalog_models"])
+    assert not any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     assert any(model["provider"] == "bedrock" for model in body["agentflow_catalog_models"])
     assert any(model["category"] == "embedding" for model in body["byo_credential_models"])

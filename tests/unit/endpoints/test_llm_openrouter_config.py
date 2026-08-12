@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from app.endpoints import llm as llm_endpoint
+from framework.llm.model_registry import clear_spec_overrides, set_catalog_model_specs
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
@@ -31,8 +32,17 @@ def test_llm_model_option_openapi_contract_includes_tool_capability() -> None:
     assert "supports_tools" in schema["required"]
 
 
-def test_openrouter_key_probe_defaults_to_openrouter_chat_model() -> None:
-    assert llm_endpoint._models_to_test(None, "openrouter") == ["openrouter/openai/gpt-5.4-nano"]
+def test_openrouter_key_probe_defaults_to_current_openrouter_chat_model() -> None:
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids={"openrouter/openai/gpt-5.4-nano"},
+        snapshot_id="catalog:test",
+    )
+    try:
+        assert llm_endpoint._models_to_test(None, "openrouter") == ["openrouter/openai/gpt-5.4-nano"]
+    finally:
+        clear_spec_overrides()
 
 
 def test_openrouter_key_probe_rejects_explicit_non_openrouter_model() -> None:

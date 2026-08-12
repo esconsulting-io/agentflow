@@ -2,8 +2,9 @@
 
 External sources feed validated numeric facts — per-1k pricing, long-context
 tiers, context windows, max output tokens — that are overlaid onto the
-code-owned registry. The same refresh can also add catalog-discovered models
-for explicit BYO/admin opt-in without changing the curated platform allowlist:
+code-owned registry. LiteLLM deprecation dates also remove sunset models from
+the AgentFlow catalog. The same refresh retains provider-specific discoveries
+for credential-scoped BYO without changing the code-owned platform defaults:
 
 - LiteLLM raw map (primary): per-token USD rates and token limits.
 - xAI first-party API (authoritative for ``xai/*`` models): prices in USD
@@ -12,11 +13,13 @@ for explicit BYO/admin opt-in without changing the curated platform allowlist:
 - models.dev (cross-check only, never applied): USD per 1M tokens.
 
 For code-owned models, identity/display/capability fields stay code-owned and
-only validated facts are overlaid. For newly discovered models, identity and
-capabilities are provider-catalog facts and are kept out of default UI/model
-routing until an admin explicitly opts into them. A snapshot that fails
-validation is discarded and the previously applied snapshot (or the pure code
-registry) keeps serving.
+only validated facts are overlaid. Newly discovered LiteLLM models become
+eligible from the same live set after passing the AgentFlow runtime contract;
+they do not need a code release or static registry entry. A snapshot that fails
+validation is discarded and the previous snapshot is retained for diagnostics,
+but catalog endpoints are gated until a successful live refresh verifies the
+model set. Before the first successful live or persisted snapshot, catalog
+endpoints stay empty rather than exposing an unverified static model list.
 """
 
 import asyncio
@@ -39,11 +42,14 @@ from framework.llm.model_registry import (
     GEMINI_REASONING_EFFORTS,
     TEXT_VERBOSITY_VALUES,
     ModelSpec,
+    get_canonical_model_id,
     get_code_model_spec,
+    get_model_id_aliases,
     get_model_spec,
     get_supported_model_ids,
     is_provider_qualified_catalog_model_id,
     set_catalog_model_specs,
+    set_model_catalog_ready,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.usage_helpers import model_cost_candidates
@@ -69,7 +75,7 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
-_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 2
+_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 3
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 
@@ -97,7 +103,7 @@ _OVERLAY_FIELDS = (
 # input) — the cache_write rate must come from the map or the code registry,
 # never be guessed from the input rate.
 _ANTHROPIC_BILLED_PROVIDERS = frozenset({"anthropic", "bedrock"})
-_LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock"})
+_LITELLM_DISCOVERY_PROVIDERS = frozenset({"openai", "anthropic", "gemini", "xai", "bedrock", "openrouter"})
 _LITELLM_APP_PROVIDER_BY_ROUTE_PROVIDER = {"gemini": "google"}
 _LITELLM_CANONICAL_PREFIX_BY_PROVIDER = {
     "openai": "openai",
@@ -105,11 +111,12 @@ _LITELLM_CANONICAL_PREFIX_BY_PROVIDER = {
     "gemini": "gemini",
     "xai": "xai",
     "bedrock": "bedrock",
+    "openrouter": "openrouter",
 }
 
 
 class ModelCatalogRefreshError(Exception):
-    """A refresh attempt failed; the previously applied snapshot stays active."""
+    """A refresh attempt failed; user-facing catalog lists are gated."""
 
 
 class ModelCatalogDisabledError(Exception):
@@ -148,6 +155,7 @@ class CatalogSnapshot:
     facts: dict[str, CatalogFacts]
     provenance: dict[str, str]
     discovered: dict[str, ModelSpec] = field(default_factory=dict)
+    available_model_ids: frozenset[str] = frozenset()
     # Non-blocking applied findings. The admin status API exposes this as
     # "warnings" for compatibility, but startup logs them at INFO.
     warnings: list[dict[str, Any]] = field(default_factory=list)
@@ -184,6 +192,7 @@ def _catalog_snapshot_to_payload(snapshot: CatalogSnapshot) -> dict[str, Any]:
             "facts": {model_id: _dataclass_payload(facts) for model_id, facts in snapshot.facts.items()},
             "provenance": snapshot.provenance,
             "discovered": {model_id: _dataclass_payload(spec) for model_id, spec in snapshot.discovered.items()},
+            "available_model_ids": sorted(snapshot.available_model_ids),
             "warnings": snapshot.warnings,
             "rejected": snapshot.rejected,
         },
@@ -307,6 +316,18 @@ def _catalog_facts_from_payload(value: Any, *, model_id: str) -> CatalogFacts:
 
 def _string_list_is_valid(value: Any) -> bool:
     return value is None or isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _require_exact_string_list(value: Any, *, field_name: str) -> list[str]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item or item != item.strip() for item in value
+    ):
+        raise ModelCatalogSnapshotLoadError(
+            f"Persisted model catalog field {field_name!r} must contain non-empty exact strings"
+        )
+    if len(value) != len(set(value)):
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog field {field_name!r} must not contain duplicates")
+    return value
 
 
 def _string_tuple_is_valid(value: Any) -> bool:
@@ -456,6 +477,21 @@ def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
             f"Persisted model catalog facts are missing provenance entries: {', '.join(missing_provenance_ids)}"
         )
     raw_discovered = _require_string_keyed_mapping(snapshot_payload.get("discovered"), field_name="discovered")
+    available_model_ids = _require_exact_string_list(
+        snapshot_payload.get("available_model_ids"),
+        field_name="available_model_ids",
+    )
+    invalid_available_ids = sorted(
+        model_id
+        for model_id in available_model_ids
+        if not is_provider_qualified_catalog_model_id(model_id)
+        or (get_canonical_model_id(model_id) is not None and get_canonical_model_id(model_id) != model_id)
+    )
+    if invalid_available_ids:
+        raise ModelCatalogSnapshotLoadError(
+            "Persisted model catalog available_model_ids must contain provider-qualified ids: "
+            f"{', '.join(invalid_available_ids)}"
+        )
     warnings = _require_finding_list(snapshot_payload.get("warnings"), field_name="warnings")
     rejected = _require_finding_list(snapshot_payload.get("rejected"), field_name="rejected")
 
@@ -469,6 +505,7 @@ def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
         discovered={
             model_id: _model_spec_from_payload(value, model_id=model_id) for model_id, value in raw_discovered.items()
         },
+        available_model_ids=frozenset(available_model_ids),
         warnings=warnings,
         rejected=rejected,
     )
@@ -687,6 +724,7 @@ def _discover_litellm_models(
         canonical_id = _canonical_litellm_discovery_id(raw_model_id, route_provider)
         if canonical_id is None:
             continue
+        canonical_id = get_canonical_model_id(canonical_id) or canonical_id
         if not is_provider_qualified_catalog_model_id(canonical_id):
             _record_discovery_rejection(
                 rejected,
@@ -697,6 +735,8 @@ def _discover_litellm_models(
             )
             continue
         if canonical_id in static_model_ids:
+            continue
+        if not _litellm_entry_is_active(raw_entry, fetched_at=fetched_at):
             continue
         if raw_entry.get("mode") != "chat":
             continue
@@ -1022,6 +1062,66 @@ class _LitellmTier(NamedTuple):
     cache_write: float | None
 
 
+def _find_litellm_entry(canonical_id: str, raw_map: dict[str, Any]) -> dict[str, Any] | None:
+    candidates = model_cost_candidates(canonical_id)
+    for alias in get_model_id_aliases(canonical_id):
+        candidates.extend(model_cost_candidates(alias))
+    for candidate in dict.fromkeys(candidates):
+        found = raw_map.get(candidate)
+        if isinstance(found, dict):
+            return found
+    return None
+
+
+def _litellm_entry_is_active(entry: dict[str, Any], *, fetched_at: str) -> bool:
+    raw_date = entry.get("deprecation_date")
+    if raw_date is None:
+        return True
+    if not isinstance(raw_date, str) or not raw_date:
+        return False
+    try:
+        return datetime.fromisoformat(raw_date).date() > datetime.fromisoformat(fetched_at).date()
+    except ValueError:
+        return False
+
+
+def _litellm_available_model_ids(
+    raw_map: dict[str, Any],
+    canonical_ids: list[str],
+    *,
+    fetched_at: str,
+) -> frozenset[str]:
+    """Return exact provider IDs currently published and not sunset by LiteLLM."""
+    retired_ids = {
+        canonical_id
+        for canonical_id in canonical_ids
+        if (entry := _find_litellm_entry(canonical_id, raw_map)) is not None
+        and not _litellm_entry_is_active(entry, fetched_at=fetched_at)
+    }
+    available = {
+        canonical_id
+        for canonical_id in canonical_ids
+        if (entry := _find_litellm_entry(canonical_id, raw_map)) is not None
+        and _litellm_entry_is_active(entry, fetched_at=fetched_at)
+    }
+    for raw_model_id, raw_entry in raw_map.items():
+        if not isinstance(raw_model_id, str) or not isinstance(raw_entry, dict):
+            continue
+        if not _litellm_entry_is_active(raw_entry, fetched_at=fetched_at):
+            continue
+        route_provider = raw_entry.get("litellm_provider")
+        if not isinstance(route_provider, str):
+            continue
+        canonical_id = _canonical_litellm_discovery_id(raw_model_id, route_provider)
+        if canonical_id is None and is_provider_qualified_catalog_model_id(raw_model_id):
+            canonical_id = raw_model_id
+        if canonical_id is not None and is_provider_qualified_catalog_model_id(canonical_id):
+            canonical_id = get_canonical_model_id(canonical_id) or canonical_id
+            if canonical_id not in retired_ids:
+                available.add(canonical_id)
+    return frozenset(available)
+
+
 def _parse_litellm_tier(entry: dict[str, Any]) -> _LitellmTier | None:
     """Parse ``*_above_<N>k_tokens`` keys into the lowest complete pricing tier."""
     tiers: dict[int, dict[str, Any]] = {}
@@ -1180,12 +1280,7 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
     if canonical_id.startswith(f"{OPENROUTER_PROVIDER_ID}/"):
         return None
 
-    entry: dict[str, Any] | None = None
-    for candidate in model_cost_candidates(canonical_id):
-        found = raw_map.get(candidate)
-        if isinstance(found, dict):
-            entry = found
-            break
+    entry = _find_litellm_entry(canonical_id, raw_map)
     if entry is None:
         return None
 
@@ -1586,8 +1681,10 @@ class ModelCatalogService:
         Called during FastAPI lifespan before the app yields and starts serving
         traffic, so model policy/admin endpoints see the latest known catalog
         immediately after a process restart. Invalid/corrupt snapshots are
-        rejected as a whole and the code registry keeps serving.
+        rejected as a whole and the catalog remains gated until the refresh loop
+        applies a valid snapshot.
         """
+        set_model_catalog_ready(False)
         path = _model_catalog_snapshot_path()
         try:
             snapshot = _read_persisted_catalog_snapshot()
@@ -1597,7 +1694,8 @@ class ModelCatalogService:
             self._persisted_snapshot_last_error = str(exc)
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
-                f"Persisted model catalog snapshot could not be loaded; serving code registry until refresh: {exc}",
+                "Persisted model catalog snapshot could not be loaded; "
+                f"catalog endpoints stay empty until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": str(path)},
             )
@@ -1618,11 +1716,15 @@ class ModelCatalogService:
             safe_increment("model_catalog.snapshot_load", tags=["outcome:failed"])
             logger.warning(
                 f"Persisted model catalog snapshot failed registry validation; "
-                f"serving code registry until refresh: {exc}",
+                f"catalog endpoints stay empty until refresh: {exc}",
                 event="model_catalog.snapshot_load_failed",
                 data={"path": str(path), "snapshot_id": snapshot.snapshot_id},
             )
             return False
+        # A disk snapshot restores metadata for diagnostics and the next
+        # refresh, but it is not evidence that LiteLLM still publishes the same
+        # IDs. Keep public catalog lists gated until a live refresh succeeds.
+        set_model_catalog_ready(False)
         self._previous = self._active
         self._active = snapshot
         self._persisted_snapshot_loaded = True
@@ -1648,7 +1750,8 @@ class ModelCatalogService:
         Raises:
             ModelCatalogDisabledError: When MODEL_CATALOG_AUTO_REFRESH is off.
             ModelCatalogRefreshError: When the primary fetch or snapshot-level
-                validation fails; the previously applied snapshot stays active.
+                validation fails; the previous snapshot remains available for
+                diagnostics, but user-facing catalog lists are gated.
         """
         if not config_settings.MODEL_CATALOG_AUTO_REFRESH:
             raise ModelCatalogDisabledError("Model catalog auto-refresh is disabled (MODEL_CATALOG_AUTO_REFRESH)")
@@ -1656,6 +1759,7 @@ class ModelCatalogService:
             try:
                 snapshot = await self._build_snapshot()
             except ModelCatalogRefreshError as exc:
+                set_model_catalog_ready(False)
                 safe_increment("model_catalog.refresh", tags=["outcome:failed"])
                 logger.warning(
                     f"Model catalog refresh failed; keeping active snapshot {self.active_snapshot_id!r}: {exc}",
@@ -1666,6 +1770,7 @@ class ModelCatalogService:
             try:
                 overridden = self._apply(snapshot)
             except (KeyError, ValueError) as exc:
+                set_model_catalog_ready(False)
                 safe_increment("model_catalog.refresh", tags=["outcome:failed"])
                 logger.warning(
                     f"Model catalog snapshot failed registry validation; keeping active snapshot "
@@ -1704,6 +1809,7 @@ class ModelCatalogService:
         target = self._previous
         previous = self._active
         self._apply(target)
+        set_model_catalog_ready(False)
         self._active = target
         self._previous = previous
         self._persist_snapshot(target)
@@ -1716,7 +1822,7 @@ class ModelCatalogService:
         return True
 
     def clear(self) -> None:
-        """Drop all snapshots and remove the overlay (tests / kill-switch path)."""
+        """Drop all snapshots and gate catalog lists (tests / kill-switch path)."""
         from framework.llm.model_registry import clear_spec_overrides
 
         self._active = None
@@ -1725,6 +1831,7 @@ class ModelCatalogService:
         self._persisted_snapshot_path = None
         self._persisted_snapshot_last_error = None
         clear_spec_overrides()
+        set_model_catalog_ready(False)
 
     def status(self) -> dict[str, Any]:
         """Snapshot status plus per-field drift of effective specs vs the code registry."""
@@ -1823,6 +1930,9 @@ class ModelCatalogService:
             fetched_at=fetched_at,
             static_model_ids=static_model_ids,
         )
+        available_model_ids = set(_litellm_available_model_ids(raw_map, canonical_ids, fetched_at=fetched_at)) | set(
+            discovered
+        )
         if openrouter_models is not None:
             openrouter_discovered, openrouter_rejections = _discover_openrouter_models(
                 openrouter_models,
@@ -1894,6 +2004,7 @@ class ModelCatalogService:
             facts=final_facts,
             provenance=final_provenance,
             discovered=discovered,
+            available_model_ids=frozenset(available_model_ids),
             warnings=warnings,
             rejected=rejected,
         )
@@ -1926,7 +2037,12 @@ class ModelCatalogService:
             }
             if changed:
                 overrides[canonical_id] = replace(code_spec, **changed)
-        set_catalog_model_specs(overrides=overrides, discovered=snapshot.discovered, snapshot_id=snapshot.snapshot_id)
+        set_catalog_model_specs(
+            overrides=overrides,
+            discovered=snapshot.discovered,
+            available_model_ids=snapshot.available_model_ids,
+            snapshot_id=snapshot.snapshot_id,
+        )
         return len(overrides)
 
 

@@ -29,6 +29,8 @@ from framework.llm.model_registry import (
     get_model_spec,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
+    is_catalog_model,
+    is_model_currently_available,
     model_display_sort_key,
     normalize_supported_model_id,
     sort_model_ids_for_display,
@@ -193,6 +195,7 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         model_ids = {model for model in model_ids if TenantLLMService._model_matches_provider(model, normalized)}
     else:
         model_ids = {model for model in model_ids if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID}
+    model_ids = {model for model in model_ids if is_model_currently_available(model) or is_catalog_model(model)}
     return sort_model_ids_for_display(model_ids)
 
 

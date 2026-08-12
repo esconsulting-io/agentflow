@@ -24,6 +24,7 @@ from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
+    get_supported_model_ids,
     set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
@@ -500,6 +501,25 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
     assert "openai/gpt-5.4-mini" in catalog_ids
     assert "openrouter/meta-llama/llama-3.3-70b-instruct" in catalog_ids
     assert len(catalog_ids) > len(tenant_response.json())
+
+
+@pytest.mark.asyncio
+async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_stub_registry):
+    model_id = "anthropic/claude-sonnet-4-20250514"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={},
+        available_model_ids=set(get_supported_model_ids()) - {model_id},
+        snapshot_id="catalog:test",
+    )
+    try:
+        async with client_with_stub_registry as client:
+            response = await client.get("/api/v1/models", params={"scope": "catalog"})
+    finally:
+        clear_spec_overrides()
+
+    assert response.status_code == 200
+    assert not any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

@@ -1229,6 +1229,16 @@ def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[st
     return (snapshot_id, f"{provider}/{snapshot_id}")
 
 
+def _dated_release_alias(model_id: str) -> str | None:
+    """Return a provider-qualified alias for a dated canonical snapshot ID."""
+    provider, bare_model_id = model_id.split("/", 1)
+    base_model_id, separator, date_suffix = bare_model_id.rpartition("-")
+    alias = f"{provider}/{base_model_id}"
+    if separator and len(date_suffix) == 8 and date_suffix.isdigit() and alias not in _CANONICAL_REGISTRY:
+        return alias
+    return None
+
+
 # Build the lookup registry: both canonical "provider/model" and bare "model"
 # keys point to the same ModelSpec.
 MODEL_REGISTRY: dict[str, ModelSpec] = {}
@@ -1246,18 +1256,26 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
     # canonical.
     for _alias in _openai_release_snapshot_aliases(_key, _spec):
         _MODEL_ID_ALIASES.setdefault(_alias, _key)
+    if _alias := _dated_release_alias(_key):
+        # LiteLLM commonly publishes both a friendly provider alias and its
+        # dated snapshot. Keep the dated code-owned identity canonical without
+        # adding another supported-model entry.
+        _MODEL_ID_ALIASES.setdefault(_alias, _key)
 
 
 # Catalog overlay installed by framework.llm.model_catalog:
 #
 # - _SPEC_OVERRIDES: refreshed facts for code-owned canonical ids.
 # - _CATALOG_REGISTRY: provider-qualified models discovered from trusted live
-#   catalogs, intentionally not added to the static supported/default allowlist.
+#   catalogs. They can appear in the live AgentFlow catalog after runtime
+#   eligibility checks, but are not added to the static supported/default allowlist.
 #
 # get_model_spec consults both after alias resolution. get_supported_model_ids,
-# is_supported_model, and SupportedModelId remain the curated platform surface.
+# is_supported_model, and SupportedModelId remain the curated code-owned surface.
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
 _CATALOG_REGISTRY: dict[str, ModelSpec] = {}
+_CATALOG_AVAILABLE_MODEL_IDS: frozenset[str] | None = None
+_CATALOG_READY = True
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
@@ -1309,19 +1327,24 @@ def set_catalog_model_specs(
     overrides: dict[str, ModelSpec],
     discovered: dict[str, ModelSpec],
     snapshot_id: str,
+    available_model_ids: Iterable[str] | None = None,
 ) -> None:
-    """Install one complete catalog view: static overrides plus discovered specs.
+    """Install one complete catalog view: live availability plus metadata overlays.
 
-    Discovered specs are exact provider-qualified ids known by a live trusted
-    provider catalog, but they are not platform-default supported models. They
-    exist so BYO/admin policy can opt into future models without waiting for a
-    code release, while user-facing defaults stay curated.
+    ``available_model_ids`` is the exact live LiteLLM set for production
+    refreshes. Static registry entries only contribute metadata for IDs in that
+    set; discovered IDs contribute their live provider metadata and do not
+    become code-owned defaults.
     """
     code_model_ids = set(_code_model_specs())
     unknown_overrides = sorted(set(overrides) - code_model_ids)
     if unknown_overrides:
         raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown_overrides)}")
-    duplicate_discovered = sorted(set(discovered) & code_model_ids)
+    duplicate_discovered = sorted(
+        model_id
+        for model_id in discovered
+        if model_id in code_model_ids or get_canonical_model_id(model_id) in code_model_ids
+    )
     if duplicate_discovered:
         raise ValueError(
             f"Discovered specs duplicate code-owned canonical model ids: {', '.join(duplicate_discovered)}"
@@ -1333,20 +1356,49 @@ def set_catalog_model_specs(
     )
     if invalid_discovered:
         raise ValueError(f"Discovered specs must use exact provider-qualified ids: {', '.join(invalid_discovered)}")
+    if available_model_ids is None:
+        # Direct registry injection remains useful for focused tests and
+        # runtime-only callers. Production catalog refreshes always pass the
+        # explicit live LiteLLM set below.
+        available_ids: frozenset[str] | None = None
+    else:
+        available_ids = frozenset(available_model_ids)
+        invalid_available = sorted(
+            model_id if isinstance(model_id, str) else repr(model_id)
+            for model_id in available_ids
+            if not is_provider_qualified_catalog_model_id(model_id)
+            or (get_canonical_model_id(model_id) is not None and get_canonical_model_id(model_id) != model_id)
+        )
+        if invalid_available:
+            raise ValueError(
+                f"Available model ids must be exact provider-qualified ids: {', '.join(invalid_available)}"
+            )
     _validate_default_reasoning_effort_contract(overrides, source="Catalog overrides")
     _validate_default_reasoning_effort_contract(discovered, source="Discovered catalog")
-    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _OVERRIDE_SNAPSHOT_ID
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = dict(overrides)
     _CATALOG_REGISTRY = dict(discovered)
+    _CATALOG_AVAILABLE_MODEL_IDS = available_ids
+    _CATALOG_READY = True
     _OVERRIDE_SNAPSHOT_ID = snapshot_id
 
 
 def clear_spec_overrides() -> None:
     """Remove the catalog overlay so lookups serve the code registry only."""
-    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _OVERRIDE_SNAPSHOT_ID
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _CATALOG_AVAILABLE_MODEL_IDS
+    global _CATALOG_READY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = {}
     _CATALOG_REGISTRY = {}
+    _CATALOG_AVAILABLE_MODEL_IDS = None
+    _CATALOG_READY = True
     _OVERRIDE_SNAPSHOT_ID = None
+
+
+def set_model_catalog_ready(ready: bool) -> None:
+    """Gate user-facing catalog lists until a live or persisted snapshot is applied."""
+    global _CATALOG_READY
+    _CATALOG_READY = ready
 
 
 def get_active_catalog_snapshot_id() -> str | None:
@@ -1416,10 +1468,14 @@ def get_agentflow_model_catalog_ids() -> list[str]:
     Provider catalogs may describe models that cannot satisfy AgentFlow's
     runtime contract. Keep that eligibility decision here so admin clients and
     the user-facing model picker consume the same catalog instead of
-    re-implementing capability filters.
+    re-implementing capability filters. Return no models until the live catalog
+    has been applied so startup cannot expose an unverified static list.
     """
+    if not _CATALOG_READY:
+        return []
     eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
-    return sort_model_ids_for_display(_apply_platform_model_replacements(eligible_ids))
+    replaced_ids = _apply_platform_model_replacements(eligible_ids)
+    return sort_model_ids_for_display(model_id for model_id in replaced_ids if is_agentflow_model_catalog_id(model_id))
 
 
 def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, ...]:
@@ -1427,12 +1483,21 @@ def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, .
     return tuple(dict.fromkeys(replacements.get(model_id, model_id) for model_id in model_ids))
 
 
+def is_model_currently_available(model_id: str) -> bool:
+    """Return whether an exact model ID is in the applied live catalog set."""
+    canonical_model_id = get_canonical_model_id(model_id)
+    return (
+        _CATALOG_READY
+        and is_provider_qualified_catalog_model_id(model_id)
+        and (canonical_model_id is None or canonical_model_id == model_id)
+        and (_CATALOG_AVAILABLE_MODEL_IDS is None or model_id in _CATALOG_AVAILABLE_MODEL_IDS)
+    )
+
+
 def is_agentflow_model_catalog_id(model_id: str) -> bool:
     """Return whether a model satisfies AgentFlow's interactive-agent contract."""
     return (
-        is_provider_qualified_catalog_model_id(model_id)
-        and get_model_category(model_id) == "chat"
-        and supports_tools(model_id)
+        is_model_currently_available(model_id) and get_model_category(model_id) == "chat" and supports_tools(model_id)
     )
 
 
@@ -1492,7 +1557,7 @@ def is_catalog_model(model: object) -> bool:
     """True iff model is a live-catalog discovered provider-qualified string."""
     if not isinstance(model, str):
         return False
-    if not model or model != model.strip():
+    if not _CATALOG_READY or not model or model != model.strip():
         return False
     if "/" not in model:
         return False
@@ -1509,9 +1574,17 @@ def get_canonical_model_id(model: str) -> str | None:
         return model
     if model in _extension_model_specs():
         return model
+    alias = _MODEL_ID_ALIASES.get(model)
+    if alias is not None:
+        return alias
     if model in _CATALOG_REGISTRY:
         return model
-    return _MODEL_ID_ALIASES.get(model)
+    return None
+
+
+def get_model_id_aliases(canonical_model_id: str) -> tuple[str, ...]:
+    """Return registered lookup aliases that resolve to a canonical model ID."""
+    return tuple(alias for alias, target in _MODEL_ID_ALIASES.items() if target == canonical_model_id)
 
 
 def normalize_supported_model_id(

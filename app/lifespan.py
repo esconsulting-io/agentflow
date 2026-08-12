@@ -114,25 +114,28 @@ async def lifespan(app: FastAPI):
     app.state.worker_tasks = []
 
     # Model catalog refresh runs in every worker mode. Load the last good
-    # snapshot synchronously before serving traffic so catalog-discovered BYO
-    # models survive process restarts, then refresh in the background.
+    # snapshot synchronously before serving traffic so the last known live
+    # catalog survives process restarts, then refresh in the background.
     from config.settings import MODEL_CATALOG_AUTO_REFRESH
+    from framework.llm.model_registry import set_model_catalog_ready
 
     if MODEL_CATALOG_AUTO_REFRESH:
         from framework.llm.model_catalog import get_model_catalog_service
 
+        set_model_catalog_ready(False)
         try:
             get_model_catalog_service().load_persisted_snapshot()
         except Exception:  # noqa: BLE001
             logger.warning(
-                "Persisted model catalog snapshot load failed unexpectedly; serving code registry until refresh",
+                "Persisted model catalog snapshot load failed unexpectedly; catalog endpoints stay empty until refresh",
                 event="model_catalog.snapshot_load_unexpected_error",
                 exc_info=True,
             )
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
         logger.info("Model catalog refresh task started")
     else:
-        logger.info("Model catalog auto-refresh disabled (MODEL_CATALOG_AUTO_REFRESH=false)")
+        set_model_catalog_ready(False)
+        logger.info("Model catalog auto-refresh disabled; catalog lists stay gated")
 
     if worker_mode in ("both", "worker"):
         app.state.worker_tasks.append(asyncio.create_task(_run_worker_tenant_discovery()))
@@ -525,15 +528,17 @@ async def _run_batch_worker() -> None:
 
 
 async def _run_model_catalog_refresh() -> None:
-    """Periodically refresh the model-catalog overlay (pricing/context facts).
+    """Periodically refresh the model-catalog overlay and live availability.
 
-    A failed refresh keeps the previously applied snapshot (or the pure code
-    registry before the first success) and must never kill the loop. Expected
-    refresh failures are logged and metered inside ``refresh()``; anything
-    else logs with traceback and emits a metric. The next interval retries.
+    A failed refresh retains the previous snapshot for diagnostics but gates
+    catalog endpoints until LiteLLM is verified again; it must never kill the
+    loop. Expected refresh failures are logged and metered inside ``refresh()``;
+    anything else logs with traceback and emits a metric. The next interval
+    retries.
     """
     from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
     from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
+    from framework.llm.model_registry import set_model_catalog_ready
     from framework.observability.metrics import safe_increment
 
     service = get_model_catalog_service()
@@ -546,7 +551,8 @@ async def _run_model_catalog_refresh() -> None:
             # Already logged and metered inside refresh(); the next interval retries.
             pass
         except Exception:
-            logger.error("Model catalog refresh failed unexpectedly; previous snapshot stays active", exc_info=True)
+            set_model_catalog_ready(False)
+            logger.error("Model catalog refresh failed unexpectedly; catalog lists stay gated", exc_info=True)
             safe_increment("model_catalog.refresh_loop_error")
         await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
 
