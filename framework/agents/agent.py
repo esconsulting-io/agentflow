@@ -2403,7 +2403,7 @@ class Agent(PromptMixin, Executable):
 
         return Event.delta(
             call_id=tool_call_id,
-            content=ToolProgress(phase="preparing", status=f"Preparing {display_name}...").model_dump(),
+            content=ToolProgress(phase="preparing", status="Preparing...").model_dump(),
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             metadata=EventMetadata(

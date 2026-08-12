@@ -592,11 +592,7 @@ async def _consume_runner_events(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 phase="running",
-                status=(
-                    f"Delegating to {(display_metadata or {}).get('display_name') or tool_name}..."
-                    if is_sub_agent
-                    else f"Running {(display_metadata or {}).get('display_name') or tool_name}..."
-                ),
+                status=("Delegating..." if is_sub_agent else "Running..."),
                 display_metadata=display_metadata,
             )
         )
@@ -2981,16 +2977,15 @@ class ToolExecutor:
                         final_result.get("cancelled") is True
                         or final_result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
                     )
-                    progress_name = (display_metadata or {}).get("display_name") or tool_name
                     if cancelled:
                         progress_phase = "cancelled"
-                        progress_status = f"{progress_name} stopped."
+                        progress_status = "Stopped."
                     elif failed:
                         progress_phase = "failed"
-                        progress_status = f"{progress_name} failed."
+                        progress_status = "Failed."
                     else:
                         progress_phase = "completed"
-                        progress_status = f"{progress_name} finished."
+                        progress_status = "Finished."
                     await batch.event_queue.put(
                         _synthetic_progress_event(
                             context=context,
@@ -3082,14 +3077,13 @@ class ToolExecutor:
                     "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                 }
                 if not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
-                    progress_name = (display_metadata or {}).get("display_name") or tool_name or "Tool"
                     await batch.event_queue.put(
                         _synthetic_progress_event(
                             context=context,
                             tool_call_id=tool_call_id,
                             tool_name=tool_name or "<unknown>",
                             phase="failed",
-                            status=f"{progress_name} failed.",
+                            status="Failed.",
                             display_metadata=display_metadata,
                         )
                     )

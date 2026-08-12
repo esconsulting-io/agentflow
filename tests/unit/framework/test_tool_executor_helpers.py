@@ -321,6 +321,50 @@ async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runne
 
 
 @pytest.mark.asyncio
+async def test_synthetic_progress_keeps_owner_in_metadata_not_status_copy():
+    class TerminalRunner:
+        def __init__(self) -> None:
+            self.finished = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.finished:
+                raise StopAsyncIteration
+            self.finished = True
+            return Event.end(call_id="tool_call_1", result={"ok": True})
+
+        async def aclose(self) -> None:
+            return None
+
+    event_queue = asyncio.Queue()
+
+    await _consume_runner_events(
+        runner=TerminalRunner(),
+        context=ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False),
+        event_queue=event_queue,
+        tool_obj=object(),
+        tool_name="RecordsAgent",
+        tool_call_id="tool_call_1",
+        is_sub_agent=True,
+        display_metadata={"display_name": "Records"},
+        emit_synthetic_progress=True,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    progress_events = []
+    while not event_queue.empty():
+        event = event_queue.get_nowait()
+        if isinstance(event.content, dict) and event.content.get("type") == "tool_progress":
+            progress_events.append(event)
+
+    assert [event.content["status"] for event in progress_events] == ["Delegating..."]
+    assert all(event.metadata.display_name == "Records" for event in progress_events)
+
+
+@pytest.mark.asyncio
 async def test_consume_runner_events_rejects_malformed_artifact_ids_before_forwarding():
     class MalformedResultRunner:
         closed = False
@@ -1347,6 +1391,58 @@ async def test_execute_emits_tool_progress_when_not_verbose():
     assert events[0].type == EventType.DELTA
     assert events[0].content["phase"] == "working"
     assert events[0].metadata.content_type == TOOL_PROGRESS_CONTENT_TYPE
+
+
+@pytest.mark.asyncio
+async def test_execute_synthetic_progress_keeps_owner_out_of_running_and_terminal_statuses():
+    class _SyntheticProgressTool:
+        id = "tool_synthetic_progress_probe"
+        name = "synthetic_progress_probe"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+        progress_updates = ()
+
+        def get_display_metadata(self):
+            return {"display_name": "Records"}
+
+        def run(self, **kwargs):
+            async def _events():
+                yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+            return _events()
+
+    class _SyntheticProgressToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _SyntheticProgressTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    executor = ToolExecutor(
+        tool_manager=_SyntheticProgressToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", stream=True, verbose=False)
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("synthetic_progress_probe")],
+            context=ctx,
+        )
+    ]
+
+    progress_events = [
+        event for event in events if isinstance(event.content, dict) and event.content.get("type") == "tool_progress"
+    ]
+    assert [event.content["status"] for event in progress_events] == ["Running...", "Finished."]
+    assert all(event.metadata.display_name == "Records" for event in progress_events)
 
 
 @pytest.mark.asyncio

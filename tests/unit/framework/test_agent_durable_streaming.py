@@ -319,7 +319,7 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
     assert progress_events[0]["content"] == {
         "type": "tool_progress",
         "phase": "preparing",
-        "status": "Preparing lookup...",
+        "status": "Preparing...",
     }
     assert progress_events[0]["metadata"]["content_type"] == "tool_progress"
     assert progress_events[0]["metadata"]["display_name"] == "lookup"
@@ -406,9 +406,9 @@ async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders
     ]
     progress_by_call_id = {event["call_id"]: event["content"] for event in progress_events}
     assert progress_by_call_id == {
-        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing lookup..."},
-        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing late_tool..."},
-        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing send_email..."},
+        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
+        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing..."},
     }
     payload_by_call_id = {tool_call["id"]: tool_call for tool_call in payload_tool_calls or []}
     assert payload_by_call_id == {
