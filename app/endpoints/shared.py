@@ -1549,7 +1549,7 @@ class ToolRegistrationRequest(BaseModel):
     function_code: str = Field(
         ...,
         max_length=TOOL_FUNCTION_CODE_MAX_CHARS,
-        description="Python source for RestrictedPython tools or JavaScript/TypeScript for tools",
+        description="JavaScript/TypeScript source for the Deno sandbox",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
@@ -1572,7 +1572,7 @@ class ToolRegistrationRequest(BaseModel):
     param_descriptions: dict[str, str] | None = None
     # Security/runtime
     secure_execution: bool = True
-    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    sandbox_mode: Literal["deno"] = "deno"
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] = Field(default_factory=list)
@@ -1628,7 +1628,7 @@ class ToolUpdateRequest(BaseModel):
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
     secure_execution: bool | None = None
-    sandbox_mode: Literal["auto", "deno", "restricted"] | None = None
+    sandbox_mode: Literal["deno"] | None = None
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] | None = None
@@ -1714,6 +1714,7 @@ class ToolGenerationResponse(BaseModel):
     tags: list[str]
     group: str | None
     args_schema: dict[str, Any]
+    export_name: str
 
 
 class ToolDryRunRequest(BaseModel):
@@ -1725,7 +1726,7 @@ class ToolDryRunRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     # Optional hints
     args_schema: dict[str, Any] | None = None
-    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    sandbox_mode: Literal["deno"] = "deno"
     export_name: str | None = Field(default=None, max_length=128)
     param_names: list[str] | None = None
     network_allowlist: list[str] = Field(default_factory=list)
@@ -1759,22 +1760,6 @@ class ToolDryRunRequest(BaseModel):
     @classmethod
     def validate_network_allowlist(cls, v: list[str] | None, info):
         return _validate_network_allowlist(v, info.field_name)
-
-
-class ToolPersistenceRequest(BaseModel):
-    """Request model to persist a tool as a decorated module for auto-discovery."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(..., max_length=128)
-    description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
-    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)
-    tags: list[str] = Field(default_factory=list)
-    group: str | None = Field(default=None, max_length=128)
-    icon: str | None = Field(default=None, max_length=128)
-    icon_color: str | None = Field(default=None, max_length=64)
-    require_approval: bool = False
-    module_name: str | None = None  # optional preferred filename (without .py)
 
 
 class AgentConfigResponse(BaseModel):

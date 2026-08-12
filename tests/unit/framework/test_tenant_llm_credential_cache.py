@@ -115,10 +115,7 @@ async def test_second_turn_with_a_fresh_execution_context_hits_the_cache(monkeyp
 
 
 async def test_another_tenant_never_receives_a_cached_credential(monkeypatch, _no_capacity_reservation):
-    """Tenant B must never be handed tenant A's key.
-
-    This is the test that a cache key missing ``tenant_id`` fails.
-    """
+    """Tenant B must never be handed tenant A's key."""
     resolver = _stub_resolver(
         monkeypatch,
         params_by_tenant={"tenant-a": {"api_key": "sk-tenant-a"}, "tenant-b": {"api_key": "sk-tenant-b"}},

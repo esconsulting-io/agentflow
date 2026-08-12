@@ -17,6 +17,7 @@ from framework.services.tool_service import (
 _EXPECTED_METADATA_OBJECT_SQL = (
     "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 )
+_JS_FUNCTION = "export function custom_lookup(query) { return { query }; }"
 
 
 class _FakeResult:
@@ -88,8 +89,13 @@ def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
         created_by_user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
-        configuration={"secure_execution": True, "credentials": {"existing": "value"}},
+        function_code=_JS_FUNCTION,
+        configuration={
+            "secure_execution": True,
+            "sandbox_mode": "deno",
+            "export_name": "custom_lookup",
+            "credentials": {"existing": "value"},
+        },
         source=source,
         metadata={"version": version},
     )
@@ -101,7 +107,7 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         created_by_user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
         configuration=configuration or {},
         source="custom",
         created_at=None,
@@ -142,7 +148,8 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
+        export_name="custom_lookup",
         credentials={"api_key": "secret"},
         integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
         require_approval=True,
@@ -188,7 +195,8 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        function_code=_JS_FUNCTION,
+        export_name="custom_lookup",
     )
 
     assert saved_tools == [created]
@@ -207,7 +215,8 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
             user_id="auth0|user",
             name="custom_lookup",
             description="Lookup a thing",
-            function_code="def custom_lookup(query):\n    return query\n",
+            function_code="export function custom_lookup(query, blocking) { return { query, blocking }; }",
+            export_name="custom_lookup",
             args_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string"}, "blocking": {"type": "boolean"}},
@@ -289,7 +298,13 @@ async def test_update_tool_rejects_reserved_blocking_before_database_update(monk
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.update_tool(
             "tool-1",
-            function_code="def custom_lookup(blocking):\n    return blocking\n",
+            function_code="export function custom_lookup(blocking) { return blocking; }",
+            configuration_patch={
+                "args_schema": {
+                    "type": "object",
+                    "properties": {"blocking": {"type": "boolean"}},
+                }
+            },
             expected_version=2,
         )
 

@@ -43,6 +43,8 @@ def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
     assert "<label>Report</label>" in rendered
     assert "<description>Use when the user needs a polished report.</description>" in rendered
     assert "load_artifact_spec" in rendered
+    assert "Before emitting any authored-XML type" in rendered
+    assert "never infer its tag body from the summary" in rendered
     assert "authored-XML types" in rendered
     assert "ref tag" in rendered
     assert "artifact-report-id" not in rendered

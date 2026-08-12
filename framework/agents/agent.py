@@ -158,7 +158,7 @@ PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
-_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
@@ -219,7 +219,7 @@ def _provider_call_started_at(response_metadata: dict[str, Any]) -> datetime | N
 
     The open loop is sequential, so the first recorded span is the first attempt.
     """
-    spans = _trace_diagnostic_section(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC).get("spans", [])
+    spans = _trace_diagnostic_section(response_metadata, _OPEN_PROVIDER_STREAM_DIAGNOSTIC).get("spans", [])
     return datetime.fromisoformat(spans[0]["started_at"]) if spans else None
 
 
@@ -564,13 +564,12 @@ def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event)
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed trace phase off the event-stream critical path.
 
-    The pre-first-token phases (``prepare_request_context``,
-    ``prepare_model_stream``, ``open_model_stream``) end before any content
-    delta is yielded, so awaiting their DB write inline gates the first token
-    on a sequential round-trip. Trace-phase rows carry explicit
-    ``seq``/``response_seq``, so timeline rehydration does not depend on write
-    order — backgrounding changes no correctness semantics. Failures are still
-    recorded on the context inside
+    The pre-first-token phases (``prepare_model_stream``,
+    ``open_provider_stream``) end before any content delta is yielded, so
+    awaiting their DB write inline gates the first token on a sequential
+    round-trip. Trace-phase rows carry explicit ``seq``/``response_seq``, so
+    timeline rehydration does not depend on write order — backgrounding changes
+    no correctness semantics. Failures are still recorded on the context inside
     ``_persist_trace_phase_completion_safe``. Only END trace-phase events ever
     reach a DB write in ``persist_trace_phase_completion``; gating here keeps
     the per-delta hot path from spawning no-op tasks.
@@ -1641,7 +1640,7 @@ class Agent(PromptMixin, Executable):
         #
         # ``prepare_model_stream`` covers only the work the agent does before
         # handing the request to the provider. The provider call itself is
-        # replayed as ``open_model_stream``, a sibling phase, so model
+        # replayed as ``open_provider_stream``, a sibling phase, so model
         # latency is never filed under a row labelled "prepare".
         prepare_stream_phase = TracePhase.start(context, _PREPARE_MODEL_STREAM_DIAGNOSTIC, "Prepare model stream")
         yield prepare_stream_phase.start_event(), None
@@ -1701,7 +1700,7 @@ class Agent(PromptMixin, Executable):
                     context,
                     parent_phase=None,
                     response_metadata=response_metadata,
-                    section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
+                    section_name=_OPEN_PROVIDER_STREAM_DIAGNOSTIC,
                 )
             )
             return events
@@ -2152,12 +2151,10 @@ class Agent(PromptMixin, Executable):
             if not chainable_response:
                 stream_diagnostics = {
                     "prepare_model_stream": _trace_diagnostic_fields(
-                        response_metadata,
-                        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
+                        response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC
                     ),
-                    "open_model_stream": _trace_diagnostic_fields(
-                        response_metadata,
-                        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                    "open_provider_stream": _trace_diagnostic_fields(
+                        response_metadata, _OPEN_PROVIDER_STREAM_DIAGNOSTIC
                     ),
                     "stream_model_response": {
                         **stream_diagnostic_fields,

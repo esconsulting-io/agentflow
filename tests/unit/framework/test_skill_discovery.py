@@ -15,7 +15,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import re
 
-from croniter import croniter
 import pytest
 
 
@@ -280,6 +279,20 @@ def test_skill_authoring_skill_is_shipped_for_main_agent():
     assert skill.tags == ["skills", "authoring"]
     assert "draft_skill" in skill.body
     assert "Never persist" in skill.body
+
+
+def test_tool_authoring_skill_is_shipped_for_main_agent():
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
+    skill = skills["tool-authoring"]
+
+    assert skill.default_agents == ["MainAgent"]
+    assert skill.tags == ["tools", "authoring"]
+    assert "draft_tool" in skill.body
+    assert "JavaScript tool draft" in skill.body
+    assert "sandbox_mode` is exactly `deno`" in skill.body
 
 
 def test_podcast_skill_requires_podcast_tool():
@@ -781,47 +794,6 @@ class TestShippedSkillsHaveTags:
             "requires `execute_atscale_query`, `validate_atscale_query`, `forecast_plant_metrics`, `search_web`" in body
         )
         assert "do not produce a partial report" in body
-
-    def test_workflow_authoring_skill_metadata_and_references(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
-        workflow_authoring = next(skill for skill in skills if skill.name == "workflow-authoring")
-
-        assert workflow_authoring.default_agents == ["MainAgent"]
-        assert workflow_authoring.tags == ["workflows", "automations", "authoring"]
-        assert workflow_authoring.required_tools == [
-            "create_automation",
-            "delete_automation",
-            "get_automation",
-            "launch_automation",
-            "list_automation_events",
-            "list_automations",
-            "pause_automation",
-            "resume_automation",
-            "run_automation_now",
-            "update_automation",
-        ]
-        assert sorted(workflow_authoring.files) == [
-            "references/agent-playbooks.md",
-            "references/event-triggers.md",
-            "references/recurring-triggers.md",
-            "references/workflow-model.md",
-        ]
-
-    def test_workflow_authoring_recurring_examples_are_canonical_cron(self):
-        from framework.skills.defaults import _default_skills_root, load_skill_defaults
-
-        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
-        workflow_authoring = next(skill for skill in skills if skill.name == "workflow-authoring")
-        recurring_reference = workflow_authoring.files["references/recurring-triggers.md"]
-        examples = re.findall(r"^\|[^|]+\| `([^`]+)` \|$", recurring_reference, flags=re.MULTILINE)
-
-        assert examples, "Recurring trigger guidance must include executable cron examples."
-        for expression in examples:
-            assert len(expression.split()) == 5
-            assert croniter.is_valid(expression)
-            assert not re.search(r"[A-Za-z]", expression.split()[4])
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults

@@ -2470,6 +2470,7 @@ async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
     run_state = _run_state(max_turns=1)
     diagnostics = {
         agent_module._PREPARE_MODEL_STREAM_DIAGNOSTIC: {"attempts": 1},
+        "open_provider_stream": {"attempts": 1},
         "stream_model_response": {
             "provider_chunk_count": 1,
             "emitted_chunk_count": 1,

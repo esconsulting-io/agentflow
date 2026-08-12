@@ -1972,38 +1972,32 @@ class PostgreSQLDatabase(
             await notify_conversation_stream_changed(conversation_id)
         return row
 
-    async def delete_db_artifact_with_review_resolution(
+    async def archive_db_artifact(
         self,
         artifact_id: str,
         artifact_type: str,
     ) -> bool:
-        """Delete an artifact type and resolve its active markers atomically."""
+        """Archive a type and resolve its active review markers atomically."""
         try:
             async with self.async_session_factory() as session:
-                deleted, deactivated_assignments = await self._delete_db_artifact_in_session(
-                    session,
-                    artifact_id,
-                )
+                archived = await self._archive_db_artifact_in_session(session, artifact_id)
                 conversation_ids = (
-                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if deleted else []
+                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if archived else []
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete artifact {artifact_id!r} with review resolution: {e}")
+            logger.error(f"Failed to archive artifact {artifact_id!r}: {e}")
             raise
 
-        if deleted:
+        if archived:
             logger.info(
-                f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
-                event="artifact_deleted",
-                data={
-                    "artifact_id": artifact_id,
-                    "deactivated_assignments": deactivated_assignments,
-                },
+                f"Archived artifact {artifact_id!r}",
+                event="artifact_archived",
+                data={"artifact_id": artifact_id},
             )
         for conversation_id in sorted(set(conversation_ids)):
             await notify_conversation_stream_changed(conversation_id)
-        return deleted
+        return archived
 
     @staticmethod
     def _marker_attribute_filter_clauses(

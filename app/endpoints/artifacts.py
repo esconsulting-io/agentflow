@@ -291,7 +291,7 @@ async def list_artifact_types() -> list[dict]:
     for spec in await _list_artifacts(
         db=db,
         include_unavailable=True,
-        include_deleted_renderers=True,
+        include_archived=True,
     ):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
@@ -313,6 +313,9 @@ async def list_artifact_types() -> list[dict]:
                 "backendActions": list(action_surface.backend_actions),
                 "supportsStreaming": spec.supports_streaming,
                 "renderSpec": spec.render_spec,
+                "exampleContent": spec.example_content,
+                "mdxSource": spec.mdx_source,
+                "exampleData": spec.example_data,
                 "autoOpen": runtime_config["auto_open"],
                 "streamProgress": runtime_config["stream_progress"],
                 "streamResult": runtime_config["stream_result"],
@@ -468,7 +471,7 @@ async def record_artifact_action(
         db,
         artifact.artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
     if not spec:
         raise HTTPException(

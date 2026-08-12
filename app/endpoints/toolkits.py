@@ -48,6 +48,12 @@ class ToolkitValidateRequest(BaseModel):
         return data
 
 
+class ToolkitImportRequest(ToolkitValidateRequest):
+    """Request body for importing a module and assigning its tools to an agent."""
+
+    agent_id: str
+
+
 class ToolkitToolPreviewResponse(BaseModel):
     export_name: str
     name: str
@@ -136,7 +142,7 @@ async def validate_toolkit(
 
 @router.post("/import", response_model=ToolkitImportResponse)
 async def import_toolkit(
-    request: ToolkitValidateRequest,
+    request: ToolkitImportRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Import a customer toolkit JavaScript module into the current tenant."""
@@ -145,6 +151,7 @@ async def import_toolkit(
         result = await import_customer_toolkit(
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
+            agent_id=request.agent_id,
             source=request.source,
             module_name=request.module_name,
             filename=request.filename,

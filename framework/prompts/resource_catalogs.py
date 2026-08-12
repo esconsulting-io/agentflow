@@ -20,10 +20,11 @@ _SKILL_INSTRUCTION = (
 
 _ARTIFACT_INSTRUCTION = (
     "These are the artifact types you can emit; each entry is a one-line summary. "
-    "When an entry tells you to load the spec, you MUST call "
-    'load_artifact_spec(artifact_type="<name>") before emitting that type for the first time '
-    "in a conversation: these are authored-XML types (drafts, report, tables, canvases, magazine) "
-    "whose exact tag contract you cannot guess, and a malformed tag is rejected. "
+    "Before emitting any authored-XML type for the first time in a conversation, you MUST call "
+    'load_artifact_spec(artifact_type="<name>") with the exact catalog name; '
+    "never infer its tag body from the summary. "
+    "These authored-XML types (drafts, report, tables, canvases, magazine) have exact contracts "
+    "and malformed tags are rejected. "
     "Types you surface with a self-closing ref tag after a tool returns a cache_id, and tool-driven "
     "types, need no spec load — their summary plus your cached-results instructions already cover them; "
     "still call load_artifact_spec if you are genuinely unsure of a tag's schema."

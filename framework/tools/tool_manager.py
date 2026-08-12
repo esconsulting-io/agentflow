@@ -205,6 +205,38 @@ class ToolManager:
             tool=tool_name,
         )
 
+    def replace_tool(self, tool_instance: Executable) -> None:
+        """Replace a tool by name or ID, restoring the old tool if registration fails."""
+        existing = self._tools_by_name.get(tool_instance.name) or self._tools_by_id.get(
+            getattr(tool_instance, "id", None)
+        )
+        if existing is None:
+            self.register_tool(tool_instance)
+            return
+
+        approval_override_present = existing.name in self._approval_overrides
+        approval_override = self._approval_overrides.get(existing.name)
+        timeout_override_present = existing.name in self._execution_timeout_overrides
+        timeout_override = self._execution_timeout_overrides.get(existing.name)
+        self.remove_tool(existing.name)
+        try:
+            self.register_tool(tool_instance)
+        except Exception:
+            self._tools_by_id[existing.id] = existing
+            self._tools_by_name[existing.name] = existing
+            if approval_override_present:
+                self._approval_overrides[existing.name] = approval_override
+            if timeout_override_present:
+                self._execution_timeout_overrides[existing.name] = timeout_override
+            self._tools_cache = None
+            self._llm_tool_name_map = None
+            self._llm_tool_name_aliases = None
+            raise
+        if approval_override_present:
+            self._approval_overrides[tool_instance.name] = approval_override
+        if timeout_override_present:
+            self._execution_timeout_overrides[tool_instance.name] = timeout_override
+
     def list_tools(self, format: str = "openai") -> list[Any]:
         """List available tools in the specified format.
 

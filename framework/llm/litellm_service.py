@@ -330,7 +330,7 @@ class ResponseMetadata(TypedDict, total=False):
 _TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _TRACE_DIAGNOSTIC_CHANNEL_KEY = "_trace_diagnostic_channel"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
-_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
@@ -340,7 +340,7 @@ class DiagnosticPhaseChannel:
 
     ``create_response`` opens the provider stream inside a single ``await`` in the
     agent's event generator, so every diagnostic span it records
-    (``http_client_setup``, budget/credential reservations, ``provider_stream_open``,
+    (``http_client_setup``, budget/credential reservations, ``open_provider_stream``,
     …) would otherwise reach the stream only *after* that await returns — the whole
     provider-connect window streams zero bytes. When the agent runs the open as a task
     it registers a channel here; the span helpers enqueue each phase's ``start`` and
@@ -376,7 +376,7 @@ class DiagnosticPhaseChannel:
 def _diagnostic_channel_for_section(
     response_metadata: dict[str, Any] | None, section: str
 ) -> DiagnosticPhaseChannel | None:
-    if section != _OPEN_MODEL_STREAM_DIAGNOSTIC or response_metadata is None:
+    if section != _OPEN_PROVIDER_STREAM_DIAGNOSTIC or response_metadata is None:
         return None
     channel = response_metadata.get(_TRACE_DIAGNOSTIC_CHANNEL_KEY)
     return channel if isinstance(channel, DiagnosticPhaseChannel) else None
@@ -481,7 +481,7 @@ def _finish_diagnostic_span(
         return
     completed_at = datetime.now(timezone.utc)
     # Removed by identity rather than popped: several spans are started and
-    # finished by hand (``provider_stream_open``, ``first_chunk_wait``,
+    # finished by hand (``open_provider_stream``, ``first_chunk_wait``,
     # ``usage_cost_accounting``) and do not close in the order they opened, so
     # a stack pop would detach the wrong span.
     span_id = span.get("span_id")
@@ -5198,9 +5198,9 @@ class LiteLLMService:
                         async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                             with _diagnostic_span(
                                 response_metadata,
-                                _OPEN_MODEL_STREAM_DIAGNOSTIC,
-                                "open_model_stream",
-                                "Open model stream",
+                                _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                                "open_provider_stream",
+                                "Open provider stream",
                                 input_data={"operation": "chat_completion", "model": target_model},
                             ):
                                 result = await litellm.acompletion(
@@ -7194,9 +7194,9 @@ class LiteLLMService:
                     async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
                         with _diagnostic_span(
                             response_metadata,
-                            _OPEN_MODEL_STREAM_DIAGNOSTIC,
-                            "open_model_stream",
-                            "Open model stream",
+                            _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                            "open_provider_stream",
+                            "Open provider stream",
                             input_data={"operation": "responses_api", "model": target_model},
                         ):
                             responses_http_client = _install_shared_http_client_for_request(

@@ -1,4 +1,4 @@
-"""Atomic finalization for Settings-authored custom artifacts."""
+"""Atomic finalization for Settings-authored MDX custom artifacts."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     CustomArtifactDraftState,
-    build_custom_artifact_teaching_prompt,
 )
 from framework.database.connection import get_async_session
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
@@ -30,6 +29,35 @@ class CustomArtifactDraftNotFoundError(LookupError):
 
 class CustomArtifactDraftInvalidError(ValueError):
     pass
+
+
+def build_custom_artifact_mdx_teaching_prompt(
+    *,
+    name: str,
+    label: str,
+    description: str,
+    example_data: dict,
+) -> str:
+    """Teach the LLM to emit runtime data while the catalog owns presentation."""
+    import json
+
+    example_json = json.dumps(example_data, indent=2, ensure_ascii=False)
+    return f"""# {label}
+
+{description}
+
+Use this artifact when the user needs the finished result described above. The catalog owns the A2MDX renderer.
+Emit exactly one `<{name}>` artifact whose body contains runtime data only, using exactly the same keys and JSON
+value types as this example:
+
+```json
+{example_json}
+```
+
+Do not emit `mdx`, `source`, `catalog_id`, or `example_data` wrapper fields. Do not add, omit, or rename keys. Use
+only information supported by the conversation and available context. If a required value is unavailable, do not
+emit the artifact; explain what is missing instead of inventing a value.
+"""
 
 
 async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid.UUID:
@@ -48,7 +76,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
             if state.saved_artifact_id is None:
                 raise CustomArtifactDraftInvalidError("Saved artifact draft is missing its catalog id.")
             saved = await session.get(ArtifactModel, state.saved_artifact_id)
-            if saved is None or not cast(bool, saved.is_active):
+            if saved is None:
                 raise CustomArtifactDraftInvalidError("Saved artifact draft references a missing catalog row.")
             return state.saved_artifact_id
 
@@ -70,19 +98,23 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
 
         catalog_id = uuid.uuid4()
         artifact_name = f"custom_artifact_{catalog_id.hex}"
+        body = build_custom_artifact_mdx_teaching_prompt(
+            name=artifact_name,
+            label=context.label,
+            description=context.description,
+            example_data=dict(definition.example_data),
+        )
+        render_spec = None
+        example_content = None
+        mdx_source = definition.mdx.source
+        example_data = dict(definition.example_data)
         session.add(
             ArtifactModel(
                 id=catalog_id,
                 name=artifact_name,
                 label=context.label,
                 description=context.description,
-                body=build_custom_artifact_teaching_prompt(
-                    name=artifact_name,
-                    label=context.label,
-                    description=context.description,
-                    render_spec=definition.render_spec,
-                    example_content=definition.example_content,
-                ),
+                body=body,
                 icon="ui-card",
                 default_status="Draft",
                 in_progress_status="",
@@ -91,10 +123,12 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
                 review_resolves_on=[],
                 supports_streaming=False,
                 display_mode="panel",
-                render_spec=definition.render_spec.model_dump(mode="json"),
-                example_content=definition.example_content,
+                render_spec=render_spec,
+                example_content=example_content,
+                mdx_source=mdx_source,
+                example_data=example_data,
                 created_by_user_id=user_id,
-                available=context.available,
+                available=True,
                 is_active=True,
             )
         )
@@ -123,5 +157,6 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
 __all__ = [
     "CustomArtifactDraftInvalidError",
     "CustomArtifactDraftNotFoundError",
+    "build_custom_artifact_mdx_teaching_prompt",
     "finalize_custom_artifact_draft",
 ]

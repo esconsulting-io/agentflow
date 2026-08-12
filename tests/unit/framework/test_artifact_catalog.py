@@ -50,7 +50,10 @@ def _artifact_row(
             "summarizer_name": summarizer_name,
             "render_spec": None,
             "example_content": None,
+            "mdx_source": None,
+            "example_data": None,
             "available": True,
+            "is_active": True,
             "created_by_user_id": None,
             "created_at": None,
             "updated_at": None,
@@ -184,37 +187,6 @@ class TestListArtifacts:
         assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
-    async def test_runtime_catalog_keeps_deleted_custom_renderers_for_history(self) -> None:
-        session = _FakeSession(
-            _FakeResult(rows=[_artifact_row(artifact_id="id-report", name="report", label="Report")])
-        )
-        db = _FakeDb(session)
-
-        artifacts = await list_artifacts(
-            db=db,
-            agent_id=None,
-            scope=None,
-            include_unavailable=True,
-            include_deleted_renderers=True,
-        )
-
-        assert [artifact.name for artifact in artifacts] == ["report"]
-        assert session.executed[0].params is None
-        assert "is_active = false AND render_spec IS NOT NULL" in session.executed[0].statement
-        assert "available = true" not in session.executed[0].statement
-
-    @pytest.mark.asyncio
-    async def test_deleted_renderer_catalog_is_not_valid_for_agent_authoring(self) -> None:
-        db = _FakeDb(_FakeSession(_FakeResult(rows=[])))
-
-        with pytest.raises(ValueError, match="only valid without agent_id"):
-            await list_artifacts(
-                db=db,
-                agent_id="agent-123",
-                include_deleted_renderers=True,
-            )
-
-    @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
         session = _FakeSession(
             _FakeResult(rows=[_artifact_row(artifact_id="id-report", name="report", label="Report")])
@@ -257,7 +229,7 @@ class TestGetArtifact:
         assert "(name = :v OR id::text = :v)" in session.executed[0].statement
 
     @pytest.mark.asyncio
-    async def test_can_read_deleted_custom_renderer_for_persistence_validation(self) -> None:
+    async def test_can_read_unavailable_artifact_for_admin_lookups(self) -> None:
         row = _artifact_row(artifact_id="id-report", name="report", label="Report")
         session = _FakeSession(_FakeResult(first_row=row))
         db = _FakeDb(session)
@@ -266,11 +238,10 @@ class TestGetArtifact:
             db=db,
             id_or_name="report",
             include_unavailable=True,
-            include_deleted_renderer=True,
         )
 
         assert artifact is not None
-        assert "is_active = false AND render_spec IS NOT NULL" in session.executed[0].statement
+        assert "is_active = true" in session.executed[0].statement
         assert "available = true" not in session.executed[0].statement
         assert session.executed[0].params == {"v": "report"}
 

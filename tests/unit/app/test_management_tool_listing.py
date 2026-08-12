@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -26,8 +27,10 @@ from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,
     ToolIntegrationDependencyAvailability,
 )
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
 def _assignment_snapshot(agent_id: str, *tool_names: str) -> dict[str, ActiveAgentToolAssignments]:
@@ -38,6 +41,36 @@ def _assignment_snapshot(agent_id: str, *tool_names: str) -> dict[str, ActiveAge
             tool_fingerprints=tuple((tool_name, "") for tool_name in tool_names),
         )
     }
+
+
+@requires_deno
+def test_javascript_tool_registration_derives_schema_from_jsdoc() -> None:
+    request = management.ToolRegistrationRequest(
+        name="lookup_account",
+        description="Return account details",
+        function_code=(
+            "/** @param account_name - Account name. */\n"
+            "export function lookup_account(account_name) { return { account_name }; }"
+        ),
+        secure_execution=True,
+    )
+
+    assert management._resolve_tool_registration_runtime(request)["args_schema"] == {
+        "type": "object",
+        "properties": {"account_name": {"type": "string", "description": "Account name."}},
+        "required": ["account_name"],
+    }
+
+
+def test_tool_registration_rejects_python_source() -> None:
+    with pytest.raises(HTTPException, match="JavaScript/TypeScript"):
+        management._resolve_tool_registration_runtime(
+            management.ToolRegistrationRequest(
+                name="lookup_account",
+                description="Return account details",
+                function_code="def lookup_account() -> dict:\n    return {}",
+            )
+        )
 
 
 @pytest.mark.asyncio
@@ -71,13 +104,20 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool_by_name", fake_get_tool_by_name)
     monkeypatch.setattr(ToolService, "create_tool", fake_create_tool)
+    monkeypatch.setattr(
+        management,
+        "_resolve_tool_registration_runtime",
+        lambda _request: {"sandbox_mode": "deno", "export_name": "custom_tool", "param_names": []},
+    )
 
     with pytest.raises(IntegrityError):
         await management.register_tool(
             management.ToolRegistrationRequest(
                 name="custom_tool",
                 description="Custom tool",
-                function_code="def custom_tool() -> dict:\n    return {'ok': True}\n",
+                function_code="export function custom_tool() { return { ok: true }; }",
+                export_name="custom_tool",
+                sandbox_mode="deno",
                 secure_execution=True,
             ),
             id="MainAgent",
@@ -1939,16 +1979,25 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         id="customer-tool-id",
         name="customer_echo",
         description="Old description.",
-        function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+        function_code="export function customer_echo(value) { return { value }; }",
         created_by_user_id=None,
         source="custom",
         metadata={"version": 1},
+        configuration={
+            "sandbox_mode": "deno",
+            "export_name": "customer_echo",
+            "args_schema": {
+                "type": "object",
+                "properties": {"value": {"type": "string"}},
+                "required": ["value"],
+            },
+        },
     )
     updated_data = ToolData(
         id="customer-tool-id",
         name="customer_echo",
         description="New description.",
-        function_code=persisted.function_code,
+        function_code="export function customer_echo(account_id) { return { account_id }; }",
         created_by_user_id=None,
         source="custom",
         metadata={"version": 2},
@@ -1957,6 +2006,7 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
     updated_runtime_tool = _runtime_tool("customer_echo", id="customer-tool-id", description="New description.")
     get_tool_calls: list[str] = []
     update_calls: list[tuple[str, dict[str, Any]]] = []
+    runtime_resolution: dict[str, Any] = {}
     removed_tools: list[str] = []
     registered_tools: list[str] = []
     tenant_state_invalidated = False
@@ -1971,6 +2021,11 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         def remove_tool(name: str):
             removed_tools.append(name)
             return True
+
+        @staticmethod
+        def replace_tool(tool):
+            removed_tools.append("customer_echo")
+            registered_tools.append(tool.name)
 
         @staticmethod
         def get_effective_approval_config(_name: str):
@@ -1999,6 +2054,16 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         update_calls.append((tool_id, kwargs))
         return updated_data
 
+    def fake_resolve_tool_update_runtime(**kwargs):
+        runtime_resolution.update(kwargs)
+        return {
+            "args_schema": {
+                "type": "object",
+                "properties": {"account_id": {"type": "integer"}},
+                "required": ["account_id"],
+            }
+        }
+
     class FakeToolRegistry:
         @staticmethod
         def invalidate_tenant_state():
@@ -2014,12 +2079,16 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
     monkeypatch.setattr(ToolService, "update_tool", fake_update_tool)
+    monkeypatch.setattr(management, "_resolve_tool_update_runtime", fake_resolve_tool_update_runtime)
     monkeypatch.setattr(management, "tool_runtime_from_data", lambda _tool_data: updated_runtime_tool)
     monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
 
     result = await management.update_tool(
-        management.ToolUpdateRequest(description="New description."),
+        management.ToolUpdateRequest(
+            description="New description.",
+            function_code=updated_data.function_code,
+        ),
         id="agent-db-id",
         tool_identifier="customer-tool-id",
         current_user=_user_principal(user_id="admin-user"),
@@ -2028,6 +2097,12 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
     assert get_tool_calls == ["customer-tool-id"]
     assert update_calls[0][0] == "customer-tool-id"
     assert update_calls[0][1]["description"] == "New description."
+    assert runtime_resolution["args_schema"] is None
+    assert update_calls[0][1]["configuration_patch"]["args_schema"] == {
+        "type": "object",
+        "properties": {"account_id": {"type": "integer"}},
+        "required": ["account_id"],
+    }
     assert removed_tools == ["customer_echo"]
     assert registered_tools == ["customer_echo"]
     assert tenant_state_invalidated is True
@@ -2074,6 +2149,40 @@ async def test_update_tool_rejects_name_identifier(monkeypatch: pytest.MonkeyPat
 
     assert get_tool_calls == ["customer_echo"]
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_update_tool_rejects_deno_fields_on_legacy_python_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    persisted = ToolData(
+        id="legacy-tool-id",
+        name="legacy_tool",
+        description="Legacy tool.",
+        function_code="def legacy_tool(value: str): return value",
+        source="custom",
+        configuration={},
+    )
+    runtime_tool = _runtime_tool("legacy_tool", id="legacy-tool-id", source="custom")
+    agent = SimpleNamespace(
+        name="MainAgent",
+        _db_agent_id="agent-db-id",
+        tool_manager=SimpleNamespace(
+            get_tool=lambda name: runtime_tool if name == "legacy_tool" else None,
+        ),
+    )
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock(return_value=None))
+    monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=persisted))
+
+    with pytest.raises(HTTPException, match="recreated as JavaScript/Deno") as exc_info:
+        await management.update_tool(
+            management.ToolUpdateRequest(export_name="legacy_tool"),
+            id="agent-db-id",
+            tool_identifier="legacy-tool-id",
+            current_user=_user_principal(),
+        )
+
+    assert exc_info.value.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -2356,29 +2465,18 @@ async def test_unregister_tool_rejects_name_identifier(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+@requires_deno
+async def test_dry_run_validates_js_schema_before_sandbox_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_require_agent_control_plane_admin(_current_user):
         return None
 
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
-            pass
-
-        def execute_securely(self, *_args, **_kwargs):
-            raise AssertionError("dry-run must not execute invalid arguments")
-
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
 
     with pytest.raises(HTTPException) as exc_info:
         await management.dry_run_tool(
             ToolDryRunRequest(
-                function_code="def _dry_run_tool(value: str) -> dict:\n    return {'value': value}\n",
-                args_schema={
-                    "type": "object",
-                    "properties": {"value": {"type": "string"}},
-                    "required": ["value"],
-                },
+                function_code="export function lookup_account(account_name) { return { account_name }; }",
+                export_name="lookup_account",
                 arguments={},
             ),
             id="agent-main",
@@ -2386,169 +2484,36 @@ async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatc
         )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.detail["message"].startswith("Parameter validation failed for tool '_dry_run_tool'")
-    assert "Missing required parameter 'value'" in exc_info.value.detail["message"]
+    assert "Missing required parameter 'account_name'" in str(exc_info.value.detail)
 
 
 @pytest.mark.asyncio
-async def test_dry_run_infers_and_executes_keyword_only_python_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured_kwargs: dict[str, Any] = {}
-
+@requires_deno
+async def test_dry_run_executes_the_exported_js_function(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_require_agent_control_plane_admin(_current_user):
         return None
 
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
-            pass
-
-        def execute_securely(self, _code, _function_name, _args, kwargs):
-            captured_kwargs.update(kwargs)
-            return SimpleNamespace(
-                success=True,
-                result={"query": kwargs["query"], "limit": kwargs.get("limit", 5)},
-                execution_time=0.001,
-                error=None,
-            )
+    async def fake_execute_securely(self, arguments, _context):  # noqa: ARG001
+        return {"account_name": arguments["account_name"]}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+    monkeypatch.setattr(tool_module.Tool, "_execute_securely", fake_execute_securely)
 
     response = await management.dry_run_tool(
         ToolDryRunRequest(
             function_code=(
-                "def _dry_run_tool(*, query: str, limit: int = 5) -> dict:\n"
-                "    return {'query': query, 'limit': limit}\n"
+                "/** @param account_name - Account name. */\n"
+                "export function lookup_account(account_name) { return { account_name }; }"
             ),
-            arguments={"query": "renewals"},
+            export_name="lookup_account",
+            arguments={"account_name": "Acme"},
         ),
         id="agent-main",
         current_user=_user_principal(),
     )
 
-    assert response == {"success": True, "result": {"query": "renewals", "limit": 5}}
-    assert captured_kwargs == {"query": "renewals"}
-
-
-@pytest.mark.asyncio
-async def test_dry_run_executes_same_top_level_function_used_for_schema_inference(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured_function_names: list[str] = []
-
-    async def fake_require_agent_control_plane_admin(_current_user):
-        return None
-
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
-            pass
-
-        def execute_securely(self, _code, function_name, _args, kwargs):
-            captured_function_names.append(function_name)
-            return SimpleNamespace(
-                success=True,
-                result={"query": kwargs["query"]},
-                execution_time=0.001,
-                error=None,
-            )
-
-    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
-
-    response = await management.dry_run_tool(
-        ToolDryRunRequest(
-            function_code=(
-                "class Helper:\n"
-                "    def nested_method(self, value: int) -> int:\n"
-                "        return value\n\n"
-                "def _dry_run_tool(*, query: str) -> dict:\n"
-                "    return {'query': query}\n"
-            ),
-            arguments={"query": "renewals"},
-        ),
-        id="agent-main",
-        current_user=_user_principal(),
-    )
-
-    assert response == {"success": True, "result": {"query": "renewals"}}
-    assert captured_function_names == ["_dry_run_tool"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("function_code", "message"),
-    [
-        ("async def _dry_run_tool(*, query: str): return query", "must be synchronous"),
-        ("def _dry_run_tool(query: str, /): return query", "positional-only parameters are unsupported"),
-        ("def _dry_run_tool(*args): return args", "may not declare *args or **kwargs"),
-        ("def _dry_run_tool(**kwargs): return kwargs", "may not declare *args or **kwargs"),
-        ("def _dry_run_tool(value: complex): return value", "Unsupported generated tool annotation"),
-        (
-            "def _dry_run_tool(value: set[str]): return value",
-            "Unsupported generated tool container annotation",
-        ),
-    ],
-)
-async def test_dry_run_rejects_unsupported_python_signatures_before_execution(
-    monkeypatch: pytest.MonkeyPatch,
-    function_code: str,
-    message: str,
-) -> None:
-    async def fake_require_agent_control_plane_admin(_current_user):
-        return None
-
-    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await management.dry_run_tool(
-            ToolDryRunRequest(function_code=function_code, arguments={"query": "renewals"}),
-            id="agent-main",
-            current_user=_user_principal(),
-        )
-
-    assert exc_info.value.status_code == 422
-    assert message in exc_info.value.detail
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "function_code",
-    [
-        "def _dry_run_tool(query): return query",
-        "def _dry_run_tool(query: complex): return query",
-    ],
-)
-async def test_dry_run_uses_explicit_schema_without_inferring_python_annotations(
-    monkeypatch: pytest.MonkeyPatch,
-    function_code: str,
-) -> None:
-    async def fake_require_agent_control_plane_admin(_current_user):
-        return None
-
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
-            pass
-
-        def execute_securely(self, _code, _function_name, _args, kwargs):
-            return SimpleNamespace(success=True, result=kwargs["query"], execution_time=0.001, error=None)
-
-    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
-
-    response = await management.dry_run_tool(
-        ToolDryRunRequest(
-            function_code=function_code,
-            args_schema={
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-            },
-            arguments={"query": "renewals"},
-        ),
-        id="agent-main",
-        current_user=_user_principal(),
-    )
-
-    assert response == {"success": True, "result": "renewals"}
+    assert response["success"] is True
+    assert response["result"] == {"account_name": "Acme"}
 
 
 def _fake_mcp_tool(*, server_id: str | None) -> SimpleNamespace:

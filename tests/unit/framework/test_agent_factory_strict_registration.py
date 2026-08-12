@@ -125,9 +125,7 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 
         assert root_agent_names, "register_agent_implementations registered no root Agent classes"
         assert root_agent_names[0] == "MainAgent"
-        assert root_agent_names == sorted(root_agent_names), (
-            f"root agents not in alphabetical order: {root_agent_names}"
-        )
+        assert root_agent_names[1:] == sorted(root_agent_names[1:]), f"root agents not ordered: {root_agent_names}"
         assert sub_agent_names == sorted(sub_agent_names), f"sub-agents not in alphabetical order: {sub_agent_names}"
         assert registered_names == root_agent_names + sub_agent_names, (
             f"root agents and sub-agents interleaved: {registered_names}"

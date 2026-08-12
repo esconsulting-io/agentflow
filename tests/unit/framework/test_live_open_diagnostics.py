@@ -16,7 +16,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.llm.litellm_service import (
-    _OPEN_MODEL_STREAM_DIAGNOSTIC,
+    _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _TRACE_DIAGNOSTIC_CHANNEL_KEY,
     InvalidPreviousResponseIdError,
     _diagnostic_span,
@@ -43,7 +43,7 @@ def _content_chunk(text: str, finish_reason: object | None = None):
 
 
 class _ProviderOpenLLMService:
-    """Fake service that records a ``provider_stream_open`` span, optionally
+    """Fake service that records an ``open_provider_stream`` span, optionally
     blocking inside it on a release event to model a slow provider connect."""
 
     def __init__(self, *, block: bool, fail: bool = False, nested: bool = False, stale_first: bool = False) -> None:
@@ -65,16 +65,16 @@ class _ProviderOpenLLMService:
             spans.enter_context(
                 _diagnostic_span(
                     response_metadata,
-                    _OPEN_MODEL_STREAM_DIAGNOSTIC,
-                    "provider_stream_open",
-                    "Provider stream open",
+                    _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                    "open_provider_stream",
+                    "Open provider stream",
                 )
             )
             if self._nested:
                 spans.enter_context(
                     _diagnostic_span(
                         response_metadata,
-                        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                        _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
                         "provider_credentials",
                         "Provider credentials",
                     )
@@ -114,7 +114,7 @@ def _is_provider_open_start(event: Event) -> bool:
     return (
         event.type == EventType.START
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "provider_stream_open"
+        and event.metadata.additional_data.get("phase_name") == "open_provider_stream"
     )
 
 
@@ -155,7 +155,7 @@ async def test_provider_open_start_reaches_client_while_open_is_pending():
             service.release.set()
 
     assert service.channel_present is True
-    assert saw_start_while_pending, "provider_stream_open start was never delivered before the stream opened"
+    assert saw_start_while_pending, "open_provider_stream start was never delivered before the stream opened"
 
     # The start must precede the first content delta.
     start_index = next(i for i, e in enumerate(events) if _is_provider_open_start(e))
@@ -177,7 +177,7 @@ async def test_provider_open_start_reaches_client_while_open_is_pending():
         for event in events
         if event.type == EventType.END
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "provider_stream_open"
+        and event.metadata.additional_data.get("phase_name") == "open_provider_stream"
     ]
     assert len(provider_end_events) == 1
     provider_end = provider_end_events[0]
@@ -224,16 +224,16 @@ async def test_live_nested_diagnostics_preserve_span_parenting():
         for event in events
         if event.type == EventType.START
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") in {"provider_stream_open", "provider_credentials"}
+        and event.metadata.additional_data.get("phase_name") in {"open_provider_stream", "provider_credentials"}
     }
     ends = {
         event.call_id: event
         for event in events
         if event.type == EventType.END
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") in {"provider_stream_open", "provider_credentials"}
+        and event.metadata.additional_data.get("phase_name") in {"open_provider_stream", "provider_credentials"}
     }
-    outer = starts["provider_stream_open"]
+    outer = starts["open_provider_stream"]
     inner = starts["provider_credentials"]
     assert inner.parent_call_id == outer.call_id
     assert ends[outer.call_id].content["success"] is True
@@ -303,7 +303,7 @@ async def test_failed_provider_open_flushes_live_diagnostics_once():
         for event in events
         if event.type == EventType.END
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "provider_stream_open"
+        and event.metadata.additional_data.get("phase_name") == "open_provider_stream"
     ]
     assert len(provider_events) == 1
     assert len(provider_end_events) == 1
@@ -352,7 +352,7 @@ async def test_stale_response_retry_keeps_live_diagnostics_connected():
         for event in events
         if event.type == EventType.END
         and event.metadata is not None
-        and event.metadata.additional_data.get("phase_name") == "provider_stream_open"
+        and event.metadata.additional_data.get("phase_name") == "open_provider_stream"
     ]
     assert service.calls == 2
     assert service.channel_present is True

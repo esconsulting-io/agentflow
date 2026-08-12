@@ -13,31 +13,34 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "files": [],
     },
     "draft_artifact_renderer": {
-        "render_spec": {
-            "version": 1,
-            "sections": [
-                {
-                    "key": "overview",
-                    "title": "Overview",
-                    "fields": [
-                        {
-                            "key": "health",
-                            "label": "Health",
-                            "kind": "status",
-                            "options": [
-                                {"value": "healthy", "label": "Healthy", "tone": "positive"},
-                                {"value": "at_risk", "label": "At risk", "tone": "warning"},
-                            ],
-                        },
-                        {"key": "summary", "label": "Summary", "kind": "text"},
-                    ],
-                }
-            ],
+        "mdx": {
+            "catalog_id": "basic",
+            "source": (
+                "@surface account-snapshot catalog=basic\n\n"
+                "@data\n"
+                '{"renewal_value":240000}\n\n'
+                "@root\n"
+                '<Column id="root">\n'
+                '  <Text id="renewal_value">{{/renewal_value}}</Text>\n'
+                "</Column>"
+            ),
         },
-        "example_content": {
-            "health": "healthy",
-            "summary": "Account is healthy.",
+        "example_data": {"renewal_value": 240000},
+    },
+    "draft_tool": {
+        "name": "lookup_account",
+        "description": "Return a compact account handoff.",
+        "function_code": "export function lookup_account(account_name) { return { account_name }; }",
+        "args_schema": {
+            "type": "object",
+            "properties": {"account_name": {"type": "string"}},
+            "required": ["account_name"],
         },
+        "tags": ["accounts"],
+        "group": "Records",
+        "require_approval": False,
+        "sandbox_mode": "deno",
+        "export_name": "lookup_account",
     },
     "draft_task": {"name": "Follow up"},
     "crm_batch_result": {

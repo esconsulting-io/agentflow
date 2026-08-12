@@ -264,12 +264,38 @@ def _extract_inner_content_from_artifact_xml(
     if not opening_tag_match:
         return None
 
-    closing_tag = f"</{artifact_type}>"
-    closing_tag_index = xml_content.find(closing_tag, opening_tag_match.end())
-    if closing_tag_index == -1:
+    closing_tag_pattern = re.compile(rf"</{re.escape(artifact_type)}>", re.IGNORECASE)
+    closing_tag_match = closing_tag_pattern.search(xml_content, opening_tag_match.end())
+    if closing_tag_match is None:
         return xml_content[opening_tag_match.end() :] if partial else None
 
-    return xml_content[opening_tag_match.end() : closing_tag_index]
+    return xml_content[opening_tag_match.end() : closing_tag_match.start()]
+
+
+_FENCED_JSON_RE = re.compile(
+    r"^\s*```(?:json|JSON)?\s*\n([\s\S]*?)\n```\s*$",
+    re.MULTILINE,
+)
+
+
+def _strip_markdown_artifacts_from_json_payload(raw_payload: str) -> str:
+    """Normalize common LLM decorations around an artifact JSON body.
+
+    Models often wrap the payload in a markdown fence or prefix every line with
+    a blockquote ``>`` marker. Both break ``json.loads`` and previously caused
+    the draft renderer to be parsed as incidental XML (``Column``, …) and then
+    discarded.
+    """
+    stripped = raw_payload.strip()
+    fenced = _FENCED_JSON_RE.match(stripped)
+    if fenced is not None:
+        stripped = fenced.group(1).strip()
+
+    lines = stripped.splitlines()
+    if lines and all(line.startswith(">") for line in lines):
+        stripped = "\n".join(line[1:].lstrip() for line in lines).strip()
+
+    return stripped
 
 
 def _merge_calendar_attrs(parsed_payload: dict[str, Any], xml_content: str) -> dict[str, Any]:
@@ -382,7 +408,7 @@ def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str,
     if not isinstance(raw_payload, str):
         return None
 
-    stripped_payload = raw_payload.strip()
+    stripped_payload = _strip_markdown_artifacts_from_json_payload(raw_payload)
     if not stripped_payload:
         return None
 

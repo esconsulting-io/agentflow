@@ -32,10 +32,10 @@ def register_agent_implementations() -> None:
 def _discover_agent_implementations() -> tuple[type, ...]:
     """Import ``agents/*.py`` and return decorated Agent/SubAgent classes.
 
-    Ordering: root ``Agent`` (non-``SubAgent``) classes first, then
-    sub-agents alphabetically. This is a stable structural rule so callers
-    iterating ``AgentFactory`` see standalone/root agents before any
-    sub-agent.
+    Ordering: ``MainAgent`` first, then other root ``Agent`` classes, then
+    sub-agents. Each group after MainAgent is alphabetical. This keeps the
+    framework entrypoint deterministic as more directly invokable roots are
+    added.
     """
     from framework.agents.agent import Agent
     from framework.agents.sub_agent import SubAgent
@@ -69,7 +69,11 @@ def _discover_agent_implementations() -> tuple[type, ...]:
     return tuple(
         sorted(
             implementations.values(),
-            key=lambda cls: (issubclass(cls, SubAgent), _decorated_agent_name(cls)),
+            key=lambda cls: (
+                issubclass(cls, SubAgent),
+                _decorated_agent_name(cls) != "MainAgent",
+                _decorated_agent_name(cls),
+            ),
         )
     )
 

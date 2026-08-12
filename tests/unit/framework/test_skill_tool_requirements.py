@@ -45,7 +45,6 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
         "html-canvas",
         "motion-html-canvas",
         "podcast-production",
-        "workflow-authoring",
     }
 
     declared = {name for name, skill in skills.items() if skill.required_tools}

@@ -914,7 +914,7 @@ async def test_non_stream_collection_includes_public_ui_metadata():
 @pytest.mark.asyncio
 async def test_non_stream_collection_hides_trace_phase_events_by_default():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "open_model_stream", "Prepare/open model stream")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def _events():
         yield phase.start_event()
@@ -930,7 +930,7 @@ async def test_non_stream_collection_hides_trace_phase_events_by_default():
 @pytest.mark.asyncio
 async def test_non_stream_collection_includes_trace_phase_events_when_requested():
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "open_model_stream", "Prepare/open model stream")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def _events():
         yield phase.start_event()

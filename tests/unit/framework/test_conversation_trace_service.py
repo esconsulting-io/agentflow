@@ -40,7 +40,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
                 call_id="phase_1",
                 parent_call_id="call_1",
                 root_call_id="call_1",
-                tool_name="open_model_stream",
+                tool_name="open_provider_stream",
                 input_data={"stage": "build"},
                 status="completed",
                 started_at=created_at,
@@ -94,7 +94,7 @@ async def test_conversation_trace_joins_usage_snapshot_phases_and_child_parts(mo
     assert call["request_snapshot"]["system"] == [{"role": "system", "content": "Be useful"}]
     assert call["request_snapshot"]["tools"][0]["function"]["name"] == "search"
     assert call["usage"]["usage_event_key"] == "usage_1"
-    assert call["phase_timings"][0]["tool_name"] == "open_model_stream"
+    assert call["phase_timings"][0]["tool_name"] == "open_provider_stream"
     assert call["child_parts"][0]["id"] == "tool_1"
 
 

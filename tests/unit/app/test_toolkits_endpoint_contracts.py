@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.endpoints import shared as shared_module, toolkits as module
-from app.endpoints.toolkits import ToolkitValidateRequest, _require_toolkit_admin
+from app.endpoints.toolkits import ToolkitImportRequest, ToolkitValidateRequest, _require_toolkit_admin
 from framework.services.customer_toolkit_service import (
     CustomerToolkitError,
     CustomerToolkitImportResult,
@@ -46,7 +46,7 @@ def test_toolkit_validate_request_rejects_manifest_mixed_with_new_fields() -> No
         )
 
 
-def test_toolkit_import_request_is_catalog_only() -> None:
+def test_toolkit_validate_request_is_catalog_only() -> None:
     request = ToolkitValidateRequest.model_validate(
         {
             "source": _SAMPLE_SOURCE,
@@ -61,15 +61,21 @@ def test_toolkit_import_request_is_catalog_only() -> None:
     }
 
 
-def test_toolkit_import_request_rejects_agent_targets() -> None:
-    with pytest.raises(Exception, match="Extra inputs are not permitted"):
-        ToolkitValidateRequest.model_validate(
-            {
-                "source": _SAMPLE_SOURCE,
-                "module_name": "acme-tools",
-                "target_agent_ids": ["MainAgent"],
-            }
-        )
+def test_toolkit_import_request_requires_an_agent() -> None:
+    with pytest.raises(Exception, match="Field required"):
+        ToolkitImportRequest.model_validate({"source": _SAMPLE_SOURCE, "module_name": "acme-tools"})
+
+
+def test_toolkit_import_request_carries_one_agent() -> None:
+    request = ToolkitImportRequest.model_validate(
+        {
+            "source": _SAMPLE_SOURCE,
+            "module_name": "acme-tools",
+            "agent_id": "agent-main",
+        }
+    )
+
+    assert request.agent_id == "agent-main"
 
 
 @pytest.mark.asyncio
@@ -143,7 +149,7 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(shared_module, "get_agent_registry", lambda: FakeRegistry())
 
     response = await module.import_toolkit(
-        ToolkitValidateRequest(source=_SAMPLE_SOURCE, module_name="acme-tools"),
+        ToolkitImportRequest(source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main"),
         current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
     )
 
@@ -183,7 +189,7 @@ async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest
     monkeypatch.setattr(shared_module, "get_agent_registry", unavailable_agent_registry)
 
     response = await module.import_toolkit(
-        ToolkitValidateRequest(source=_SAMPLE_SOURCE, module_name="acme-tools"),
+        ToolkitImportRequest(source=_SAMPLE_SOURCE, module_name="acme-tools", agent_id="agent-main"),
         current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
     )
 

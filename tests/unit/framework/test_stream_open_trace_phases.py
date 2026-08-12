@@ -4,7 +4,7 @@
 provider call (credential/budget reads, tool conversion, observability setup).
 The ``await`` that hands the request to the provider and returns a usable
 stream is recorded in its own diagnostic section and replayed as
-``open_model_stream``, a top-level sibling phase. Nesting it under
+``open_provider_stream``, a top-level sibling phase. Nesting it under
 preparation filed seconds of provider latency inside a row labelled
 "Prepare", so users read their own setup as the slow part.
 """
@@ -17,7 +17,7 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import (
-    _OPEN_MODEL_STREAM_DIAGNOSTIC,
+    _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
     Agent,
 )
@@ -49,9 +49,9 @@ def _fake_create_response(*, open_error: Exception | None = None):
         response_metadata = kwargs["response_metadata"]
         with litellm_service._diagnostic_span(
             response_metadata,
-            _OPEN_MODEL_STREAM_DIAGNOSTIC,
-            "open_model_stream",
-            "Open model stream",
+            _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+            "open_provider_stream",
+            "Open provider stream",
             input_data={"operation": "responses_api", "model": "openai/gpt-5.4"},
         ):
             await asyncio.sleep(PROVIDER_SECONDS)
@@ -102,11 +102,11 @@ async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch):
     events = await _drain_chat(agent, context)
 
     prepare_start = _phase_event(events, "prepare_model_stream", EventType.START)
-    open_start = _phase_event(events, "open_model_stream", EventType.START)
+    provider_start = _phase_event(events, "open_provider_stream", EventType.START)
 
     # Both hang off the agent call itself — peers, not parent/child.
     assert prepare_start.parent_call_id == context.call_id
-    assert open_start.parent_call_id == context.call_id
+    assert provider_start.parent_call_id == context.call_id
 
     # Synchronous client setup is intentionally not a trace phase.
     prepare_children = [event for event in events if event.parent_call_id == prepare_start.call_id]
@@ -114,8 +114,8 @@ async def test_model_stream_open_is_a_peer_row_not_a_prepare_child(monkeypatch):
     assert child_names == set()
 
     # The payload the SPA reads is carried through the replay unchanged.
-    assert open_start.content["input"] == {"operation": "responses_api", "model": "openai/gpt-5.4"}
-    assert open_start.metadata.display_name == "Open model stream"
+    assert provider_start.content["input"] == {"operation": "responses_api", "model": "openai/gpt-5.4"}
+    assert provider_start.metadata.display_name == "Open provider stream"
 
 
 @pytest.mark.asyncio
@@ -128,15 +128,15 @@ async def test_prepare_duration_excludes_the_provider_wait(monkeypatch):
     events = await _drain_chat(agent, context)
 
     prepare_end = _phase_event(events, "prepare_model_stream", EventType.END)
-    open_start = _phase_event(events, "open_model_stream", EventType.START)
-    open_end = _phase_event(events, "open_model_stream", EventType.END)
+    provider_start = _phase_event(events, "open_provider_stream", EventType.START)
+    provider_end = _phase_event(events, "open_provider_stream", EventType.END)
 
     # Preparation ends exactly where the provider call begins.
-    assert prepare_end.timestamp == open_start.timestamp
+    assert prepare_end.timestamp == provider_start.timestamp
 
     # The provider wait keeps its measured duration through the replay, and
     # preparation no longer absorbs it (it used to report >= this value).
-    assert open_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
+    assert provider_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
     assert prepare_end.content["duration"] < PROVIDER_SECONDS
 
 
@@ -164,11 +164,11 @@ async def test_failed_provider_open_still_reports_the_wait(monkeypatch):
                 events.append(event)
 
     prepare_end = _phase_event(events, "prepare_model_stream", EventType.END)
-    open_end = _phase_event(events, "open_model_stream", EventType.END)
+    provider_end = _phase_event(events, "open_provider_stream", EventType.END)
     assert prepare_end.content["success"] is False
-    assert open_end.content["success"] is False
-    assert open_end.parent_call_id == context.call_id
-    assert open_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
+    assert provider_end.content["success"] is False
+    assert provider_end.parent_call_id == context.call_id
+    assert provider_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -181,17 +181,17 @@ def _section_spans(response_metadata: dict, section: str) -> list[dict]:
 
 
 def _assert_provider_span_is_isolated(response_metadata: dict, *, operation: str) -> None:
-    [provider_span] = _section_spans(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC)
-    assert provider_span["name"] == "open_model_stream"
+    [provider_span] = _section_spans(response_metadata, _OPEN_PROVIDER_STREAM_DIAGNOSTIC)
+    assert provider_span["name"] == "open_provider_stream"
     # The SPA keys rows off the name and renders the label; both are contracts.
-    assert provider_span["label"] == "Open model stream"
+    assert provider_span["label"] == "Open provider stream"
     assert provider_span["input"] == {"operation": operation, "model": "openai/gpt-5.4"}
     prepare_names = [span["name"] for span in _section_spans(response_metadata, _PREPARE_MODEL_STREAM_DIAGNOSTIC)]
-    assert "open_model_stream" not in prepare_names
+    assert "open_provider_stream" not in prepare_names
 
 
 @pytest.mark.asyncio
-async def test_responses_api_path_records_open_model_stream_in_its_own_section():
+async def test_responses_api_path_records_open_provider_stream_in_its_own_section():
     service = LiteLLMService()
 
     async def _fake_stream():
@@ -219,7 +219,7 @@ async def test_responses_api_path_records_open_model_stream_in_its_own_section()
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_path_records_open_model_stream_in_its_own_section():
+async def test_chat_completions_path_records_open_provider_stream_in_its_own_section():
     service = LiteLLMService()
 
     async def _fake_stream():

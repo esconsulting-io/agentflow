@@ -53,7 +53,10 @@ class Artifact:
     summarizer_name: str | None = None
     render_spec: dict[str, Any] | None = None
     example_content: dict[str, Any] | None = None
+    mdx_source: str | None = None
+    example_data: dict[str, Any] | None = None
     available: bool = True
+    is_active: bool = True
     created_by_user_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -80,9 +83,12 @@ def _row_to_artifact(row) -> Artifact:
         supports_streaming=values["supports_streaming"],
         display_mode=values["display_mode"],
         summarizer_name=values["summarizer_name"],
-        render_spec=dict(values["render_spec"]) if values["render_spec"] is not None else None,
-        example_content=dict(values["example_content"]) if values["example_content"] is not None else None,
+        render_spec=dict(values["render_spec"]) if values.get("render_spec") is not None else None,
+        example_content=dict(values["example_content"]) if values.get("example_content") is not None else None,
+        mdx_source=values.get("mdx_source"),
+        example_data=dict(values["example_data"]) if values.get("example_data") is not None else None,
         available=values["available"],
+        is_active=values.get("is_active", True),
         created_by_user_id=values["created_by_user_id"],
         created_at=values["created_at"],
         updated_at=values["updated_at"],
@@ -92,7 +98,8 @@ def _row_to_artifact(row) -> Artifact:
 _SELECT = (
     "SELECT id, name, description, label, icon, body, default_status, "
     "in_progress_status, actions, requires_review, review_resolves_on, "
-    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
+    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
+    "available, is_active, "
     "created_by_user_id, created_at, updated_at "
     "FROM artifacts"
 )
@@ -104,7 +111,7 @@ async def list_artifacts(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_unavailable: bool = False,
-    include_deleted_renderers: bool = False,
+    include_archived: bool = False,
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
 
@@ -117,12 +124,9 @@ async def list_artifacts(
     - ``scope`` is an allowlist intersect (artifact ids) for per-call
       narrowing; it can't grant artifacts the agent isn't already entitled
       to via the ``agent_artifacts`` junction.
-    - ``include_deleted_renderers`` preserves custom renderer metadata for
-      artifact instances already present in conversation history. It is only
-      supported for the tenant-wide rendering catalog.
     """
-    if agent_id is not None and include_deleted_renderers:
-        raise ValueError("include_deleted_renderers is only valid without agent_id")
+    if agent_id is not None and include_archived:
+        raise ValueError("archived artifacts are only valid without agent_id")
     async with db.async_session_factory() as session:
         if agent_id:
             availability_filter = "" if include_unavailable else "AND a.available = true"
@@ -130,8 +134,8 @@ async def list_artifacts(
                 "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
                 "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
-                "a.render_spec, a.example_content, "
-                "a.available, "
+                "a.render_spec, a.example_content, a.mdx_source, a.example_data, "
+                "a.available, a.is_active, "
                 "a.created_by_user_id, a.created_at, a.updated_at "
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
@@ -142,11 +146,7 @@ async def list_artifacts(
             result = await session.execute(sa_text(sql), {"agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
-            active_filter = (
-                "(is_active = true OR (is_active = false AND render_spec IS NOT NULL))"
-                if include_deleted_renderers
-                else "is_active = true"
-            )
+            active_filter = "true" if include_archived else "is_active = true"
             result = await session.execute(
                 sa_text(f"{_SELECT} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
@@ -429,16 +429,12 @@ async def get_artifact(
     id_or_name: str,
     *,
     include_unavailable: bool = False,
-    include_deleted_renderer: bool = False,
+    include_archived: bool = False,
 ) -> Artifact | None:
-    """Look up an artifact by id (UUID) or name."""
+    """Look up an artifact by id (UUID) or name, optionally including archives."""
     async with db.async_session_factory() as session:
         availability_filter = "" if include_unavailable else "AND available = true"
-        active_filter = (
-            "(is_active = true OR (is_active = false AND render_spec IS NOT NULL))"
-            if include_deleted_renderer
-            else "is_active = true"
-        )
+        active_filter = "true" if include_archived else "is_active = true"
         row = await session.execute(
             sa_text(f"{_SELECT} WHERE (name = :v OR id::text = :v) AND {active_filter} {availability_filter} LIMIT 1"),
             {"v": id_or_name},

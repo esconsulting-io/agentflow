@@ -10,14 +10,10 @@ This module contains endpoints for managing agents, tools, and sub-agents:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import copy
 from dataclasses import dataclass
 from datetime import datetime
-import json
-from pathlib import Path as FilesystemPath
-import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -38,7 +34,6 @@ from app.endpoints.shared import (
     ToolGenerationRequest,
     ToolGenerationResponse,
     ToolInfo,
-    ToolPersistenceRequest,
     ToolRegistrationRequest,
     ToolUpdateRequest,
     _resolve_agent_db_id,
@@ -52,7 +47,6 @@ from app.endpoints.shared import (
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import local_development_features_enabled
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
 from framework.agents.identity import is_main_agent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
@@ -119,9 +113,6 @@ router = APIRouter(
     tags=["agent-management"],
     dependencies=[Depends(get_current_user)],
 )
-
-_SAFE_TOOL_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_RESERVED_TOOL_MODULE_NAMES = {"__init__"}
 
 
 @dataclass(frozen=True)
@@ -330,64 +321,34 @@ def _resolve_tool_registration_runtime(
 ) -> dict[str, Any]:
     from framework.tools.sandbox.registration import (
         DenoToolRegistrationError,
-        looks_like_javascript_source,
-        looks_like_python_source,
         resolve_deno_tool_registration,
-        validate_integration_dependencies_payload,
-        validate_python_tool_sandbox_mode,
     )
 
-    if looks_like_javascript_source(request.function_code) and looks_like_python_source(request.function_code):
-        raise HTTPException(status_code=422, detail="function_code appears to mix Python and JavaScript")
-
-    if looks_like_javascript_source(request.function_code):
-        try:
-            resolved = resolve_deno_tool_registration(
-                name=request.name,
-                description=request.description,
-                function_code=request.function_code,
-                sandbox_mode=request.sandbox_mode,
-                export_name=request.export_name,
-                param_names=request.param_names,
-                args_schema=request.args_schema,
-                param_descriptions=request.param_descriptions,
-                integration_dependencies=_integration_dependencies_payload(request.integration_dependencies),
-                network_allowlist=request.network_allowlist,
-                supports_async=request.supports_async,
-            )
-        except DenoToolRegistrationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {
-            "sandbox_mode": resolved.sandbox_mode,
-            "export_name": resolved.export_name,
-            "param_names": resolved.param_names,
-            "args_schema": resolved.args_schema,
-            "param_descriptions": resolved.param_descriptions,
-            "integration_dependencies": validate_integration_dependencies_payload(resolved.integration_dependencies),
-            "network_allowlist": resolved.network_allowlist,
-            "supports_async": resolved.supports_async,
-        }
-
     try:
-        validate_python_tool_sandbox_mode(request.sandbox_mode)
+        resolved = resolve_deno_tool_registration(
+            name=request.name,
+            description=request.description,
+            function_code=request.function_code,
+            sandbox_mode=request.sandbox_mode,
+            export_name=request.export_name,
+            param_names=request.param_names,
+            args_schema=request.args_schema,
+            param_descriptions=request.param_descriptions,
+            integration_dependencies=_integration_dependencies_payload(request.integration_dependencies),
+            network_allowlist=request.network_allowlist,
+            supports_async=request.supports_async,
+        )
     except DenoToolRegistrationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
     return {
-        "sandbox_mode": request.sandbox_mode,
-        "export_name": request.export_name,
-        "param_names": list(request.param_names or []),
-        "args_schema": request.args_schema,
-        "param_descriptions": request.param_descriptions,
-        "integration_dependencies": (
-            validate_integration_dependencies_payload(
-                _integration_dependencies_payload(request.integration_dependencies)
-            )
-            if _uses_toolkit_integration_dependencies(request.integration_dependencies)
-            else request.integration_dependencies
-        ),
-        "network_allowlist": list(request.network_allowlist),
-        "supports_async": request.supports_async,
+        "sandbox_mode": resolved.sandbox_mode,
+        "export_name": resolved.export_name,
+        "param_names": resolved.param_names,
+        "args_schema": resolved.args_schema,
+        "param_descriptions": resolved.param_descriptions,
+        "integration_dependencies": resolved.integration_dependencies,
+        "network_allowlist": resolved.network_allowlist,
+        "supports_async": resolved.supports_async,
     }
 
 
@@ -427,53 +388,6 @@ def _get_runtime_tool_by_id(agent, tool_id: str):
     if entry is None or entry.role != ExecutionType.TOOL:
         return None
     return entry
-
-
-def _is_non_production_environment() -> bool:
-    """Return true only when local tool-source persistence is explicitly allowed."""
-    return local_development_features_enabled()
-
-
-def _tool_module_name(request: ToolPersistenceRequest) -> str:
-    """Build a safe Python module stem for a persisted user tool."""
-    if request.module_name:
-        module_name = request.module_name.strip()
-        if module_name.endswith(".py"):
-            module_name = module_name[:-3]
-        if not _SAFE_TOOL_MODULE_RE.fullmatch(module_name):
-            raise HTTPException(
-                status_code=422,
-                detail="module_name must be a Python identifier without path separators",
-            )
-        if module_name in _RESERVED_TOOL_MODULE_NAMES:
-            raise HTTPException(status_code=422, detail=f"module_name {module_name!r} is reserved")
-        return module_name
-
-    normalized = re.sub(r"[^A-Za-z0-9_]+", "_", request.name.strip().lower()).strip("_")
-    if not normalized:
-        normalized = "user_tool"
-    if normalized[0].isdigit():
-        normalized = f"user_{normalized}"
-    return normalized
-
-
-def _resolve_user_tool_path(request: ToolPersistenceRequest) -> FilesystemPath:
-    """Resolve the destination for a persisted tool and keep it inside tools/user."""
-    tools_user_dir = (FilesystemPath(__file__).resolve().parents[2] / "tools" / "user").resolve()
-    path = (tools_user_dir / f"{_tool_module_name(request)}.py").resolve()
-    try:
-        path.relative_to(tools_user_dir)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="module_name resolves outside tools/user") from exc
-    return path
-
-
-def _ensure_user_tool_package(tools_user_dir: FilesystemPath) -> None:
-    """Create the user tools package so persisted modules are auto-discovered on restart."""
-    tools_user_dir.mkdir(parents=True, exist_ok=True)
-    init_path = tools_user_dir / "__init__.py"
-    if not init_path.exists():
-        init_path.write_text('"""User-created tool modules."""\n', encoding="utf-8")
 
 
 def _build_agent_config_response(
@@ -1818,27 +1732,9 @@ async def register_tool(
     """
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
-    from framework.tools.sandbox.registration import looks_like_python_source
-    from framework.tools.secure_executor import SecureExecutor
 
     runtime_fields = _resolve_tool_registration_runtime(request)
 
-    # Async Python function_code cannot run under RestrictedPython. Require Deno
-    # sandbox readiness when operators register async Python tools (legacy path).
-    if looks_like_python_source(request.function_code) and SecureExecutor._code_defines_async_function(
-        request.function_code
-    ):
-        from framework.tools.sandbox.deno_executor import deno_runtime_available
-
-        if not deno_runtime_available():
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "Async function_code tools require the Deno sandbox runner, which is not "
-                    "available in this environment. Install Deno and the sandbox runner entrypoint, "
-                    "or rewrite the tool as a synchronous function."
-                ),
-            )
     if request.secure_execution is not True:
         raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
 
@@ -1913,28 +1809,35 @@ async def register_tool(
                 detail=f"A tool named '{request.name}' already exists in this tenant",
             ) from exc
 
-    # Assign tool to agent via junction table (required for DB persistence)
+    # Persist the assignment and runtime registration after the tool row exists.
+    # Roll back all partial state if assignment or runtime registration fails.
     db = await get_database()
-    await db.assign_tool_to_agent(agent_db_id, tool_data.id)
-
-    # Now register tool instance with agent for runtime use
     agent = primary_agent
+    assignment_attempted = False
+    runtime_registered = False
+    try:
+        assignment_attempted = True
+        await db.assign_tool_to_agent(agent_db_id, tool_data.id)
 
-    # Build runtime Tool from the persisted row so all create paths
-    # (this endpoint + tenant lazy-load) produce identical instances.
-    tool = tool_runtime_from_data(tool_data)
-
-    # Tenant lazy-load or a prior registration may already hold this tool/name/id.
-    existing_by_id = agent.tool_manager.get_tool_by_id(tool.id)
-    if existing_by_id is not None:
-        agent.tool_manager.remove_tool(existing_by_id.name)
-    elif agent.tool_manager.get_tool(tool.name) is not None:
-        agent.tool_manager.remove_tool(tool.name)
-
-    # Register with agent (runtime)
-    agent.register_tool(tool)
-
-    await _invalidate_runtime_caches(tools=True)
+        # Build runtime Tool from the persisted row so all create paths
+        # (this endpoint + tenant lazy-load) produce identical instances.
+        tool = tool_runtime_from_data(tool_data)
+        agent.tool_manager.replace_tool(tool)
+        runtime_registered = True
+        await _invalidate_runtime_caches(tools=True)
+    except Exception:
+        if runtime_registered:
+            agent.tool_manager.remove_tool(tool.name)
+        if assignment_attempted:
+            try:
+                await db.unassign_tool_from_agent(agent_db_id, tool_data.id)
+            except Exception:  # noqa: BLE001 - preserve the original failure
+                logger.exception("Failed to roll back tool assignment for '%s'", tool_data.id)
+        try:
+            await ToolService.delete_tool(tool_data.id)
+        except Exception:  # noqa: BLE001 - preserve the original failure
+            logger.exception("Failed to roll back persisted tool '%s'", tool_data.id)
+        raise
 
     logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
     return {
@@ -1951,118 +1854,13 @@ async def register_tool(
 # -----------------------------------------------------------------------------
 
 
-def _python_tool_entry_function(code_str: str) -> tuple[ast.Module, ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Return the first top-level function, matching ``Tool`` runtime dispatch."""
-    tree = ast.parse(code_str)
-    func = next(
-        (node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)),
-        None,
-    )
-    if func is None:
-        raise ValueError("Generated tool code does not define a function")
-    if isinstance(func, ast.AsyncFunctionDef):
-        raise ValueError("Generated Python tools must be synchronous; async function_code is not supported")
-    if func.args.posonlyargs:
-        raise ValueError(
-            "Generated tool parameters must be keyword-callable; positional-only parameters are unsupported"
-        )
-    if func.args.vararg is not None or func.args.kwarg is not None:
-        raise ValueError("Generated tool functions may not declare *args or **kwargs")
-    return tree, func
-
-
-def _build_args_schema_from_code(code_str: str, *, require_annotations: bool = True) -> dict:
-    """Infer an exact JSON Schema from the Python tool runtime's entry function.
-
-    ``Tool`` dispatches the first top-level function with keyword arguments.
-    Helper functions may follow that entrypoint; this function intentionally
-    does not impose the generator prompt's single-function preference on the
-    more general dry-run runtime.
-    """
-    _, func = _python_tool_entry_function(code_str)
-    properties = {}
-    required = []
-
-    def annotation_name(annotation: ast.expr) -> str | None:
-        if isinstance(annotation, ast.Name):
-            return annotation.id
-        if isinstance(annotation, ast.Attribute):
-            prefix = annotation_name(annotation.value)
-            return f"{prefix}.{annotation.attr}" if prefix else annotation.attr
-        return None
-
-    def union_members(annotation: ast.expr) -> list[ast.expr]:
-        if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
-            return [*union_members(annotation.left), *union_members(annotation.right)]
-        return [annotation]
-
-    def schema_for_annotation(annotation: ast.expr) -> dict[str, Any]:
-        members = union_members(annotation)
-        if len(members) > 1:
-            schemas = [schema_for_annotation(member) for member in members]
-            unique_schemas = list(dict.fromkeys(json.dumps(schema, sort_keys=True) for schema in schemas))
-            return {"anyOf": [json.loads(schema) for schema in unique_schemas]}
-
-        annotation = members[0]
-        if isinstance(annotation, ast.Constant) and annotation.value is None:
-            return {"type": "null"}
-
-        name = annotation_name(annotation)
-        if name == "str":
-            return {"type": "string"}
-        if name == "int":
-            return {"type": "integer"}
-        if name == "float":
-            return {"type": "number"}
-        if name == "bool":
-            return {"type": "boolean"}
-
-        if isinstance(annotation, ast.Subscript):
-            generic_name = annotation_name(annotation.value)
-            if generic_name == "list":
-                return {"type": "array", "items": schema_for_annotation(annotation.slice)}
-            if generic_name in {"set", "tuple"}:
-                raise ValueError(
-                    f"Unsupported generated tool container annotation: {ast.unparse(annotation)}; "
-                    "JSON arguments cannot reconstruct that Python container"
-                )
-            if generic_name == "dict":
-                if not isinstance(annotation.slice, ast.Tuple) or len(annotation.slice.elts) != 2:
-                    raise ValueError(f"Unsupported generated tool annotation: {ast.unparse(annotation)}")
-                key_annotation, value_annotation = annotation.slice.elts
-                if annotation_name(key_annotation) != "str":
-                    raise ValueError("Generated tool object parameter keys must be strings")
-                return {"type": "object", "additionalProperties": schema_for_annotation(value_annotation)}
-
-        raise ValueError(f"Unsupported generated tool annotation: {ast.unparse(annotation)}")
-
-    defaulted_positional_names = (
-        {arg.arg for arg in func.args.args[-len(func.args.defaults) :]} if func.args.defaults else set()
-    )
-    parameters = [(arg, arg.arg in defaulted_positional_names) for arg in func.args.args]
-    parameters.extend(
-        (arg, default is not None) for arg, default in zip(func.args.kwonlyargs, func.args.kw_defaults, strict=True)
-    )
-    for arg, has_default in parameters:
-        if arg.arg in ("self", "cls"):
-            continue
-        if arg.annotation is None:
-            if require_annotations:
-                raise ValueError(f"Generated tool parameter '{arg.arg}' must declare an explicit type annotation")
-            continue
-        properties[arg.arg] = schema_for_annotation(arg.annotation)
-        if not has_default:
-            required.append(arg.arg)
-    return {"type": "object", "properties": properties, "required": required}
-
-
 @router.post("/{id}/tools/generate")
 async def generate_tool_code(
     request: ToolGenerationRequest,
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ToolGenerationResponse:
-    """Generate Python function code for a tool using the configured LLM service."""
+    """Generate one JavaScript/TypeScript Deno tool using the configured LLM service."""
     try:
         await _require_agent_control_plane_admin(current_user)
         require_tool_scope_for_machine(current_user, "tools:write")
@@ -2087,13 +1885,15 @@ async def generate_tool_code(
             f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
         )
         style_requirements = (
-            "\nRequirements: one synchronous Python entry function, robust docstring, explicit type hints, "
-            "no external network calls, pure function body. Helper functions may follow the entry function."
+            "\nRequirements: exactly one exported JavaScript/TypeScript function with JSDoc @description and @param "
+            "tags; do not export schema constants, helper functions, or other values; no imports; and a pure function "
+            "body. Keep the JSON Schema in the response metadata, not in exported code. Use the desired name as the "
+            "export name when supplied."
         )
         prompt = (
-            "You are a senior engineer generating a Python tool function.\n"
+            "You are a senior engineer generating a JavaScript/TypeScript Deno tool function.\n"
             f"Specification:\n{spec}{name_hint}{desc_hint}{inputs_hint}{output_hint}{style_requirements}\n"
-            "Return ONLY Python function code, with the entry function first."
+            "Return ONLY one exported function, including its JSDoc comment."
         )
 
         model = request.model or None
@@ -2124,28 +1924,7 @@ async def generate_tool_code(
                 },
             )
 
-        # Extract first fenced code block if present; else return content
-        code_text = content
-        if "```" in code_text:
-            segments = code_text.split("```")
-            extracted = None
-            for i in range(1, len(segments)):
-                seg = segments[i].strip()
-                if not seg:
-                    continue
-                if "\n" in seg:
-                    first_line, rest = seg.split("\n", 1)
-                    if first_line.lower().startswith("python") or first_line.lower() in {"py", "python3"}:
-                        extracted = rest
-                    else:
-                        extracted = seg
-                else:
-                    extracted = seg
-                if extracted:
-                    break
-            code_text = (extracted or "").strip()
-        else:
-            code_text = code_text.strip()
+        code_text = content.strip()
 
         if not code_text:
             raise HTTPException(
@@ -2156,25 +1935,43 @@ async def generate_tool_code(
                 },
             )
 
+        from framework.tools.jsdoc_tool_parser import parse_sandbox_tools_from_source
+        from framework.tools.sandbox.registration import DenoToolRegistrationError, resolve_deno_tool_registration
+
         try:
-            args_schema = _build_args_schema_from_code(code_text)
-        except (SyntaxError, ValueError) as e:
+            discovered = parse_sandbox_tools_from_source(code_text)
+            if len(discovered) != 1:
+                raise ValueError("Generated source must contain exactly one exported function")
+            generated = discovered[0]
+            if request.name and request.name not in {generated.name, generated.export_name}:
+                raise ValueError(
+                    f"Generated export {generated.export_name!r} does not match requested name {request.name!r}"
+                )
+            resolved = resolve_deno_tool_registration(
+                name=generated.name,
+                description=request.description or generated.description,
+                function_code=code_text,
+                sandbox_mode="deno",
+                export_name=generated.export_name,
+            )
+        except (DenoToolRegistrationError, ValueError) as e:
             raise HTTPException(
                 status_code=422,
                 detail={
                     "error_type": "TOOL_CODE_PARSE_ERROR",
-                    "message": f"Generated tool code did not parse: {e}",
+                    "message": f"Generated JavaScript tool code is invalid: {e}",
                 },
             ) from e
 
         return ToolGenerationResponse(
             function_code=code_text,
-            name=request.name,
-            description=request.description,
+            name=generated.name,
+            description=request.description or generated.description,
             icon=request.icon,
             tags=request.tags or [],
             group=request.group,
-            args_schema=args_schema,
+            args_schema=resolved.args_schema,
+            export_name=resolved.export_name,
         )
     except ToolValidationError as e:
         raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e
@@ -2199,9 +1996,17 @@ async def dry_run_tool(
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
     # Build a temporary Tool instance with secure execution enabled
+    from framework.tools.jsdoc_tool_parser import JSDocToolParserError, parse_sandbox_tools_from_source
     from framework.tools.tool import Tool
 
-    dry_run_name = request.export_name or "_dry_run_tool"
+    try:
+        discovered = parse_sandbox_tools_from_source(request.function_code)
+    except JSDocToolParserError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if len(discovered) != 1:
+        raise HTTPException(status_code=422, detail="Dry-run source must contain exactly one exported function")
+
+    dry_run_name = request.export_name or discovered[0].name
     runtime_fields = _resolve_tool_registration_runtime(
         ToolRegistrationRequest(
             name=dry_run_name,
@@ -2216,17 +2021,6 @@ async def dry_run_tool(
             supports_async=request.supports_async,
         )
     )
-    inferred_args_schema = None
-    if runtime_fields["sandbox_mode"] != "deno":
-        try:
-            _python_tool_entry_function(request.function_code)
-            if request.args_schema is None:
-                inferred_args_schema = _build_args_schema_from_code(request.function_code)
-        except (SyntaxError, ValueError) as exc:
-            raise HTTPException(
-                status_code=422, detail=f"function_code is not executable as a Python tool: {exc}"
-            ) from exc
-    args_schema = request.args_schema if request.args_schema is not None else inferred_args_schema
 
     exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
     try:
@@ -2236,8 +2030,8 @@ async def dry_run_tool(
             function_code=request.function_code,
             secure_execution=True,
             execution_timeout=exec_timeout,
-            sandbox_mode=runtime_fields["sandbox_mode"],
-            args_schema=runtime_fields.get("args_schema") or args_schema,
+            sandbox_mode="deno",
+            args_schema=runtime_fields["args_schema"],
             supports_async=bool(runtime_fields.get("supports_async", False)),
             auth=request.auth,
         )
@@ -2324,10 +2118,12 @@ async def update_tool(
     existing_configuration = dict(persisted.configuration or {})
     effective_description = description if description_provided else (persisted.description or "")
     effective_function_code = function_code if function_code_provided else (persisted.function_code or "")
-    effective_sandbox_mode = update_data.get("sandbox_mode", existing_configuration.get("sandbox_mode", "auto"))
+    effective_sandbox_mode = update_data.get("sandbox_mode", existing_configuration.get("sandbox_mode"))
     effective_export_name = update_data.get("export_name", existing_configuration.get("export_name"))
     effective_param_names = update_data.get("param_names", existing_configuration.get("param_names"))
-    effective_args_schema = update_data.get("args_schema", existing_configuration.get("args_schema"))
+    effective_args_schema = update_data.get("args_schema")
+    if "args_schema" not in update_data and not function_code_provided:
+        effective_args_schema = existing_configuration.get("args_schema")
     effective_param_descriptions = update_data.get(
         "param_descriptions", existing_configuration.get("param_descriptions")
     )
@@ -2338,6 +2134,24 @@ async def update_tool(
     else:
         effective_integration_dependencies = raw_integration_deps
     effective_supports_async = update_data.get("supports_async", existing_configuration.get("supports_async", False))
+
+    deno_runtime_fields = (
+        "sandbox_mode",
+        "export_name",
+        "param_names",
+        "args_schema",
+        "param_descriptions",
+        "network_allowlist",
+        "integration_dependencies",
+        "supports_async",
+    )
+    if effective_sandbox_mode != "deno" and (
+        function_code_provided or any(key in update_data for key in deno_runtime_fields)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Legacy Python tools must be recreated as JavaScript/Deno tools before runtime fields can be edited",
+        )
 
     config_keys = {
         "parameters",
@@ -2369,19 +2183,7 @@ async def update_tool(
 
     should_resolve_runtime = (
         function_code_provided
-        or any(
-            key in update_data
-            for key in (
-                "sandbox_mode",
-                "export_name",
-                "param_names",
-                "args_schema",
-                "param_descriptions",
-                "network_allowlist",
-                "integration_dependencies",
-                "supports_async",
-            )
-        )
+        or any(key in update_data for key in deno_runtime_fields)
         or effective_sandbox_mode == "deno"
         or existing_configuration.get("sandbox_mode") == "deno"
     )
@@ -2430,58 +2232,6 @@ async def update_tool(
     await _invalidate_runtime_caches(tools=True)
 
     return await _build_tool_info(updated_tool, agent, agent_id, persisted_tool=updated_tool_data)
-
-
-# -----------------------------------------------------------------------------
-# Tool Persistence (Optional - writes a decorated tool file)
-# -----------------------------------------------------------------------------
-
-
-@router.post("/{id}/tools/persist")
-async def persist_tool(
-    request: ToolPersistenceRequest,
-    id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
-    await _require_agent_control_plane_admin(current_user)
-    require_tool_scope_for_machine(current_user, "tools:write")
-    if not _is_non_production_environment():
-        raise HTTPException(
-            status_code=403,
-            detail="Persisting tool source files is disabled outside non-production environments",
-        )
-
-    path = _resolve_user_tool_path(request)
-    _ensure_user_tool_package(path.parent)
-
-    code = request.function_code.strip()
-    try:
-        tree, entry_function = _python_tool_entry_function(code)
-        if tree.body[0] is not entry_function:
-            raise ValueError(
-                "the entry function must be the first statement so the @tool decorator can be applied; "
-                "place imports inside the entry or helper function body"
-            )
-        _build_args_schema_from_code(code)
-    except (SyntaxError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422, detail=f"function_code is not persistable as a generated tool: {exc}"
-        ) from exc
-
-    decorator_lines = [
-        "from framework.decorators import tool",
-        "",
-        (
-            f"@tool(name={request.name!r}, description={request.description!r},"
-            f" icon={request.icon or ''!r}, icon_color={request.icon_color or ''!r},"
-            f" require_approval={request.require_approval!r})"
-        ),
-    ]
-    contents = "\n".join(decorator_lines) + "\n" + code + "\n"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(contents)
-    return {"message": "Tool persisted", "path": str(path)}
 
 
 @router.delete("/{id}/tools/{tool_identifier}", response_model=MessageResponse)

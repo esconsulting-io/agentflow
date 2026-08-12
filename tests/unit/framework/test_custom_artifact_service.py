@@ -59,36 +59,20 @@ async def test_finalize_uses_authoritative_conversation_metadata(
         artifact_type="draft_artifact_renderer",
         conversation_id="conversation-1",
         content={
-            "render_spec": {
-                "version": 1,
-                "sections": [
-                    {
-                        "key": "overview",
-                        "title": "Overview",
-                        "fields": [
-                            {
-                                "key": "health",
-                                "label": "Health",
-                                "kind": "status",
-                                "options": [
-                                    {"value": "healthy", "label": "Healthy", "tone": "positive"},
-                                    {"value": "at_risk", "label": "At risk", "tone": "warning"},
-                                ],
-                            },
-                            {
-                                "key": "priority",
-                                "label": "Priority",
-                                "kind": "select",
-                                "options": [
-                                    {"value": "high", "label": "High"},
-                                    {"value": "low", "label": "Low"},
-                                ],
-                            },
-                        ],
-                    }
-                ],
+            "mdx": {
+                "catalog_id": "basic",
+                "source": (
+                    "@surface account-snapshot catalog=basic\n\n"
+                    "@data\n"
+                    '{"health":"healthy","priority":"high"}\n\n'
+                    "@root\n"
+                    '<Column id="root">\n'
+                    '  <Text id="health">{{/health}}</Text>\n'
+                    '  <Text id="priority">{{/priority}}</Text>\n'
+                    "</Column>"
+                ),
             },
-            "example_content": {"health": "healthy", "priority": "high"},
+            "example_data": {"health": "healthy", "priority": "high"},
         },
         state={},
         updated_at=None,
@@ -99,7 +83,6 @@ async def test_finalize_uses_authoritative_conversation_metadata(
             "custom_artifact_authoring": {
                 "label": "Account snapshot",
                 "description": "Summarize account health.",
-                "available": False,
             },
         },
         updated_at=None,
@@ -118,16 +101,69 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert catalog.name == f"custom_artifact_{artifact_id.hex}"
     assert catalog.label == "Account snapshot"
     assert catalog.description == "Summarize account health."
-    assert catalog.available is False
+    assert catalog.available is True
     assert catalog.supports_streaming is False
-    assert catalog.render_spec["version"] == 1
-    assert catalog.render_spec["sections"][0]["fields"][0]["key"] == "health"
+    assert catalog.mdx_source == draft.content["mdx"]["source"]
+    assert catalog.example_data == {"health": "healthy", "priority": "high"}
     assert catalog.actions == {}
     assert "<custom_artifact_" in catalog.body
     assert draft.state["saved"] is True
     assert draft.state["saved_artifact_id"] == str(artifact_id)
     assert conversation.replay_version == 4
     assert len(session.executed) == 1
+
+
+@pytest.mark.asyncio
+async def test_finalize_rejects_legacy_renderer_drafts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = SimpleNamespace(
+        id="draft-legacy",
+        artifact_type="draft_artifact_renderer",
+        conversation_id="conversation-legacy",
+        content={
+            "render_spec": {
+                "version": 1,
+                "sections": [
+                    {
+                        "key": "summary",
+                        "title": "Summary",
+                        "fields": [
+                            {"key": "title", "label": "Title", "kind": "text"},
+                            {
+                                "key": "amount",
+                                "label": "Amount",
+                                "kind": "currency",
+                                "currency": "USD",
+                            },
+                        ],
+                    }
+                ],
+            },
+            "example_content": {"title": "Renewal", "amount": 240000},
+        },
+        state={},
+        updated_at=None,
+    )
+    conversation = SimpleNamespace(
+        origin_metadata={
+            "surface": "artifacts_settings",
+            "custom_artifact_authoring": {
+                "label": "Renewal summary",
+                "description": "Summarize a renewal.",
+            },
+        },
+        updated_at=None,
+        replay_version=1,
+    )
+    session = _Session(draft, conversation)
+    _patch_session(monkeypatch, session)
+
+    with pytest.raises(custom_artifact_service.CustomArtifactDraftInvalidError, match="definition is invalid"):
+        await custom_artifact_service.finalize_custom_artifact_draft(
+            "draft-legacy",
+            user_id="auth0|user",
+        )
 
 
 @pytest.mark.asyncio
@@ -144,6 +180,36 @@ async def test_finalize_retry_returns_existing_catalog_row(
             "saved": True,
             "saved_at": "2026-07-16T12:00:00+00:00",
             "saved_artifact_id": str(artifact_id),
+        },
+    )
+    session = _Session(draft)
+    session.catalog_row = SimpleNamespace(is_active=False)
+    _patch_session(monkeypatch, session)
+
+    result = await custom_artifact_service.finalize_custom_artifact_draft(
+        "draft-1",
+        user_id="auth0|user",
+    )
+
+    assert result == artifact_id
+    assert session.added == []
+    assert session.executed == []
+
+
+@pytest.mark.asyncio
+async def test_finalize_retry_returns_existing_catalog_row_normalizes_uuid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact_id = uuid.UUID("999a21a0-eb39-4a8a-b5bc-fac2e55ce730")
+    draft = SimpleNamespace(
+        id="draft-1",
+        artifact_type="draft_artifact_renderer",
+        conversation_id="conversation-1",
+        content={},
+        state={
+            "saved": True,
+            "saved_at": "2026-07-16T12:00:00+00:00",
+            "saved_artifact_id": "999a21a0-eb39-4a8a-b5bc-fac2e55ce730",
         },
     )
     session = _Session(draft)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from framework.artifacts import ContentEditAction, StateAction, artifact
 from framework.artifacts.state_models import ArtifactStreamStatus
@@ -16,6 +16,7 @@ class DraftSkillState(BaseModel):
     created: bool = False
     created_at: str | None = None
     skill_id: str | None = None
+    assigned: StrictBool = False
     discarded: bool = False
     discarded_at: str | None = None
 

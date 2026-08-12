@@ -527,7 +527,14 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to count agents: {e}")
             raise
 
-    async def assign_tool_to_agent(self, agent_id: str, tool_id: str, config: dict[str, Any] | None = None) -> bool:
+    async def assign_tool_to_agent(
+        self,
+        agent_id: str,
+        tool_id: str,
+        config: dict[str, Any] | None = None,
+        *,
+        session: AsyncSession | None = None,
+    ) -> bool:
         """Persist a user-owned active tool assignment.
 
         Acquires the same transaction-scoped advisory lock that
@@ -538,58 +545,66 @@ class _AgentCatalogMixin:
         """
 
         try:
-            async with self.async_session_factory() as session:
-                await acquire_locks(
-                    session,
-                    [agent_lock_key(agent_id), tool_lock_key(tool_id)],
-                )
-                # Insert empty config for new links, but preserve existing per-agent overrides
-                # when callers are only re-asserting that a tool should be assigned.
-                config_json = json.dumps(config if config is not None else {})
-                preserve_existing_config = config is None
-                result = await session.execute(
-                    text("""
-                        INSERT INTO agent_tools (
-                            agent_id, tool_id, config, is_active, assignment_source
-                        )
-                        SELECT
-                            a.id,
-                            t.id,
-                            CAST(:config AS jsonb),
-                            true,
-                            :assignment_source
-                        FROM agents a
-                        JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND t.is_active = true
-                        WHERE a.id = :agent_id AND a.is_active = true
-                        ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                            config = CASE
-                                WHEN :preserve_existing_config
-                                THEN COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
-                                ELSE CAST(:config AS jsonb)
-                            END,
-                            is_active = true,
-                            assignment_source = :assignment_source,
-                            updated_at = CURRENT_TIMESTAMP
-                        RETURNING tool_id
-                    """),
-                    {
-                        "agent_id": agent_id,
-                        "tool_id": tool_id,
-                        "config": config_json,
-                        "preserve_existing_config": preserve_existing_config,
-                        "assignment_source": USER_ASSIGNMENT_SOURCE,
-                    },
-                )
-                if result.scalar_one_or_none() is None:
-                    raise ValueError(
-                        f"Cannot assign tool '{tool_id}' to agent '{agent_id}': active tool or agent not found"
-                    )
-                await session.commit()
-                logger.debug(f"Assigned tool '{tool_id}' to agent {agent_id}")
-                return True
+            if session is not None:
+                return await self._assign_tool_to_agent_in_session(session, agent_id, tool_id, config)
+
+            async with self.async_session_factory() as owned_session:
+                result = await self._assign_tool_to_agent_in_session(owned_session, agent_id, tool_id, config)
+                await owned_session.commit()
+                return result
         except SQLAlchemyError as e:
             logger.error(f"Failed to assign tool '{tool_id}' to agent {agent_id}: {e}")
             raise
+
+    async def _assign_tool_to_agent_in_session(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        tool_id: str,
+        config: dict[str, Any] | None,
+    ) -> bool:
+        await acquire_locks(session, [agent_lock_key(agent_id), tool_lock_key(tool_id)])
+        # Insert empty config for new links, but preserve existing per-agent overrides
+        # when callers are only re-asserting that a tool should be assigned.
+        config_json = json.dumps(config if config is not None else {})
+        preserve_existing_config = config is None
+        result = await session.execute(
+            text("""
+                INSERT INTO agent_tools (
+                    agent_id, tool_id, config, is_active, assignment_source
+                )
+                SELECT
+                    a.id,
+                    t.id,
+                    CAST(:config AS jsonb),
+                    true,
+                    :assignment_source
+                FROM agents a
+                JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND t.is_active = true
+                WHERE a.id = :agent_id AND a.is_active = true
+                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                    config = CASE
+                        WHEN :preserve_existing_config
+                        THEN COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
+                        ELSE CAST(:config AS jsonb)
+                    END,
+                    is_active = true,
+                    assignment_source = :assignment_source,
+                    updated_at = CURRENT_TIMESTAMP
+                RETURNING tool_id
+            """),
+            {
+                "agent_id": agent_id,
+                "tool_id": tool_id,
+                "config": config_json,
+                "preserve_existing_config": preserve_existing_config,
+                "assignment_source": USER_ASSIGNMENT_SOURCE,
+            },
+        )
+        if result.scalar_one_or_none() is None:
+            raise ValueError(f"Cannot assign tool '{tool_id}' to agent '{agent_id}': active tool or agent not found")
+        logger.debug(f"Assigned tool '{tool_id}' to agent {agent_id}")
+        return True
 
     async def unassign_tool_from_agent(self, agent_id: str, tool_id: str) -> bool:
         """Persist a user-owned inactive tool assignment."""

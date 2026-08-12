@@ -52,6 +52,7 @@ class ParsedSandboxTool:
     icon: str | None = None
     timeline_source: str | None = None
     require_approval: bool = False
+    is_async: bool = False
 
     def args_schema(self) -> dict[str, Any]:
         properties: dict[str, Any] = {}
@@ -169,6 +170,7 @@ def _parsed_tool_from_discovered(entry: dict[str, Any]) -> ParsedSandboxTool:
         icon=metadata["icon"],
         timeline_source=metadata["timeline_source"],
         require_approval=metadata["require_approval"],
+        is_async=bool(entry.get("is_async")),
     )
 
 
@@ -185,6 +187,7 @@ def _with_description(tool: ParsedSandboxTool, description: str) -> ParsedSandbo
         icon=tool.icon,
         timeline_source=tool.timeline_source,
         require_approval=tool.require_approval,
+        is_async=tool.is_async,
     )
 
 

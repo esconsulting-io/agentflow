@@ -1194,8 +1194,10 @@ class ArtifactModel(Base):
     supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
     display_mode = Column(String(32), nullable=False, server_default="panel")
     summarizer_name = Column(String(64), nullable=True)
-    render_spec = Column(postgresql.JSONB, nullable=True)
-    example_content = Column(postgresql.JSONB, nullable=True)
+    render_spec = Column(postgresql.JSONB(none_as_null=True), nullable=True)
+    example_content = Column(postgresql.JSONB(none_as_null=True), nullable=True)
+    mdx_source = Column(Text, nullable=True)
+    example_data = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1211,6 +1213,18 @@ class ArtifactModel(Base):
         sa.CheckConstraint(
             "render_spec IS NULL OR supports_streaming = false",
             name="ck_artifacts_render_spec_no_streaming",
+        ),
+        sa.CheckConstraint(
+            "(mdx_source IS NULL) = (example_data IS NULL)",
+            name="ck_artifacts_mdx_example_pair",
+        ),
+        sa.CheckConstraint(
+            "mdx_source IS NULL OR supports_streaming = false",
+            name="ck_artifacts_mdx_no_streaming",
+        ),
+        sa.CheckConstraint(
+            "NOT (render_spec IS NOT NULL AND mdx_source IS NOT NULL)",
+            name="ck_artifacts_one_definition",
         ),
         Index("idx_artifacts_available_active", "available", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),

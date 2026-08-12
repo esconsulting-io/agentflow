@@ -24,7 +24,9 @@ Coverage matrix:
 8. Import rejects the retired ``target_agent_ids`` field, with no rows persisted.
 9. ``POST /management/agents/{invalid_id}/tools`` -> 404 from
    ``get_agent_by_id``, no ``agent_tools`` row.
-10. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
+10. Direct JavaScript registration assigns the tool to the target agent and
+    executes it through the production direct-tool endpoint.
+11. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
     optional boolean/union fallback, asserted both on preview and on the
     persisted ``args_schema``.
 """
@@ -40,20 +42,24 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import MAIN_AGENT_NAME
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.shared_registry import set_agent_registry
 from framework.database.connection import get_database, set_current_tenant
 from framework.integrations.tool_dependencies import (
     clear_customer_tool_integration_dependencies,
     get_tool_integration_dependencies,
 )
-from framework.services.tool_service import tool_runtime_from_data
+from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
+requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
 TENANT = os.getenv("TENANT", "syncly")
@@ -146,7 +152,7 @@ async def _wipe_test_toolkit_rows() -> None:
 @pytest.fixture
 def admin_client():
     # Exercise the existing development-only admin bypass.
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
@@ -154,10 +160,23 @@ def admin_client():
         token_scopes=[],
         raw_token=None,
     )
+    app.dependency_overrides[get_current_user] = lambda: principal
+    app.dependency_overrides[get_current_principal] = lambda: principal
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(get_current_principal, None)
+
+
+@pytest.fixture
+def initialized_agent_registry() -> None:
+    """Provide the production registry required by runtime agent routes."""
+    set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
+    try:
+        yield
+    finally:
+        set_agent_registry(None)
 
 
 @pytest.fixture
@@ -269,10 +288,12 @@ async def _delete_module_rows(*, prefix: str) -> None:
 async def _import_module(
     client: AsyncClient,
     *,
+    agent_id: str,
     module_name: str,
     source: str,
 ) -> Any:
     payload: dict[str, Any] = {
+        "agent_id": agent_id,
         "source": source,
         "module_name": module_name,
         "filename": "module.ts",
@@ -320,13 +341,6 @@ async def _agent_tool_rows(tool_name: str) -> list[dict[str, Any]]:
         return [dict(row._mapping) for row in result.fetchall()]
 
 
-async def _assign_module_tools_to_agent(module_name: str, agent_id: str) -> None:
-    """Model the separate consumer-owned assignment workflow after import."""
-    db = await get_database()
-    for row in await _tool_rows_for_module(module_name):
-        await db.assign_tool_to_agent(agent_id, str(row["id"]))
-
-
 # ---------------------------------------------------------------------------
 # 0. Legacy manifest request shape is rejected with migration guidance
 # ---------------------------------------------------------------------------
@@ -357,6 +371,7 @@ async def test_validate_rejects_legacy_manifest_payload(admin_client: AsyncClien
 
 async def test_import_module_with_syntax_error_returns_422_and_no_partial_rows(
     admin_client: AsyncClient,
+    test_agent: str,
 ) -> None:
     """A module whose JSDoc block never closes must fail before any DB write."""
     module_name = _fresh_module_name()
@@ -370,7 +385,12 @@ export async function itk_syntax_broken_echo(value) {
 }
 """
 
-    response = await _import_module(admin_client, module_name=module_name, source=bad_source)
+    response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=bad_source,
+    )
 
     assert response.status_code == 422, response.text
     assert "detail" in response.json()
@@ -386,6 +406,7 @@ export async function itk_syntax_broken_echo(value) {
 
 async def test_import_module_with_single_tool_syntax_error_fails_atomically(
     admin_client: AsyncClient,
+    test_agent: str,
 ) -> None:
     """One bad tool name in a 4-tool module must roll back ALL inserts."""
     module_name = _fresh_module_name()
@@ -398,7 +419,12 @@ async def test_import_module_with_single_tool_syntax_error_fails_atomically(
         ]
     )
 
-    response = await _import_module(admin_client, module_name=module_name, source=source)
+    response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
 
     assert response.status_code == 422, response.text
 
@@ -415,6 +441,7 @@ async def test_import_module_with_single_tool_syntax_error_fails_atomically(
 
 async def test_import_module_with_agentflow_integration_credential_request(
     admin_client: AsyncClient,
+    test_agent: str,
 ) -> None:
     """``@integrationDependencies.perplexity required`` must be persisted and
     registered in the in-process integration-dep registry."""
@@ -422,7 +449,12 @@ async def test_import_module_with_agentflow_integration_credential_request(
     tool_name = "itk_perplexity_echo"
     source = _source_for(tool_name, integration="perplexity")
 
-    response = await _import_module(admin_client, module_name=module_name, source=source)
+    response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -458,17 +490,28 @@ async def test_import_module_with_agentflow_integration_credential_request(
 
 async def test_import_updated_version_of_module_updates_existing_tool_rows(
     admin_client: AsyncClient,
+    test_agent: str,
 ) -> None:
     module_name = _fresh_module_name()
     v1_source = _multi_tool_source(["itk_rev_a", "itk_rev_b", "itk_rev_c"])
     v2_source = _multi_tool_source(["itk_rev_a", "itk_rev_b", "itk_rev_c", "itk_rev_d"])
 
-    v1_response = await _import_module(admin_client, module_name=module_name, source=v1_source)
+    v1_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=v1_source,
+    )
     assert v1_response.status_code == 200, v1_response.text
     v1_sha = v1_response.json()["sha256"]
     assert {t["status"] for t in v1_response.json()["tools"]} == {"created"}
 
-    v2_response = await _import_module(admin_client, module_name=module_name, source=v2_source)
+    v2_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=v2_source,
+    )
     assert v2_response.status_code == 200, v2_response.text
     v2_body = v2_response.json()
     v2_sha = v2_body["sha256"]
@@ -521,10 +564,13 @@ async def test_unregister_tool_from_agent_keeps_persisted_row(
     tool_name = "itk_unreg_keep"
     source = _source_for(tool_name)
 
-    import_response = await _import_module(admin_client, module_name=module_name, source=source)
+    import_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
     assert import_response.status_code == 200, import_response.text
-    await _assign_module_tools_to_agent(module_name, test_agent)
-
     rows = await _tool_rows_for_module(module_name)
     tool_id = rows[0]["id"]
     pre_rows = await _agent_tool_rows(tool_name)
@@ -584,10 +630,13 @@ async def test_delete_catalog_tool_for_customer_toolkit_origin_is_rejected(
     tool_name = "itk_no_catalog_delete"
     source = _source_for(tool_name)
 
-    import_response = await _import_module(admin_client, module_name=module_name, source=source)
+    import_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
     assert import_response.status_code == 200, import_response.text
-    await _assign_module_tools_to_agent(module_name, test_agent)
-
     rows = await _tool_rows_for_module(module_name)
     assert len(rows) == 1
     tool_id = rows[0]["id"]
@@ -617,10 +666,13 @@ async def test_uninstall_module_deactivates_all_tools(
 ) -> None:
     module_name = _fresh_module_name()
     source = _multi_tool_source(["itk_uninst_a", "itk_uninst_b", "itk_uninst_c"])
-    import_response = await _import_module(admin_client, module_name=module_name, source=source)
+    import_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
     assert import_response.status_code == 200, import_response.text
-    await _assign_module_tools_to_agent(module_name, test_agent)
-
     uninstall_response = await admin_client.delete(f"/api/v1/toolkits/{module_name}")
     assert uninstall_response.status_code == 200, uninstall_response.text
     body = uninstall_response.json()
@@ -656,6 +708,7 @@ async def test_import_module_rejects_retired_target_agent_ids(
     response = await admin_client.post(
         "/api/v1/toolkits/import",
         json={
+            "agent_id": bogus_agent_id,
             "source": source,
             "module_name": module_name,
             "filename": "module.ts",
@@ -705,7 +758,74 @@ async def test_register_tool_to_invalid_agent_id_returns_404(
 
 
 # ---------------------------------------------------------------------------
-# 10. JSDoc args-schema parsing variants
+# 10. Direct JavaScript registration -> assignment -> runtime execution
+# ---------------------------------------------------------------------------
+
+
+@requires_deno
+async def test_register_javascript_tool_assigns_and_executes_for_target_agent(
+    admin_client: AsyncClient,
+    test_agent: str,
+    initialized_agent_registry: None,
+) -> None:
+    tool_name = f"itk_register_echo_{uuid.uuid4().hex[:8]}"
+    source = (
+        "/** @description Echo one value. @param value - Value to echo. */\n"
+        f"export function {tool_name}(value) {{ return {{ value }}; }}"
+    )
+    response = await admin_client.post(
+        f"/api/v1/agent/{test_agent}/tools",
+        json={
+            "name": tool_name,
+            "description": "Echo one value.",
+            "function_code": source,
+            "secure_execution": True,
+            "sandbox_mode": "deno",
+            "export_name": tool_name,
+        },
+    )
+
+    tool_id: str | None = None
+    try:
+        assert response.status_code == 200, response.text
+        tool_id = response.json()["tool_id"]
+
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT at.is_active, t.configuration->>'sandbox_mode' AS sandbox_mode,
+                           t.configuration->>'export_name' AS export_name
+                    FROM agent_tools at
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE at.agent_id = :agent_id AND at.tool_id = :tool_id
+                    """
+                ),
+                {"agent_id": test_agent, "tool_id": tool_id},
+            )
+            assignment = result.mappings().one()
+
+        assert assignment["is_active"] is True
+        assert assignment["sandbox_mode"] == "deno"
+        assert assignment["export_name"] == tool_name
+
+        run_response = await admin_client.post(
+            f"/api/v1/agent/{test_agent}/tools/{tool_name}/run",
+            json={"arguments": {"value": "Acme"}, "message_id": f"msg_{tool_name}", "stream": False},
+        )
+        assert run_response.status_code == 200, run_response.text
+        end_event = next(event for event in run_response.json()["events"] if event.get("type") == "end")
+        assert end_event["content"]["result"] == {"value": "Acme"}
+    finally:
+        if tool_id:
+            db = await get_database()
+            await db.unassign_tool_from_agent(test_agent, tool_id)
+            await ToolService.delete_tool(tool_id)
+
+
+# ---------------------------------------------------------------------------
+# 11. JSDoc args-schema parsing variants
 # ---------------------------------------------------------------------------
 
 
@@ -774,6 +894,7 @@ async def test_register_tool_to_invalid_agent_id_returns_404(
 )
 async def test_different_jsdoc_args_definitions_parse_to_expected_schemas(
     admin_client: AsyncClient,
+    test_agent: str,
     tool_name: str,
     ts_signature: str,
     param_block: str,
@@ -801,7 +922,12 @@ export async function {ts_signature} {{
     preview_tools = validate_response.json()["tools"]
     assert preview_tools[0]["args_schema"] == expected_schema
 
-    import_response = await _import_module(admin_client, module_name=module_name, source=source)
+    import_response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=source,
+    )
     assert import_response.status_code == 200, import_response.text
 
     rows = await _tool_rows_for_module(module_name)

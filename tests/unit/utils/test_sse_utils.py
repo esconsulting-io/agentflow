@@ -427,7 +427,7 @@ async def test_create_sse_response_hides_trace_phase_events_by_default(monkeypat
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "open_model_stream", "Prepare/open model stream")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def event_generator():
         yield phase.start_event()
@@ -450,7 +450,7 @@ async def test_create_sse_response_includes_trace_phase_events_when_requested(mo
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    phase = TracePhase.start(context, "open_model_stream", "Prepare/open model stream")
+    phase = TracePhase.start(context, "open_provider_stream", "Prepare/open provider stream")
 
     async def event_generator():
         yield phase.start_event()

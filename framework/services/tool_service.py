@@ -395,6 +395,8 @@ def _validate_tool_runtime_contract(
         if configuration.get("sandbox_mode") != "deno":
             raise ValueError("customer_toolkit tools require sandbox_mode='deno'")
         return
+    if source == CUSTOM_TOOL_SOURCE and function_code and configuration.get("sandbox_mode") != "deno":
+        raise ValueError("User-created tools require sandbox_mode='deno'")
     if configuration.get("sandbox_mode") == "deno" and (function_code or "").strip():
         if not configuration.get("export_name"):
             raise ValueError("JavaScript tools require configuration.export_name")
@@ -459,7 +461,7 @@ class ToolService:
         args_schema: dict[str, Any] | None = None,
         param_descriptions: dict[str, str] | None = None,
         secure_execution: bool = True,
-        sandbox_mode: str = "auto",
+        sandbox_mode: str = "deno",
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
         credentials: dict[str, Any] | None = None,
@@ -583,7 +585,7 @@ class ToolService:
         args_schema: dict[str, Any] | None = None,
         param_descriptions: dict[str, str] | None = None,
         secure_execution: bool = True,
-        sandbox_mode: str = "auto",
+        sandbox_mode: str = "deno",
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
         credentials: dict[str, Any] | None = None,

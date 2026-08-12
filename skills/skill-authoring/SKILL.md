@@ -12,9 +12,12 @@ tags:
 Create a reviewable AgentFlow skill draft. Never persist the skill or claim it has been created; the user completes
 that action in the Settings editor.
 
+After the auto-injected user message, emit the draft when it contains enough detail; otherwise ask one necessary
+question in an assistant message. A brief handoff such as “Once you share that…” is fine after that question.
+
 ## Workflow
 
-1. Understand the intended trigger and two or three representative requests.
+1. If a new Settings request contains only a name and description, ask one concise question for the intended trigger, two or three representative requests, and any important constraints; stop and wait for the answer before emitting a draft. Otherwise, understand the intended trigger and two or three representative requests.
 2. Ask only for missing information that materially changes the instructions or bundled resources.
 3. Identify reusable scripts, references, or assets only when they prevent repeated work or provide necessary domain
    context. Keep the main instructions concise and use progressive disclosure for detailed references.

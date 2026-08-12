@@ -797,6 +797,45 @@ class TestGlobalToolRegistry:
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
 
+    def test_tool_manager_replace_restores_previous_tool_after_registration_failure(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        conflicting_id = Tool(name="other", description="other", func=lambda: "other")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+        replacement._id = conflicting_id.id
+
+        manager.register_tool(existing)
+        manager.register_tool(conflicting_id)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        with pytest.raises(ValueError, match="Duplicate tool ID"):
+            manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is existing
+        assert manager.get_tool("other") is conflicting_id
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
+
+    def test_tool_manager_replace_preserves_approval_override(self):
+        manager = ToolManager(agent_name="TestAgent")
+        existing = Tool(name="existing", description="existing", func=lambda: "existing")
+        replacement = Tool(name="existing", description="replacement", func=lambda: "replacement")
+
+        manager.register_tool(existing)
+        manager.set_approval_override("existing", None)
+        manager.set_execution_timeout_override("existing", 12)
+
+        manager.replace_tool(replacement)
+
+        assert manager.get_tool("existing") is replacement
+        assert manager.has_approval_override("existing")
+        assert manager.get_approval_override("existing") is None
+        assert manager.has_execution_timeout_override("existing")
+        assert manager.get_execution_timeout_override("existing") == 12
+
     def test_tool_manager_rejects_non_numeric_execution_timeout_override(self):
         manager = ToolManager(agent_name="TestAgent")
 

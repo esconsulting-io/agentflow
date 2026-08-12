@@ -22,7 +22,7 @@ from framework.models.executable import ExecutionContext
 
 pytestmark = pytest.mark.unit
 
-SECTION = llm._OPEN_MODEL_STREAM_DIAGNOSTIC
+SECTION = llm._OPEN_PROVIDER_STREAM_DIAGNOSTIC
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +35,7 @@ def _clear_open_spans():
 def _phase_events(metadata: dict) -> dict[str, tuple[str, str | None]]:
     """Return ``{phase_name: (call_id, parent_call_id)}`` for the emitted phases."""
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
-    parent_phase = TracePhase.start(context, "open_model_stream", "Open model stream")
+    parent_phase = TracePhase.start(context, "open_provider_stream", "Open provider stream")
     events = _trace_diagnostic_phase_events(
         context,
         parent_phase=parent_phase,
@@ -88,7 +88,7 @@ def test_a_failing_span_does_not_adopt_the_spans_recorded_after_it():
     metadata: dict = {}
     with (
         pytest.raises(RuntimeError, match="provider exploded"),
-        llm._diagnostic_span(metadata, SECTION, "provider_stream_open", "Generate model response"),
+        llm._diagnostic_span(metadata, SECTION, "open_provider_stream", "Open provider stream"),
     ):
         raise RuntimeError("provider exploded")
     with llm._diagnostic_span(metadata, SECTION, "usage_cost_accounting", "Usage cost accounting"):
@@ -101,7 +101,7 @@ def test_a_failing_span_does_not_adopt_the_spans_recorded_after_it():
 def test_manually_finished_spans_detach_by_identity_not_stack_order():
     """Hand-managed spans do not close in the order they opened.
 
-    ``provider_stream_open`` and ``first_chunk_wait`` are started together and
+    ``open_provider_stream`` and ``first_chunk_wait`` are started together and
     finished at different points, so removal has to be by identity — a stack pop
     would detach whichever span happened to be on top.
 

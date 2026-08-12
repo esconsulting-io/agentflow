@@ -14,13 +14,15 @@ import json
 from typing import Any, Sequence
 import uuid
 
-from framework.artifacts.catalog import get_artifact
+from framework.artifacts import get_artifact
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
-from framework.artifacts.custom_renderer import CustomArtifactRenderSpec, validate_custom_artifact_content
+from framework.artifacts.custom_renderer import (
+    validate_custom_artifact_runtime_data,
+)
 from framework.artifacts.defaults import (
     artifact_server_managed_content_keys,
     artifact_server_managed_state_keys,
@@ -28,6 +30,7 @@ from framework.artifacts.defaults import (
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -226,30 +229,38 @@ async def _validate_content_for_persistence(db: Any, artifact_type: str, content
         db,
         artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
-    if spec is None or spec.render_spec is None:
+    if spec is None:
         return content
     try:
-        render_spec = CustomArtifactRenderSpec.model_validate(spec.render_spec)
-        validate_custom_artifact_content(render_spec, content)
+        if spec.mdx_source is not None and spec.example_data is not None:
+            validate_custom_artifact_runtime_data(spec.example_data, content)
+        elif spec.render_spec is not None:
+            validate_legacy_custom_artifact_content(spec.render_spec, content)
     except ValueError as exc:
         raise ArtifactContentValidationError(
             artifact_type,
-            [{"loc": ("content",), "msg": str(exc), "type": "value_error.custom_artifact_content"}],
+            [
+                {
+                    "loc": ("content",),
+                    "msg": str(exc),
+                    "type": "value_error.custom_artifact",
+                    "input": content,
+                }
+            ],
         ) from exc
     return content
 
 
 async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any | None, Any | None]:
-    from framework.artifacts import get_artifact
     from framework.artifacts.summarizers import get_summarizer
 
     spec = await get_artifact(
         db,
         artifact_type,
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
     )
     if not spec:
         return None, None

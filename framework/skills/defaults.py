@@ -67,7 +67,7 @@ DEFAULT_NEW_AGENT_SKILL_NAMES: tuple[str, ...] = (
     "podcast-production",
     "report-preparation",
     "skill-authoring",
-    "workflow-authoring",
+    "tool-authoring",
 )
 
 

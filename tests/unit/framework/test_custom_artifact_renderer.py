@@ -1,242 +1,241 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from pydantic import ValidationError
 import pytest
 
+from framework.artifacts import normalize_artifact_content
 from framework.artifacts.custom_renderer import (
+    CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
-    CustomArtifactRenderSpec,
-    build_custom_artifact_teaching_prompt,
-    validate_custom_artifact_content,
+    CustomArtifactDraftContent,
+    validate_custom_artifact_runtime_data,
 )
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.services import artifact_service
+from framework.artifacts.legacy_custom_renderer import validate_legacy_custom_artifact_content
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _render_spec() -> CustomArtifactRenderSpec:
-    return CustomArtifactRenderSpec.model_validate(
-        {
-            "version": 1,
-            "sections": [
-                {
-                    "key": "overview",
-                    "title": "Overview",
-                    "fields": [
-                        {
-                            "key": "renewal_value",
-                            "label": "Renewal value",
-                            "kind": "currency",
-                            "currency": "USD",
-                            "decimal_places": 0,
-                        },
-                        {
-                            "key": "health",
-                            "label": "Health",
-                            "kind": "status",
-                            "options": [
-                                {"value": "healthy", "label": "Healthy", "tone": "positive"},
-                                {"value": "at_risk", "label": "At risk", "tone": "warning"},
-                            ],
-                        },
-                        {"key": "renewal_date", "label": "Renewal date", "kind": "date"},
-                    ],
-                },
-                {
-                    "key": "recommendation",
-                    "title": "Recommendation",
-                    "description": "Choose the follow-up that should happen next.",
-                    "fields": [
-                        {"key": "risks", "label": "Key risks", "kind": "list"},
-                        {"key": "next_step", "label": "Recommended next step", "kind": "text"},
-                        {
-                            "key": "priority",
-                            "label": "Renewal priority",
-                            "kind": "select",
-                            "helper_text": "Choose the priority that best reflects the follow-up urgency.",
-                            "required": False,
-                            "options": [
-                                {"value": "high", "label": "High priority"},
-                                {"value": "medium", "label": "Medium priority"},
-                                {"value": "low", "label": "Low priority"},
-                            ],
-                        },
-                    ],
-                },
-            ],
-        }
+def _source(*, interpolation: str = "/health") -> str:
+    return (
+        "@surface account-snapshot catalog=basic\n\n"
+        "@root\n"
+        '<Column id="root">\n'
+        f'  <Text id="health">{{{{{interpolation}}}}}</Text>\n'
+        "</Column>"
     )
 
 
-def _example_content() -> dict:
-    return {
-        "renewal_value": 240000,
-        "health": "at_risk",
-        "renewal_date": "2026-10-15",
-        "risks": ["Executive sponsor is unconfirmed."],
-        "next_step": "Schedule a renewal review.",
-        "priority": "high",
-    }
+def test_definition_accepts_strict_basic_catalog_document() -> None:
+    definition = CustomArtifactDefinition.model_validate(
+        {
+            "mdx": {"source": _source(), "catalog_id": "basic"},
+            "example_data": {"health": "healthy"},
+        }
+    )
+
+    assert definition.example_data == {"health": "healthy"}
 
 
-def test_custom_artifact_render_spec_rejects_duplicate_field_keys_across_sections() -> None:
-    with pytest.raises(ValidationError, match="field keys must be unique"):
-        CustomArtifactRenderSpec.model_validate(
-            {
-                "version": 1,
-                "sections": [
-                    {
-                        "key": "summary",
-                        "title": "Summary",
-                        "fields": [{"key": "health", "label": "Health", "kind": "text"}],
-                    },
-                    {
-                        "key": "details",
-                        "title": "Details",
-                        "fields": [{"key": "health", "label": "Account health", "kind": "text"}],
-                    },
-                ],
-            }
+def test_authoring_context_excludes_catalog_availability() -> None:
+    context = CustomArtifactAuthoringContext(label="Renewal", description="Show renewal health.")
+    assert context.model_dump() == {"label": "Renewal", "description": "Show renewal health."}
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        CustomArtifactAuthoringContext(
+            label="Renewal",
+            description="Show renewal health.",
+            available=False,
         )
 
 
-def test_custom_artifact_render_spec_requires_explicit_version() -> None:
-    with pytest.raises(ValidationError, match="version"):
-        CustomArtifactRenderSpec.model_validate(
-            {
-                "sections": [
-                    {
-                        "key": "summary",
-                        "title": "Summary",
-                        "fields": [{"key": "health", "label": "Health", "kind": "text"}],
-                    }
-                ]
-            }
+def test_definition_accepts_trailing_newline_from_multiline_json_source() -> None:
+    definition = CustomArtifactDefinition.model_validate(
+        {
+            "mdx": {"source": f"{_source()}\n", "catalog_id": "basic"},
+            "example_data": {"health": "healthy"},
+        }
+    )
+
+    assert definition.mdx.source.endswith("\n")
+
+
+def test_definition_allows_literal_angle_brackets_in_text() -> None:
+    source = _source().replace("{{/health}}", "A > B and x < 3")
+
+    definition = CustomArtifactDefinition.model_validate(
+        {
+            "mdx": {"source": source, "catalog_id": "basic"},
+            "example_data": {"health": "healthy"},
+        }
+    )
+
+    assert "A > B and x < 3" in definition.mdx.source
+
+
+def test_definition_allows_explicit_null_example_value() -> None:
+    definition = CustomArtifactDefinition.model_validate(
+        {
+            "mdx": {"source": _source(), "catalog_id": "basic"},
+            "example_data": {"health": None},
+        }
+    )
+
+    assert definition.example_data == {"health": None}
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ('@root\n<Text id="root">hello</Text>', "directives"),
+        (_source().replace("@surface account-snapshot", "@surface"), "surface"),
+        (_source().replace("catalog=basic", "catalog=unknown"), "only catalog=basic"),
+        (_source().replace("Text", "Script"), "not in the basic catalog"),
+        (_source().replace('id="health"', 'id="root"'), "duplicated"),
+        (_source(interpolation="/missing"), "missing example data"),
+    ],
+)
+def test_definition_rejects_malformed_or_unresolvable_source(source: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
         )
 
 
-def test_custom_artifact_render_spec_rejects_unknown_currency() -> None:
-    with pytest.raises(ValidationError, match="ISO 4217"):
-        CustomArtifactRenderSpec.model_validate(
-            {
-                "version": 1,
-                "sections": [
-                    {
-                        "key": "overview",
-                        "title": "Overview",
-                        "fields": [
-                            {
-                                "key": "value",
-                                "label": "Value",
-                                "kind": "currency",
-                                "currency": "ZZZ",
-                            }
-                        ],
-                    }
-                ],
-            }
+def test_definition_rejects_noncanonical_interpolation_paths() -> None:
+    for interpolation in ("health", "/health/extra"):
+        with pytest.raises(ValidationError, match="missing example data"):
+            CustomArtifactDefinition.model_validate(
+                {
+                    "mdx": {"source": _source(interpolation=interpolation), "catalog_id": "basic"},
+                    "example_data": {"health": "healthy"},
+                }
+            )
+
+
+def test_definition_rejects_unsupported_components() -> None:
+    source = _source().replace(
+        '  <Text id="health">{{/health}}</Text>',
+        '  <Marker id="marker" />',
+    )
+    with pytest.raises(ValidationError, match="not in the basic catalog"):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
         )
 
 
-def test_custom_artifact_render_spec_rejects_duplicate_option_values() -> None:
-    with pytest.raises(ValidationError, match="option values must be unique"):
-        CustomArtifactRenderSpec.model_validate(
-            {
-                "version": 1,
-                "sections": [
-                    {
-                        "key": "decision",
-                        "title": "Decision",
-                        "fields": [
-                            {
-                                "key": "priority",
-                                "label": "Priority",
-                                "kind": "select",
-                                "options": [
-                                    {"value": "high", "label": "High"},
-                                    {"value": "high", "label": "Urgent"},
-                                ],
-                            }
-                        ],
-                    }
-                ],
-            }
-        )
-
-
-def test_custom_artifact_definition_rejects_catalog_metadata() -> None:
+def test_definition_rejects_unknown_contract_fields() -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         CustomArtifactDefinition.model_validate(
             {
-                "label": "Renewal brief",
-                "render_spec": _render_spec(),
-                "example_content": _example_content(),
+                "mdx": {"source": _source(), "catalog_id": "basic"},
+                "example_data": {"health": "healthy"},
+                "renderer": "client-owned",
             }
         )
 
 
 @pytest.mark.parametrize(
-    ("content", "message"),
+    "example_data",
     [
-        ({"renewal_value": 240000}, "missing"),
-        ({**_example_content(), "owner": "Nora"}, "unknown"),
-        ({**_example_content(), "risks": "Executive sponsor is unconfirmed."}, "list of strings"),
-        ({**_example_content(), "renewal_value": "$240K"}, "finite number"),
-        ({**_example_content(), "health": "unknown"}, "declared option"),
-        ({**_example_content(), "renewal_date": "October 15"}, "YYYY-MM-DD"),
-        ({**_example_content(), "priority": "urgent"}, "declared option"),
+        {"health": "ok", "items": []},
+        {"health": "ok", "items": ["one", "two"]},
+        {"health": "ok", "score": float("inf")},
     ],
 )
-def test_custom_artifact_content_rejects_contract_drift(content: dict, message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        validate_custom_artifact_content(_render_spec(), content)
+def test_definition_rejects_ambiguous_or_non_finite_example_data(example_data: dict) -> None:
+    with pytest.raises(ValidationError):
+        CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": _source(), "catalog_id": "basic"}, "example_data": example_data}
+        )
 
 
-def test_optional_select_accepts_explicit_null() -> None:
-    validate_custom_artifact_content(_render_spec(), {**_example_content(), "priority": None})
-
-
-def test_custom_artifact_teaching_prompt_uses_exact_semantic_contract() -> None:
-    prompt = build_custom_artifact_teaching_prompt(
-        name="renewal_brief",
-        label="Renewal brief",
-        description="Summarize the renewal position and next step.",
-        render_spec=_render_spec(),
-        example_content=_example_content(),
+def test_definition_accepts_multi_item_inline_data() -> None:
+    source = _source().replace(
+        "@root\n",
+        '@data\n{"items":[{"label":"one"},{"label":"two"}]}\n\n@root\n',
     )
 
-    assert "<renewal_brief>" in prompt
-    assert '"risks": [' in prompt
-    assert "`renewal_value` (number rendered as USD currency): Renewal value" in prompt
-    assert "`health` (string; one of `healthy`, `at_risk`): Health" in prompt
-    assert "`priority` (string or null; one of `high`, `medium`, `low`): Renewal priority" in prompt
-    assert "Do not add, omit, rename, or change the type of any field." in prompt
+    definition = CustomArtifactDefinition.model_validate(
+        {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"health": "healthy"}}
+    )
+    assert '"items":[{"label":"one"},{"label":"two"}]' in definition.mdx.source
 
 
-@pytest.mark.asyncio
-async def test_artifact_persistence_rejects_content_that_does_not_match_tenant_render_spec(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _get_artifact(
-        _db,
-        _artifact_type: str,
-        *,
-        include_unavailable: bool = False,
-        include_deleted_renderer: bool = False,
-    ):
-        assert include_unavailable is True
-        assert include_deleted_renderer is True
-        return SimpleNamespace(render_spec=_render_spec().model_dump(mode="json"))
+def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:
+    example = {"health": "healthy", "score": 1, "tags": ["renewal"], "metadata": {"active": True}}
 
-    monkeypatch.setattr(artifact_service, "get_artifact", _get_artifact)
-    monkeypatch.setattr(artifact_service, "get_artifact_default", lambda _artifact_type: None)
+    validate_custom_artifact_runtime_data(
+        example,
+        {"health": "at-risk", "score": 2.5, "tags": ["priority"], "metadata": {"active": False}},
+    )
+    with pytest.raises(ValueError, match="unknown: extra"):
+        validate_custom_artifact_runtime_data(example, {**example, "extra": "no"})
+    with pytest.raises(ValueError, match="score must be a finite number"):
+        validate_custom_artifact_runtime_data(example, {**example, "score": True})
 
-    with pytest.raises(ArtifactContentValidationError, match="does not match"):
-        await artifact_service._validate_content_for_persistence(
-            object(),
-            "renewal_brief",
-            {**_example_content(), "priority": "urgent"},
-        )
+
+def test_legacy_runtime_validation_remains_available() -> None:
+    render_spec = {
+        "version": 1,
+        "sections": [
+            {
+                "key": "summary",
+                "title": "Summary",
+                "fields": [
+                    {"key": "title", "label": "Title", "kind": "text"},
+                    {"key": "amount", "label": "Amount", "kind": "currency", "currency": "USD"},
+                ],
+            }
+        ],
+    }
+
+    validate_legacy_custom_artifact_content(render_spec, {"title": "Renewal", "amount": 42})
+    with pytest.raises(ValueError, match="exactly match"):
+        validate_legacy_custom_artifact_content(render_spec, {"title": "Renewal"})
+
+
+def test_draft_content_contract_rejects_legacy_renderer_shape() -> None:
+    content = {
+        "render_spec": {
+            "version": 1,
+            "sections": [
+                {
+                    "key": "summary",
+                    "title": "Summary",
+                    "fields": [{"key": "title", "label": "Title", "kind": "text"}],
+                }
+            ],
+        },
+        "example_content": {"title": "Renewal"},
+    }
+
+    with pytest.raises(ValidationError):
+        CustomArtifactDraftContent.model_validate(content)
+    with pytest.raises(ValueError):
+        normalize_artifact_content("draft_artifact_renderer", content)
+
+
+def test_draft_summarizer_preserves_legacy_field_count() -> None:
+    from framework.artifacts.summarizers import get_summarizer
+
+    summarize = get_summarizer("draft_artifact_renderer")
+    summary = summarize(
+        {
+            "render_spec": {
+                "version": 1,
+                "sections": [
+                    {
+                        "key": "summary",
+                        "title": "Summary",
+                        "fields": [
+                            {"key": "title", "label": "Title", "kind": "text"},
+                            {"key": "amount", "label": "Amount", "kind": "number"},
+                        ],
+                    }
+                ],
+            },
+            "example_content": {"title": "Renewal", "amount": 42},
+        }
+    )
+
+    assert summary["subtitle"] == "2 fields"

@@ -87,3 +87,11 @@ def test_artifact_models_match_authority_contract() -> None:
     assert AgentArtifacts.__table__.c.assignment_source.nullable is False
     assert str(AgentArtifacts.__table__.c.assignment_source.server_default.arg) == "user"
     assert constraints["check_agent_artifacts_assignment_source"] == ("assignment_source IN ('system_default', 'user')")
+
+
+def test_artifact_definition_json_none_is_stored_as_sql_null() -> None:
+    for column_name in ("render_spec", "example_content", "example_data"):
+        column = ArtifactModel.__table__.c[column_name]
+
+        assert column.nullable is True
+        assert column.type.none_as_null is True

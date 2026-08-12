@@ -546,7 +546,7 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
     assert lookup_artifact_mock.await_args.args[1] == "choice_card"
     assert lookup_artifact_mock.await_args.kwargs == {
         "include_unavailable": True,
-        "include_deleted_renderer": True,
+        "include_archived": True,
     }
     projection = write_action_mock.await_args.kwargs["review_marker_projection"]
     assert projection.artifact_type == "choice_card"

@@ -645,10 +645,15 @@ class TestArtifactDefaults:
 
     def test_active_framework_artifacts_target_main_agent(self):
         missing = sorted(
-            name for name, spec in _by_name().items() if spec.default_agents and "MainAgent" not in spec.default_agents
+            name
+            for name, spec in _by_name().items()
+            if name != "draft_artifact_renderer" and spec.default_agents and "MainAgent" not in spec.default_agents
         )
 
         assert missing == []
+
+    def test_custom_artifact_draft_targets_dedicated_authoring_agent(self):
+        assert _by_name()["draft_artifact_renderer"].default_agents == ["ArtifactAuthorAgent"]
 
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()

@@ -90,10 +90,8 @@ def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_load_artifact_context_spec_reads_retired_custom_renderer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework import artifacts as artifact_catalog
-
     catalog_lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(artifact_catalog, "get_artifact", catalog_lookup)
+    monkeypatch.setattr(artifact_service_module, "get_artifact", catalog_lookup)
     db = object()
 
     result = await artifact_service_module._load_artifact_context_spec(
@@ -106,7 +104,42 @@ async def test_load_artifact_context_spec_reads_retired_custom_renderer(
         db,
         "retired_custom_artifact",
         include_unavailable=True,
-        include_deleted_renderer=True,
+        include_archived=True,
+    )
+
+
+async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = SimpleNamespace(
+        mdx_source='@surface custom catalog=basic\n@root\n<Text id="root">{{/title}}</Text>',
+        example_data={"title": "Example", "score": 1},
+        render_spec=None,
+    )
+    catalog_lookup = AsyncMock(return_value=spec)
+    monkeypatch.setattr(artifact_service_module, "get_artifact", catalog_lookup)
+    db = object()
+
+    valid = await artifact_service_module._validate_content_for_persistence(
+        db,
+        "archived_custom_artifact",
+        {"title": "Current", "score": 2},
+    )
+    assert valid == {"title": "Current", "score": 2}
+
+    with pytest.raises(ArtifactContentValidationError) as exc:
+        await artifact_service_module._validate_content_for_persistence(
+            db,
+            "archived_custom_artifact",
+            {"title": "Current"},
+        )
+    assert "keys must match" in exc.value.errors[0]["msg"]
+
+    catalog_lookup.assert_awaited_with(
+        db,
+        "archived_custom_artifact",
+        include_unavailable=True,
+        include_archived=True,
     )
 
 
@@ -686,6 +719,19 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
     assert db.get_calls == 1
     assert db.verify_calls == [("conv_1", "user_1", "editor")]
     assert db.update_states == [{"active": True}]
+
+
+@pytest.mark.parametrize("artifact_type", ["draft_skill", "draft_tool", "draft_artifact_renderer"])
+async def test_artifact_service_user_state_update_persists_draft_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_type: str,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type=artifact_type)
+    _patch_artifact_service_database(monkeypatch, db)
+
+    await ArtifactService.update_artifact_state_for_user("art_1", {"assigned": True}, "user_1")
+
+    assert db.update_states == [{"assigned": True}]
 
 
 @pytest.mark.parametrize(

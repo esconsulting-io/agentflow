@@ -90,6 +90,25 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "write_file",
     },
     "DefaultSubAgent": _DEFAULT_SUB_AGENT_TOOLS,
+    # ArtifactAuthorAgent is a purpose-built authoring agent. It only needs a
+    # small set of read-only context tools: read the conversation, load
+    # artifact specs and skills, search the web/wiki for reference material,
+    # and recall memory. It MUST NOT receive any tool
+    # that could be misused to "render" the artifact (no html_canvas /
+    # motion_html_canvas / write_file / save_as_file / etc.).
+    "ArtifactAuthorAgent": frozenset(
+        {
+            "get_cached_result",
+            "get_current_conversation_link",
+            "load_artifact_spec",
+            "load_skill",
+            "load_wiki",
+            "read_conversation",
+            "recall_memory",
+            "retrieval",
+            "search_web",
+        }
+    ),
     # The council is an internal tool implementation, not a normal delegated
     # worker. Keep its catalog exactly aligned with its read-only prompt.
     "ModelCouncilAgent": frozenset({"get_url_context", "list_knowledge_bases", "retrieval", "search_web"}),
