@@ -49,10 +49,11 @@ def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
     explicit_schema = {
         "type": "object",
         "properties": {
-            "a": {"type": "string", "description": "First addend"},
-            "b": {"type": "string", "description": "Second addend"},
+            "b": {"type": "string", "description": "Operand B", "minLength": 1},
+            "a": {"type": "string", "description": "Operand A", "minLength": 1},
         },
-        "required": ["a", "b"],
+        "required": ["b", "a"],
+        "additionalProperties": False,
     }
     resolved = resolve_deno_tool_registration(
         name="add_a_number",
@@ -65,13 +66,42 @@ def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
 
 
 @requires_deno
-def test_resolve_deno_tool_registration_rejects_schema_drift() -> None:
-    with pytest.raises(DenoToolRegistrationError, match="args_schema conflicts"):
+def test_resolve_deno_tool_registration_rejects_schema_parameter_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="args_schema"):
         resolve_deno_tool_registration(
             name="add_a_number",
             description="Add two numbers",
             function_code=_ADD_SOURCE,
             args_schema={"type": "object", "properties": {"a": {"type": "number"}}},
+        )
+
+
+@requires_deno
+def test_resolve_deno_tool_registration_rejects_parameter_name_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="properties must match"):
+        resolve_deno_tool_registration(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            args_schema={
+                "type": "object",
+                "properties": {
+                    "first": {"type": "string"},
+                    "b": {"type": "string"},
+                },
+                "required": ["first", "b"],
+            },
+        )
+
+
+@requires_deno
+def test_resolve_deno_tool_registration_rejects_param_order_drift() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="declaration order"):
+        resolve_deno_tool_registration(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            param_names=["b", "a"],
         )
 
 

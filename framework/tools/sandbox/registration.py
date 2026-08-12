@@ -1,4 +1,4 @@
-"""Normalize Path A (SDK/API) Deno tool registration requests."""
+"""Validate SDK/API Deno tool registration requests."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def resolve_deno_tool_registration(
     network_allowlist: list[str] | None = None,
     supports_async: bool = False,
 ) -> ResolvedDenoToolRegistration:
-    """Merge explicit API fields with JSDoc/signature inference for inline Deno tools."""
+    """Resolve explicit API fields against the exported JavaScript function."""
     if sandbox_mode != "deno":
         raise DenoToolRegistrationError(f"Unsupported sandbox_mode {sandbox_mode!r}; use 'deno'")
 
@@ -56,11 +56,16 @@ def resolve_deno_tool_registration(
     if name != inferred.name and name != inferred.export_name:
         raise DenoToolRegistrationError(f"tool name {name!r} does not match exported function {inferred.export_name!r}")
 
-    resolved_param_names = list(param_names or inferred.param_names())
+    inferred_param_names = inferred.param_names()
+    resolved_param_names = list(inferred_param_names if param_names is None else param_names)
+    if resolved_param_names != list(inferred_param_names):
+        raise DenoToolRegistrationError(
+            "param_names must match the JavaScript function parameters in declaration order"
+        )
     inferred_schema = inferred.args_schema()
-    if args_schema is not None and args_schema != inferred_schema:
-        raise DenoToolRegistrationError("args_schema conflicts with the JavaScript function signature")
-    resolved_schema = inferred_schema
+    resolved_schema = inferred_schema if args_schema is None else args_schema
+    if args_schema is not None:
+        _validate_args_schema_contract(args_schema, inferred_schema, inferred_param_names)
 
     api_param_descriptions = dict(param_descriptions or {})
     inferred_param_descriptions = inferred.param_descriptions()
@@ -97,6 +102,26 @@ def _parse_inline_deno_tool(source: str, *, tool_name: str, description: str) ->
         return infer_single_export_from_source(source, tool_name=tool_name, fallback_description=description)
     except JSDocToolParserError as exc:
         raise DenoToolRegistrationError(f"function_code must be valid JavaScript/TypeScript: {exc}") from exc
+
+
+def _validate_args_schema_contract(
+    args_schema: dict[str, Any],
+    inferred_schema: dict[str, Any],
+    parameter_names: tuple[str, ...],
+) -> None:
+    properties = args_schema.get("properties")
+    if not isinstance(properties, dict):
+        raise DenoToolRegistrationError("args_schema must describe the exported function parameters")
+
+    if set(properties) != set(parameter_names):
+        raise DenoToolRegistrationError("args_schema properties must match the JavaScript function parameters")
+
+    required = args_schema.get("required", [])
+    if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
+        raise DenoToolRegistrationError("args_schema required must be a list of parameter names")
+    inferred_required = inferred_schema.get("required", [])
+    if set(required) != set(inferred_required):
+        raise DenoToolRegistrationError("args_schema required parameters must match the JavaScript function signature")
 
 
 __all__ = [

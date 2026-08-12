@@ -19,9 +19,9 @@ question in an assistant message. A brief handoff such as “Once you share that
 
 1. Confirm the tool's trigger, inputs, output, and whether execution should require approval.
 2. Export exactly one function named after the tool. Keep schemas, constants, and helpers unexported; the
-   `args_schema` field carries the JSON Schema separately. Use JSDoc `@description` and `@param` tags for the tool
-   contract, and keep the implementation free of network calls unless the user provides a supported integration
-   requirement.
+   `args_schema` field is the sole source of truth for argument names, types, descriptions, and constraints; do not
+   duplicate the argument contract in JSDoc. Keep the implementation free of network calls unless the user provides
+   a supported integration requirement.
 3. Emit exactly one `draft_tool` artifact. On revision, update the existing artifact by id instead of creating a
    second draft.
 
@@ -30,8 +30,7 @@ question in an assistant message. A brief handoff such as “Once you share that
 - `name` is lowercase snake_case and matches the entry function name.
 - `description` says what the tool does and when the agent should use it.
 - `function_code` is exactly one exported JavaScript/TypeScript function for Deno. Its exported name matches `name`;
-  do not export schema constants or helper functions. Use JSDoc `@description` and `@param` tags so the runtime can
-  derive the argument schema.
+  do not export schema constants or helper functions or duplicate the argument contract in JSDoc.
 - `args_schema` exactly describes the entry function arguments.
 - `tags` and `group` use concise catalog metadata; set `require_approval` when the tool can cause a side effect.
 - `sandbox_mode` is exactly `deno`, and `export_name` matches `name`. Do not invent permission labels such as `read_only` or `workspace_write`.
