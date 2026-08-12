@@ -11,7 +11,13 @@ from framework.extensions.eval_fixture_sets import (
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
 # Internal tools that must reach live conversation/cache storage during fixture eval.
-FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset({"get_cached_result"})
+FIXTURE_EVAL_ALWAYS_LIVE_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_cached_result",
+        "get_current_conversation_link",
+        "search_current_conversation",
+    }
+)
 
 EVAL_LIVE_EXTERNAL_TOOLS: frozenset[str] = frozenset(
     {

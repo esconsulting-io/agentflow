@@ -588,6 +588,15 @@ the descriptor module side-effect-free: migration discovery imports descriptors
 but never invokes `register()`, so it cannot install fixture packs or execute
 their hooks.
 
+Fixture-backed tool calls fail closed when a world does not define the requested
+tool; they never fall through to the concrete implementation. This matters for
+conversation tools: `read_conversation` reads an authorized production
+conversation by ID, while fixture worlds may return synthetic IDs from
+`search_past_conversations`. Do not classify `read_conversation` as an
+always-live fixture tool. A fixture pack that needs deterministic drill-down
+must add an explicit `read_conversation` interaction with synthetic content;
+otherwise the unknown-tool error is the intended contract.
+
 ### Extension database migrations
 
 An extension contributes only a packaged Alembic `versions/` directory. AgentFlow

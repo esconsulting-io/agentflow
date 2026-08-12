@@ -125,6 +125,88 @@ async def test_get_cached_result_still_runs_live_during_fixture_eval():
 
 
 @pytest.mark.asyncio
+async def test_search_current_conversation_still_runs_live_during_fixture_eval():
+    called = False
+
+    async def live_search_current_conversation(query: str) -> str:
+        nonlocal called
+        called = True
+        return f"live context for {query}"
+
+    tool = Tool(
+        name="search_current_conversation",
+        description="test",
+        func=live_search_current_conversation,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-current-conversation-search",
+        input={"query": "Globex"},
+    )
+
+    assert called is True
+    assert events[1].content == "live context for Globex"
+
+
+@pytest.mark.asyncio
+async def test_current_conversation_link_still_runs_live_during_fixture_eval():
+    called = False
+
+    async def live_get_current_conversation_link(label: str) -> dict[str, str]:
+        nonlocal called
+        called = True
+        return {"label": label, "source": "live"}
+
+    tool = Tool(
+        name="get_current_conversation_link",
+        description="test",
+        func=live_get_current_conversation_link,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-current-conversation-link",
+        input={"label": "Open conversation"},
+    )
+
+    assert called is True
+    assert events[1].content == {"label": "Open conversation", "source": "live"}
+
+
+@pytest.mark.asyncio
+async def test_read_conversation_does_not_route_synthetic_fixture_ids_to_live_storage():
+    called = False
+
+    async def live_read_conversation(
+        target_conversation_id: str,
+        from_seq: int | None = None,
+        limit: int = 50,
+    ) -> str:
+        nonlocal called
+        called = True
+        return f"live conversation {target_conversation_id}"
+
+    tool = Tool(
+        name="read_conversation",
+        description="test",
+        func=live_read_conversation,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="core"),
+        conversation_id="core-read-conversation",
+        input={"target_conversation_id": "conv-adams-001"},
+    )
+
+    assert called is False
+    assert events[-1].content["error_type"] == "EVAL_FIXTURE_UNKNOWN_TOOL"
+
+
+@pytest.mark.asyncio
 async def test_misdirection_fixture_set_stubs_live_external_research_tools():
     called = False
 

@@ -211,6 +211,9 @@ two reversible steps:
 Saturation is intentionally handled before SQLAlchemy checkout: admission waits only
 `DB_ADMISSION_TIMEOUT_SECONDS`, then the API returns a retryable `503` instead of inheriting the 30-second
 `DB_POOL_TIMEOUT`. Do not set the admission limits above physical pool capacity; doing so reintroduces QueuePool waits.
+This managed-registry rollout is the operational follow-up for concurrent-evaluation
+`QueuePool limit ... connection timed out` failures; it must be enabled in the
+deployment environment because the source default remains disabled for rollback safety.
 Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service restart, or an ordinary image rollback.
 Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
 a separate capacity decision.
