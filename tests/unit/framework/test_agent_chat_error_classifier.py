@@ -1,4 +1,5 @@
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
+from framework.llm.litellm_service import LLMProtocolError
 from framework.services.agent_chat_error_classifier import (
     classify_agent_chat_error,
     enrich_error_info,
@@ -37,6 +38,25 @@ def test_classifies_litellm_provider_rate_limit_with_provider_metadata() -> None
         "provider": "openai",
         "model": "openai/gpt-5",
         "request_id": "root_call_123",
+    }
+
+
+def test_classifies_responses_provider_credit_failure_from_protocol_metadata() -> None:
+    exc = LLMProtocolError(
+        "Responses stream ended with provider failure event",
+        provider_error_type="insufficient_quota",
+        provider_error_code="credit_balance_exhausted",
+        model="openai/gpt-5",
+    )
+
+    result = classify_agent_chat_error(exc=exc)
+
+    assert result == {
+        "error_source": "provider",
+        "error_category": "provider_payment_required",
+        "retryable": False,
+        "provider": "openai",
+        "model": "openai/gpt-5",
     }
 
 

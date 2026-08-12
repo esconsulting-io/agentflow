@@ -452,6 +452,43 @@ class TestStreamAdapter:
             async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
                 pass
 
+    @pytest.mark.parametrize(
+        "failure_event",
+        [
+            SimpleNamespace(
+                type="error",
+                error=SimpleNamespace(
+                    type="insufficient_quota",
+                    code="credit_balance_exhausted",
+                    message="You have no credits remaining.",
+                ),
+            ),
+            SimpleNamespace(
+                type="response.failed",
+                response=SimpleNamespace(
+                    error=SimpleNamespace(
+                        type="insufficient_quota",
+                        code="credit_balance_exhausted",
+                        message="You have no credits remaining.",
+                    ),
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_response_credit_failure_preserves_provider_classification_metadata(self, failure_event):
+        async def fake_stream():
+            yield failure_event
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError) as exc_info:
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
+
+        assert exc_info.value.provider_error_type == "insufficient_quota"
+        assert exc_info.value.provider_error_code == "credit_balance_exhausted"
+        assert exc_info.value.model == "openai/gpt-5.4"
+
     @pytest.mark.asyncio
     async def test_single_content_part_has_no_extra_separator(self):
         """A single content part (the common case) produces no separator."""

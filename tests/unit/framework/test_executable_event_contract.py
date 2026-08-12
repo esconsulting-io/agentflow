@@ -13,6 +13,7 @@ from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
 from framework.database.base import ConversationPartData
 from framework.exceptions import ToolError, ToolExecutionError
+from framework.llm.litellm_service import LLMProtocolError
 from framework.models import executable as executable_module
 from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
@@ -286,8 +287,49 @@ class _OpenRouterPaymentFailingAgent(Executable):
         yield  # pragma: no cover
 
 
+class _ResponsesQuotaFailingAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, _context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise LLMProtocolError(
+            "Responses stream ended with provider failure event",
+            provider_error_type="insufficient_quota",
+            provider_error_code="credit_balance_exhausted",
+            model="openai/gpt-5",
+        )
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    ("agent_class", "call_id", "conversation_id", "provider", "model"),
+    [
+        pytest.param(
+            _OpenRouterPaymentFailingAgent,
+            "root_call_402",
+            "conv_402",
+            "openrouter",
+            "openrouter/moonshotai/kimi-k3",
+            id="openrouter-402",
+        ),
+        pytest.param(
+            _ResponsesQuotaFailingAgent,
+            "root_call_quota",
+            "conv_quota",
+            "openai",
+            "openai/gpt-5",
+            id="responses-credit-balance-exhausted",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(monkeypatch):
+async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
+    monkeypatch,
+    agent_class,
+    call_id,
+    conversation_id,
+    provider,
+    model,
+):
     record_agent_text_segment = AsyncMock()
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.record_agent_text_segment",
@@ -304,10 +346,10 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
 
     events = [
         event
-        async for event in _OpenRouterPaymentFailingAgent(name="payment_failure").run(
+        async for event in agent_class(name="payment_failure").run(
             "hello",
-            call_id="root_call_402",
-            conversation_id="conv_402",
+            call_id=call_id,
+            conversation_id=conversation_id,
         )
     ]
 
@@ -315,9 +357,9 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
         "error_source": "provider",
         "error_category": "provider_payment_required",
         "retryable": False,
-        "provider": "openrouter",
-        "model": "openrouter/moonshotai/kimi-k3",
-        "request_id": "root_call_402",
+        "provider": provider,
+        "model": model,
+        "request_id": call_id,
     }
     error_content = next(event.content for event in events if event.type == EventType.ERROR)
     assert expected_classification.items() <= error_content.items()
@@ -327,7 +369,7 @@ async def test_openrouter_payment_error_reaches_stream_and_reopened_timeline(mon
     assistant = TimelineBuilder(
         [
             ConversationPartData(
-                id="agent_error_402",
+                id=f"agent_error_{call_id}",
                 conversation_id=persisted["conversation_id"],
                 part_type="agent_text",
                 seq=persisted["seq"],

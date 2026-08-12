@@ -542,6 +542,19 @@ def _diagnostic_span(
 class LLMProtocolError(RuntimeError):
     """Raised when provider data violates AgentFlow's LLM response channel contract."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider_error_type: str | None = None,
+        provider_error_code: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.provider_error_type = provider_error_type
+        self.provider_error_code = provider_error_code
+        self.model = model
+
 
 def _redact_provider_diagnostic(error: BaseException | str) -> str:
     return redact_text(str(error))
@@ -561,6 +574,19 @@ def _object_to_mapping(value: Any) -> dict[str, Any]:
     if hasattr(value, "__dict__"):
         return dict(value.__dict__)
     return {}
+
+
+def _responses_provider_failure_fields(event: Any) -> tuple[str | None, str | None]:
+    error = _object_to_mapping(getattr(event, "error", None))
+    if not error:
+        response = _object_to_mapping(getattr(event, "response", None))
+        error = _object_to_mapping(response.get("error"))
+    error_type = error.get("type")
+    error_code = error.get("code")
+    return (
+        error_type if isinstance(error_type, str) else None,
+        error_code if isinstance(error_code, str) else None,
+    )
 
 
 def _event_diagnostic(event: Any, *, max_chars: int = 800) -> str:
@@ -6323,9 +6349,13 @@ class LiteLLMService:
                 if resp:
                     self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
                 _record_terminal_trace()
+                provider_error_type, provider_error_code = _responses_provider_failure_fields(event)
                 raise LLMProtocolError(
                     f"Responses stream ended with provider failure event (event_type={et!r}, "
-                    f"event={_event_diagnostic(event)})"
+                    f"event={_event_diagnostic(event)})",
+                    provider_error_type=provider_error_type,
+                    provider_error_code=provider_error_code,
+                    model=model,
                 )
             elif et in _RESPONSES_IGNORED_EVENT_TYPES:
                 continue
