@@ -12,6 +12,7 @@ from framework.database.base import CONVERSATION_ORIGIN_TYPES, SLACK_THREAD_ORIG
 from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
+    SlackAppNotConfiguredError,
     SlackAppSettings,
     SlackInstallationDisabledError,
     SlackInstallationNotFoundError,
@@ -29,6 +30,15 @@ from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.mark.asyncio
+async def test_get_slack_app_credentials_uses_typed_not_configured_error() -> None:
+    service = SlackIntegrationService()
+    service._get_slack_app_row = AsyncMock(return_value=None)
+
+    with pytest.raises(SlackAppNotConfiguredError, match="Slack app credentials are not configured"):
+        await service.get_app_credentials(tenant_id="tenant-a")
 
 
 def test_slack_token_encryption_round_trips_without_plaintext(monkeypatch: pytest.MonkeyPatch) -> None:

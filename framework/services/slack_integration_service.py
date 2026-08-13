@@ -183,6 +183,10 @@ class SlackOAuthRedirectUriError(ValueError):
     """Raised when a supplied Slack OAuth redirect URI is not allowed."""
 
 
+class SlackAppNotConfiguredError(ValueError):
+    """Raised when a tenant has not configured the optional native Slack app."""
+
+
 class SlackInstallationNotFoundError(SlackIntegrationError):
     """Raised when the tenant has no matching Slack workspace installation."""
 
@@ -564,11 +568,11 @@ class SlackIntegrationService:
     async def get_app_credentials(self, *, tenant_id: str) -> SlackAppCredentials:
         row = await self._get_slack_app_row(tenant_id)
         if row is None:
-            raise ValueError("Slack app credentials are not configured for this tenant.")
+            raise SlackAppNotConfiguredError("Slack app credentials are not configured for this tenant.")
         encrypted_credentials = _credentials_dict(row.encrypted_credentials)
         missing = [field_id for field_id in _SLACK_APP_REQUIRED_FIELDS if field_id not in encrypted_credentials]
         if missing:
-            raise ValueError("Slack app credentials are not configured for this tenant.")
+            raise SlackAppNotConfiguredError("Slack app credentials are not configured for this tenant.")
 
         client_id = self._decrypt_required_integration_field(encrypted_credentials, SLACK_CLIENT_ID_FIELD)
         client_secret = self._decrypt_required_integration_field(encrypted_credentials, SLACK_CLIENT_SECRET_FIELD)

@@ -19,6 +19,7 @@ from config.settings import settings
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services.slack_integration_service import (
+    SlackAppNotConfiguredError,
     SlackIntegrationError,
     SlackIntegrationService,
     get_slack_integration_service,
@@ -33,7 +34,11 @@ logger = get_logger()
 
 
 class SlackSocketTenantConfigError(RuntimeError):
-    """Raised when a tenant cannot start Socket Mode because its app config is incomplete."""
+    """Raised when configured Slack Socket Mode state is invalid."""
+
+
+class SlackSocketTenantDormantError(RuntimeError):
+    """Raised when a tenant has not enabled the optional Slack Socket Mode integration."""
 
 
 @dataclass(frozen=True)
@@ -53,7 +58,7 @@ def _resolve_app_token(*, tenant_id: str, tenant_app_token: str | None) -> str:
     app_token = tenant_app_token.strip() if isinstance(tenant_app_token, str) else ""
     if app_token:
         return app_token
-    raise SlackSocketTenantConfigError(f"Slack Socket Mode app token is not configured for tenant {tenant_id!r}.")
+    raise SlackSocketTenantDormantError(f"Slack Socket Mode app token is not configured for tenant {tenant_id!r}.")
 
 
 def _resolve_bot_token(*, tenant_id: str, slack_team_id: str, bot_token: str | None) -> str:
@@ -75,15 +80,17 @@ async def _load_tenant_socket_tokens(
             app_credentials = await integration_service.get_app_credentials(tenant_id=tenant_id)
             installations = await integration_service.list_installations(tenant_id=tenant_id, include_disabled=False)
             if not installations:
-                raise SlackSocketTenantConfigError(f"Slack app is not installed for tenant {tenant_id!r}.")
+                raise SlackSocketTenantDormantError(f"Slack app is not installed for tenant {tenant_id!r}.")
             installation = installations[0]
             slack_team_id = str(installation.slack_team_id)
             installation_tokens = await integration_service.get_installation_tokens(
                 tenant_id=tenant_id,
                 slack_team_id=slack_team_id,
             )
-    except SlackSocketTenantConfigError:
+    except (SlackSocketTenantConfigError, SlackSocketTenantDormantError):
         raise
+    except SlackAppNotConfiguredError as exc:
+        raise SlackSocketTenantDormantError(str(exc)) from exc
     except (SlackIntegrationError, RuntimeError, ValueError) as exc:
         raise SlackSocketTenantConfigError(str(exc)) from exc
     return SlackSocketTenantTokens(
@@ -104,6 +111,8 @@ async def _run_tenant_socket_worker(
     dispatcher: SlackHttpDispatcher,
 ) -> None:
     retry_delay = max(1, settings.SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS)
+    dormant_retry_delay = max(1, settings.SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS)
+    last_dormant_reason: str | None = None
 
     async def handle_turn(turn: SlackTurn) -> None:
         await dispatcher.dispatch_turn(
@@ -122,6 +131,7 @@ async def _run_tenant_socket_worker(
                 tenant_id=tenant_id,
                 integration_service=integration_service,
             )
+            last_dormant_reason = None
             logger.info(
                 "Starting tenant Slack Socket Mode connection",
                 event="slack_socket_worker_tenant_start",
@@ -136,13 +146,26 @@ async def _run_tenant_socket_worker(
             )
         except asyncio.CancelledError:
             raise
+        except SlackSocketTenantDormantError as exc:
+            reason = str(exc)
+            if reason != last_dormant_reason:
+                logger.info(
+                    "Slack Socket Mode is dormant for tenant",
+                    event="slack_socket_worker_tenant_dormant",
+                    data={"tenant_id": tenant_id, "reason": reason},
+                )
+                last_dormant_reason = reason
+            await asyncio.sleep(dormant_retry_delay)
+            continue
         except SlackSocketTenantConfigError as exc:
+            last_dormant_reason = None
             logger.warning(
                 "Slack Socket Mode tenant configuration is incomplete; retrying",
                 event="slack_socket_worker_tenant_config_missing",
                 data={"tenant_id": tenant_id, "reason": str(exc), "retry_delay_seconds": retry_delay},
             )
         except Exception as exc:
+            last_dormant_reason = None
             logger.exception(
                 "Slack Socket Mode tenant worker failed; retrying",
                 event="slack_socket_worker_tenant_failed",
