@@ -33,7 +33,7 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import escape_context_body, wrap_system_context
 from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
@@ -294,7 +294,7 @@ def _summarize_replayed_enrichment_omission(
 
     kb_results = enrichment_data.get("kb_results")
     if isinstance(kb_results, dict):
-        kb_ids = [str(kb_id) for kb_id in kb_results.get("kb_ids", []) if kb_id]
+        kb_ids = [escape_context_body(str(kb_id)) for kb_id in kb_results.get("kb_ids", []) if kb_id]
         total = kb_results.get("total")
         included = kb_results.get("included")
         details = []
@@ -325,7 +325,7 @@ def _summarize_replayed_enrichment_omission(
             if file_type:
                 parts.append(f"file_type={file_type}")
             if parts:
-                rendered_attachments.append("; ".join(str(part) for part in parts))
+                rendered_attachments.append("; ".join(escape_context_body(str(part)) for part in parts))
         if rendered_attachments:
             lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
         else:
@@ -352,7 +352,7 @@ def _summarize_replayed_enrichment_omission(
             if name:
                 parts.append(f"name={name}")
             if parts:
-                rendered_entities.append("; ".join(str(part) for part in parts))
+                rendered_entities.append("; ".join(escape_context_body(str(part)) for part in parts))
         if rendered_entities:
             lines.append(
                 f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."

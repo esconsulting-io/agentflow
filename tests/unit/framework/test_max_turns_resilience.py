@@ -2975,3 +2975,43 @@ async def test_forced_final_fallback_does_not_double_persist_for_sub_agent(monke
         f"the fallback answer appears {len(assistant_turns)} times in conversation_history. "
         f"History: {context.conversation_history!r}"
     )
+
+
+@pytest.mark.parametrize(
+    ("invocation_mode", "expected_phrase", "forbidden_phrase"),
+    [
+        (AgentInvocationMode.DIRECT, "Deliver your answer to the user now", "reply to the parent agent"),
+        (AgentInvocationMode.DELEGATED, "Deliver your reply to the parent agent now", "answer to the user"),
+    ],
+    ids=["direct", "delegated"],
+)
+@pytest.mark.asyncio
+async def test_forced_final_steering_text_matches_invocation_mode(
+    monkeypatch,
+    captured_persist,
+    invocation_mode,
+    expected_phrase,
+    forbidden_phrase,
+):
+    agent = Agent(name="SteeringAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+    run_state.request_context = RuntimeContext(agent_invocation_mode=invocation_mode)
+    steering_contents: list[str] = []
+
+    async def _final_turn(self, context, *, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        steering_contents.extend(
+            message["content"] for message in context.conversation_history if message.get("role") == MessageRole.SYSTEM
+        )
+        yield None, _chat_turn_result(context, "wrapped up")
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _final_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert [event for event in events if event.type == EventType.ERROR] == []
+    assert len(steering_contents) == 1
+    steering = steering_contents[0]
+    assert steering.startswith("Your tool-calling budget is exhausted.")
+    assert expected_phrase in steering
+    assert forbidden_phrase not in steering

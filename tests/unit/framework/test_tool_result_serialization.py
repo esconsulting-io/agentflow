@@ -86,10 +86,12 @@ def test_tool_history_serialization_truncates_oversized_success_result(monkeypat
     assert decoded["tool_result_schema_version"] == 1
     assert decoded["tool_result_truncated"] is True
     assert decoded["tool_name"] == "oversized_fixture"
+    # get_cached_result's schema is extra="forbid" with a single cache_id
+    # parameter, so the hint must name exactly the keys a model can replay.
     assert decoded["retrieval"] == {
         "tool": "get_cached_result",
         "source": "tool_response",
-        "tool_call_id": "call_oversized_fixture",
+        "cache_id": "call_oversized_fixture",
     }
     assert decoded["preview"]["next_page"] == "cursor_2"
     assert decoded["preview"]["records"]["total_items"] == 100
@@ -179,7 +181,7 @@ def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
     assert decoded["tool_name"] == "oversized_error_fixture"
     assert decoded["preview"]["error_type"] == "ToolError"
     assert len(decoded["preview"]["error_message"]) < 500
-    assert decoded["retrieval"]["tool_call_id"] == "call_oversized_error_fixture"
+    assert decoded["retrieval"]["cache_id"] == "call_oversized_error_fixture"
 
 
 def test_compact_error_serialization_redacts_secrets():

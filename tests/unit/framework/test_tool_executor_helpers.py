@@ -2441,7 +2441,7 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
     assert live_payload["retrieval"] == {
         "tool": "get_cached_result",
         "source": response_part_type_for_kind("tool"),
-        "tool_call_id": "call_1",
+        "cache_id": "call_1",
     }
 
 
@@ -2500,7 +2500,7 @@ async def test_live_sub_agent_oversized_string_has_complete_or_error_retrieval_h
     assert live_payload["retrieval"] == {
         "tool": "get_cached_result",
         "source": response_part_type_for_kind("sub_agent"),
-        "tool_call_id": "call_subagent",
+        "cache_id": "call_subagent",
     }
     assert exc_info.value.error_type == "CachedResultTooLarge"
     assert exc_info.value.is_retryable is False

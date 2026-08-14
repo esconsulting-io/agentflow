@@ -98,6 +98,7 @@ from framework.prompts.user_memory_snapshot import (
     USER_MEMORY_SNAPSHOT_METADATA_KEY,
     USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
     memory_policy_scope_key,
+    refreshed_user_memory_snapshot_metadata,
     rendered_user_memory_snapshot_metadata,
 )
 from framework.prompts.user_templates import (
@@ -442,9 +443,15 @@ def _conversation_start_prompt_snapshot_metadata(
         _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[USER_MEMORY_SNAPSHOT_METADATA_KEY]
     )
     rendered_memory_metadata = rendered_user_memory_snapshot_metadata()
-    if (
-        not _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata)
-        and isinstance(memory_snapshot, str)
+    if _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata):
+        # This turn rendered memory deltas against the pinned snapshot: advance
+        # the pin so those facts live in the snapshot and stop re-rendering as
+        # deltas (and re-persisting into replay input) on every later turn.
+        refreshed_memory_metadata = refreshed_user_memory_snapshot_metadata()
+        if refreshed_memory_metadata:
+            metadata.update(refreshed_memory_metadata)
+    elif (
+        isinstance(memory_snapshot, str)
         and memory_snapshot
         and memory_snapshot == memory_snapshot.strip()
         and rendered_memory_metadata

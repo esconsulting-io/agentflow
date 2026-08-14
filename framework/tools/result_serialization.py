@@ -186,13 +186,14 @@ def _retrieval_hint_for_history(
         raise ValueError(_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR)
     if not include_retrieval_hint or not tool_call_id or retrieval_source is None:
         return None
-    # get_cached_result resolves tool_call_id from persisted execution response output_data;
-    # live callers that expose the hint before the async outbox applies must
-    # ensure missing rows produce a retryable response instead of a hard failure.
+    # get_cached_result's only parameter is cache_id; it resolves a tool_call_id
+    # value from persisted execution response output_data. Live callers that
+    # expose the hint before the async outbox applies must ensure missing rows
+    # produce a retryable response instead of a hard failure.
     return {
         "tool": "get_cached_result",
         "source": validate_retrieval_source(retrieval_source),
-        "tool_call_id": tool_call_id,
+        "cache_id": tool_call_id,
     }
 
 

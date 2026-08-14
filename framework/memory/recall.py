@@ -65,9 +65,13 @@ def build_archival_memory_block(recall_items: list[dict[str, Any]]) -> str | Non
     """Render recalled archival memories for the agent prompt."""
     if not recall_items:
         return None
-    from framework.prompts.system_context import named_context_block
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
 
-    return named_context_block("archival_memory", "\n".join(item["content"] for item in recall_items))
+    body = data_provenance_disclosure(
+        "\n".join(item["content"] for item in recall_items),
+        source="recalled memory",
+    )
+    return named_context_block("archival_memory", body)
 
 
 def build_archival_recall_metadata(

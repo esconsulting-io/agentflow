@@ -879,7 +879,7 @@ def _add_memory_recall_to_turn(
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
-    from framework.prompts.system_context import named_context_block
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
     from tools.conversations._render import count_rendered_conversations
 
     if archival_matches:
@@ -896,7 +896,12 @@ def _add_memory_recall_to_turn(
         assert archival_recall_metadata is not None
         user_turn_metadata.update(archival_recall_metadata)
     if conversation_recall_body:
-        prompt_reminders.append(named_context_block("past_conversations", conversation_recall_body))
+        prompt_reminders.append(
+            named_context_block(
+                "past_conversations",
+                data_provenance_disclosure(conversation_recall_body, source="recalled conversation content"),
+            )
+        )
         if user_turn_metadata is None:
             user_turn_metadata = {}
         user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}

@@ -404,9 +404,17 @@ async def select_archival_candidates(
     )
 
 
-def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
-    """Render memory rows as a compact prompt list."""
+def format_memory_contents_with_rows(
+    memories: list[MemoryData], *, max_chars: int | None = None
+) -> tuple[str, list[MemoryData]]:
+    """Render memory rows as a compact prompt list, returning the rows included.
+
+    The included rows are the ones whose complete content appears in the
+    rendered text. A partially rendered first row is a preview only and is not
+    safe to use as a snapshot anchor.
+    """
     lines: list[str] = []
+    included: list[MemoryData] = []
     used_chars = 0
     for memory in memories:
         content = memory.content.strip()
@@ -419,7 +427,14 @@ def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None 
                 break
             used_chars += separator_chars + len(line)
         lines.append(line)
-    return "\n".join(lines)
+        included.append(memory)
+    return "\n".join(lines), included
+
+
+def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
+    """Render memory rows as a compact prompt list."""
+    rendered, _included = format_memory_contents_with_rows(memories, max_chars=max_chars)
+    return rendered
 
 
 async def apply_memory_operations(

@@ -203,6 +203,27 @@ def _stream_diagnostics_metadata(
     return dataclasses.replace(metadata, additional_data=additional_data)
 
 
+def _forced_final_wrap_up_directive(
+    response_format: dict[str, Any] | None,
+    invocation_mode: AgentInvocationMode | None,
+) -> str:
+    if response_format is not None:
+        return (
+            "Return only one JSON object that satisfies the requested response_format, using the work completed so far."
+        )
+    if invocation_mode is AgentInvocationMode.DELEGATED:
+        return (
+            "Deliver your reply to the parent agent now, in plain prose, from the work completed so far: "
+            "state what was completed, what was not, any side effects already performed, and the exact next step."
+        )
+    return (
+        "Deliver your answer to the user now, in plain prose, from the work completed "
+        "so far. Be explicit about completeness: state what was finished and verified, "
+        "and if any part of the request was not completed, say so plainly and name the "
+        "concrete next step — do not present partial results as a complete answer."
+    )
+
+
 def _empty_response_retry_backoff(attempt: int) -> float:
     return 0.25 * attempt
 
@@ -5086,16 +5107,9 @@ class Agent(PromptMixin, Executable):
             "role": MessageRole.SYSTEM,
             "content": (
                 "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
-                + (
-                    "Return only one JSON object that satisfies the requested response_format, "
-                    "using the work completed so far."
-                    if response_format is not None
-                    else (
-                        "Deliver your answer to the user now, in plain prose, from the work completed "
-                        "so far. Be explicit about completeness: state what was finished and verified, "
-                        "and if any part of the request was not completed, say so plainly and name the "
-                        "concrete next step — do not present partial results as a complete answer."
-                    )
+                + _forced_final_wrap_up_directive(
+                    response_format,
+                    run_state.request_context.agent_invocation_mode,
                 )
             ),
         }

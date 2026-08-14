@@ -767,6 +767,44 @@ async def test_persist_conversation_start_prompt_snapshots_does_not_replace_exis
 
 
 @pytest.mark.asyncio
+async def test_persist_conversation_start_prompt_snapshots_advances_pin_after_delta_render(monkeypatch):
+    captured: dict[str, object] = {}
+    ensure_request_cache()["user_memory_snapshot_refreshed_metadata"] = {
+        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored + delta</user_memory>",
+        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
+        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
+    }
+
+    async def fake_update_conversation(conversation_id, **kwargs):
+        captured["conversation_id"] = conversation_id
+        captured.update(kwargs)
+
+    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
+
+    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
+        conversation_metadata={
+            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>",
+            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
+            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
+        },
+        context_blocks_snapshot={
+            "user_memory": "<user_memory>Stored</user_memory>",
+        },
+    )
+
+    await chat_preparation._persist_conversation_start_prompt_snapshots(
+        conversation_id="conv-1",
+        metadata=metadata,
+    )
+
+    assert captured["metadata"] == {
+        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored + delta</user_memory>",
+        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
+        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
+    }
+
+
+@pytest.mark.asyncio
 async def test_persist_conversation_start_prompt_snapshots_repairs_incomplete_existing_memory(monkeypatch):
     captured: dict[str, object] = {}
     ensure_request_cache()["user_memory_snapshot_metadata"] = {
