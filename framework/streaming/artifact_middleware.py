@@ -13,7 +13,7 @@ Two categories of tags are handled:
    markers.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
-   Unbuffered UI tags (tables/charts/meetings) pass through
+   Unbuffered UI tags (tables/charts) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
 
@@ -51,8 +51,7 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactPresentationContractError, ArtifactService
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
-    UI_COMPONENT_TAGS as _UI_COMPONENT_TAGS,
-    UNBUFFERED_UI_COMPONENT_TAGS,
+    get_all_buffered_tags,
     get_artifact_types,
     get_streaming_artifact_types,
     parse_artifact_xml,
@@ -105,7 +104,7 @@ def _get_buffered_tags() -> set[str]:
     key = _tenant_cache_key()
     cached = _buffered_tags_cache.get(key)
     if cached is None:
-        cached = (get_artifact_types() | _UI_COMPONENT_TAGS) - UNBUFFERED_UI_COMPONENT_TAGS
+        cached = get_all_buffered_tags()
         _buffered_tags_cache[key] = cached
     return cached
 
@@ -187,7 +186,7 @@ PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
 ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
 
 # Self-closing tags with a cache ref attribute, e.g.
-# ``<meetings ref="cr_abc123def456" />`` (the prompt requires self-closing).
+# ``<artifact_type ref="cr_abc123def456" />``.
 CACHE_REF_TAG_PATTERN = re.compile(
     r"<(\w+)"  # group 1: tag name
     r"((?:\s+[^>]*?)?)"  # group 2: all attributes (optional)
@@ -577,8 +576,7 @@ class ArtifactMiddleware:
         normal artifact/UI component.
 
         ``<table ref="cr_abc" />``                      → ``<table data='[...]' />``
-        ``<meetings ref="cr_abc" />``                   → ``<meetings>[...]</meetings>``
-        ``<calendar ref="cr_abc" />``                   → ``<calendar>[...]</calendar>``
+        ``<artifact_type ref="cr_abc" />``              → ``<artifact_type>[...]</artifact_type>``
         ``<account_activity_timeline ref="cr_abc" />``
             → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """

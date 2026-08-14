@@ -151,6 +151,9 @@ class ArtifactDefault:
     # Synchronous, artifact-owned transform from a cached tool result into the
     # artifact's canonical content shape. Cache lookup remains middleware-owned.
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None
+    # XML attributes explicitly declared as part of the artifact content
+    # contract. Other tag attributes remain transport metadata.
+    content_attributes: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def id(self) -> str:

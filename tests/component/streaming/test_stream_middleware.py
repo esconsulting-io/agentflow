@@ -7,7 +7,7 @@ buffered UI loading shells, and raw passthrough UI tags for the frontend.
 
 Tests cover:
 1. Artifact tags (report and transient generic test types) - DB-backed
-2. UI Component tags (meetings, charts, etc.) - transient buffering
+2. UI Component tags (extension-owned and core charts) - transient buffering
 3. Self-closing tags (table, sparkline, badge, charts)
 4. Edge cases (partial tags, buffer limits, malformed XML)
 """
@@ -25,6 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 import pytest
 
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
+from framework.extensions import register_extension_streaming_tags
+from framework.extensions.contributions import extension_contribution_registry
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
     PARTIAL_TAG_PATTERN,
@@ -36,6 +38,7 @@ from framework.streaming.artifact_middleware import (
 from framework.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     UNBUFFERED_UI_COMPONENT_TAGS,
+    get_all_buffered_tags,
     invalidate_artifact_type_caches,
 )
 
@@ -186,7 +189,7 @@ class TestPatternMatching:
     def test_partial_tag_pattern(self):
         """Test PARTIAL_TAG_PATTERN matches incomplete tags at end."""
         test_cases = [
-            ("some text <meet", "<meet"),
+            ("some text <customer", "<customer"),
             ("content <draft_", "<draft_"),
             ("text <", "<"),
         ]
@@ -568,6 +571,37 @@ class TestUIComponentBuffering:
         result3 = await middleware.process_chunk("</task_list>")
         assert result3 == '[{"title":"Step 1"}]</task_list>'
         assert result1 + result2 + result3 == '<task_list>[{"title":"Step 1"}]</task_list>'
+
+    @pytest.mark.asyncio
+    async def test_extension_buffered_tag_uses_registered_stream_contract(self, middleware):
+        snapshot = extension_contribution_registry.snapshot()
+        try:
+            register_extension_streaming_tags("test.ui", buffered_tags=("customer_card",))
+            invalidate_artifact_type_caches()
+
+            result1 = await middleware.process_chunk("Before <customer_card>")
+            result2 = await middleware.process_chunk('{"title":"Account"}')
+            result3 = await middleware.process_chunk("</customer_card> after")
+
+            assert result1 == "Before <customer_card>"
+            assert result2 == ""
+            assert result3 == '{"title":"Account"}</customer_card> after'
+        finally:
+            extension_contribution_registry.restore(snapshot)
+            invalidate_artifact_type_caches()
+
+    def test_extension_tag_cannot_shadow_an_artifact_type(self):
+        snapshot = extension_contribution_registry.snapshot()
+        artifact_type = "streaming_collision_artifact"
+        try:
+            _register_test_artifact(artifact_type)
+            register_extension_streaming_tags("test.ui", unbuffered_tags=(artifact_type,))
+
+            with pytest.raises(ValueError, match="reserved tags"):
+                get_all_buffered_tags()
+        finally:
+            extension_contribution_registry.restore(snapshot)
+            _unregister_test_artifact(artifact_type)
 
     @pytest.mark.asyncio
     async def test_highlight_tag_buffered(self, middleware):
@@ -2090,15 +2124,22 @@ class TestUnbufferedStreamingTags:
         assert result2 == chunk2
 
     @pytest.mark.asyncio
-    async def test_partial_meetings_chunks_pass_through(self, middleware):
-        chunk1 = 'Before <meetings>[{"uuid":"m_1","name":"Pipeline Review"'
-        chunk2 = ',{"uuid":"m_2"}]</meetings> after'
+    async def test_extension_unbuffered_tag_chunks_pass_through(self, middleware):
+        snapshot = extension_contribution_registry.snapshot()
+        try:
+            register_extension_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
+            invalidate_artifact_type_caches()
+            chunk1 = 'Before <customer_feed>[{"id":"item_1"'
+            chunk2 = ',{"id":"item_2"}]</customer_feed> after'
 
-        result1 = await middleware.process_chunk(chunk1)
-        result2 = await middleware.process_chunk(chunk2)
+            result1 = await middleware.process_chunk(chunk1)
+            result2 = await middleware.process_chunk(chunk2)
 
-        assert result1 == chunk1
-        assert result2 == chunk2
+            assert result1 == chunk1
+            assert result2 == chunk2
+        finally:
+            extension_contribution_registry.restore(snapshot)
+            invalidate_artifact_type_caches()
 
     @pytest.mark.asyncio
     async def test_activity_timeline_buffered_as_artifact(self, middleware, monkeypatch):

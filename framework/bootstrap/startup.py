@@ -222,6 +222,7 @@ class Application:
         from framework.integrations.manifests import validate_integration_manifest_agent_bindings
         from framework.integrations.probes import validate_integration_probe_bindings
         from framework.registry import tool_registry
+        from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
         from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
 
         registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
@@ -237,11 +238,15 @@ class Application:
         extension_contribution_registry.validate_new_agent_tool_recommendations(
             registered_tool_names=registered_tool_names,
         )
+        artifact_defaults = load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
         extension_contribution_registry.validate_agent_artifact_defaults(
             registered_agent_names=registered_agents,
-            registered_artifact_names={
-                default.name for default in load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
-            },
+            registered_artifact_names={default.name for default in artifact_defaults},
+        )
+        extension_contribution_registry.validate_streaming_tags(
+            reserved_tags={default.name for default in artifact_defaults}
+            | UI_COMPONENT_TAGS
+            | UNBUFFERED_UI_COMPONENT_TAGS,
         )
         get_scheduled_job_specs()
         validate_integration_probe_bindings()

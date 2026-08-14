@@ -118,7 +118,7 @@ def summarize(content):
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
 - **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
-- **Runtime policy** — backend action route metadata, server-managed fields, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Invalid or duplicate declarations fail discovery.
+- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
 - **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
@@ -500,6 +500,7 @@ Supported extension capabilities are:
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
 | Installation platform-model policy | `register_extension_platform_model_policy(...)` with code-owned specs and exact platform replacements |
+| UI streaming tags | `register_extension_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Deterministic eval fixture packs | `register_eval_fixture_set(EvalFixtureSetContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |

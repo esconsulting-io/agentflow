@@ -272,6 +272,7 @@ def artifact(
     default_export_format: ArtifactExportFormat | None = None,
     new_agent_order: int | None = None,
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
+    content_attributes: Sequence[str] = (),
     description: str,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -347,6 +348,9 @@ def artifact(
     ``cache_ref_normalizer`` optionally converts a cached tool result into the
     artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
     It must be synchronous and perform no I/O.
+
+    ``content_attributes`` declares XML attributes that belong in the parsed
+    artifact content. Undeclared attributes remain transport metadata.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -457,6 +461,11 @@ def artifact(
         type_name,
         server_managed_content_keys,
         field_name="server_managed_content_keys",
+    )
+    validated_content_attributes = _validate_policy_keys(
+        type_name,
+        content_attributes,
+        field_name="content_attributes",
     )
     if not isinstance(llm_authored, bool):
         raise TypeError(f"@artifact(artifact_type={type_name!r}) llm_authored must be bool.")
@@ -631,6 +640,7 @@ def artifact(
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
                 cache_ref_normalizer=cache_ref_normalizer,
+                content_attributes=validated_content_attributes,
             )
         )
         return fn

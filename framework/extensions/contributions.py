@@ -34,6 +34,7 @@ _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _JOB_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _HOOK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
+_STREAMING_TAG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class ExtensionContributionError(ValueError):
@@ -80,6 +81,15 @@ class ExtensionPlatformModelPolicyContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtensionStreamingTagsContribution:
+    """UI tags whose stream handling is owned by one extension."""
+
+    owner_id: str
+    buffered_tags: frozenset[str]
+    unbuffered_tags: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContributionSnapshot:
     agent_tool_defaults: Mapping[str, frozenset[str]]
     agent_artifact_defaults: Mapping[str, frozenset[str]]
@@ -92,6 +102,7 @@ class ExtensionContributionSnapshot:
     scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
     shutdown_hooks: Mapping[str, ExtensionShutdownHook]
     platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
+    streaming_tags: Mapping[str, ExtensionStreamingTagsContribution]
 
 
 class ExtensionContributionRegistry:
@@ -109,6 +120,7 @@ class ExtensionContributionRegistry:
         self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
         self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
         self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
+        self._streaming_tags: dict[str, ExtensionStreamingTagsContribution] = {}
         self._lock = threading.RLock()
 
     def register_platform_model_policy(
@@ -337,6 +349,56 @@ class ExtensionContributionRegistry:
                 self._agent_artifact_defaults.get(agent_name, frozenset()) | additions
             )
 
+    def register_streaming_tags(
+        self,
+        owner_id: str,
+        *,
+        buffered_tags: Iterable[str] = (),
+        unbuffered_tags: Iterable[str] = (),
+    ) -> None:
+        """Declare extension-owned UI tags and their stream handling mode."""
+        if not isinstance(owner_id, str) or not _HOOK_ID_RE.fullmatch(owner_id):
+            raise ExtensionContributionError("owner_id must be a lowercase identifier using dots or dashes")
+
+        buffered = tuple(buffered_tags)
+        unbuffered = tuple(unbuffered_tags)
+        for field_name, values in (("buffered_tags", buffered), ("unbuffered_tags", unbuffered)):
+            if len(values) != len(set(values)):
+                raise ExtensionContributionError(f"{field_name} must not contain duplicates")
+            invalid_names = sorted(
+                repr(name) for name in values if not isinstance(name, str) or not _STREAMING_TAG_RE.fullmatch(name)
+            )
+            if invalid_names:
+                raise ExtensionContributionError(
+                    f"{field_name} must contain lowercase snake_case tag names: {invalid_names}"
+                )
+        overlap = sorted(set(buffered) & set(unbuffered))
+        if overlap:
+            raise ExtensionContributionError(f"streaming tags cannot be both buffered and unbuffered: {overlap}")
+        if not buffered and not unbuffered:
+            raise ExtensionContributionError("at least one streaming tag must be declared")
+
+        contribution = ExtensionStreamingTagsContribution(
+            owner_id=owner_id,
+            buffered_tags=frozenset(buffered),
+            unbuffered_tags=frozenset(unbuffered),
+        )
+        with self._lock:
+            existing = self._streaming_tags.get(owner_id)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"extension streaming tags {owner_id!r} are already registered")
+            claimed_tags = {
+                tag
+                for registered in self._streaming_tags.values()
+                for tag in registered.buffered_tags | registered.unbuffered_tags
+            }
+            duplicate_tags = sorted(claimed_tags & (set(buffered) | set(unbuffered)))
+            if duplicate_tags:
+                raise ExtensionContributionError(f"streaming tags already have an owner: {duplicate_tags}")
+            self._streaming_tags[owner_id] = contribution
+
     def register_readiness_check(self, check_id: str, check: ExtensionReadinessCheck) -> None:
         if not isinstance(check_id, str) or not _CHECK_ID_RE.fullmatch(check_id):
             raise ExtensionContributionError("check_id must be a lowercase identifier using dots or dashes")
@@ -480,6 +542,23 @@ class ExtensionContributionRegistry:
         with self._lock:
             return dict(self._agent_artifact_defaults)
 
+    def streaming_tags(self) -> tuple[ExtensionStreamingTagsContribution, ...]:
+        with self._lock:
+            return tuple(self._streaming_tags[owner_id] for owner_id in sorted(self._streaming_tags))
+
+    def validate_streaming_tags(self, *, reserved_tags: Collection[str]) -> None:
+        """Reject extension tags claimed by core or registered artifacts."""
+        reserved = set(reserved_tags)
+        with self._lock:
+            claimed = {
+                tag
+                for contribution in self._streaming_tags.values()
+                for tag in contribution.buffered_tags | contribution.unbuffered_tags
+            }
+        collisions = sorted(reserved & claimed)
+        if collisions:
+            raise ExtensionContributionError(f"Extension streaming tags collide with reserved tags: {collisions}")
+
     def validate_agent_tool_defaults(
         self,
         *,
@@ -576,6 +655,7 @@ class ExtensionContributionRegistry:
                 scheduled_jobs=dict(self._scheduled_jobs),
                 shutdown_hooks=dict(self._shutdown_hooks),
                 platform_model_policies=dict(self._platform_model_policies),
+                streaming_tags=dict(self._streaming_tags),
             )
 
     def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
@@ -602,6 +682,8 @@ class ExtensionContributionRegistry:
             self._shutdown_hooks.update(snapshot.shutdown_hooks)
             self._platform_model_policies.clear()
             self._platform_model_policies.update(snapshot.platform_model_policies)
+            self._streaming_tags.clear()
+            self._streaming_tags.update(snapshot.streaming_tags)
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -640,6 +722,20 @@ def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
 def register_agent_artifact_defaults(agent_name: str, artifact_names: Iterable[str]) -> None:
     """Add default artifact assignments for a code-registered extension agent."""
     extension_contribution_registry.register_agent_artifact_defaults(agent_name, artifact_names)
+
+
+def register_extension_streaming_tags(
+    owner_id: str,
+    *,
+    buffered_tags: Iterable[str] = (),
+    unbuffered_tags: Iterable[str] = (),
+) -> None:
+    """Declare extension-owned UI tags and whether their bodies are buffered."""
+    extension_contribution_registry.register_streaming_tags(
+        owner_id,
+        buffered_tags=buffered_tags,
+        unbuffered_tags=unbuffered_tags,
+    )
 
 
 def register_extension_readiness_check(check_id: str, check: ExtensionReadinessCheck) -> None:
@@ -697,6 +793,7 @@ __all__ = [
     "ExtensionScheduledJobHandler",
     "ExtensionShutdownHook",
     "ExtensionPlatformModelPolicyContribution",
+    "ExtensionStreamingTagsContribution",
     "extension_contribution_registry",
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
@@ -707,6 +804,7 @@ __all__ = [
     "register_extension_platform_model_policy",
     "register_extension_scheduled_job",
     "register_extension_shutdown_hook",
+    "register_extension_streaming_tags",
     "register_new_agent_skill_defaults",
     "register_new_agent_tool_recommendations",
 ]

@@ -32,6 +32,7 @@ from framework.extensions import (
     register_extension_client,
     register_extension_platform_model_policy,
     register_extension_scheduled_job,
+    register_extension_streaming_tags,
     register_new_agent_tool_recommendations,
     register_shared_integration_provider,
     register_workflow_event_provider,
@@ -788,6 +789,55 @@ def test_extension_agent_artifact_defaults_are_typed_and_idempotent():
     assert extension_contribution_registry.agent_artifact_defaults() == {
         "CustomerAgent": frozenset({"warehouse_query_result"})
     }
+
+
+def test_extension_streaming_tags_are_typed_owned_and_idempotent():
+    register_extension_streaming_tags(
+        "customer.ui",
+        buffered_tags=("customer_card",),
+        unbuffered_tags=("customer_feed",),
+    )
+    register_extension_streaming_tags(
+        "customer.ui",
+        buffered_tags=("customer_card",),
+        unbuffered_tags=("customer_feed",),
+    )
+
+    contributions = [
+        contribution
+        for contribution in extension_contribution_registry.streaming_tags()
+        if contribution.owner_id == "customer.ui"
+    ]
+    assert len(contributions) == 1
+    contribution = contributions[0]
+    assert contribution.owner_id == "customer.ui"
+    assert contribution.buffered_tags == frozenset({"customer_card"})
+    assert contribution.unbuffered_tags == frozenset({"customer_feed"})
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_extension_streaming_tags("customer.ui", buffered_tags=("other_card",))
+    with pytest.raises(ExtensionContributionError, match="already have an owner"):
+        register_extension_streaming_tags("other.ui", buffered_tags=("customer_card",))
+
+
+def test_extension_streaming_tags_reject_reserved_tags():
+    register_extension_streaming_tags("customer.ui", buffered_tags=("customer_card",))
+
+    with pytest.raises(ExtensionContributionError, match="reserved tags"):
+        extension_contribution_registry.validate_streaming_tags(reserved_tags={"customer_card"})
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"buffered_tags": ("customer_card", "customer_card")},
+        {"buffered_tags": ("customer_card",), "unbuffered_tags": ("customer_card",)},
+        {"buffered_tags": ("CustomerCard",)},
+        {},
+    ],
+)
+def test_extension_streaming_tags_reject_invalid_contracts(kwargs):
+    with pytest.raises(ExtensionContributionError):
+        register_extension_streaming_tags("customer.ui", **kwargs)
 
 
 @pytest.mark.parametrize("artifact_names", [[], ["Bad Artifact"], ["report", "report"]])

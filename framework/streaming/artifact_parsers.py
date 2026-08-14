@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
 
-from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.context.tool_context import get_tenant_context
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -189,14 +189,15 @@ def _invalidate_all_middleware_tag_caches() -> None:
     artifact_middleware._tag_open_pattern_cache.clear()
 
 
-# UI component tags that need buffering but NOT database storage.
+# Core UI component tags that need buffering but NOT database storage.
 # Adding a tag here means the middleware:
 #   1. Holds back partial fragments (`<carouse`) so they never leak as raw text.
 #   2. For open/close tags, buffers content until the closing tag arrives.
 #   3. For self-closing tags (also listed in SELF_CLOSING_TAGS), emits the
 #      complete `<tag .../>` atomically — SELF_CLOSING_PATTERN runs first.
-# Keep this aligned with the installed UI protocol so every tag the LLM is
-# instructed to emit gets partial-leak protection.
+# Extension-owned tags are added at runtime through
+# ``register_extension_streaming_tags``. Core stays unaware of the concrete
+# renderer vocabulary.
 UI_COMPONENT_TAGS: set[str] = {
     "timeline",
     "kpi",
@@ -210,7 +211,6 @@ UI_COMPONENT_TAGS: set[str] = {
     "word_cloud",
     "cite",
     "task_list",
-    "tasks",
     "mention",
     "youtube_video",
     "carousel",
@@ -218,14 +218,13 @@ UI_COMPONENT_TAGS: set[str] = {
     "gallery",
 }
 
-# UI component tags that should stream through raw text immediately.
+# Core UI component tags that should stream through raw text immediately.
 UNBUFFERED_UI_COMPONENT_TAGS: set[str] = {
     "table",
     "line_chart",
     "bar_chart",
     "donut_chart",
     "sparkline",
-    "meetings",
 }
 
 SELF_CLOSING_TAGS: set[str] = {
@@ -237,8 +236,27 @@ SELF_CLOSING_TAGS: set[str] = {
 
 
 def get_all_buffered_tags() -> set[str]:
-    """All tags that need buffering: artifact types + UI component tags."""
-    return get_artifact_types() | UI_COMPONENT_TAGS
+    """Return artifact tags and all buffered core/extension UI tags."""
+    from framework.extensions.contributions import extension_contribution_registry
+
+    extension_buffered: set[str] = set()
+    extension_unbuffered: set[str] = set()
+    for contribution in extension_contribution_registry.streaming_tags():
+        extension_buffered.update(contribution.buffered_tags)
+        extension_unbuffered.update(contribution.unbuffered_tags)
+
+    artifact_types = get_artifact_types()
+    # Startup rejects code-owned collisions; keep this request-time check for
+    # tenant-scoped artifact types so invalid contracts remain visible.
+    collisions = sorted(
+        (artifact_types | UI_COMPONENT_TAGS | UNBUFFERED_UI_COMPONENT_TAGS)
+        & (extension_buffered | extension_unbuffered)
+    )
+    if collisions:
+        raise ValueError(f"Extension streaming tags collide with reserved tags: {collisions}")
+    return (artifact_types | UI_COMPONENT_TAGS | extension_buffered) - (
+        UNBUFFERED_UI_COMPONENT_TAGS | extension_unbuffered
+    )
 
 
 def _extract_inner_content_from_artifact_xml(
@@ -298,14 +316,23 @@ def _strip_markdown_artifacts_from_json_payload(raw_payload: str) -> str:
     return stripped
 
 
-def _merge_calendar_attrs(parsed_payload: dict[str, Any], xml_content: str) -> dict[str, Any]:
-    """Preserve calendar view attrs that cache-ref expansion keeps on the XML tag."""
-    opening_tag_match = re.search(r"<calendar\s+([^>]*)>", xml_content, re.IGNORECASE)
+def _merge_declared_content_attrs(
+    artifact_type: str, parsed_payload: dict[str, Any], xml_content: str
+) -> dict[str, Any]:
+    """Copy an artifact's declared XML attributes into its parsed content."""
+    artifact_default = get_artifact_default(artifact_type)
+    if artifact_default is None or not artifact_default.content_attributes:
+        return parsed_payload
+
+    opening_tag_match = re.search(rf"<{re.escape(artifact_type)}(?:\s+([^>]*))?>", xml_content, re.IGNORECASE)
     if not opening_tag_match:
         return parsed_payload
 
-    attrs = dict(re.findall(r'([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"', opening_tag_match.group(1)))
-    for key in ("start_date", "end_date", "view"):
+    attrs = {
+        match.group(1): match.group(3)
+        for match in re.finditer(r"([A-Za-z_][\w.-]*)\s*=\s*(['\"])(.*?)\2", opening_tag_match.group(1) or "")
+    }
+    for key in artifact_default.content_attributes:
         if key in attrs and key not in parsed_payload:
             parsed_payload[key] = attrs[key]
     return parsed_payload
@@ -504,9 +531,7 @@ def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = 
         if inner_content is not None:
             parsed_json_payload = _parse_json_payload(inner_content, partial=partial)
             if parsed_json_payload is not None:
-                if artifact_type == "calendar":
-                    return _merge_calendar_attrs(parsed_json_payload, xml_content)
-                return parsed_json_payload
+                return _merge_declared_content_attrs(artifact_type, parsed_json_payload, xml_content)
 
             # Mid path: extract <key>value</key> pairs as raw text.
             # Avoids xmltodict turning HTML/XML-like content (e.g. markdown
