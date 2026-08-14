@@ -2060,7 +2060,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     assert "Be explicit about completeness" in final_prompt
     assert "state what was finished and verified" in final_prompt
     assert "do not present partial results as a complete answer" in final_prompt
-    assert "Tool Usage Rules" not in final_prompt
+    assert "Use the most direct tool" not in final_prompt
     assert all(m.get("role") != MessageRole.SYSTEM for m in context.conversation_history), (
         "forced-final steering must not persist into conversation history"
     )
@@ -2284,7 +2284,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     assert "Be explicit about completeness" in final_prompt
     assert "state what was finished and verified" in final_prompt
     assert "do not present partial results as a complete answer" in final_prompt
-    assert "Tool Usage Rules" not in final_prompt
+    assert "Use the most direct tool" not in final_prompt
     assert "Use tools proactively" not in final_prompt
     assert any(message.get("tool_calls") for message in sent_messages), "prior tool calls stay as history"
     assert any(message.get("role") == MessageRole.TOOL for message in sent_messages), (

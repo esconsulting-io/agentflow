@@ -76,10 +76,12 @@ _TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS = frozenset(_TENANT_CACHEABLE_SYSTEM_BLOCK_O
 # available_knowledge_bases is intentionally excluded: its read policy can
 # differ by user/admin, so it belongs after the tenant-shared breakpoint.
 _MUTABLE_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory", "user_memory_delta"})
-# Static blocks that are human-facing and must render only at DIRECT invocation
-# position (a promoted sub-agent-as-root still counts as DIRECT). The gate keys
-# on invocation position, never on class kind.
-_DIRECT_ONLY_STATIC_BLOCK_IDS = frozenset({"answer_format"})
+# Human-facing static blocks rendered only at DIRECT invocation position (a
+# promoted sub-agent-as-root still counts as DIRECT). The gate keys on
+# invocation position, never on class kind.
+_DIRECT_ONLY_STATIC_BLOCK_IDS = frozenset(
+    {"answer_format", "soul", "role", "constitution", "action_guidance", "ui_core"}
+)
 
 
 def _joined_offset(parts: list[str], count: int) -> int:
@@ -134,12 +136,22 @@ class PromptMixin:
         parts: list[str] = []
         if self.list_sub_agents():
             parts.append(
-                "<child_delegation_capability>\n"
-                "You have child agents in your tool catalog. Delegate bounded work when a child's description "
-                "matches the task, then validate and synthesize the result before responding. Ask each child for "
-                "exactly the evidence or records you need, at the granularity you need, and own the analysis and "
-                "final synthesis yourself rather than having a child pre-summarize work you will redo.\n"
-                "</child_delegation_capability>"
+                "<child_delegation>\n"
+                "Delegate discrete, bounded tasks to child agents whose descriptions match the work. When a "
+                "request requires independent data or lines of inquiry, fan out in parallel—across multiple "
+                "children or multiple calls to the same child—and synthesize the results yourself.\n"
+                "\n"
+                "Each child maintains its own thread for the conversation. On subsequent calls, it sees your "
+                "earlier briefs, its tool results, and its replies—but not the user conversation, your other "
+                "context, or other children's work. Work iteratively: follow up to refine the scope, investigate "
+                "a result, or correct course instead of front-loading an oversized brief. Explicitly provide any "
+                "relevant context the child has not seen.\n"
+                "\n"
+                "Request only the evidence or records needed for the assigned task, at the required level of "
+                "detail. Keep interpretation, analysis, and final synthesis with you; do not ask a child to "
+                "summarize work you will simply redo. Check each result for relevance, completeness, and support "
+                "before relying on it.\n"
+                "</child_delegation>"
             )
 
         if mode is AgentInvocationMode.DIRECT:
@@ -154,24 +166,28 @@ class PromptMixin:
 
         lines = [
             '<agent_invocation mode="delegated">',
-            "You are executing a task delegated by a parent agent. Treat the delegation payload as your brief, "
-            "complete the bounded task, and return the result to the parent rather than addressing the end user as "
-            "the conversation owner.",
-            "Answer exactly what the parent asked, at the granularity it asked — a count when it asks you to count, "
-            "the records themselves when it asks you to retrieve them — and don't volunteer summarization or "
-            "analysis it didn't request.",
-            "Return the result in the most compact form the parent can consume: lead with the data and skip "
-            "conversational preamble. Trim presentation, not substance — preserve the IDs, mentions, citations, and "
-            "tool-result values the parent may need to analyze further or relay to the end user.",
+            "You are a child agent executing a bounded task delegated by a parent agent. Treat the delegation "
+            "payload as your brief and return the result to the parent; do not address the end user or act as the "
+            "conversation owner. In task-execution instructions, treat the parent as the requester unless the "
+            "instruction explicitly refers to the end user.",
+            "You cannot ask the end user questions. If the brief is materially ambiguous or required access is "
+            "missing, return the necessary question or explain what is blocking completion rather than guessing.",
+            "Answer exactly what the parent asked and at the requested granularity: a count when asked to count, "
+            "records when asked to retrieve them, and analysis only when requested. Do not add unrequested "
+            "summaries or recommendations. Cached tool results are the exception: follow the Cached Tool Results "
+            "contract by returning a concise semantic summary and the exact cache reference.",
+            "Lead with the requested data and omit conversational preamble. Trim presentation, not substance: "
+            "preserve any IDs, mentions, citations, and tool-result values the parent may need. If completion "
+            "requires an approval-gated action, prepare the action or draft without requesting approval and tell "
+            "the parent that it is ready and requires user approval.",
         ]
         if self.config.max_turns:
-            lines.append(
-                f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
-            )
+            lines.append(f"You may use at most {self.config.max_turns} tool-calling turns.")
         lines.append(
-            "If the parent agent sends you a message while you are working in the background, treat it as live "
-            "parent feedback. Answer briefly when helpful, incorporate any new instruction, then continue the "
-            "original delegated task unless the parent explicitly changes, cancels, or completes it."
+            "Reserve the final turn for your reply, stating what was completed, what was not, any side effects "
+            "already performed, and the exact next step. Never end with a tool call or empty message. Treat "
+            "messages received from the parent while you are working as live feedback: incorporate them and "
+            "continue the original task unless the parent explicitly changes or cancels it."
         )
         lines.append("</agent_invocation>")
         parts.append("\n".join(lines))
@@ -222,6 +238,13 @@ class PromptMixin:
             for block_id, override in (prompt_block_overrides or {}).items()
             if isinstance(override, dict) and override.get("type") == "static"
         )
+        # ``default_enabled: false`` blocks are absent from the default block
+        # lists above but remain valid explicit selections for this agent.
+        allowed_static_block_ids.update(
+            reg.name
+            for reg in prompt_block_registry.list(self.name, role=self.role, block_type="static", renderable_only=True)
+            if not reg.default_enabled
+        )
         unavailable_static_block_ids = [
             block_id for block_id in static_block_ids if block_id not in allowed_static_block_ids
         ]
@@ -257,9 +280,10 @@ class PromptMixin:
             builder = PromptBuilder(self.name, role=self.role)
             if prompt_block_overrides:
                 builder.add_db_static_blocks(prompt_block_overrides)
-                builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
-            else:
-                builder.set_enabled_blocks(static_block_ids)
+            # ``load_missing_known_blocks`` lets an explicit config pull in
+            # registered blocks outside the default composition (e.g.
+            # ``default_enabled: false`` blocks) after the allowed-set check.
+            builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
             if static_overrides:
                 builder.set_block_contents(static_overrides)
 

@@ -41,13 +41,16 @@ def test_main_agent_role_renders_from_the_shared_role_block() -> None:
         ("DefaultSubAgent", "default_sub_agent_role", "DefaultSubAgent"),
     ],
 )
-def test_builtin_sub_agent_role_leads_its_default_blocks_only_prompt(
+def test_builtin_sub_agent_role_renders_in_its_default_blocks_only_prompt(
     agent_name: str, role_block: str, role_text: str
 ) -> None:
-    # The per-agent role block is selected first in that agent's default
-    # composition (agent_instructions lane).
+    # The per-agent role block is part of that agent's default composition.
+    # The shared human-facing blocks (soul first, order 10) are all-agents now,
+    # so they precede the per-agent role block; the runtime suppresses them at
+    # DELEGATED invocation position.
     default_blocks = get_agent_blocks(agent_name, role=ExecutionType.SUB_AGENT)
-    assert default_blocks[0] == role_block
+    assert default_blocks[0] == "soul"
+    assert role_block in default_blocks
 
     prompt = build_prompt(agent_name=agent_name, role=ExecutionType.SUB_AGENT).prompt
     assert f"<{role_block}>" in prompt

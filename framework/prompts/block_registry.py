@@ -400,6 +400,11 @@ class PromptBlockRegistration:
     scope: PromptScope | None = None
     tags: list[str] = field(default_factory=list)
     enabled: bool = True
+    default_enabled: bool = True
+    """When False, the block is excluded from every default composition
+    (``get_agent_blocks`` and ``default_prompt_block_ids``) while remaining
+    registered, catalog-visible, and explicitly enableable through a prompt
+    config that lists it."""
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
@@ -549,6 +554,7 @@ class PromptBlockRegistry:
         agents: list[str] | None = None,
         roles: list[str] | None = None,
         order: int | None = None,
+        default_enabled: bool = True,
     ) -> None:
         self._register(
             PromptBlockRegistration(
@@ -559,6 +565,7 @@ class PromptBlockRegistry:
                 content=content,
                 category=category,
                 configurable=True,
+                default_enabled=default_enabled,
                 order=order,
                 message="system",
                 mode="cached",
@@ -1277,6 +1284,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.scope == incoming.scope
         and existing.tags == incoming.tags
         and existing.enabled == incoming.enabled
+        and existing.default_enabled == incoming.default_enabled
         and existing.no_cache == incoming.no_cache
         and existing.cache_scope == incoming.cache_scope
         and existing.agent_cache_scope == incoming.agent_cache_scope
@@ -1325,6 +1333,7 @@ def static_block(
     category: Category = "core",
     order: int | None = None,
     description: str = "",
+    default_enabled: bool = True,
 ) -> str:
     """Register a static prompt block and return the content string.
 
@@ -1334,7 +1343,9 @@ def static_block(
 
     ``agents`` accepts exact agent names as ``list[str] | None``. ``roles``
     accepts exact :class:`ExecutionType` values such as ``"sub_agent"``.
-    Omit both to target all agents.
+    Omit both to target all agents. ``default_enabled=False`` keeps the block
+    registered and catalog-visible but out of every default composition; a
+    prompt config that explicitly lists it still renders it.
 
     Usage::
 
@@ -1358,6 +1369,7 @@ def static_block(
         category=category,
         order=order,
         description=description,
+        default_enabled=default_enabled,
     )
     return content
 

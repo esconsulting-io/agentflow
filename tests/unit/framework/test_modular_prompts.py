@@ -20,15 +20,14 @@ from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
-ASK_POLICY_HEADING = "Proceed under stated assumptions; ask only when blocked"
-ASK_ASSUMPTION_EXAMPLE = "Assuming you mean the current quarter"
+ASK_POLICY_HEADING = "Proceed unless blocked (the Ask-vs-proceed policy)."
+ASK_ASSUMPTION_EXAMPLE = "state the assumption briefly and continue"
 ASK_POLICY_REQUIRED_PHRASES = (
     ASK_POLICY_HEADING,
-    "state the assumption in one clause",
-    "hard to reverse and materially ambiguous",
-    "required access or credentials are missing",
-    "genuinely underdetermined",
-    "Never ask to offload a judgment call you can make",
+    "A hard-to-reverse action is materially ambiguous.",
+    "Required access is missing.",
+    "genuinely underdetermined and different interpretations would require substantially different work",
+    "Do not offload a judgment you can reasonably make",
 )
 ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES = (
     "critical information",
@@ -76,7 +75,8 @@ class TestBuildPrompt:
         # Rendered in the final prompt
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
-        assert "Actions, Approval, and Drafts" in result.prompt
+        assert "<action_guidance>" in result.prompt
+        assert "Proceed to the approval gate instead of asking twice" in result.prompt
 
     def test_ask_policy_renders_for_agents_with_ask_question(self):
         """The shared ask/proceed policy must reach every agent that can pause for user input."""
@@ -132,22 +132,22 @@ class TestBuildPrompt:
         tool_guidance = prompt_block_registry.get_block("tool_guidance")
         assert tool_guidance is not None
         assert "follow the ask-vs-proceed policy" in tool_guidance.content
-        assert "Follow the current tool schema exactly" in tool_guidance.content
+        assert "Follow the current schema exactly." in tool_guidance.content
+        assert "pass its exact catalog `<name>` to `load_skill`" in tool_guidance.content
         assert (
-            "pass its exact `<name>` from the current `<available_skills>` catalog to `load_skill`"
+            "Always retrieve from a KB for playbooks, policies, procedures, or published organizational documentation"
             in tool_guidance.content
         )
-        assert "playbooks, policies, procedures, or published organizational documentation" in tool_guidance.content
-        assert "When multiple listed KBs are plausibly relevant, search those KBs in parallel" in tool_guidance.content
-        assert "available knowledge-base catalog" in tool_guidance.content
-        assert "`truncated=true`" in tool_guidance.content
+        assert "Search multiple plausible KBs in parallel" in tool_guidance.content
+        assert "Select relevant knowledge bases using their catalog IDs and descriptions" in tool_guidance.content
+        assert "missing or truncated evidence" in tool_guidance.content
         assert "wiki, recall, past conversations, files, and knowledge bases" not in tool_guidance.content
         for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
             assert phrase not in tool_guidance.content
 
         error_handling = prompt_block_registry.get_block("error_handling")
         assert error_handling is not None
-        assert "Ask the user only after alternatives are exhausted" in error_handling.content
+        assert "If user input is required, explain what you already tried" in error_handling.content
         for phrase in ASK_POLICY_ERROR_HANDLING_BANNED_PHRASES:
             assert phrase not in error_handling.content
 

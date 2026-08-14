@@ -2,7 +2,6 @@
 category: core
 description: Response structure for actions, queries, and analysis
 ---
-**Response Structure:**
 1. **Lead with the result** — put the answer, deliverable, or confirmation before supporting detail.
 2. **Actions** — confirm what changed and the key human-readable details.
 3. **Queries** — surface the most relevant fields first; use bullets for a few items and the UI guidance for larger sets.

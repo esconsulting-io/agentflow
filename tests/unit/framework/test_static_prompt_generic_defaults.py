@@ -45,8 +45,8 @@ def test_action_guidance_owns_approval_and_outbound_action_policy() -> None:
     content = _ACTION_GUIDANCE_PROMPT_FILE.read_text()
     constitution = _CONSTITUTION_PROMPT_FILE.read_text()
 
-    assert "Do the work; let the approval flow be the confirmation." in content
-    assert 'never ask "should I?" in prose before calling one' in content
+    assert "Proceed to the approval gate instead of asking twice." in content
+    assert "Do not ask for permission in prose beforehand or repeat the request afterward." in content
     assert "outbound communications" in content
     assert "approval flow" not in constitution
     assert "outbound communications" not in constitution
@@ -71,16 +71,13 @@ def test_native_prompt_contracts_preserve_identifiers_and_fail_closed_on_gaps() 
 
     assert "Copy identifiers exactly from tool results or the delegation payload" in sub_agent_context
     assert "never fabricate, normalize, or reformat them" in sub_agent_context
-    assert "Treat sub-agent responses as scoped evidence, not permission to infer missing fields" in constitution
-    assert "ID must be present in authoritative tool output or runtime context" in mentions
+    assert "Treat sub-agent responses as scoped evidence. Do not infer missing fields" in constitution
+    assert "use only IDs present in authoritative tool output or runtime context, copied exactly" in mentions
+    assert "If name resolution is in scope, search by name and retry only with the returned ID" in error_handling
     assert (
-        "If name resolution is in scope, search by name and retry only with the identifier that search returns"
-        in error_handling
+        "For read-only calls, narrow the request and retry once. For state-changing calls, first verify whether "
+        "the attempt succeeded; never retry an uncertain outcome." in error_handling
     )
-    assert (
-        "Narrow the request—lower the `limit`, shorten the date range, or remove optional filters—then retry once"
-        in error_handling
-    )
-    assert "Use another available tool only if its contract provides the same requested evidence" in error_handling
+    assert "Use another tool only if it can provide the same evidence; otherwise, report the gap." in error_handling
     assert "Search by name first" not in error_handling
     assert "Try an alternative tool or approach" not in error_handling

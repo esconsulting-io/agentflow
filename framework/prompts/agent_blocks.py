@@ -44,12 +44,18 @@ def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
     block shares the same ``order`` value (so only the tiebreaker distinguishes
     them), and LLM prompt caches depend on byte-identical ordering.
     """
-    regs = prompt_block_registry.list(
-        agent_name,
-        role=role,
-        block_type="static",
-        renderable_only=True,
-    )
+    regs = [
+        reg
+        for reg in prompt_block_registry.list(
+            agent_name,
+            role=role,
+            block_type="static",
+            renderable_only=True,
+        )
+        # ``default_enabled: false`` blocks stay registered and enableable via
+        # an explicit prompt config but never join a default composition.
+        if reg.default_enabled
+    ]
     regs.sort(key=lambda r: (r.order if r.order is not None else _UNORDERED_SORT_KEY, r.name))
     return [r.name for r in regs]
 
@@ -64,12 +70,16 @@ def get_agent_blocks_with_overrides(
     if not prompt_block_overrides:
         return get_agent_blocks(agent_name, role=role)
 
-    registrations = prompt_block_registrations_with_overrides(
-        agent_name=agent_name,
-        role=role,
-        registrations=prompt_block_registry.list(None, block_type="static", renderable_only=True),
-        overrides=prompt_block_overrides,
-    )
+    registrations = [
+        (reg, override)
+        for reg, override in prompt_block_registrations_with_overrides(
+            agent_name=agent_name,
+            role=role,
+            registrations=prompt_block_registry.list(None, block_type="static", renderable_only=True),
+            overrides=prompt_block_overrides,
+        )
+        if reg.default_enabled
+    ]
     registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
     return [reg.name for reg, _override in registrations]
 

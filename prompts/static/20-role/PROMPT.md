@@ -1,6 +1,4 @@
 ---
-agents:
-- MainAgent
 category: core
 description: Operational domain and capability overview
 ---
