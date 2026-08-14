@@ -287,6 +287,12 @@ def test_kb_citation_guidance_requires_grounded_chunk_citations() -> None:
     assert "When responding to a parent-agent delegation" in citations.content
     assert "Emit cite tags as raw response markup, never inside backticks or a code fence" in citations.content
     assert "Do not replace them with a source name, section label, quote, or raw identifier" in citations.content
+    # Core teaches only domain-neutral cite types; the email/meeting contracts
+    # ship from the Syncly extension's 88-syncly_citations block.
+    for taught_type in ("- `web`:", "- `kb`:", "- `file`:", "- `conversation`:"):
+        assert taught_type in citations.content
+    assert "- `email`: required `id`" not in citations.content
+    assert "- `meeting`: required `id`/`uuid`" not in citations.content
 
 
 def test_question_capable_agents_receive_ask_policy_block() -> None:
