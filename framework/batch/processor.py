@@ -2412,6 +2412,30 @@ async def _trigger_agent_background_follow_up(
         await enforce_goal_turn_contract(goal_context.snapshot.goal.id, follow_up.root_call_id)
 
 
+_SUB_AGENT_MESSAGING_TOOL = "message_sub_agent"
+
+
+async def _conversation_root_agent_has_tool(conversation_id: str, tool_name: str) -> bool:
+    """Whether the conversation's root agent has ``tool_name`` among its effective tools.
+
+    Uses the same effective-tools resolution the prompt blocks use, so wake
+    prompts only instruct a reply path the woken parent can actually call.
+    """
+    from framework.registry import tool_registry
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation or not conversation.agent_id:
+        return False
+    db = await get_database()
+    if not db:
+        return False
+    agent_data = await db.get_agent(str(conversation.agent_id))
+    if not agent_data:
+        return False
+    effective_tools = await tool_registry.get_effective_tools_for_agent(agent_data.name)
+    return any(tool.name == tool_name for tool in effective_tools)
+
+
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
     """Deterministic id of the root-scope seed part the interim wake persists.
 
@@ -2448,24 +2472,42 @@ async def wake_parent_with_child_message(
     messages from the same child never collide with each other or with the
     completion seed (``msg_bg_{job_id}``).
     """
-    reply_instruction = (
-        "This is a delayed notification from a sub-agent that has already finished. Take the message into account, "
-        "but do not attempt to reply to the completed task."
-        if child_is_terminal
-        else "The sub-agent requested a reply when it sent this message. Call "
-        f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still accepts "
-        "messages. If it has already finished, treat this as a delayed notification instead of claiming it remains "
-        "blocked."
-        if wants_reply
-        else "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
-        "needs guidance."
-    )
+    if child_is_terminal:
+        reply_instruction = (
+            "This is a delayed notification from a sub-agent that has already finished. Take the message into "
+            "account, but do not attempt to reply to the completed task."
+        )
+    elif not await _conversation_root_agent_has_tool(conversation_id, _SUB_AGENT_MESSAGING_TOOL):
+        reply_instruction = "You have no sub-agent messaging tool; treat this as a notification."
+    elif wants_reply:
+        reply_instruction = (
+            "The sub-agent requested a reply when it sent this message. Call "
+            f"message_sub_agent(task_id={job_id!r}, message=...) with your answer or decision if the task still "
+            "accepts messages. If it has already finished, treat this as a delayed notification instead of claiming "
+            "it remains blocked."
+        )
+    else:
+        reply_instruction = (
+            "Take it into account. Reply with message_sub_agent(task_id=...) only if the task is still active and "
+            "needs guidance."
+        )
     child_state = "has already finished" if child_is_terminal else "requested a parent wake"
+    from html import escape as html_escape
+
+    from framework.prompts.system_context import data_provenance_disclosure, named_context_block
+
+    child_message = named_context_block(
+        "sub_agent_message",
+        data_provenance_disclosure(html_escape(message, quote=False), source="sub-agent message"),
+        attrs={
+            "sender": sub_agent_name,
+            "state": child_state,
+            "task_id": job_id,
+            "call_id": child_call_id,
+        },
+    )
     follow_up_prompt = (
-        f"The {sub_agent_name} sub-agent you delegated to ({child_state}) sent you a message:\n"
-        f'"{message}"\n'
-        f"- task_id: {job_id}\n"
-        f"- call_id: {child_call_id}\n\n"
+        f"{child_message}\n\n"
         f"{reply_instruction} "
         "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
         "sub-agent without writing to the user timeline."

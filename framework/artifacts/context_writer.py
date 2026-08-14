@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from framework.artifacts.attachment_formats import artifact_export_formats
 from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.services.system_events import (
@@ -38,25 +37,14 @@ def _escape_system_event_body(body: str) -> str:
     return xml_escape(body)
 
 
-def _artifact_id_hint(artifact_id: str, artifact_type: str) -> str:
-    """Single-line hint that pairs the artifact id with its reuse contract.
+def _artifact_id_hint(artifact_id: str) -> str:
+    """Single-line hint that pairs the artifact id with a reuse pointer.
 
-    For artifact types that ``save_as_file`` knows how to materialize, name the
-    correct ``save_as_file(ref=..., format=...)`` invocation alongside
-    ``get_cached_result``, with an explicit reuse-not-regenerate directive.
-    For everything else, fall back to the generic ``get_cached_result`` line.
+    The artifact and cached-result prompt blocks own the export/fetch tool
+    contracts; this hint only anchors the id so the agent reuses it instead of
+    regenerating, without naming tools the agent may not have.
     """
-    formats = artifact_export_formats(artifact_type)
-    if not formats:
-        return f'[artifact_id={artifact_id} - call get_cached_result(cache_id="{artifact_id}") for full content]'
-
-    formats_clause = " or ".join(f'format="{fmt}"' for fmt in sorted(formats))
-    return (
-        f"[artifact_id={artifact_id} - to attach this artifact to an outbound message, "
-        f'call save_as_file(ref="{artifact_id}", {formats_clause}); '
-        f'call get_cached_result(cache_id="{artifact_id}") for the underlying content. '
-        "Reuse this id - do NOT regenerate the artifact.]"
-    )
+    return f"[artifact_id={artifact_id} - reuse this id; export or fetch content per your artifact instructions]"
 
 
 def build_artifact_summary_event_payload(

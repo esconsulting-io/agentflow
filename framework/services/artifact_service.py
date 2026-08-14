@@ -282,7 +282,7 @@ def _build_artifact_summary_events_from_spec(
     if not summary_dict:
         return []
 
-    summary = f"{_artifact_id_hint(artifact.id, artifact.artifact_type)}\n{_serialize_replay_summary(summary_dict)}"
+    summary = f"{_artifact_id_hint(artifact.id)}\n{_serialize_replay_summary(summary_dict)}"
     return [
         build_artifact_summary_event_payload(
             artifact_id=artifact.id,

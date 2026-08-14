@@ -292,6 +292,10 @@ async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     assert result["next_check_after_seconds"] == 5
     assert result["stale_after_seconds"] == 900
     assert "queued" in result["summary"]
+    # Status summaries are framework-authored text about the child, so they
+    # must speak in third person, not as the sub-agent.
+    assert result["summary"].startswith("The background sub-agent")
+    assert "I have not" not in result["summary"]
 
 
 @pytest.mark.asyncio
@@ -1398,6 +1402,7 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
         return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     from framework.batch.processor import wake_parent_with_child_message
 
@@ -1439,6 +1444,7 @@ async def test_wake_parent_surfaces_a_failed_follow_up_for_durable_retry(monkeyp
         )
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     from framework.batch.processor import wake_parent_with_child_message
 
@@ -1781,6 +1787,7 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
         return AgentFollowUpResult(seed_part_id="seed", skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     wakes = [
         asyncio.create_task(
@@ -2189,6 +2196,7 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
         return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+    monkeypatch.setattr("framework.batch.processor._conversation_root_agent_has_tool", AsyncMock(return_value=True))
 
     from framework.batch.processor import wake_parent_with_child_message
 

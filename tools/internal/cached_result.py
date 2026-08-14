@@ -158,7 +158,7 @@ async def _wait_for_execution_response(conversation_id: str, tool_call_id: str) 
     label="Get Cached Result",
     description=(
         "Retrieve the full data behind a cache_id (cr_...), artifact_id (art_...), "
-        "or a tool_call_id from a prior tool/sub-agent response (e.g. 'call_xxx'). "
+        "or a tool call id from a prior response (whatever id shape your tool calls use). "
         "Prefer cr_ or art_ ids from the tool result when present. "
         "Never call get_cached_result in the same parallel batch as the source tool — "
         "wait until that tool returns, then hydrate. "

@@ -98,6 +98,9 @@ def _middle_truncate(
     return f"{head}(truncated {skipped} characters){tail}"
 
 
+PROCESSING_ATTACHMENT_BODY = "Content not yet extracted; retry shortly or open the file with your file tools."
+
+
 def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
     metadata = file_info.get("metadata", {}) or {}
     content = file_info.get("content", {}) or {}
@@ -108,10 +111,6 @@ def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
         pc = structured.get("page_count")
         if isinstance(pc, int):
             page_count = pc
-
-    processing = bool(metadata.get("processing", False))
-    if processing:
-        return _safe_str(metadata.get("summary") or "Processing..."), page_count
 
     text = _safe_str(content.get("text"))
     if text:
@@ -131,6 +130,15 @@ def _format_document_tag(
     metadata = file_info.get("metadata", {}) or {}
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
+
+    if bool(metadata.get("processing", False)):
+        # A still-processing attachment has no extracted content; a marker plus
+        # a recovery sentence keeps the placeholder from reading as the body.
+        return named_context_block(
+            "attached_document",
+            PROCESSING_ATTACHMENT_BODY,
+            attrs={"id": file_id, "file": filename, "type": "file", "status": "processing"},
+        )
 
     text, page_count = _get_attachment_text(file_info)
     text = escape_context_body(text)
@@ -239,19 +247,35 @@ UNAVAILABLE_REASON_GUIDANCE = (
     "if it matters to the answer."
 )
 
+BUDGET_DROPPED_REASON_GUIDANCE = (
+    "These references resolved but their details were omitted for space; "
+    "fetch current details with get_mention_context if needed."
+)
+
 
 def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
-    """Render refs the runtime could not load so the model knows what is missing."""
+    """Render refs the runtime could not load or fit so the model knows what is missing.
+
+    Budget-dropped refs resolved fine and stay fetchable, so they get recovery
+    guidance instead of the load-failure "say they are unavailable" wording.
+    """
     if not unavailable:
         return None
-    lines = [f"<!-- {UNAVAILABLE_REASON_GUIDANCE} -->"]
-    for entry in unavailable:
-        attrs = " ".join(
-            f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
-            for key in ("system", "type", "id", "reason")
-            if entry.get(key)
-        )
-        lines.append(f"<context_ref {attrs} />")
+    lines: list[str] = []
+    for guidance, entries in (
+        (UNAVAILABLE_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") != "budget"]),
+        (BUDGET_DROPPED_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") == "budget"]),
+    ):
+        if not entries:
+            continue
+        lines.append(f"<!-- {guidance} -->")
+        for entry in entries:
+            attrs = " ".join(
+                f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
+                for key in ("system", "type", "id", "reason")
+                if entry.get(key)
+            )
+            lines.append(f"<context_ref {attrs} />")
     return named_context_block("context_refs_unavailable", "\n".join(lines))
 
 

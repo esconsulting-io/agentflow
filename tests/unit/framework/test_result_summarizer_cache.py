@@ -180,6 +180,30 @@ def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> Non
         _restore_discovery_modules(module_snapshot)
 
 
+def test_cached_result_description_hint_is_shape_only_and_covers_cache_error() -> None:
+    hint = result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
+
+    assert "{summary, cache_id, tool_name, cached_at, expires_at}" in hint
+    assert "{tool_name, summary, cache_error}" in hint
+    assert "only when the preview is insufficient" in hint
+    assert "for the full set" not in hint
+
+
+def test_warehouse_summary_carries_no_per_result_fetch_imperative() -> None:
+    module_name = "framework.artifacts._discovered.warehouse_query_result"
+    module = sys.modules.get(module_name)
+    if module is None:
+        from framework.artifacts.defaults import load_artifact_defaults
+
+        load_artifact_defaults()
+        module = sys.modules[module_name]
+
+    summary = module.summarize({"records": [{"id": 1}], "fields": ["id"], "total": 1})
+
+    assert "usage" not in summary
+    assert "get_cached_result" not in json.dumps(summary, default=str)
+
+
 def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
     description = result_summarizers._cached_result_description(
         f"Returns matching rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"

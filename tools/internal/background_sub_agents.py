@@ -482,7 +482,7 @@ async def get_sub_agent_progress(
             response["heartbeat_age_seconds"] = heartbeat_age
             response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
     if raw_status == "queued":
-        response["summary"] = "I have not started yet. The background sub-agent task is still queued."
+        response["summary"] = "The background sub-agent has not started yet. The task is still queued."
         response["summary_mode"] = "status"
         return response
     if is_terminal_async_job_status(raw_status):
@@ -503,7 +503,7 @@ async def get_sub_agent_progress(
     conversation_id = config.get("conversation_id")
     tool_call_id = config.get("tool_call_id")
     if not conversation_id or not tool_call_id:
-        response["summary"] = "I do not have conversation context available for this background task."
+        response["summary"] = "The background sub-agent has no conversation context available for this task."
         response["summary_mode"] = "unavailable"
         return response
 
@@ -517,13 +517,13 @@ async def get_sub_agent_progress(
     if execution_state is not None:
         response["execution_state"] = execution_state
     if not parts:
-        response["summary"] = "I do not have recorded activity yet."
+        response["summary"] = "The background sub-agent has no recorded activity yet."
         response["summary_mode"] = "unavailable"
         return response
 
     context_messages = _build_progress_context(parts)
     if not context_messages:
-        response["summary"] = "I do not have summarizable activity yet."
+        response["summary"] = "The background sub-agent has no summarizable activity yet."
         response["summary_mode"] = "unavailable"
         return response
 
@@ -561,7 +561,7 @@ async def get_sub_agent_progress(
 
     # The progress answer is itself LLM-written text that flows back into the
     # parent agent's context — scrub it like any other historical assistant text.
-    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "I am still working."
+    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "The background sub-agent is still working."
     return response
 
 

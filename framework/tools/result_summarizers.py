@@ -27,9 +27,9 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
     "Cached results return {summary, cache_id, tool_name, cached_at, expires_at}; "
-    "use get_cached_result(cache_id=...) for the full set."
+    "fetch via get_cached_result only when the preview is insufficient; "
+    "oversized results return {tool_name, summary, cache_error} instead."
 )
-CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id=...) with the returned cache_id for the full set."
 DEEP_RESEARCH_SUMMARY_CHARS = 2400
 DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
 
@@ -412,7 +412,6 @@ async def cache_large_result(
 __all__ = [
     "CACHE_THRESHOLD",
     "CACHED_RESULT_DESCRIPTION_HINT",
-    "CACHED_RESULT_USAGE_HINT",
     "DEFAULT_TTL_SECONDS",
     "TTL_COMMS",
     "TTL_CRM",

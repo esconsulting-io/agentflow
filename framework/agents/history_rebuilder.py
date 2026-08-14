@@ -278,29 +278,19 @@ def _summarize_replayed_enrichment_omission(
     enrichment_data: dict[str, Any],
     *,
     user_turns_after: int,
-    used_raw_content_fallback: bool = False,
 ) -> str:
-    fallback_attr = ' fallback="raw_content"' if used_raw_content_fallback else ""
-    lines = [
-        (
-            f'<replay_enrichment_omitted reason="stale_history" '
-            f'user_turns_after="{user_turns_after}" '
-            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}"'
-            f"{fallback_attr}>"
-        ),
-        (
-            "Historical retrieval/reminder payloads for this user turn were omitted from replay. "
-            "Use the named tools to re-fetch current context if needed."
-        ),
-    ]
+    lines: list[str] = []
+    names_refetch_tool = False
 
     archival = enrichment_data.get("archival_recall")
     if isinstance(archival, dict) and archival.get("count"):
         lines.append(f"- archival_memory: {archival['count']} match(es) omitted; use recall_memory.")
+        names_refetch_tool = True
 
     conversation = enrichment_data.get("conversation_recall")
     if isinstance(conversation, dict) and conversation.get("count"):
         lines.append(f"- past_conversations: {conversation['count']} match(es) omitted; use search_past_conversations.")
+        names_refetch_tool = True
 
     kb_results = enrichment_data.get("kb_results")
     if isinstance(kb_results, dict):
@@ -316,6 +306,7 @@ def _summarize_replayed_enrichment_omission(
             details.append(f"total={total}")
         suffix = f" ({'; '.join(details)})" if details else ""
         lines.append(f"- retrieved_knowledge: KB payload omitted{suffix}; use retrieval.")
+        names_refetch_tool = True
 
     attachments = enrichment_data.get("attachments")
     if isinstance(attachments, list) and attachments:
@@ -339,6 +330,7 @@ def _summarize_replayed_enrichment_omission(
             lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
         else:
             lines.append("- attached_document: excerpts omitted; use read_file.")
+        names_refetch_tool = True
 
     entities = enrichment_data.get("entities")
     if isinstance(entities, list) and entities:
@@ -366,9 +358,23 @@ def _summarize_replayed_enrichment_omission(
                 f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."
             )
 
-    lines.append("- runtime_context: prompt reminders and turn context omitted when present on the original turn.")
-
-    lines.append("</replay_enrichment_omitted>")
+    # The mention bullet names no tool, so the header directive must point at
+    # get_mention_context when it is the only bullet rendered.
+    directive = (
+        "Use the named tools to re-fetch current context if needed."
+        if names_refetch_tool or not lines
+        else "Re-resolve mentions via get_mention_context if needed."
+    )
+    lines = [
+        (
+            f'<replay_enrichment_omitted reason="stale_history" '
+            f'user_turns_after="{user_turns_after}" '
+            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}">'
+        ),
+        f"Historical retrieval/reminder payloads for this user turn were omitted from replay. {directive}",
+        *lines,
+        "</replay_enrichment_omitted>",
+    ]
     return wrap_system_context("\n".join(lines))
 
 
@@ -377,12 +383,10 @@ def _decay_replayed_user_enrichment(
     enrichment_data: dict[str, Any],
     *,
     user_turns_after: int,
-    used_raw_content_fallback: bool = False,
 ) -> Any:
     stub = _summarize_replayed_enrichment_omission(
         enrichment_data,
         user_turns_after=user_turns_after,
-        used_raw_content_fallback=used_raw_content_fallback,
     )
     if isinstance(raw_content, list):
         # Multipart content is the raw user message. Keep it intact and append
@@ -1194,7 +1198,6 @@ class _HistoryRebuilder:
         user_turns_after = (
             self._user_turns_after_by_part_identity.get(_part_age_key(part), 0) if is_real_user_part else 0
         )
-        used_raw_content_fallback = False
         try:
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
@@ -1202,7 +1205,6 @@ class _HistoryRebuilder:
                 "Invalid persisted user turn input; falling back to raw content",
                 data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
-            used_raw_content_fallback = has_persisted_turn_input
             replay_content = None
         if (
             has_persisted_turn_input
@@ -1215,7 +1217,6 @@ class _HistoryRebuilder:
                 part.content,
                 enrichment_data,
                 user_turns_after=user_turns_after,
-                used_raw_content_fallback=used_raw_content_fallback,
             )
         else:
             user_content = replay_content if replay_content is not None else (part.content or "")

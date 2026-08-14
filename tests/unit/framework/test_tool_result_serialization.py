@@ -182,6 +182,35 @@ def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
     assert decoded["retrieval"]["tool_call_id"] == "call_oversized_error_fixture"
 
 
+def test_compact_error_serialization_redacts_secrets():
+    fake_api_key = "sk-live-compact-error-secret-1234567890"  # pragma: allowlist secret
+
+    decoded = json.loads(
+        tool_result_to_json_string(
+            {"error_message": f"request failed: api_key={fake_api_key}", "error_type": "ToolError"},
+            tool_name="compact_error_fixture",
+            error_result=True,
+        )
+    )
+
+    assert fake_api_key not in decoded["error_message"]
+    assert "[REDACTED]" in decoded["error_message"]
+
+
+def test_serialization_failure_redacts_fallback_error(monkeypatch):
+    fake_api_key = "sk-live-fallback-error-secret-1234567890"  # pragma: allowlist secret
+
+    def fail_bound_payload(*_args, **_kwargs):
+        raise RuntimeError(f"api_key={fake_api_key}")
+
+    monkeypatch.setattr(result_serialization, "_bound_payload_for_history", fail_bound_payload)
+
+    decoded = json.loads(tool_result_to_json_string({"value": "x"}, tool_name="fallback_fixture"))
+
+    assert fake_api_key not in decoded["error_message"]
+    assert "[REDACTED]" in decoded["error_message"]
+
+
 def test_tool_history_serialization_counts_omitted_dict_keys(monkeypatch):
     payload = {f"scalar_{index}": index for index in range(150)}
     payload.update({f"container_{index}": [index] for index in range(10)})
@@ -279,6 +308,37 @@ def test_tool_history_serialization_compacts_explicit_framework_error_payload():
     }
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="error_fixture", error_result=True)) == payload
+
+
+def test_error_serialization_redacts_secrets_in_error_messages():
+    fake_api_key = "sk-live-super-secret-value-1234567890"  # pragma: allowlist secret
+    fake_github_token = "ghp_abcdefghijklmnopqrstuvwxyz123456"  # pragma: allowlist secret
+
+    exception_payload = json.loads(
+        tool_result_to_json_string(
+            RuntimeError(f"request failed: api_key={fake_api_key}"),
+            tool_name="crm_lookup",
+        )
+    )
+    assert fake_api_key not in exception_payload["error_message"]
+    assert "[REDACTED]" in exception_payload["error_message"]
+
+    response_payload = json.loads(
+        tool_result_to_json_string(
+            ToolResponse(
+                name="crm_lookup",
+                call_id="call_redact_1",
+                result=None,
+                error=ErrorInfo(
+                    error_message=f"upstream rejected token={fake_github_token}",
+                    error_type="ToolError",
+                ),
+            ),
+            tool_name="crm_lookup",
+        )
+    )
+    assert fake_github_token not in response_payload["error_message"]
+    assert "[REDACTED]" in response_payload["error_message"]
 
 
 def test_tool_response_error_serialization_preserves_retryable_hint():

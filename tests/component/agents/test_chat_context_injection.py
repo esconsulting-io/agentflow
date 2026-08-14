@@ -492,7 +492,11 @@ async def test_processing_placeholder_injection(monkeypatch):
     resp = await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
     assert isinstance(resp, dict) and "events" in resp
     assert fake_agent.last_input is not None
-    assert "Processing..." in fake_agent.last_input
+    # A still-processing attachment renders a status marker and a recovery
+    # sentence, never the "Processing..." placeholder as document content.
+    assert 'status="processing"' in fake_agent.last_input
+    assert "Content not yet extracted" in fake_agent.last_input
+    assert "Processing..." not in fake_agent.last_input
 
 
 @pytest.mark.skipif(

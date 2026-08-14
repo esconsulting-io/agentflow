@@ -443,9 +443,17 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
     assert len(visible) == 1
     event = visible[0]
     assert event["conversation_id"] == "conv_visibility_main"
-    assert "Compacted" in event["content"]
     metadata = event["extra_metadata"]
     assert metadata["compacted_count"] > 0
+    # The durable body replays forever, so it must state a permanently-true
+    # fact (a checkpoint exists) rather than claiming messages are compacted
+    # out of a context that may hold them in full on later turns.
+    assert (
+        f"A history summary checkpoint was created here covering the preceding {metadata['compacted_count']} messages."
+        in event["content"]
+    )
+    assert "into a summary" not in event["content"]
+    assert metadata["trigger_display"] == f"Compacted {metadata['compacted_count']} earlier messages into a summary"
     # Main-agent compaction surfaces at the top — no parent_call_id.
     assert event.get("parent_call_id") is None
 
@@ -860,6 +868,7 @@ async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(
         conversation_id="conv_race",
         checkpoint=manager._build_checkpoint(summary_text="loser summary", covered_until_seq=50),
         previous=None,
+        compacted_count=5,
     )
     assert won is False
 
@@ -874,10 +883,10 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
     async def _cas_wins(*, conversation_id, checkpoint, expected_updated_at):  # noqa: ANN001, ARG001
         return True
 
-    written_context: list[int] = []
+    written_context: list[tuple[int, int]] = []
 
-    async def _write_ctx(conversation_id: str, covered_until_seq: int):  # noqa: ARG001
-        written_context.append(covered_until_seq)
+    async def _write_ctx(conversation_id: str, covered_until_seq: int, compacted_count: int):  # noqa: ARG001
+        written_context.append((covered_until_seq, compacted_count))
 
     monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_cas_wins))
     monkeypatch.setattr(manager, "_write_compaction_context", staticmethod(_write_ctx))
@@ -886,10 +895,11 @@ async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
         conversation_id="conv_win",
         checkpoint=manager._build_checkpoint(summary_text="my summary", covered_until_seq=50),
         previous=None,
+        compacted_count=9,
     )
     assert won is True
     # The winner writes the hidden compaction context marker once.
-    assert written_context == [50]
+    assert written_context == [(50, 9)]
 
 
 @pytest.mark.asyncio

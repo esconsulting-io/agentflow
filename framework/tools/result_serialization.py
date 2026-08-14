@@ -19,6 +19,7 @@ from framework.llm.litellm_service import _litellm_token_counter
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
+from framework.security.redaction import redact_text
 from framework.utils.sse import safe_json_serialize
 
 logger = get_logger()
@@ -405,7 +406,7 @@ def tool_result_to_json_string(
         if isinstance(result, ToolResponse):
             if result.error:
                 error_info = {
-                    "error_message": _truncate_head_tail(str(result.error.error_message)),
+                    "error_message": redact_text(_truncate_head_tail(str(result.error.error_message))),
                     "error_type": result.error.error_type or "ToolError",
                 }
                 if result.error.retryable is not None:
@@ -413,11 +414,14 @@ def tool_result_to_json_string(
             else:
                 content_to_serialize = result.result
         elif isinstance(result, Exception):
-            error_info = {"error_message": _truncate_head_tail(str(result)), "error_type": type(result).__name__}
+            error_info = {
+                "error_message": redact_text(_truncate_head_tail(str(result))),
+                "error_type": type(result).__name__,
+            }
         elif error_result and _is_compact_error_result(result):
             error_info = {
-                "error_message": _truncate_head_tail(str(result["error_message"])),
-                "error_type": result.get("error_type", "ToolError"),
+                "error_message": redact_text(_truncate_head_tail(str(result["error_message"]))),
+                "error_type": redact_text(str(result.get("error_type", "ToolError")), max_chars=256),
             }
             if result.get("retryable") is not None:
                 error_info["retryable"] = result["retryable"]
@@ -456,11 +460,12 @@ def tool_result_to_json_string(
     except ToolResultContractError:
         raise
     except Exception as e:
+        safe_error = redact_text(str(e))
         logger.error(
             f"Tool result serialization failed for tool '{tool_name or 'unknown'}': {e}",
             exc_info=True,
         )
         return json.dumps(
-            {"error_message": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SerializationError"},
+            {"error_message": f"Serialization failed unexpectedly: {safe_error}", "error_type": "SerializationError"},
             ensure_ascii=False,
         )

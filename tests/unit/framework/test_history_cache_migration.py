@@ -824,7 +824,7 @@ async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
     assert "search_past_conversations" in stale_text
     assert "retrieval" in stale_text
     assert "read_file" in stale_text
-    assert "runtime_context" in stale_text
+    assert "runtime_context" not in stale_text
     assert "kb_ids=kb-acme" in stale_text
     assert "file_id=file-acme" in stale_text
     assert "filename=acme.pdf" in stale_text
@@ -931,20 +931,19 @@ async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monke
     omission_stub = stale_content[stub_start:stub_end]
 
     assert omission_stub.splitlines() == [
-        (
-            '<replay_enrichment_omitted reason="stale_history" user_turns_after="3" '
-            'ttl_user_turns="3" fallback="raw_content">'
-        ),
+        '<replay_enrichment_omitted reason="stale_history" user_turns_after="3" ttl_user_turns="3">',
         (
             "Historical retrieval/reminder payloads for this user turn were omitted from replay. "
             "Use the named tools to re-fetch current context if needed."
         ),
         "- retrieved_knowledge: KB payload omitted (kb_ids=kb-malformed; included=1; total=1); use retrieval.",
-        "- runtime_context: prompt reminders and turn context omitted when present on the original turn.",
         "</replay_enrichment_omitted>",
     ]
     assert omission_stub.count("- retrieved_knowledge:") == 1
-    assert omission_stub.count("- runtime_context:") == 1
+    # The fallback attr and the unconditional runtime_context bullet were
+    # model-unactionable noise and must not render.
+    assert "fallback=" not in omission_stub
+    assert "runtime_context" not in omission_stub
     assert "archival_recall" not in omission_stub
     assert "conversation_recall" not in omission_stub
     assert "attachments" not in omission_stub
@@ -959,6 +958,33 @@ async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monke
         "Follow-up 2",
         "Follow-up 3",
     ]
+
+
+def test_enrichment_omission_stub_directs_get_mention_context_when_entities_only():
+    stub = history_rebuilder._summarize_replayed_enrichment_omission(
+        {"entities": [{"system": "crm", "type": "account", "id": "a1", "name": "Acme"}]},
+        user_turns_after=4,
+    )
+
+    # The resolved_mention bullet names no tool, so "use the named tools" would
+    # point at nothing; the directive must name get_mention_context instead.
+    assert "- resolved_mention:" in stub
+    assert "Re-resolve mentions via get_mention_context if needed." in stub
+    assert "Use the named tools" not in stub
+
+
+def test_enrichment_omission_stub_keeps_named_tools_directive_when_tool_bullets_render():
+    stub = history_rebuilder._summarize_replayed_enrichment_omission(
+        {
+            "entities": [{"system": "crm", "type": "account", "id": "a1", "name": "Acme"}],
+            "kb_results": {"kb_ids": ["kb-1"], "total": 2, "included": 1},
+        },
+        user_turns_after=4,
+    )
+
+    assert "Use the named tools to re-fetch current context if needed." in stub
+    assert "use retrieval." in stub
+    assert "get_mention_context" not in stub
 
 
 @pytest.mark.asyncio
