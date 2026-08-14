@@ -124,14 +124,16 @@ async def get_brand_profile() -> dict[str, Any]:
 
 
 async def get_tenant_overview() -> dict[str, str | None]:
-    """Return just the tenant's company name and overview.
+    """Return the tenant's company name, website, and overview.
 
     Narrow projection of the ``brand_profile`` singleton for callers
     (e.g. the ``company_context`` prompt block) that only need the
-    identity strings, not the full brand structure (colors, typography,
-    hierarchy). Same defensive fallback as :func:`get_brand_profile` if
-    the seeded singleton row is missing.
+    company context strings, not the full brand structure (colors,
+    typography, hierarchy). The website is owned by ``tenant_config`` and
+    is read through its canonical accessor.
     """
+    from framework.services.tenant_config_service import get_brand_assets
+
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -139,9 +141,10 @@ async def get_tenant_overview() -> dict[str, str | None]:
             {"id": _SINGLETON_ID},
         )
         row = result.first()
+    website_url = (await get_brand_assets())["website_url"]
     if row is None:
-        return {"company_name": None, "overview": None}
-    return {"company_name": row.company_name, "overview": row.overview}
+        return {"company_name": None, "website_url": website_url, "overview": None}
+    return {"company_name": row.company_name, "website_url": website_url, "overview": row.overview}
 
 
 async def update_brand_profile(

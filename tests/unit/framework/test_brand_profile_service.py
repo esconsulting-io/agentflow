@@ -9,6 +9,34 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.mark.asyncio
+async def test_get_tenant_overview_includes_canonical_website(monkeypatch):
+    from framework.services import brand_profile_service
+
+    class _FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def execute(self, *_args, **_kwargs):
+            return SimpleNamespace(first=lambda: SimpleNamespace(company_name="Acme", overview="Overview"))
+
+    fake_db = SimpleNamespace(async_session_factory=lambda: _FakeSession())
+    monkeypatch.setattr(brand_profile_service, "get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr(
+        "framework.services.tenant_config_service.get_brand_assets",
+        AsyncMock(return_value={"website_url": "https://acme.example"}),
+    )
+
+    assert await brand_profile_service.get_tenant_overview() == {
+        "company_name": "Acme",
+        "website_url": "https://acme.example",
+        "overview": "Overview",
+    }
+
+
+@pytest.mark.asyncio
 async def test_render_and_persist_brand_skill_marks_catalog_row_as_system(monkeypatch):
     from framework.services import brand_profile_service
 
