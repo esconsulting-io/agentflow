@@ -202,13 +202,13 @@ requests reject the retired `system_prompt` and `custom_instructions` fields;
 custom prompt text must be represented by a selected Prompt Builder block.
 
 `Agent._do()` emits the assembled static Prompt Builder content as the first
-system message and a second system message for
-per-request additions (datetime, personalization, request context).
-The per-agent-assigned `about_user` block renders the user's escaped
-identity context inside `<about_user>` so it remains clearly scoped
-data instead of markdown-fence text. Response shaping (voice / style /
-verbosity) is agent-owned: every agent renders
-its own configuration as `<response_preferences>`, with per-call
+system message and a second system message for per-request additions
+(datetime, direct-only user context, and request context). User settings
+hydrate the direct invocation's `<current_user>` block with escaped identity
+and About You fields; delegated children receive neither that block nor
+inherited personalization. Parents must pass any relevant facts explicitly.
+Response shaping (voice / style / verbosity) is agent-owned: every agent
+renders its own configuration as `<response_preferences>`, with per-call
 overrides merged through the request context.
 
 ## 5. Tool dispatch and approval

@@ -1,13 +1,10 @@
-"""User-context blocks are identity-scoped: assigned to agents, never to positions.
+"""Configurable company context remains agent-assigned; About You is not a prompt block.
 
-The blocks carrying the user's session context (personalization, company
-identity, CRM profile, task counts) are configurable dynamic blocks whose
-``agents=`` list is the code-agent default assignment. User-created agents
-(no code implementation) get every configurable context block by default, so
-any of them can power the main chat with zero configuration. An agent's
-assigned blocks render wherever it runs — as conversation root or as a
-delegated child — because selection depends only on agent identity and its
-prompt config.
+Company context is a configurable dynamic block whose ``agents=`` list is the
+code-agent default assignment. User-created agents (no code implementation)
+get every configurable context block by default. About You fields instead
+hydrate the direct-only ``<current_user>`` block and are never selected by
+agent prompt configuration.
 """
 
 from __future__ import annotations
@@ -20,7 +17,7 @@ from framework.prompts.runtime_blocks import configured_dynamic_block_names, get
 
 pytestmark = pytest.mark.unit
 
-_USER_CONTEXT_BLOCKS = ("about_user", "company_context")
+_USER_CONTEXT_BLOCKS = ("company_context",)
 
 # Not registered as a code-based agent — a user-created sub-agent is addressed
 # purely by name, with no code implementation class.
@@ -35,6 +32,7 @@ def test_main_agent_defaults_include_user_context_blocks() -> None:
     names = _default_names("MainAgent")
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name in names
+    assert "about_user" not in names
 
 
 def test_user_created_agent_defaults_include_user_context_blocks() -> None:
@@ -43,6 +41,7 @@ def test_user_created_agent_defaults_include_user_context_blocks() -> None:
     names = _default_names(_USER_SUB_AGENT_NAME)
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name in names
+    assert "about_user" not in names
 
 
 def test_system_worker_defaults_exclude_user_context_blocks() -> None:
@@ -50,6 +49,7 @@ def test_system_worker_defaults_exclude_user_context_blocks() -> None:
     names = _default_names("ResearchAgent")
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name not in names
+    assert "about_user" not in names
 
 
 def test_saved_config_is_authoritative_for_assigned_blocks() -> None:
@@ -57,12 +57,11 @@ def test_saved_config_is_authoritative_for_assigned_blocks() -> None:
     context blocks drop out, selected ones stay, wherever the agent runs."""
     selected = configured_dynamic_block_names(
         _USER_SUB_AGENT_NAME,
-        {"block_ids": ["about_user"]},
+        {"block_ids": ["company_context"]},
         role=ExecutionType.AGENT,
     )
     assert selected is not None
-    assert "about_user" in selected
-    assert "company_context" not in selected
+    assert "company_context" in selected
 
 
 def test_selection_has_no_position_inputs() -> None:

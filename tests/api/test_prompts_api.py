@@ -1421,6 +1421,8 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
 
 
 async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(prompt_api_harness, monkeypatch):
+    from framework.context.tool_context import get_personalization
+
     class RecordingAgent(Agent):
         last_preview_context: RuntimeContext | None = None
 
@@ -1446,6 +1448,13 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_no_prompt_configs)
+    observed_personalization: list[dict[str, str] | None] = []
+
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        observed_personalization.append(get_personalization())
+        return {}, []
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
 
     for mode in ("direct", "delegated"):
         response = await _request(
@@ -1457,6 +1466,9 @@ async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(p
         assert response.json()["invocation_mode"] == mode
         assert response.json()["unavailable_sections"] == []
         assert f'<agent_invocation mode="{mode}">' in response.json()["system_prompt"]
+        assert observed_personalization[-1] == (
+            {"aboutUser": "Prompt Tester", "nickname": "", "role": "", "location": ""} if mode == "direct" else None
+        )
         assert agent.last_preview_context is not None
         execution_messages = Agent._build_system_messages(agent, request_context=agent.last_preview_context)
         assert response.json()["system_prompt"] == "\n\n".join(

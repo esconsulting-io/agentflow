@@ -64,6 +64,7 @@ from framework.execution.request_preparation import (
     _load_prompt_configs,
     _load_user_settings,
 )
+from framework.execution.runtime_context import AgentInvocationMode
 from framework.extensions import RequestUserProfile
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
@@ -766,8 +767,7 @@ async def _preview_system_prompt_for_agent(
         )
 
         personalization_data = _extract_personalization(user_settings)
-        if personalization_data is not None:
-            set_personalization(personalization_data)
+        set_personalization(personalization_data if request.invocation_mode is AgentInvocationMode.DIRECT else None)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
 
         # Bind agent_id so available_<r>s blocks resolve their junction grants

@@ -476,7 +476,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
 
     msg_ada = sub_agent._build_system_messages(
         request_context=RuntimeContext(
-            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Ada",
             user_email="ada@example.com",
             system_prompt_override="SHARED BASE PROMPT",
@@ -484,7 +484,7 @@ def test_build_system_messages_string_content_with_sidecar_offset():
     )[0]
     msg_bo = sub_agent._build_system_messages(
         request_context=RuntimeContext(
-            agent_invocation_mode=AgentInvocationMode.DELEGATED,
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
             user_name="Bo",
             user_email="bo@example.com",
             system_prompt_override="SHARED BASE PROMPT",

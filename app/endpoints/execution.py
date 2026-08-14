@@ -2382,9 +2382,9 @@ async def _chat_with_agent_impl(
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
-        # User identity context must be set before the parallel gather below
-        # — the about_user block reads it during prompt assembly. It is always
-        # provided; each agent's block assignment decides whether it renders.
+        # User personalization must be set before the parallel gather below so
+        # request-scoped extensions can read it. The built-in profile context is
+        # carried by RuntimeContext and rendered only for direct invocations.
         _apply_agent_defaults(request, user_settings, agent)
         set_personalization(_extract_personalization(user_settings))
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)

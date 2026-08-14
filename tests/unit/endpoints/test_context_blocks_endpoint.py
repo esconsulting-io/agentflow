@@ -237,8 +237,8 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert all(call["skills"] == ["skill-a"] for call in build_calls)
     assert all(call["artifacts"] == [] for call in build_calls)
     assert all(call["knowledge_bases"] == ["kb-a", "kb-b"] for call in build_calls)
-    # User identity context is always provided; the agent's about_user block
-    # assignment decides whether it renders. Response shaping is agent-owned.
+    # Extension prompt blocks receive the full About You payload; live prompt
+    # assembly renders it only inside direct invocation's current_user block.
     assert all(
         call["personalization"] == {"aboutUser": "Sales leader", "nickname": "", "role": "", "location": ""}
         for call in build_calls

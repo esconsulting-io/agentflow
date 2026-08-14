@@ -44,9 +44,11 @@ from framework.context.tool_context import (
     clear_context,
     get_agent_id,
     get_agent_name,
+    get_personalization,
     get_tools,
     set_agent_id,
     set_agent_name,
+    set_personalization,
     set_tools,
 )
 from framework.exceptions import ToolError, ToolExecutionError
@@ -94,6 +96,56 @@ def test_runner_agent_context_restores_parent_tool_catalog() -> None:
         assert get_agent_id() == "parent-id"
         assert get_agent_name() == "ParentAgent"
         assert get_tools() == frozenset({"parent_tool"})
+    finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_entrypoint_suppresses_delegated_personalization(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_run(self, **kwargs):  # noqa: ARG001
+        captured["request_context"] = kwargs["request_context"]
+        captured["personalization"] = get_personalization()
+        if self.name == "FailingDelegatedProfileAgent":
+            raise RuntimeError("child failed")
+        if False:
+            yield
+
+    monkeypatch.setattr(SubAgent, "run", fake_run)
+    clear_context()
+    parent_personalization = {"aboutUser": "Parent profile"}
+    set_personalization(parent_personalization)
+    try:
+        child = SubAgent(name="DelegatedProfileAgent")
+        events = [
+            event
+            async for event in child.execute_as_tool(
+                message="Child task",
+                request_context=RuntimeContext(
+                    agent_invocation_mode=AgentInvocationMode.DELEGATED,
+                    personalization=parent_personalization,
+                ),
+            )
+        ]
+
+        assert events == []
+        assert captured["personalization"] is None
+        run_request_context = captured["request_context"]
+        assert isinstance(run_request_context, RuntimeContext)
+        assert run_request_context.personalization is None
+        assert get_personalization() == parent_personalization
+
+        failing_child = SubAgent(name="FailingDelegatedProfileAgent")
+        with pytest.raises(RuntimeError, match="child failed"):
+            _ = [
+                event
+                async for event in failing_child.execute_as_tool(
+                    message="Child task",
+                    request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DELEGATED),
+                )
+            ]
+        assert get_personalization() == parent_personalization
     finally:
         clear_context()
 

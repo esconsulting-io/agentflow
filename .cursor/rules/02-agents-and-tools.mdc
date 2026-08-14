@@ -119,10 +119,12 @@ Response shaping is agent-owned. The `agents.voice` / `agents.style` / `agents.v
 source: every agent renders its own configuration as a
 `<response_preferences>` system block (`_build_agent_response_preferences_block`), and per-call overrides —
 chat request fields or the sub-agent tool schema — merge into `RuntimeContext.agent_response_preferences`.
-User settings carry identity context only (`settings.personalization.aboutUser`, validated by
-`framework/personalization.py`, which rejects the removed response-shaping keys). That text renders through
-`prompts/dynamic/about_user/PROMPT.py`, a per-agent-assigned session block keyed by a stable
-`personalization_cache_scope_key` so cached output flips when the runtime `personalization` contextvar changes.
+User settings carry identity context only: `settings.personalization` hydrates the direct-only
+`<current_user>` block with About You fields (`aboutUser`, `nickname`, `role`, and `location`). Delegated children
+do not inherit that personalization; parents must pass any relevant facts explicitly. The settings PATCH rejects
+`voice` / `style` / `verbosity` / `customInstructions`. Prompt text is blocks-only: agent and sub-agent mutation
+requests reject the retired `system_prompt` / `custom_instructions` fields, and custom text must be represented by
+a Prompt Builder block.
 
 ### SnowflakeAgent
 `SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It registers unconditionally — there is no

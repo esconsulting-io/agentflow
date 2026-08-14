@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any, Final
 
 DEFAULT_VOICE: Final[str] = "default"
@@ -138,16 +136,6 @@ def validate_personalization_update(personalization: Any) -> dict[str, Any]:
             raise ValueError(f"settings.personalization.{field} must not have surrounding whitespace")
 
     return normalize_personalization_update(personalization)
-
-
-def personalization_cache_scope_key(personalization: Any) -> str | None:
-    """Return a stable cache suffix for prompt-relevant personalization data."""
-    if not isinstance(personalization, dict):
-        return None
-
-    normalized = normalize_personalization_update(personalization)
-    serialized = json.dumps({"aboutUser": normalized.get("aboutUser") or ""}, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 
 
 def extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

@@ -10,7 +10,7 @@ from jinja2.exceptions import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 
 from framework.context.tool_context import get_user_id
-from framework.execution.runtime_context import RuntimeContext
+from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.errors import PromptBlockContractError
 
@@ -147,13 +147,15 @@ def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
 def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) -> dict[str, str | None]:
     """Return escaped scalar values available to tenant-authored templates."""
 
+    delegated = request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
+
     return {
         "agent_name": agent_name,
-        "tenant_name": request_context.user_company,
-        "user_id": get_user_id(),
-        "client_timezone": request_context.user_timezone,
-        "user_name": request_context.user_name,
-        "user_email": request_context.user_email,
+        "tenant_name": None if delegated else request_context.user_company,
+        "user_id": "" if delegated else get_user_id(),
+        "client_timezone": None if delegated else request_context.user_timezone,
+        "user_name": None if delegated else request_context.user_name,
+        "user_email": None if delegated else request_context.user_email,
     }
 
 

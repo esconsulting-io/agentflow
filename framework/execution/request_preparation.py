@@ -96,8 +96,8 @@ def _build_request_context(
         if user_profile.is_manager:
             request_context.user_is_manager = True
 
-    # Personalization is always provided; the per-agent ``personalization``
-    # block assignment decides whether it renders for the executing agent.
+    # Personalization hydrates the direct invocation's ``current_user`` block.
+    # ``RuntimeContext.for_child_agent`` removes it before delegated execution.
     personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
         request_context.personalization = personalization_data

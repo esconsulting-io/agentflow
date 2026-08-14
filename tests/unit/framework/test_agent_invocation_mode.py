@@ -29,6 +29,54 @@ def test_prompt_assembly_rejects_missing_invocation_mode() -> None:
         agent._build_system_messages(request_context=RuntimeContext())
 
 
+def test_current_user_is_direct_only_and_child_context_drops_personalization() -> None:
+    agent = Agent(name="DirectProfileAgent")
+    direct_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        user_name="Ada",
+        user_email="ada@example.com",
+        user_company="Acme",
+        user_title="Account Executive",
+        personalization={
+            "aboutUser": "I lead enterprise renewals.",
+            "nickname": "Ace",
+            "role": "Head of Sales",
+            "location": "Austin, TX",
+        },
+    )
+
+    direct = agent._build_system_messages(request_context=direct_context)[0]["content"]
+    delegated_context = direct_context.for_child_agent()
+    delegated = agent._build_system_messages(request_context=delegated_context)[0]["content"]
+
+    assert "<current_user>" in direct
+    assert "Name: Ada" in direct
+    assert "Nickname: Ace" in direct
+    assert "Email: ada@example.com" in direct
+    assert "Company: Acme" in direct
+    assert "Role: Head of Sales" in direct
+    assert "Location: Austin, TX" in direct
+    assert "<about_user>" in direct
+    assert "I lead enterprise renewals." in direct
+    current_user_start = direct.index("<current_user>")
+    about_user_start = direct.index("<about_user>")
+    current_user_end = direct.index("</current_user>", about_user_start)
+    assert current_user_start < about_user_start < current_user_end
+
+    assert delegated_context.personalization is None
+    assert "<current_user>" not in delegated
+    for marker in (
+        "Name: Ada",
+        "Nickname: Ace",
+        "Email: ada@example.com",
+        "Company: Acme",
+        "Role: Head of Sales",
+        "Location: Austin, TX",
+    ):
+        assert marker not in delegated
+    assert "<about_user>" not in delegated
+
+
 def test_same_agent_renders_mutually_exclusive_invocation_overlays_without_leakage() -> None:
     agent = SubAgent(name="ReusableAgent", max_turns=7)
 

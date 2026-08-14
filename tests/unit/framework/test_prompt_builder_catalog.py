@@ -367,9 +367,10 @@ def test_prospective_agent_defaults_are_the_exact_neutral_composition(role: Exec
         role=role,
     )
     available_ids = {item.id for item in catalog}
-    optional_context = {"about_user", "company_context"}
+    optional_context = {"company_context"}
 
     assert optional_context <= available_ids
+    assert "about_user" not in available_ids
     assert next(item.label for item in catalog if item.id == "data_provenance") == "Data Provenance"
     assert default_prompt_block_ids(catalog) == [
         "execution_protocol",

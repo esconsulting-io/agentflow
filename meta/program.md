@@ -97,7 +97,7 @@ async render function; the folder name is the canonical block name):
 - `available_wiki/` -- Compact map of the user's synthesized memory pages
 - `background_delegation/` -- Background sub-agent delegation guidance for the orchestrator
 - `tasks_overview/` -- Outstanding/overdue task counts
-- `user_memory/`, `about_user/` -- Stored profile + user identity context
+- `user_memory/` -- Stored profile context; About You identity fields hydrate the direct-only `<current_user>` block
 
 ### 2.3 Skills
 
