@@ -100,7 +100,7 @@ def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
 
 
 def test_default_disabled_blocks_are_absent_from_default_prompts_at_both_positions() -> None:
-    from framework.agents._prompt_mixin import _DIRECT_ONLY_STATIC_BLOCK_IDS
+    from framework.agents._prompt_mixin import _direct_only_static_block_ids
     from framework.prompts.agent_blocks import get_agent_blocks
 
     for agent_name in (MAIN_AGENT_NAME, _sub_agent_names()[0]):
@@ -111,7 +111,7 @@ def test_default_disabled_blocks_are_absent_from_default_prompts_at_both_positio
         delegated_block_ids = [
             block_id
             for block_id in get_agent_blocks(agent_name, role=role)
-            if block_id not in _DIRECT_ONLY_STATIC_BLOCK_IDS
+            if block_id not in _direct_only_static_block_ids()
         ]
         delegated_prompt = build_prompt(blocks=delegated_block_ids, agent_name=agent_name, role=role).prompt
         for block_id in _DEFAULT_DISABLED_STATIC_BLOCK_IDS:
@@ -169,11 +169,37 @@ def test_main_agent_prompt_keeps_root_only_blocks() -> None:
     assert "<sub_agent_context>" not in prompt
 
 
-def test_main_agent_prompt_single_homes_task_protocols() -> None:
+def test_main_agent_prompt_teaches_no_syncly_domain_ui() -> None:
+    # Meetings/tasks/calendar UI contracts moved to the Syncly extension's
+    # ui block; core's default prompt must not teach them.
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
 
-    assert prompt.count("<tasks_table") == 1
-    assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
+    for fragment in ("<meetings>", "<tasks>", "<tasks_table", "<calendar", "suggested_slots"):
+        assert fragment not in prompt, fragment
+
+
+def test_data_provenance_carries_runtime_envelope_rules_at_both_positions() -> None:
+    # The runtime-envelope paragraph moved from ui_core (direct-only) to
+    # data_provenance so delegated children receive the never-emit rule.
+    from framework.agents._prompt_mixin import _direct_only_static_block_ids
+    from framework.prompts.agent_blocks import get_agent_blocks
+
+    envelope_sentence = "`<system_context>`, `<system_events>`, and `<system_reminders>` are runtime-provided envelopes"
+    for agent_name in (MAIN_AGENT_NAME, _sub_agent_names()[0]):
+        role = _role(agent_name)
+        direct_prompt = build_prompt(agent_name=agent_name, role=role).prompt
+        delegated_block_ids = [
+            block_id
+            for block_id in get_agent_blocks(agent_name, role=role)
+            if block_id not in _direct_only_static_block_ids()
+        ]
+        delegated_prompt = build_prompt(blocks=delegated_block_ids, agent_name=agent_name, role=role).prompt
+
+        assert "<ui_core>" not in delegated_prompt
+        for prompt in (direct_prompt, delegated_prompt):
+            provenance = prompt.split("<data_provenance>", 1)[1].split("</data_provenance>", 1)[0]
+            assert envelope_sentence in provenance
+            assert "Never emit these envelopes or their contents yourself." in provenance
 
 
 def test_data_provenance_and_capability_rules_render_in_their_own_blocks() -> None:
@@ -240,7 +266,7 @@ def test_sub_agent_prompts_keep_registered_role_with_shared_human_facing_blocks(
         # (e.g. ``<slack_role>``), which replaced the decorator ``role=`` text.
         # The shared human-facing blocks (soul, role, ui_core, ...) are now
         # all-agents and render here too; the runtime suppresses them at
-        # DELEGATED invocation position via ``_DIRECT_ONLY_STATIC_BLOCK_IDS``.
+        # DELEGATED invocation position via their ``direct_only`` frontmatter.
         assert re.search(r"<[a-z0-9_]+_role>", prompt), agent_name
         assert "<soul>" in prompt
         assert "<ui_core>" in prompt

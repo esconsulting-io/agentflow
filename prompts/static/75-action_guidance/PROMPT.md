@@ -1,6 +1,7 @@
 ---
 category: capabilities
 description: When to draft via artifacts vs call action tools directly
+direct_only: true
 ---
 When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card.
 

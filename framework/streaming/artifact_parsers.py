@@ -195,8 +195,8 @@ def _invalidate_all_middleware_tag_caches() -> None:
 #   2. For open/close tags, buffers content until the closing tag arrives.
 #   3. For self-closing tags (also listed in SELF_CLOSING_TAGS), emits the
 #      complete `<tag .../>` atomically — SELF_CLOSING_PATTERN runs first.
-# Keep this aligned with prompts/99-ui_core/PROMPT.md so every tag the LLM
-# is instructed to emit gets partial-leak protection.
+# Keep this aligned with the installed UI protocol so every tag the LLM is
+# instructed to emit gets partial-leak protection.
 UI_COMPONENT_TAGS: set[str] = {
     "timeline",
     "kpi",

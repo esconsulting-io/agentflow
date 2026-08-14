@@ -41,7 +41,9 @@ logger = get_logger()
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
-_ALLOWED_FRONTMATTER = frozenset(("agents", "roles", "order", "category", "description", "default_enabled"))
+_ALLOWED_FRONTMATTER = frozenset(
+    ("agents", "roles", "order", "category", "description", "default_enabled", "direct_only")
+)
 _STATIC_SUBDIR = "static"
 _DYNAMIC_SUBDIR = "dynamic"
 
@@ -174,6 +176,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
     description = _frontmatter_string(frontmatter, "description", path, default="")
     final_order = _frontmatter_order(frontmatter, path, default=order)
     default_enabled = _frontmatter_bool(frontmatter, "default_enabled", path, default=True)
+    direct_only = _frontmatter_bool(frontmatter, "direct_only", path, default=False)
 
     from framework.prompts.block_registry import static_block
 
@@ -187,6 +190,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             order=final_order,
             description=description,
             default_enabled=default_enabled,
+            direct_only=direct_only,
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{path}: {exc}") from exc

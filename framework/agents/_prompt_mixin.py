@@ -76,12 +76,17 @@ _TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS = frozenset(_TENANT_CACHEABLE_SYSTEM_BLOCK_O
 # available_knowledge_bases is intentionally excluded: its read policy can
 # differ by user/admin, so it belongs after the tenant-shared breakpoint.
 _MUTABLE_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory", "user_memory_delta"})
-# Human-facing static blocks rendered only at DIRECT invocation position (a
-# promoted sub-agent-as-root still counts as DIRECT). The gate keys on
-# invocation position, never on class kind.
-_DIRECT_ONLY_STATIC_BLOCK_IDS = frozenset(
-    {"answer_format", "soul", "role", "constitution", "action_guidance", "ui_core"}
-)
+
+
+def _direct_only_static_block_ids() -> frozenset[str]:
+    """Static blocks rendered only at DIRECT invocation position (a promoted
+    sub-agent-as-root still counts as DIRECT). The gate keys on invocation
+    position, never on class kind; blocks self-declare it via the
+    ``direct_only`` frontmatter key, so extension blocks participate without
+    core changes."""
+    return frozenset(
+        reg.name for reg in prompt_block_registry.get_all_blocks() if reg.block_type == "static" and reg.direct_only
+    )
 
 
 def _joined_offset(parts: list[str], count: int) -> int:
@@ -355,7 +360,7 @@ class PromptMixin:
             raise ValueError("Runtime context with agent_invocation_mode is required for agent prompt assembly")
         invocation_mode = request_context.require_agent_invocation_mode()
         suppressed_block_ids = (
-            _DIRECT_ONLY_STATIC_BLOCK_IDS if invocation_mode is not AgentInvocationMode.DIRECT else frozenset()
+            _direct_only_static_block_ids() if invocation_mode is not AgentInvocationMode.DIRECT else frozenset()
         )
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         prompt_block_overrides = request_context.prompt_block_overrides

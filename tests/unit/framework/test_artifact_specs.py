@@ -33,7 +33,6 @@ load_artifact_defaults()
 
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
-_summarize_calendar = get_summarizer("calendar")
 _summarize_magazine = get_summarizer("magazine")
 _summarize_html_canvas = get_summarizer("html_canvas")
 _summarize_motion_html_canvas = get_summarizer("motion_html_canvas")
@@ -45,8 +44,6 @@ _summarize_model_election = get_summarizer("model_election")
 def test_inline_artifacts_do_not_auto_open_sidebar():
     from framework.artifacts.defaults import _DEFAULTS
 
-    assert _DEFAULTS["calendar"].display_mode == "inline"
-    assert _DEFAULTS["calendar"].auto_open == "never"
     assert _DEFAULTS["magazine"].display_mode == "inline"
     assert _DEFAULTS["magazine"].auto_open == "never"
     assert _DEFAULTS["podcast_episode"].display_mode == "inline"
@@ -422,53 +419,6 @@ class TestSummarizeReport:
         assert result["content_preview"] == ""
 
 
-# ---------------------------------------------------------------------------
-# _summarize_calendar
-# ---------------------------------------------------------------------------
-
-
-class TestSummarizeCalendar:
-    def test_full_content_meetings_key(self):
-        content = {
-            "meetings": [{"id": "m1"}, {"id": "m2"}],
-            "view": "week",
-            "start_date": "2026-04-06",
-            "end_date": "2026-04-12",
-        }
-        result = _summarize_calendar(content)
-        assert result["meeting_count"] == 2
-        assert result["view"] == "week"
-        assert result["start_date"] == "2026-04-06"
-        assert result["end_date"] == "2026-04-12"
-
-    def test_full_content_items_key(self):
-        content = {"items": [{"id": "m1"}], "view": "day"}
-        result = _summarize_calendar(content)
-        assert result["meeting_count"] == 1
-        assert result["view"] == "day"
-
-    def test_meetings_key_takes_precedence_over_items(self):
-        content = {"meetings": [{"id": "m1"}], "items": [{"id": "i1"}, {"id": "i2"}]}
-        result = _summarize_calendar(content)
-        assert result["meeting_count"] == 1
-
-    def test_minimal_content(self):
-        result = _summarize_calendar({"view": "month"})
-        assert result["meeting_count"] == 0
-        assert result["view"] == "month"
-        assert result["start_date"] is None
-        assert result["end_date"] is None
-
-    def test_empty_content(self):
-        result = _summarize_calendar({})
-        assert result["meeting_count"] == 0
-        assert result["view"] is None
-
-    def test_non_list_meetings(self):
-        result = _summarize_calendar({"meetings": "not-a-list"})
-        assert result["meeting_count"] == 0
-
-
 class TestSummarizeMagazine:
     def test_full_content(self):
         html = "<!DOCTYPE html><html><body>Executive sponsor sync and procurement path.</body></html>"
@@ -554,16 +504,6 @@ EXPECTED_ARTIFACTS = {
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
         "default_agents": ["MainAgent"],
     },
-    "calendar": {
-        "label": "Calendar",
-        "icon": "calendar_month",
-        "display_mode": "inline",
-        "auto_open": "never",
-        "default_status": "Loaded",
-        "in_progress_status": "Loading",
-        "supports_streaming": False,
-        "default_agents": ["MainAgent"],
-    },
     "magazine": {
         "label": "Magazine",
         "icon": "article",
@@ -630,6 +570,11 @@ class TestArtifactDefaults:
         for name in EXPECTED_ARTIFACTS:
             assert name in defaults, f"Missing artifact default: {name}"
 
+    def test_calendar_artifact_is_not_registered_in_core(self):
+        # The Syncly meetings/calendar domain lives in the extension repo;
+        # core registers no calendar artifact type.
+        assert "calendar" not in _by_name()
+
     @pytest.mark.parametrize("name,expected", list(EXPECTED_ARTIFACTS.items()))
     def test_artifact_fields(self, name: str, expected: dict):
         spec = _by_name()[name]
@@ -658,7 +603,6 @@ class TestArtifactDefaults:
     def test_specialist_artifacts_target_specialist_agents(self):
         defaults = _by_name()
 
-        assert defaults["calendar"].default_agents == ["MainAgent"]
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent"]
 
     def test_active_framework_artifacts_have_teaching_body(self):
@@ -727,9 +671,9 @@ class TestArtifactDefaults:
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_state("calendar", index=0)
+            require_artifact_progress_state("report", index=0)
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_payload("art_1", "calendar", index=0)
+            require_artifact_progress_payload("art_1", "report", index=0)
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             require_artifact_progress_state("html_canvas", index=-1)
         with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):

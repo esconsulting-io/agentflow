@@ -405,6 +405,11 @@ class PromptBlockRegistration:
     (``get_agent_blocks`` and ``default_prompt_block_ids``) while remaining
     registered, catalog-visible, and explicitly enableable through a prompt
     config that lists it."""
+    direct_only: bool = False
+    """When True, the block renders only at DIRECT invocation position (a
+    promoted sub-agent-as-root still counts as DIRECT); the runtime suppresses
+    it at DELEGATED position. The gate keys on invocation position, never on
+    class kind."""
     no_cache: bool = False
     """When True, ``build_blocks`` skips the per-block TTL cache for both reads
     and writes. Prefer ``scope_key`` over ``no_cache`` for blocks whose content
@@ -555,6 +560,7 @@ class PromptBlockRegistry:
         roles: list[str] | None = None,
         order: int | None = None,
         default_enabled: bool = True,
+        direct_only: bool = False,
     ) -> None:
         self._register(
             PromptBlockRegistration(
@@ -566,6 +572,7 @@ class PromptBlockRegistry:
                 category=category,
                 configurable=True,
                 default_enabled=default_enabled,
+                direct_only=direct_only,
                 order=order,
                 message="system",
                 mode="cached",
@@ -1285,6 +1292,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.tags == incoming.tags
         and existing.enabled == incoming.enabled
         and existing.default_enabled == incoming.default_enabled
+        and existing.direct_only == incoming.direct_only
         and existing.no_cache == incoming.no_cache
         and existing.cache_scope == incoming.cache_scope
         and existing.agent_cache_scope == incoming.agent_cache_scope
@@ -1334,6 +1342,7 @@ def static_block(
     order: int | None = None,
     description: str = "",
     default_enabled: bool = True,
+    direct_only: bool = False,
 ) -> str:
     """Register a static prompt block and return the content string.
 
@@ -1346,6 +1355,8 @@ def static_block(
     Omit both to target all agents. ``default_enabled=False`` keeps the block
     registered and catalog-visible but out of every default composition; a
     prompt config that explicitly lists it still renders it.
+    ``direct_only=True`` renders the block only at DIRECT invocation position;
+    the runtime suppresses it when the agent runs as a delegate.
 
     Usage::
 
@@ -1370,6 +1381,7 @@ def static_block(
         order=order,
         description=description,
         default_enabled=default_enabled,
+        direct_only=direct_only,
     )
     return content
 

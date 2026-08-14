@@ -205,9 +205,50 @@ _HUMAN_FACING_BLOCK_IDS = ("answer_format", "soul", "role", "constitution", "act
 
 
 def test_direct_only_static_block_ids_cover_all_human_facing_blocks() -> None:
-    from framework.agents._prompt_mixin import _DIRECT_ONLY_STATIC_BLOCK_IDS
+    from framework.agents._prompt_mixin import _direct_only_static_block_ids
 
-    assert frozenset(_HUMAN_FACING_BLOCK_IDS) == _DIRECT_ONLY_STATIC_BLOCK_IDS
+    assert _direct_only_static_block_ids() == frozenset(_HUMAN_FACING_BLOCK_IDS)
+
+
+def test_block_without_direct_only_key_defaults_to_both_positions() -> None:
+    from framework.prompts.block_registry import prompt_block_registry
+
+    communication = prompt_block_registry.get_block("communication")
+    assert communication is not None
+    assert communication.direct_only is False
+
+    agent = SubAgent(name="DirectOnlyDefaultAgent")
+    delegated = _configured_content(agent, AgentInvocationMode.DELEGATED)
+    assert "<communication>" in delegated
+
+
+def test_extension_declared_direct_only_block_is_suppressed_at_delegated_position() -> None:
+    """A static block registered outside core (e.g. by an extension) that sets
+    ``direct_only=True`` must be position-gated by the same registry-derived
+    mechanism as the built-in human-facing blocks."""
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    block_id = "direct_only_probe_block"
+    try:
+        static_block(block_id, "Direct-only probe content.", category="capabilities", direct_only=True)
+        agent = SubAgent(name="DirectOnlyProbeAgent")
+        agent._db_agent_id = "probe-db-id"
+
+        def _ctx(mode: AgentInvocationMode) -> RuntimeContext:
+            return RuntimeContext(
+                agent_invocation_mode=mode,
+                prompt_configs={"probe-db-id": {"block_ids": [block_id, "communication"]}},
+            )
+
+        direct = agent._build_system_messages(request_context=_ctx(AgentInvocationMode.DIRECT))[0]["content"]
+        delegated = agent._build_system_messages(request_context=_ctx(AgentInvocationMode.DELEGATED))[0]["content"]
+
+        assert f"<{block_id}>" in direct
+        assert f"<{block_id}>" not in delegated
+        assert "<communication>" in delegated
+    finally:
+        prompt_block_registry._blocks.pop(block_id, None)
 
 
 def test_all_human_facing_blocks_render_direct_only() -> None:

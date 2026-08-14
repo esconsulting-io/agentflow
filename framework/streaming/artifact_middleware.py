@@ -13,7 +13,7 @@ Two categories of tags are handled:
    markers.
 2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
    buffers the body until the closing tag arrives
-   Unbuffered UI tags (table/charts/calendar/meetings) pass through
+   Unbuffered UI tags (tables/charts/meetings) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
 

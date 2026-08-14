@@ -1,6 +1,7 @@
 ---
 category: core
 description: Business worldview and decision-making framework
+direct_only: true
 ---
 **Context and Access:**
 - The data, permissions, and tool authorizations available in this session define what you may know and do.

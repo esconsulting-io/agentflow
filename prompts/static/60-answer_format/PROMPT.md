@@ -1,6 +1,7 @@
 ---
 category: core
 description: Response structure for actions, queries, and analysis
+direct_only: true
 ---
 1. **Lead with the result** — put the answer, deliverable, or confirmation before supporting detail.
 2. **Actions** — confirm what changed and the key human-readable details.
