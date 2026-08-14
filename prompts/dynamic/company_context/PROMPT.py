@@ -33,7 +33,7 @@ from framework.services.brand_profile_service import get_tenant_overview
 async def render() -> str:
     overview_data = await get_tenant_overview()
     company_name = (overview_data["company_name"] or "").strip()
-    website_url = (overview_data["website_url"] or "").strip()
+    website_url = overview_data["website_url"] or ""
     overview = (overview_data["overview"] or "").strip()
 
     if not company_name and not website_url and not overview:
