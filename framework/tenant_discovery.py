@@ -169,7 +169,7 @@ def resolve_business_tenants(
 
     business_tenants = [tenant for tenant in tenants if tenant != healthcheck_database]
     if len(business_tenants) != len(tenants):
-        logger.info(
+        logger.debug(
             "Excluded readiness database from business tenant discovery",
             event="business_tenant_discovery_healthcheck_excluded",
             data={"database_name": healthcheck_database},
