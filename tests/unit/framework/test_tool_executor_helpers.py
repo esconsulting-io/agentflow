@@ -28,8 +28,10 @@ from framework.agents.tool_executor import (
     _emit_non_blocking_start,
     _exception_message,
     _get_call_display_metadata,
+    _incomplete_tool_result,
     _is_well_formed_tool_call,
     _normalize_background_status,
+    _normalize_terminal_tool_dispatch_outcome,
     _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
@@ -70,7 +72,11 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
-from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_json_string
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    sub_agent_result_for_parent,
+    tool_result_to_json_string,
+)
 from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.unit]
@@ -322,6 +328,191 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
         "cancelled": True,
         "status": "cancelled",
         "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
+
+
+@pytest.mark.parametrize(
+    (
+        "result",
+        "terminal_event_seen",
+        "terminal_end_seen",
+        "terminal_error_seen",
+        "terminal_outcome",
+        "request_cancelled",
+        "expected_kind",
+        "expected_result",
+        "expected_status",
+        "expected_error",
+    ),
+    [
+        pytest.param(
+            None,
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            completed_without_output_tool_result("dispatch_probe"),
+            "completed",
+            None,
+            id="end-none-is-completed-without-output",
+        ),
+        pytest.param(
+            None,
+            False,
+            False,
+            False,
+            None,
+            False,
+            "failed",
+            _incomplete_tool_result("dispatch_probe"),
+            "failed",
+            {"error_message": "Tool 'dispatch_probe' did not produce a result before the executor stopped waiting"},
+            id="exhausted-none-is-incomplete",
+        ),
+        pytest.param(
+            "",
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            "",
+            "completed",
+            None,
+            id="empty-string-is-real-output",
+        ),
+        pytest.param(
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            True,
+            True,
+            False,
+            None,
+            False,
+            "completed",
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            "completed",
+            None,
+            id="error-looking-business-payload-is-success",
+        ),
+        pytest.param(
+            {"error_message": "remote failed", "error_type": "RemoteError"},
+            True,
+            False,
+            True,
+            None,
+            True,
+            "failed",
+            {"error_message": "remote failed", "error_type": "RemoteError"},
+            "failed",
+            {"error_message": "remote failed"},
+            id="terminal-error-wins-over-late-cancellation",
+        ),
+        pytest.param(
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            False,
+            False,
+            False,
+            None,
+            False,
+            "background_pending",
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            "queued",
+            None,
+            id="background-dispatch-remains-pending",
+        ),
+        pytest.param(
+            {"status": "queued", "task_id": "task_1", "tool_call_id": "call_1", "mode": "non_blocking"},
+            False,
+            False,
+            False,
+            None,
+            True,
+            "cancelled",
+            {
+                "status": "queued",
+                "task_id": "task_1",
+                "tool_call_id": "call_1",
+                "mode": "non_blocking",
+                "cancelled": True,
+            },
+            "cancelled",
+            None,
+            id="request-cancellation-beats-background-pending",
+        ),
+    ],
+)
+def test_terminal_tool_dispatch_normalization_table(
+    result,
+    terminal_event_seen,
+    terminal_end_seen,
+    terminal_error_seen,
+    terminal_outcome,
+    request_cancelled,
+    expected_kind,
+    expected_result,
+    expected_status,
+    expected_error,
+):
+    outcome = _normalize_terminal_tool_dispatch_outcome(
+        tool_name="dispatch_probe",
+        result=result,
+        is_sub_agent=False,
+        terminal_event_seen=terminal_event_seen,
+        terminal_end_seen=terminal_end_seen,
+        terminal_error_seen=terminal_error_seen,
+        terminal_outcome=terminal_outcome,
+        terminal_part_seq=17,
+        request_cancelled=request_cancelled,
+    )
+
+    assert outcome.kind == expected_kind
+    assert outcome.llm_result == expected_result
+    assert outcome.llm_success is (expected_kind != "failed")
+    assert outcome.persistence_status == expected_status
+    assert outcome.persistence_error_info == expected_error
+    assert outcome.terminal_part_seq == 17
+
+
+def test_terminal_tool_dispatch_persistence_failure_replaces_every_final_projection():
+    completed = _normalize_terminal_tool_dispatch_outcome(
+        tool_name="dispatch_probe",
+        result={"records": [1]},
+        is_sub_agent=False,
+        terminal_event_seen=True,
+        terminal_end_seen=True,
+        terminal_error_seen=False,
+        terminal_outcome=None,
+        terminal_part_seq=23,
+        request_cancelled=False,
+    )
+    persistence_error = {
+        "error_message": "Tool result persistence failed.",
+        "error_type": "ToolPersistenceError",
+    }
+
+    failed = completed.replaced_by_persistence_failure(persistence_error)
+    batch_projection = failed.to_batch_tool_result(
+        tool_name="dispatch_probe",
+        retrieval_source="tool_response",
+        cached_summary={"cache_id": "cache_1"},
+    )
+
+    assert failed.kind == "failed"
+    assert failed.llm_result == persistence_error
+    assert failed.llm_success is False
+    assert failed.persistence_output_data == persistence_error
+    assert failed.persistence_error_info == {"error_message": "Tool result persistence failed."}
+    assert failed.persistence_status == "failed"
+    assert failed.terminal_outcome is None
+    assert failed.terminal_part_seq == 23
+    assert batch_projection == {
+        "tool_name": "dispatch_probe",
+        "result": persistence_error,
+        "success": False,
+        "retrieval_source": "tool_response",
     }
 
 

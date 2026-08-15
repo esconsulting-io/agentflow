@@ -1298,7 +1298,7 @@ class _HistoryRebuilder:
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return _tool_result_to_json_string_with_retrieval_source(
-                source.output_data,
+                _llm_visible_execution_output(source.output_data),
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1422,6 +1422,18 @@ def _completed_without_output_content(tool_name: str | None, tool_call_id: str |
 
 def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
     return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
+
+
+def _llm_visible_execution_output(output_data: Any) -> Any:
+    """Decode the executor's exact scalar persistence envelope for replay."""
+    if (
+        isinstance(output_data, dict)
+        and set(output_data) == {"result", "type"}
+        and output_data.get("type") in {"string", "other"}
+        and isinstance(output_data.get("result"), str)
+    ):
+        return output_data["result"]
+    return output_data
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1586,7 +1598,7 @@ def format_tool_response_content(part: Any) -> str:
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return _tool_result_to_json_string_with_retrieval_source(
-            part.output_data,
+            _llm_visible_execution_output(part.output_data),
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,

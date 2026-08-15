@@ -1,10 +1,12 @@
 import asyncio
 import contextlib
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
@@ -12,6 +14,7 @@ from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.tools.result_serialization import completed_without_output_tool_result
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -49,6 +52,14 @@ class _ProbeTool(_FakeTool):
         yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
 
 
+class _ResultTool(_FakeTool):
+    def __init__(self, result):
+        self.result = result
+
+    async def run(self, **kwargs):
+        yield Event.end(call_id=kwargs["call_id"], result=self.result)
+
+
 class _FakeToolManager:
     def resolve_tool_name(self, name):
         return name
@@ -74,6 +85,16 @@ class _FakeToolManager:
 class _ProbeToolManager(_FakeToolManager):
     def __init__(self, tool: _ProbeTool):
         self.tool = tool
+
+    def get_tool(self, name):
+        if name == "search_web":
+            return self.tool
+        return None
+
+
+class _ResultToolManager(_FakeToolManager):
+    def __init__(self, result):
+        self.tool = _ResultTool(result)
 
     def get_tool(self, name):
         if name == "search_web":
@@ -285,6 +306,77 @@ async def test_tool_completion_persistence_failure_replaces_llm_visible_result()
     tool_payload = json.loads(tool_messages[0]["content"])
     assert tool_payload["error_type"] == "ToolPersistenceError"
     assert "could not be durably recorded" in tool_payload["error_message"]
+
+
+@pytest.mark.parametrize(
+    ("runner_result", "expected_llm_result", "expected_output_data"),
+    [
+        pytest.param(
+            None,
+            completed_without_output_tool_result("search_web"),
+            completed_without_output_tool_result("search_web"),
+            id="end-none",
+        ),
+        pytest.param("", "", {"result": "", "type": "string"}, id="empty-string"),
+        pytest.param(
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            {"error_message": "stored business value", "error_type": "BusinessField"},
+            id="error-looking-business-payload",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_terminal_projection_matches_live_history_outbox_and_replay(
+    runner_result,
+    expected_llm_result,
+    expected_output_data,
+):
+    executor = ToolExecutor(
+        tool_manager=_ResultToolManager(runner_result),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    context = ExecutionContext(
+        call_id="agent_root_projection",
+        root_call_id="agent_root_projection",
+        conversation_id="conv_projection",
+        message_id="msg_projection",
+        verbose=True,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_projection",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"projection"}'},
+        }
+    ]
+
+    with (
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")) as enqueue_mock,
+    ):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
+            pass
+
+    payload = _outbox_payload(enqueue_mock)
+    tool_message = next(message for message in context.conversation_history if message.get("role") == MessageRole.TOOL)
+    replay_content = format_tool_response_content(
+        SimpleNamespace(
+            output_data=payload["output_data"],
+            error_info=payload["error_info"],
+            status=payload["status"],
+            tool_name="search_web",
+            call_id="tool_call_projection",
+            part_type="tool_response",
+        )
+    )
+
+    assert payload["status"] == "completed"
+    assert payload["error_info"] is None
+    assert payload["output_data"] == expected_output_data
+    assert json.loads(tool_message["content"]) == expected_llm_result
+    assert json.loads(replay_content) == expected_llm_result
 
 
 @pytest.mark.parametrize("tool_call_id", ["", "   ", None])
