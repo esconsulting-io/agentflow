@@ -1670,17 +1670,22 @@ class PGVectorDB(HybridSearchMixin):
 
         def compile_node(node: Any) -> str:
             if not isinstance(node, dict):
-                return ""
+                return "FALSE"
+            # Top-level {} is handled as no filter above; nested {} is the
+            # true identity needed by logical composition and $not.
+            if not node:
+                return "TRUE"
+
+            local_clauses: list[str] = []
             if "$and" in node:
-                parts = [p for p in (compile_node(n) for n in node["$and"]) if p]
-                return "(" + " AND ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$and"]]
+                local_clauses.append("(" + " AND ".join(parts) + ")" if parts else "TRUE")
             if "$or" in node:
-                parts = [p for p in (compile_node(n) for n in node["$or"]) if p]
-                return "(" + " OR ".join(parts) + ")" if parts else ""
+                parts = [compile_node(child) for child in node["$or"]]
+                local_clauses.append("(" + " OR ".join(parts) + ")" if parts else "FALSE")
             if "$not" in node:
                 inner = compile_node(node["$not"])
-                return f"NOT ({inner})" if inner else ""
-            local_clauses: list[str] = []
+                local_clauses.append(f"NOT ({inner})")
             for field, value in node.items():
                 if field in self._LOGICAL_OPS:
                     continue
