@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Literal, TypeAlias
 
 import httpx
 import litellm
@@ -27,7 +27,7 @@ LITELLM_BATCH_PROVIDERS = frozenset({"openai", "azure", "vertex_ai"})
 NATIVE_BATCH_PROVIDERS = frozenset({"anthropic", "xai", "google"})
 SUPPORTED_PROVIDER_BATCH_PROVIDERS = LITELLM_BATCH_PROVIDERS | NATIVE_BATCH_PROVIDERS
 TENANT_API_KEY_PROVIDERS = frozenset({"openai", "anthropic", "xai", "google"})
-PROVIDER_BATCH_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
+_LITELLM_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 _XAI_COMPLETED_STATUSES = frozenset({"completed", "succeeded"})
 _XAI_FAILED_STATUSES = frozenset({"failed", "expired"})
 _CUSTOM_ID_RE = re.compile(r"^item_(\d+)$")
@@ -52,12 +52,36 @@ class ProviderBatchSubmission:
 
 
 @dataclass(frozen=True)
-class ProviderBatchPollResult:
-    is_terminal: bool
-    terminal_status: str | None
+class ProviderBatchPending:
+    provider_metadata: dict[str, Any]
+    status: Literal["pending"] = field(default="pending", init=False)
+
+
+@dataclass(frozen=True)
+class ProviderBatchCompleted:
     provider_metadata: dict[str, Any]
     item_results: list[dict[str, Any]]
-    error: str | None = None
+    status: Literal["completed"] = field(default="completed", init=False)
+
+
+@dataclass(frozen=True)
+class ProviderBatchFailed:
+    provider_metadata: dict[str, Any]
+    item_results: list[dict[str, Any]]
+    error: str
+    status: Literal["failed"] = field(default="failed", init=False)
+
+
+@dataclass(frozen=True)
+class ProviderBatchCancelled:
+    provider_metadata: dict[str, Any]
+    error: str
+    status: Literal["cancelled"] = field(default="cancelled", init=False)
+
+
+ProviderBatchPollResult: TypeAlias = (
+    ProviderBatchPending | ProviderBatchCompleted | ProviderBatchFailed | ProviderBatchCancelled
+)
 
 
 def is_provider_batch_request(request_or_payload: CompletionRequest | dict[str, Any]) -> bool:
@@ -313,10 +337,12 @@ async def _poll_litellm_batch(
         "request_counts": _object_value(batch, "request_counts"),
         "usage": _object_value(batch, "usage"),
     }
-    if provider_status not in PROVIDER_BATCH_TERMINAL_STATUSES:
-        return ProviderBatchPollResult(False, None, metadata, [])
+    if provider_status not in _LITELLM_TERMINAL_STATUSES:
+        return ProviderBatchPending(provider_metadata=metadata)
+    if provider_status == "cancelled":
+        return ProviderBatchCancelled(provider_metadata=metadata, error="Provider batch was cancelled")
     if provider_status != "completed":
-        return ProviderBatchPollResult(True, "cancelled" if provider_status == "cancelled" else "failed", metadata, [])
+        return ProviderBatchFailed(provider_metadata=metadata, item_results=[], error="Provider batch failed")
     if not output_file_id and not error_file_id:
         raise ProviderBatchError(f"{provider} completed batch {batch_id} without output_file_id or error_file_id")
 
@@ -338,8 +364,7 @@ async def _poll_litellm_batch(
             **kwargs,
         )
         results.extend(_parse_openai_compatible_jsonl(_decode_content(content), response_format))
-    terminal_status = _terminal_status_from_results(results)
-    return ProviderBatchPollResult(True, terminal_status, metadata, results)
+    return _result_from_item_results(provider_metadata=metadata, item_results=results)
 
 
 async def _submit_anthropic_batch(
@@ -396,14 +421,14 @@ async def _poll_anthropic_batch(
         provider_status = str(payload.get("processing_status") or "unknown")
         metadata = {"provider_status": provider_status, "request_counts": payload.get("request_counts")}
         if provider_status != "ended":
-            return ProviderBatchPollResult(False, None, metadata, [])
+            return ProviderBatchPending(provider_metadata=metadata)
         results_response = await client.get(
             f"https://api.anthropic.com/v1/messages/batches/{batch_id}/results",
             headers=_anthropic_headers(api_key),
         )
         results_response.raise_for_status()
     results = _parse_anthropic_jsonl(results_response.text, _resolved_response_format(request))
-    return ProviderBatchPollResult(True, _terminal_status_from_results(results), metadata, results)
+    return _result_from_item_results(provider_metadata=metadata, item_results=results)
 
 
 async def _submit_xai_batch(
@@ -480,19 +505,19 @@ async def _poll_xai_batch(
             "request_counts": state,
             "cost_breakdown": payload.get("cost_breakdown"),
         }
-        if provider_status in {"failed", "expired", "cancelled"}:
-            return ProviderBatchPollResult(
-                True,
-                "cancelled" if provider_status == "cancelled" else "failed",
-                metadata,
-                [],
-                f"xAI batch {provider_status}",
+        if provider_status == "cancelled":
+            return ProviderBatchCancelled(provider_metadata=metadata, error="xAI batch cancelled")
+        if provider_status in {"failed", "expired"}:
+            return ProviderBatchFailed(
+                provider_metadata=metadata,
+                item_results=[],
+                error=f"xAI batch {provider_status}",
             )
         if provider_status != "completed":
-            return ProviderBatchPollResult(False, None, metadata, [])
+            return ProviderBatchPending(provider_metadata=metadata)
         results_text = await _fetch_xai_results(client, batch_id, api_key)
     results = _parse_xai_results(results_text, _resolved_response_format(request))
-    return ProviderBatchPollResult(True, _terminal_status_from_results(results), metadata, results)
+    return _result_from_item_results(provider_metadata=metadata, item_results=results)
 
 
 async def _submit_gemini_batch(
@@ -553,11 +578,11 @@ async def _poll_gemini_batch(
             "JOB_STATE_CANCELLED",
             "JOB_STATE_EXPIRED",
         }:
-            return ProviderBatchPollResult(False, None, metadata, [])
+            return ProviderBatchPending(provider_metadata=metadata)
+        if provider_status == "JOB_STATE_CANCELLED":
+            return ProviderBatchCancelled(provider_metadata=metadata, error="Provider batch was cancelled")
         if provider_status != "JOB_STATE_SUCCEEDED":
-            return ProviderBatchPollResult(
-                True, "cancelled" if provider_status == "JOB_STATE_CANCELLED" else "failed", metadata, []
-            )
+            return ProviderBatchFailed(provider_metadata=metadata, item_results=[], error="Provider batch failed")
         response_payload = payload.get("response") if isinstance(payload.get("response"), dict) else {}
         responses_file = response_payload.get("responsesFile") or response_payload.get("responses_file")
         metadata["output_file_id"] = responses_file
@@ -570,7 +595,7 @@ async def _poll_gemini_batch(
             results = _parse_gemini_jsonl(file_response.text, _resolved_response_format(request))
         else:
             results = _parse_gemini_inline(response_payload, _resolved_response_format(request))
-    return ProviderBatchPollResult(True, _terminal_status_from_results(results), metadata, results)
+    return _result_from_item_results(provider_metadata=metadata, item_results=results)
 
 
 def _openai_compatible_jsonl(
@@ -957,10 +982,18 @@ def _parse_result_content(content: str, response_format: dict[str, Any] | None) 
         raise ProviderBatchError(f"Provider batch returned invalid JSON: {exc}") from exc
 
 
-def _terminal_status_from_results(results: list[dict[str, Any]]) -> str:
-    if not results:
-        return "failed"
-    return "failed" if all(not result.get("success") for result in results) else "completed"
+def _result_from_item_results(
+    *,
+    provider_metadata: dict[str, Any],
+    item_results: list[dict[str, Any]],
+) -> ProviderBatchCompleted | ProviderBatchFailed:
+    if item_results and any(result.get("success") for result in item_results):
+        return ProviderBatchCompleted(provider_metadata=provider_metadata, item_results=item_results)
+    return ProviderBatchFailed(
+        provider_metadata=provider_metadata,
+        item_results=item_results,
+        error="Provider batch failed",
+    )
 
 
 def _custom_id_to_index(custom_id: str) -> int:
@@ -1049,7 +1082,11 @@ def _anthropic_headers(api_key: str) -> dict[str, str]:
 
 __all__ = [
     "PROVIDER_BATCH_EXECUTION_MODE",
+    "ProviderBatchCancelled",
+    "ProviderBatchCompleted",
     "ProviderBatchError",
+    "ProviderBatchFailed",
+    "ProviderBatchPending",
     "ProviderBatchPollResult",
     "ProviderBatchSubmission",
     "build_provider_batch_work_items",

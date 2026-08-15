@@ -14,7 +14,7 @@ import hashlib
 import hmac
 import json
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 import uuid
 
 import aiohttp
@@ -53,7 +53,11 @@ from framework.batch.job_store import (
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
+    ProviderBatchCancelled,
+    ProviderBatchCompleted,
     ProviderBatchError,
+    ProviderBatchFailed,
+    ProviderBatchPending,
     ProviderBatchSubmission,
     cancel_provider_batch,
     poll_provider_batch,
@@ -1104,11 +1108,9 @@ async def poll_submitted_provider_batch_job(
         )
         if poll_result.provider_metadata:
             await update_provider_batch_metadata(job_id, poll_result.provider_metadata)
-        if not poll_result.is_terminal:
+        if isinstance(poll_result, ProviderBatchPending):
             return
-
-        terminal_status = poll_result.terminal_status or "failed"
-        if terminal_status == "completed":
+        if isinstance(poll_result, ProviderBatchCompleted):
             merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
             expected_count = _provider_batch_item_count(merged_metadata)
             _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
@@ -1125,18 +1127,19 @@ async def poll_submitted_provider_batch_job(
             if completed:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
             return
-        if poll_result.item_results:
-            await save_submitted_results(job_id, poll_result.item_results)
-        if terminal_status == "cancelled":
-            cancelled = await mark_cancelled(job_id, poll_result.error or "Provider batch was cancelled")
+        if isinstance(poll_result, ProviderBatchCancelled):
+            cancelled = await mark_cancelled(job_id, poll_result.error)
             if cancelled:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
             return
-
-        error = poll_result.error or "Provider batch failed"
-        failed = await mark_provider_batch_failed(job_id, error)
-        if failed:
-            await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        if isinstance(poll_result, ProviderBatchFailed):
+            if poll_result.item_results:
+                await save_submitted_results(job_id, poll_result.item_results)
+            failed = await mark_provider_batch_failed(job_id, poll_result.error)
+            if failed:
+                await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+            return
+        assert_never(poll_result)
     except ProviderBatchError as exc:
         logger.error(
             f"Provider batch polling failed for job {job_id}: {exc}",

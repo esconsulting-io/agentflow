@@ -8,6 +8,7 @@ import pytest
 
 from framework.batch import provider_batches
 from framework.batch.models import CompletionRequest
+from framework.batch.provider_batches import ProviderBatchCompleted
 
 pytestmark = [pytest.mark.component, pytest.mark.asyncio]
 
@@ -63,8 +64,8 @@ async def test_poll_provider_batch_maps_litellm_completed_outputs(monkeypatch: p
         tenant_id=None,
     )
 
-    assert result.is_terminal is True
-    assert result.terminal_status == "completed"
+    assert isinstance(result, ProviderBatchCompleted)
+    assert result.status == "completed"
     assert result.provider_metadata["provider_status"] == "completed"
     assert result.provider_metadata["usage"] == {"total_tokens": 17}
     assert result.item_results == [

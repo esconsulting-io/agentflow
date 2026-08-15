@@ -5,12 +5,21 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from framework.batch import job_store, processor, provider_batches
 from framework.batch.job_store import BatchJobOwnership, PendingJobItem
 from framework.batch.models import CompletionRequest
-from framework.batch.provider_batches import ProviderBatchError, ProviderBatchPollResult, ProviderBatchSubmission
+from framework.batch.provider_batches import (
+    ProviderBatchCancelled,
+    ProviderBatchCompleted,
+    ProviderBatchError,
+    ProviderBatchFailed,
+    ProviderBatchPending,
+    ProviderBatchPollResult,
+    ProviderBatchSubmission,
+)
 from framework.identity.principal import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
@@ -32,6 +41,34 @@ def _request(**overrides: Any) -> CompletionRequest:
     }
     payload.update(overrides)
     return CompletionRequest.model_validate(payload)
+
+
+class _BatchPollResponse:
+    def __init__(self, payload: dict[str, Any], *, text: str = "") -> None:
+        self._payload = payload
+        self.text = text
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class _BatchPollClient:
+    def __init__(self, responses: list[_BatchPollResponse]) -> None:
+        self._responses = responses
+
+    async def __aenter__(self) -> _BatchPollClient:
+        return self
+
+    async def __aexit__(self, *_args: Any) -> None:
+        return None
+
+    async def get(self, _url: str, **_kwargs: Any) -> _BatchPollResponse:
+        if not self._responses:
+            raise AssertionError("unexpected provider GET")
+        return self._responses.pop(0)
 
 
 async def test_validate_provider_batch_request_resolves_tenant_model_without_fallback(
@@ -261,8 +298,8 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
         tenant_id="tenant-a",
     )
 
-    assert result.is_terminal is True
-    assert result.terminal_status == "completed"
+    assert isinstance(result, ProviderBatchCompleted)
+    assert result.status == "completed"
     assert result.provider_metadata["error_file_id"] == "file-error"
     assert result.provider_metadata["request_counts"] == {"completed": 1, "failed": 1, "total": 2}
     assert result.provider_metadata["usage"] == {"total_tokens": 12}
@@ -280,6 +317,51 @@ async def test_litellm_poll_reads_success_and_error_output_files(monkeypatch: py
             "error": '{"message": "rate limited"}',
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("provider_status", "expected_type", "expected_status", "expected_error"),
+    [
+        pytest.param("validating", ProviderBatchPending, "pending", None, id="pending"),
+        pytest.param("failed", ProviderBatchFailed, "failed", "Provider batch failed", id="failed"),
+        pytest.param("expired", ProviderBatchFailed, "failed", "Provider batch failed", id="expired"),
+        pytest.param(
+            "cancelled",
+            ProviderBatchCancelled,
+            "cancelled",
+            "Provider batch was cancelled",
+            id="cancelled",
+        ),
+    ],
+)
+async def test_litellm_poll_maps_native_statuses_to_closed_results(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_status: str,
+    expected_type: type[ProviderBatchPollResult],
+    expected_status: str,
+    expected_error: str | None,
+) -> None:
+    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        provider_batches.litellm,
+        "aretrieve_batch",
+        AsyncMock(return_value=SimpleNamespace(status=provider_status)),
+    )
+
+    result = await provider_batches._poll_litellm_batch(
+        request=_request(),
+        provider_metadata={
+            "provider": "openai",
+            "model": "openai/gpt-4.1-mini",
+            "provider_batch_id": "batch-1",
+        },
+        tenant_id="tenant-a",
+    )
+
+    assert isinstance(result, expected_type)
+    assert result.status == expected_status
+    assert result.provider_metadata["provider_status"] == provider_status
+    assert getattr(result, "error", None) == expected_error
 
 
 async def test_litellm_auth_kwargs_uses_tenant_key_for_tenant_managed_providers(
@@ -438,8 +520,224 @@ async def test_xai_polling_keeps_missing_pending_count_non_terminal(monkeypatch:
         tenant_id="tenant-a",
     )
 
-    assert not result.is_terminal
+    assert isinstance(result, ProviderBatchPending)
+    assert result.status == "pending"
     assert result.provider_metadata["provider_status"] == "processing"
+
+
+@pytest.mark.parametrize(
+    ("processing_status", "results_row", "expected_type", "expected_status"),
+    [
+        pytest.param("in_progress", None, ProviderBatchPending, "pending", id="pending"),
+        pytest.param(
+            "ended",
+            {
+                "custom_id": "item_0",
+                "result": {
+                    "type": "succeeded",
+                    "message": {"content": [{"type": "text", "text": "positive"}]},
+                },
+            },
+            ProviderBatchCompleted,
+            "completed",
+            id="completed",
+        ),
+        pytest.param(
+            "ended",
+            {"custom_id": "item_0", "result": {"type": "errored", "error": {"message": "rejected"}}},
+            ProviderBatchFailed,
+            "failed",
+            id="failed-items",
+        ),
+    ],
+)
+async def test_anthropic_poll_maps_native_statuses_to_closed_results(
+    monkeypatch: pytest.MonkeyPatch,
+    processing_status: str,
+    results_row: dict[str, Any] | None,
+    expected_type: type[ProviderBatchPending] | type[ProviderBatchCompleted] | type[ProviderBatchFailed],
+    expected_status: str,
+) -> None:
+    responses = [
+        _BatchPollResponse(
+            {"processing_status": processing_status, "request_counts": {"processing": 1}},
+        )
+    ]
+    if results_row is not None:
+        responses.append(_BatchPollResponse({}, text=json.dumps(results_row)))
+    client = _BatchPollClient(responses)
+    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="anthropic-key"))
+
+    result = await provider_batches._poll_anthropic_batch(
+        request=_request(model="anthropic/claude-sonnet-4-20250514"),
+        provider_metadata={
+            "model": "anthropic/claude-sonnet-4-20250514",
+            "provider_batch_id": "batch-1",
+        },
+        tenant_id="tenant-a",
+    )
+
+    assert isinstance(result, expected_type)
+    assert result.status == expected_status
+    assert result.provider_metadata["provider_status"] == processing_status
+    assert not responses
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_type", "expected_status", "expected_provider_status", "expected_error"),
+    [
+        pytest.param(
+            {"status": "queued", "state": {"num_pending": 1}},
+            ProviderBatchPending,
+            "pending",
+            "processing",
+            None,
+            id="pending",
+        ),
+        pytest.param(
+            {"status": "failed", "state": {"num_pending": 0}},
+            ProviderBatchFailed,
+            "failed",
+            "failed",
+            "xAI batch failed",
+            id="failed",
+        ),
+        pytest.param(
+            {"status": "expired", "state": {"num_pending": 0}},
+            ProviderBatchFailed,
+            "failed",
+            "expired",
+            "xAI batch expired",
+            id="expired",
+        ),
+        pytest.param(
+            {"status": "cancelled", "state": {"num_pending": 0}},
+            ProviderBatchCancelled,
+            "cancelled",
+            "cancelled",
+            "xAI batch cancelled",
+            id="cancelled",
+        ),
+        pytest.param(
+            {"status": "succeeded", "state": {"num_pending": 0}},
+            ProviderBatchCompleted,
+            "completed",
+            "completed",
+            None,
+            id="completed",
+        ),
+    ],
+)
+async def test_xai_poll_maps_native_statuses_to_closed_results(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, Any],
+    expected_type: type[ProviderBatchPollResult],
+    expected_status: str,
+    expected_provider_status: str,
+    expected_error: str | None,
+) -> None:
+    client = _BatchPollClient([_BatchPollResponse(payload)])
+    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="xai-key"))
+    monkeypatch.setattr(
+        provider_batches,
+        "_fetch_xai_results",
+        AsyncMock(
+            return_value=json.dumps(
+                {
+                    "custom_id": "item_0",
+                    "batch_result": {
+                        "response": {"chat_get_completion": {"choices": [{"message": {"content": "positive"}}]}}
+                    },
+                }
+            )
+        ),
+    )
+
+    result = await provider_batches._poll_xai_batch(
+        request=_request(model="xai/grok-4-1-fast-reasoning"),
+        provider_metadata={"model": "xai/grok-4-1-fast-reasoning", "provider_batch_id": "batch-1"},
+        tenant_id="tenant-a",
+    )
+
+    assert isinstance(result, expected_type)
+    assert result.status == expected_status
+    assert result.provider_metadata["provider_status"] == expected_provider_status
+    assert getattr(result, "error", None) == expected_error
+
+
+@pytest.mark.parametrize(
+    ("provider_status", "response_payload", "expected_type", "expected_status", "expected_error"),
+    [
+        pytest.param("JOB_STATE_PENDING", None, ProviderBatchPending, "pending", None, id="pending"),
+        pytest.param(
+            "JOB_STATE_FAILED",
+            None,
+            ProviderBatchFailed,
+            "failed",
+            "Provider batch failed",
+            id="failed",
+        ),
+        pytest.param(
+            "JOB_STATE_EXPIRED",
+            None,
+            ProviderBatchFailed,
+            "failed",
+            "Provider batch failed",
+            id="expired",
+        ),
+        pytest.param(
+            "JOB_STATE_CANCELLED",
+            None,
+            ProviderBatchCancelled,
+            "cancelled",
+            "Provider batch was cancelled",
+            id="cancelled",
+        ),
+        pytest.param(
+            "JOB_STATE_SUCCEEDED",
+            {
+                "inlinedResponses": [
+                    {
+                        "response": {
+                            "candidates": [{"content": {"parts": [{"text": "positive"}]}}],
+                        }
+                    }
+                ]
+            },
+            ProviderBatchCompleted,
+            "completed",
+            None,
+            id="completed",
+        ),
+    ],
+)
+async def test_gemini_poll_maps_native_statuses_to_closed_results(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_status: str,
+    response_payload: dict[str, Any] | None,
+    expected_type: type[ProviderBatchPollResult],
+    expected_status: str,
+    expected_error: str | None,
+) -> None:
+    payload: dict[str, Any] = {"metadata": {"state": provider_status}}
+    if response_payload is not None:
+        payload["response"] = response_payload
+    client = _BatchPollClient([_BatchPollResponse(payload)])
+    monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(provider_batches, "_require_api_key", AsyncMock(return_value="gemini-key"))
+
+    result = await provider_batches._poll_gemini_batch(
+        request=_request(model="google/gemini-2.5-flash"),
+        provider_metadata={"model": "google/gemini-2.5-flash", "provider_batch_id": "operations/batch-1"},
+        tenant_id="tenant-a",
+    )
+
+    assert isinstance(result, expected_type)
+    assert result.status == expected_status
+    assert result.provider_metadata["provider_status"] == provider_status
+    assert getattr(result, "error", None) == expected_error
 
 
 async def test_xai_results_prefer_custom_id_over_internal_batch_request_id() -> None:
@@ -712,13 +1010,161 @@ async def test_provider_submission_handoff_failure_cancels_known_provider_job(
     mark_failed.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("poll_result", "expected_terminal_status"),
+    [
+        pytest.param(
+            ProviderBatchPending(provider_metadata={"provider_status": "in_progress"}),
+            None,
+            id="pending",
+        ),
+        pytest.param(
+            ProviderBatchCompleted(
+                provider_metadata={"provider_status": "completed"},
+                item_results=[
+                    {
+                        "index": 0,
+                        "success": True,
+                        "result": {"score": 0.8},
+                        "error": None,
+                        "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3},
+                    }
+                ],
+            ),
+            "completed",
+            id="completed",
+        ),
+        pytest.param(
+            ProviderBatchFailed(
+                provider_metadata={"provider_status": "expired"},
+                item_results=[{"index": 0, "success": False, "result": None, "error": "expired"}],
+                error="Provider batch failed",
+            ),
+            "failed",
+            id="failed",
+        ),
+        pytest.param(
+            ProviderBatchCancelled(
+                provider_metadata={"provider_status": "cancelled"},
+                error="Provider batch was cancelled",
+            ),
+            "cancelled",
+            id="cancelled",
+        ),
+    ],
+)
+async def test_submitted_provider_poll_routes_each_closed_result_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    poll_result: ProviderBatchPollResult,
+    expected_terminal_status: str | None,
+) -> None:
+    update_metadata = AsyncMock(return_value=True)
+    record_usage = AsyncMock()
+    save_results = AsyncMock()
+    mark_completed = AsyncMock(return_value=True)
+    mark_failed = AsyncMock(return_value=True)
+    mark_provider_cancelled = AsyncMock(return_value=True)
+    deliver_webhook = AsyncMock()
+    monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=poll_result))
+    monkeypatch.setattr(processor, "update_provider_batch_metadata", update_metadata)
+    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record_usage)
+    monkeypatch.setattr(processor, "save_submitted_results", save_results)
+    monkeypatch.setattr(processor, "mark_provider_batch_completed", mark_completed)
+    monkeypatch.setattr(processor, "mark_provider_batch_failed", mark_failed)
+    monkeypatch.setattr(processor, "mark_cancelled", mark_provider_cancelled)
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+
+    await processor.poll_submitted_provider_batch_job(
+        job_id="job-1",
+        request_payload={
+            "execution_mode": "provider_batch",
+            "operation": "sentiment",
+            "model": "openai/gpt-4.1-mini",
+        },
+        metadata={
+            "provider_batch": {
+                "provider": "openai",
+                "model": "openai/gpt-4.1-mini",
+                "provider_batch_id": "batch-1",
+                "item_count": 1,
+            }
+        },
+        tenant_id="tenant-a",
+    )
+
+    update_metadata.assert_awaited_once_with("job-1", poll_result.provider_metadata)
+    if expected_terminal_status == "completed":
+        record_usage.assert_awaited_once()
+        save_results.assert_awaited_once_with("job-1", poll_result.item_results)
+        mark_completed.assert_awaited_once_with("job-1")
+    else:
+        record_usage.assert_not_awaited()
+        mark_completed.assert_not_awaited()
+    if expected_terminal_status == "failed":
+        save_results.assert_awaited_once_with("job-1", poll_result.item_results)
+        mark_failed.assert_awaited_once_with("job-1", poll_result.error)
+    else:
+        mark_failed.assert_not_awaited()
+    if expected_terminal_status == "cancelled":
+        save_results.assert_not_awaited()
+        mark_provider_cancelled.assert_awaited_once_with("job-1", poll_result.error)
+    else:
+        mark_provider_cancelled.assert_not_awaited()
+    if expected_terminal_status is None:
+        save_results.assert_not_awaited()
+        deliver_webhook.assert_not_awaited()
+    else:
+        deliver_webhook.assert_awaited_once()
+        assert deliver_webhook.await_args.kwargs["status"] == expected_terminal_status
+
+
+@pytest.mark.parametrize(
+    "poll_error",
+    [
+        pytest.param(ProviderBatchError("provider response was invalid"), id="provider-contract-error"),
+        pytest.param(httpx.TransportError("provider transport unavailable"), id="transport-error"),
+    ],
+)
+async def test_submitted_provider_poll_keeps_polling_errors_outside_result_model(
+    monkeypatch: pytest.MonkeyPatch,
+    poll_error: Exception,
+) -> None:
+    mark_failed = AsyncMock(return_value=True)
+    deliver_webhook = AsyncMock()
+    update_metadata = AsyncMock()
+    monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(side_effect=poll_error))
+    monkeypatch.setattr(processor, "update_provider_batch_metadata", update_metadata)
+    monkeypatch.setattr(processor, "mark_provider_batch_failed", mark_failed)
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+
+    await processor.poll_submitted_provider_batch_job(
+        job_id="job-1",
+        request_payload={
+            "execution_mode": "provider_batch",
+            "operation": "sentiment",
+            "model": "openai/gpt-4.1-mini",
+        },
+        metadata={
+            "provider_batch": {
+                "provider": "openai",
+                "model": "openai/gpt-4.1-mini",
+                "provider_batch_id": "batch-1",
+            }
+        },
+        tenant_id="tenant-a",
+    )
+
+    update_metadata.assert_not_awaited()
+    mark_failed.assert_awaited_once_with("job-1", str(poll_error))
+    deliver_webhook.assert_awaited_once()
+    assert deliver_webhook.await_args.kwargs["status"] == "failed"
+
+
 async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: pytest.MonkeyPatch) -> None:
     failed_errors: list[str] = []
 
     async def _poll_provider_batch(**_kwargs: Any) -> ProviderBatchPollResult:
-        return ProviderBatchPollResult(
-            is_terminal=True,
-            terminal_status="completed",
+        return ProviderBatchCompleted(
             provider_metadata={},
             item_results=[{"index": 0, "success": True, "result": {"score": 0.8}, "error": None}],
         )
@@ -776,9 +1222,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     saved_results: list[dict[str, Any]] = []
 
     async def _poll_provider_batch(**_kwargs: Any) -> ProviderBatchPollResult:
-        return ProviderBatchPollResult(
-            is_terminal=True,
-            terminal_status="completed",
+        return ProviderBatchCompleted(
             provider_metadata={"provider_status": "completed", "request_counts": {"completed": 1, "total": 1}},
             item_results=[
                 {
