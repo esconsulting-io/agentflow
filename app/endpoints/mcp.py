@@ -35,6 +35,7 @@ from framework.mcp.models import (
     McpCredentialStatus,
     McpServerRecord,
     McpServerStatus,
+    index_imported_mcp_tools,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
     validate_https_url,
@@ -720,16 +721,11 @@ async def _server_response_with_lookups(
 
 async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryResponse:
     imported_tools = await McpService.list_imported_tools(server_id)
-    imported_by_remote_name: dict[str, Any] = {}
-    for tool_data in imported_tools:
-        mcp_config = (tool_data.configuration or {}).get("mcp")
-        if isinstance(mcp_config, dict) and isinstance(mcp_config.get("remote_tool_name"), str):
-            imported_by_remote_name[mcp_config["remote_tool_name"]] = (tool_data, mcp_config)
+    imported_by_remote_name = index_imported_mcp_tools(imported_tools)
     tool_responses: list[McpDiscoveredToolResponse] = []
     for tool in discovery.tools:
         imported = imported_by_remote_name.get(tool.remote_tool_name)
-        imported_tool = imported[0] if imported else None
-        imported_config = imported[1] if imported else None
+        imported_tool = imported.tool if imported else None
         tool_responses.append(
             McpDiscoveredToolResponse(
                 remote_tool_name=tool.remote_tool_name,
@@ -741,7 +737,7 @@ async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryRespo
                 imported_tool_id=imported_tool.id if imported_tool else None,
                 imported_tool_name=imported_tool.name if imported_tool else None,
                 imported_enabled=bool(imported_tool.is_active) if imported_tool else False,
-                catalog_status=imported_config.get("catalog_status") if imported_config else None,
+                catalog_status=imported.mcp.catalog_status if imported else None,
             )
         )
     return McpDiscoveryResponse(

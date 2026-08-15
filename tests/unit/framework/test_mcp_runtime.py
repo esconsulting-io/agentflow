@@ -15,7 +15,13 @@ from framework.context.tool_context import clear_context
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient, _client_error
+from framework.mcp.client import (
+    DiscoveredMcpTool,
+    McpClientError,
+    McpDiscoveryResult,
+    StreamableHttpMcpClient,
+    _client_error,
+)
 from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
@@ -27,6 +33,8 @@ from framework.mcp.models import (
     McpServerRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
+    index_imported_mcp_tools,
+    parse_mcp_tool_configuration,
     validate_mcp_icon,
     validate_streamable_http_endpoint,
 )
@@ -116,6 +124,35 @@ def _config(**overrides: Any) -> McpToolConfiguration:
     }
     payload.update(overrides)
     return McpToolConfiguration(**payload)
+
+
+def _stored_mcp_configuration(
+    *,
+    server_id: str,
+    remote_tool_name: str,
+    tool_digest: str = "a" * 64,
+    catalog_status: str = "active",
+) -> dict[str, Any]:
+    return {
+        "display_name": f"Display {remote_tool_name}",
+        "execution_timeout": 42.5,
+        "require_approval": False,
+        "tags": ["catalog", remote_tool_name],
+        "runtime_visibility": {"mode": "all"},
+        "mcp": {
+            "server_id": server_id,
+            "remote_tool_name": remote_tool_name,
+            "input_schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "output_schema": None,
+            "tool_digest": tool_digest,
+            "credential_scope_policy": "tenant_required",
+            "catalog_status": catalog_status,
+        },
+    }
 
 
 def _event_payload(event: Event) -> dict[str, Any]:
@@ -632,6 +669,61 @@ def test_mcp_tool_configuration_rejects_non_uuid_server_id() -> None:
         _config(server_id="not-a-uuid")
 
 
+def test_imported_mcp_tool_index_round_trips_status_without_mutating_outer_configuration() -> None:
+    server_id = str(uuid.uuid4())
+    original = _stored_mcp_configuration(
+        server_id=server_id,
+        remote_tool_name="return_policy",
+        catalog_status="active",
+    )
+    tool = SimpleNamespace(id=str(uuid.uuid4()), name="mcp_retail_demo_return_policy", configuration=original)
+
+    indexed = index_imported_mcp_tools([tool])
+    updated = indexed["return_policy"].configuration_with_catalog_status("needs_review")
+
+    assert parse_mcp_tool_configuration(updated).catalog_status == "needs_review"
+    assert original["mcp"]["catalog_status"] == "active"
+    assert {key: value for key, value in updated.items() if key != "mcp"} == {
+        key: value for key, value in original.items() if key != "mcp"
+    }
+    assert {key: value for key, value in updated["mcp"].items() if key != "catalog_status"} == {
+        key: value for key, value in original["mcp"].items() if key != "catalog_status"
+    }
+
+
+@pytest.mark.parametrize(
+    ("configuration", "message"),
+    [
+        ([], "Tool configuration must be an object"),
+        ({"mcp": []}, "MCP tools require configuration.mcp"),
+        (
+            {"mcp": {"catalog_status": "active"}},
+            "Missing configuration.mcp keys",
+        ),
+        (
+            {
+                "mcp": {
+                    **_stored_mcp_configuration(
+                        server_id="29dc6b79-916a-4c94-a9c4-334a34d8bb57",
+                        remote_tool_name="return_policy",
+                    )["mcp"],
+                    "unknown": True,
+                }
+            },
+            "Unsupported configuration.mcp keys",
+        ),
+    ],
+)
+def test_imported_mcp_tool_index_rejects_malformed_missing_and_extra_keys(
+    configuration: Any,
+    message: str,
+) -> None:
+    tool = SimpleNamespace(id="tool-bad", name="mcp_bad", configuration=configuration)
+
+    with pytest.raises(ValueError, match=message):
+        index_imported_mcp_tools([tool])
+
+
 def test_mcp_tool_public_schema_strips_framework_params_and_injects_blocking() -> None:
     tool = McpTool(
         name="mcp_catalog_lookup",
@@ -1068,6 +1160,163 @@ async def test_mcp_batch_imported_tool_counts_use_one_query_and_filter_deleted_t
     assert "= ANY(CAST(:server_ids AS text[]))" in sql
     assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
     assert params == {"server_ids": server_ids, "deleted_reason": TOOL_INACTIVE_REASON_DELETED}
+
+
+@pytest.mark.parametrize("row_count", [1, 8])
+async def test_mcp_catalog_status_reconciliation_uses_one_read_lock_and_bulk_write(row_count: int) -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name=f"mcp_retail_demo_tool_{index}",
+            configuration=_stored_mcp_configuration(
+                server_id=server_id,
+                remote_tool_name=f"tool_{index}",
+            ),
+        )
+        for index in range(row_count)
+    ]
+
+    class _Result:
+        def __init__(self, result_rows: list[SimpleNamespace] | None = None) -> None:
+            self._rows = result_rows or []
+
+        def fetchall(self) -> list[SimpleNamespace]:
+            return self._rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            sql = str(statement)
+            self.executions.append((sql, params))
+            return _Result(rows if "SELECT id, name, configuration" in sql else None)
+
+    session = _Session()
+
+    await McpService.mark_imported_tools_catalog_status(
+        server_id,
+        catalog_status="needs_review",
+        session=cast(Any, session),
+    )
+
+    assert len(session.executions) == 3
+    assert sum("SELECT id, name, configuration" in sql for sql, _params in session.executions) == 1
+    assert sum("pg_advisory_xact_lock" in sql for sql, _params in session.executions) == 1
+    bulk_writes = [(sql, params) for sql, params in session.executions if "UPDATE tools AS tool" in sql]
+    assert len(bulk_writes) == 1
+    assert "jsonb_to_recordset" in bulk_writes[0][0]
+    updates = json.loads(bulk_writes[0][1]["updates"])
+    assert len(updates) == row_count
+    assert {item["configuration"]["mcp"]["catalog_status"] for item in updates} == {"needs_review"}
+    assert all(item["configuration"]["require_approval"] is False for item in updates)
+    assert all(item["configuration"]["execution_timeout"] == 42.5 for item in updates)
+    assert all(item["configuration"]["display_name"].startswith("Display tool_") for item in updates)
+
+
+async def test_mcp_catalog_discovery_reconciles_active_needs_review_and_unavailable_in_one_bulk_write() -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name=f"mcp_retail_demo_{name}",
+            configuration=_stored_mcp_configuration(
+                server_id=server_id,
+                remote_tool_name=name,
+                tool_digest=digest,
+                catalog_status=status,
+            ),
+        )
+        for name, digest, status in (
+            ("alpha", "a" * 64, "active"),
+            ("beta", "a" * 64, "active"),
+            ("gamma", "c" * 64, "active"),
+            ("delta", "d" * 64, "needs_review"),
+        )
+    ]
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    discovery = McpDiscoveryResult(
+        server_name="retail_demo",
+        server_version="1.0.0",
+        protocol_version="2025-11-25",
+        tools=[
+            DiscoveredMcpTool("alpha", "Alpha", None, schema, None, "a" * 64),
+            DiscoveredMcpTool("beta", "Beta", None, schema, None, "b" * 64),
+            DiscoveredMcpTool("delta", "Delta", None, schema, None, "d" * 64),
+        ],
+        catalog_digest="e" * 64,
+    )
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            sql = str(statement)
+            self.executions.append((sql, params))
+            return _Result()
+
+    session = _Session()
+
+    await McpService.update_server_catalog(server_id, discovery=discovery, session=cast(Any, session))
+
+    assert len(session.executions) == 4
+    bulk_params = next(params for sql, params in session.executions if "UPDATE tools AS tool" in sql)
+    updates = json.loads(bulk_params["updates"])
+    status_by_remote_name = {
+        item["configuration"]["mcp"]["remote_tool_name"]: item["configuration"]["mcp"]["catalog_status"]
+        for item in updates
+    }
+    assert status_by_remote_name == {
+        "beta": "needs_review",
+        "gamma": "unavailable",
+        "delta": "active",
+    }
+    assert all(item["configuration"]["runtime_visibility"] == {"mode": "all"} for item in updates)
+
+
+async def test_mcp_catalog_status_reconciliation_rejects_all_rows_before_bulk_write() -> None:
+    server_id = str(uuid.uuid4())
+    rows = [
+        SimpleNamespace(
+            id=str(uuid.uuid4()),
+            name="mcp_retail_demo_valid",
+            configuration=_stored_mcp_configuration(server_id=server_id, remote_tool_name="valid"),
+        ),
+        SimpleNamespace(
+            id="malformed-tool",
+            name="mcp_retail_demo_malformed",
+            configuration={"mcp": {"catalog_status": "active"}},
+        ),
+    ]
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        async def execute(self, statement, _params):  # noqa: ANN001
+            self.statements.append(str(statement))
+            return _Result()
+
+    session = _Session()
+
+    with pytest.raises(McpServiceError, match="malformed-tool.*Missing configuration.mcp keys"):
+        await McpService.mark_imported_tools_catalog_status(
+            server_id,
+            catalog_status="needs_review",
+            session=cast(Any, session),
+        )
+
+    assert sum("UPDATE tools AS tool" in sql for sql in session.statements) == 0
 
 
 @pytest.mark.asyncio

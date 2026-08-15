@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import timedelta, timezone
 import json
 from typing import Any, cast
@@ -30,8 +31,10 @@ from framework.mcp.models import (
     CatalogStatus,
     CredentialScope,
     CredentialScopePolicy,
+    ImportedMcpTool,
     McpServerRecord,
     build_agentflow_tool_name,
+    index_imported_mcp_tools,
     parse_oauth_expires_at,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
@@ -147,6 +150,37 @@ def _catalog_status_for_imported_tool(
     if latest_digest != imported_tool_digest:
         return "needs_review"
     return "active"
+
+
+def _index_imported_tools(tools: Iterable[Any]) -> dict[str, ImportedMcpTool]:
+    try:
+        return index_imported_mcp_tools(tools)
+    except (TypeError, ValueError) as exc:
+        raise McpServiceError(str(exc)) from exc
+
+
+async def _bulk_update_imported_tool_configurations(
+    session: AsyncSession,
+    updates: list[dict[str, Any]],
+) -> None:
+    if not updates:
+        return
+    await session.execute(
+        sa.text("""
+            UPDATE tools AS tool
+            SET configuration = updates.configuration,
+                updated_at = :updated_at
+            FROM jsonb_to_recordset(CAST(:updates AS jsonb)) AS updates(
+                tool_id uuid,
+                configuration jsonb
+            )
+            WHERE tool.id = updates.tool_id
+        """),
+        {
+            "updates": json.dumps(updates),
+            "updated_at": utc_now_naive(),
+        },
+    )
 
 
 def _discovered_tool_from_catalog(entry: dict[str, Any]) -> DiscoveredMcpTool:
@@ -628,30 +662,16 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            for row in catalog_rows:
-                configuration = row.configuration
-                if not isinstance(configuration, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
-                mcp_config = configuration.get("mcp")
-                if not isinstance(mcp_config, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
-                updated_mcp_config = dict(mcp_config)
-                updated_mcp_config["catalog_status"] = catalog_status
-                updated_configuration = dict(configuration)
-                updated_configuration["mcp"] = updated_mcp_config
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE tools
-                        SET configuration = CAST(:configuration AS jsonb),
-                            updated_at = :updated_at
-                        WHERE id = :tool_id
-                    """),
-                    {
-                        "configuration": json.dumps(updated_configuration),
-                        "tool_id": str(row.id),
-                        "updated_at": utc_now_naive(),
-                    },
-                )
+            indexed_tools = _index_imported_tools(catalog_rows)
+            updates = [
+                {
+                    "tool_id": str(imported_tool.tool.id),
+                    "configuration": imported_tool.configuration_with_catalog_status(catalog_status),
+                }
+                for imported_tool in indexed_tools.values()
+                if imported_tool.mcp.catalog_status != catalog_status
+            ]
+            await _bulk_update_imported_tool_configurations(write_session, updates)
 
         if session is not None:
             await update(session)
@@ -1178,43 +1198,23 @@ class McpService:
                 write_session,
                 [tool_lock_key(str(row.name)) for row in catalog_rows],
             )
-            for row in catalog_rows:
-                configuration = row.configuration
-                if not isinstance(configuration, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
-                mcp_config = configuration.get("mcp")
-                if not isinstance(mcp_config, dict):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
-                remote_tool_name = mcp_config.get("remote_tool_name")
-                imported_tool_digest = mcp_config.get("tool_digest")
-                if not isinstance(remote_tool_name, str) or not isinstance(imported_tool_digest, str):
-                    raise McpServiceError(f"Imported MCP tool '{row.id}' has invalid MCP catalog metadata")
-
+            indexed_tools = _index_imported_tools(catalog_rows)
+            updates: list[dict[str, Any]] = []
+            for remote_tool_name, imported_tool in indexed_tools.items():
                 next_status = _catalog_status_for_imported_tool(
                     latest_tool_digests=latest_tool_digests,
                     remote_tool_name=remote_tool_name,
-                    imported_tool_digest=imported_tool_digest,
+                    imported_tool_digest=imported_tool.mcp.tool_digest,
                 )
-                if mcp_config.get("catalog_status") == next_status:
+                if imported_tool.mcp.catalog_status == next_status:
                     continue
-
-                updated_mcp_config = dict(mcp_config)
-                updated_mcp_config["catalog_status"] = next_status
-                updated_configuration = dict(configuration)
-                updated_configuration["mcp"] = updated_mcp_config
-                await write_session.execute(
-                    sa.text("""
-                        UPDATE tools
-                        SET configuration = CAST(:configuration AS jsonb),
-                            updated_at = :updated_at
-                        WHERE id = :tool_id
-                    """),
+                updates.append(
                     {
-                        "configuration": json.dumps(updated_configuration),
-                        "tool_id": str(row.id),
-                        "updated_at": utc_now_naive(),
-                    },
+                        "tool_id": str(imported_tool.tool.id),
+                        "configuration": imported_tool.configuration_with_catalog_status(next_status),
+                    }
                 )
+            await _bulk_update_imported_tool_configurations(write_session, updates)
 
         if session is not None:
             await update(session)
@@ -1313,11 +1313,7 @@ class McpService:
             return []
 
         existing = await cls.list_imported_tools(server.id)
-        existing_remote_names = {
-            entry.configuration["mcp"]["remote_tool_name"]
-            for entry in existing
-            if isinstance(entry.configuration, dict) and isinstance(entry.configuration.get("mcp"), dict)
-        }
+        existing_remote_names = _index_imported_tools(existing)
 
         provisioned: list[str] = []
         for discovered in discovery.tools:
