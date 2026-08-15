@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
+from functools import partial
 import json
 import os
 from threading import Lock
@@ -23,6 +25,17 @@ _REDIS_RESPONSE_PREFIX = "agentflow:question:response:"
 _REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("QUESTION_REDIS_POLL_INTERVAL_SECONDS", "0.5"))
 
 
+@dataclass(slots=True)
+class _PendingQuestionState:
+    """Process-local resources owned by one pending question."""
+
+    request: QuestionRequest
+    response_future: asyncio.Future[QuestionResponse]
+    timeout_task: asyncio.Task[None]
+    redis_task: asyncio.Task[None]
+    resolution_started: bool = False
+
+
 class QuestionManager:
     """Coordinate pending question requests.
 
@@ -34,29 +47,57 @@ class QuestionManager:
     """
 
     def __init__(self):
-        self.pending_requests: dict[str, QuestionRequest] = {}
-        self.response_futures: dict[str, asyncio.Future] = {}
-        self.timeout_tasks: dict[str, asyncio.Task] = {}
-        self.redis_tasks: dict[str, asyncio.Task] = {}
+        self._pending_questions: dict[str, _PendingQuestionState] = {}
         logger.debug("QuestionManager initialized")
 
     def register_request(
         self,
         request: QuestionRequest,
         timeout_seconds: int | None = None,
-    ) -> asyncio.Future:
+    ) -> asyncio.Future[QuestionResponse]:
         """Register a pending request and return the response future."""
-        self.pending_requests[request.id] = request
+        if request.id in self._pending_questions:
+            raise ValueError(f"Question request '{request.id}' is already pending")
+
         loop = asyncio.get_running_loop()
-        future = loop.create_future()
-        self.response_futures[request.id] = future
+        future: asyncio.Future[QuestionResponse] = loop.create_future()
         effective_timeout = timeout_seconds if timeout_seconds is not None else DEFAULT_QUESTION_TIMEOUT_SECONDS
-        self.timeout_tasks[request.id] = asyncio.create_task(
-            self._handle_request_timeout(request.id, effective_timeout)
+        registration_complete = asyncio.Event()
+        timeout_task: asyncio.Task[None] | None = None
+        try:
+            timeout_task = asyncio.create_task(
+                self._handle_request_timeout(
+                    request_id=request.id,
+                    response_future=future,
+                    registration_complete=registration_complete,
+                    timeout_seconds=effective_timeout,
+                )
+            )
+            redis_task = asyncio.create_task(
+                self._mirror_request_and_poll_response(
+                    request=request,
+                    response_future=future,
+                    registration_complete=registration_complete,
+                    timeout_seconds=effective_timeout,
+                )
+            )
+        except BaseException:
+            future.cancel()
+            if timeout_task is not None:
+                timeout_task.cancel()
+            registration_complete.set()
+            raise
+
+        state = _PendingQuestionState(
+            request=request,
+            response_future=future,
+            timeout_task=timeout_task,
+            redis_task=redis_task,
         )
-        self.redis_tasks[request.id] = asyncio.create_task(
-            self._mirror_request_and_poll_response(request, effective_timeout)
-        )
+        self._pending_questions[request.id] = state
+        timeout_task.add_done_callback(partial(self._handle_pending_task_done, state))
+        redis_task.add_done_callback(partial(self._handle_pending_task_done, state))
+        registration_complete.set()
         return future
 
     async def respond_to_question(
@@ -73,15 +114,15 @@ class QuestionManager:
         (empty answers). The public respond API must leave ``skipped=False`` so
         empty payloads are rejected.
         """
-        request = self.pending_requests.get(request_id)
-        future = self.response_futures.get(request_id)
-        if request is None or future is None:
+        state = self._pending_questions.get(request_id)
+        if state is None:
             return await self._respond_via_redis(
                 request_id=request_id,
                 responder=responder,
                 answers=answers,
                 skipped=skipped,
             )
+        request = state.request
         if request.user_id and responder != request.user_id:
             raise QuestionPermissionError(responder, request_id)
 
@@ -92,51 +133,59 @@ class QuestionManager:
         else:
             normalized_answers = self._validate_answers(request, answers)
 
-        if future.done():
+        if state.response_future.done():
             logger.info(
                 f"Ignoring late answer for resolved question {request_id} from {responder}",
             )
-            await self._cleanup_request(request_id)
+            await self._cleanup_request(state)
             return False
 
-        try:
-            future.set_result(
-                QuestionResponse(
-                    request_id=request_id,
-                    responder=responder,
-                    answers=normalized_answers,
-                    skipped=skipped,
-                )
-            )
-        except asyncio.InvalidStateError:
+        response = QuestionResponse(
+            request_id=request_id,
+            responder=responder,
+            answers=normalized_answers,
+            skipped=skipped,
+        )
+        if not await self._resolve_request(state, response):
             logger.info(
                 f"Question {request_id} future already resolved (concurrent response race) from {responder}",
             )
-            await self._cleanup_request(request_id)
             return False
         if skipped:
             logger.info(f"Question {request_id} skipped by {responder}")
         else:
             logger.info(f"Question {request_id} answered by {responder}")
-        await self._cleanup_request(request_id)
         return True
 
     async def cancel_request(self, request_id: str) -> bool:
         """Cancel and cleanup a pending request."""
-        future = self.response_futures.get(request_id)
-        if future is None:
+        state = self._pending_questions.get(request_id)
+        if state is None:
             return False
-        if not future.done():
-            future.cancel()
-        await self._cleanup_request(request_id)
+        if state.resolution_started:
+            return False
+        if not state.response_future.done():
+            state.response_future.cancel()
+        await self._cleanup_request(state)
         return True
 
-    async def _handle_request_timeout(self, request_id: str, timeout_seconds: int) -> None:
+    async def _handle_request_timeout(
+        self,
+        *,
+        request_id: str,
+        response_future: asyncio.Future[QuestionResponse],
+        registration_complete: asyncio.Event,
+        timeout_seconds: int,
+    ) -> None:
         """Resolve a question request with a timeout response after the given duration."""
+        state: _PendingQuestionState | None = None
         try:
+            await registration_complete.wait()
+            state = self._get_pending_state(request_id, response_future)
+            if state is None:
+                return
             await asyncio.sleep(timeout_seconds)
-            future = self.response_futures.get(request_id)
-            if future and not future.done():
+            if self._is_pending(state) and not response_future.done():
                 # Redis-mirrored answers are polled on an interval. A response
                 # that lands between the last poll and the timeout deadline
                 # would otherwise be lost — peek the response key one more
@@ -149,8 +198,7 @@ class QuestionManager:
                     answers={},
                     timed_out=True,
                 )
-                try:
-                    future.set_result(resolution)
+                if await self._resolve_request(state, resolution):
                     if redis_response is not None:
                         logger.info(
                             f"Question {request_id} answered via Redis at timeout boundary "
@@ -158,11 +206,13 @@ class QuestionManager:
                         )
                     else:
                         logger.warning(f"Question {request_id} timed out after {timeout_seconds}s")
-                except asyncio.InvalidStateError:
+                else:
                     logger.info(f"Question {request_id} future already resolved (concurrent response race)")
-            await self._cleanup_request(request_id)
+            elif state is not None:
+                await self._cleanup_request(state)
         except asyncio.CancelledError:
-            pass
+            if state is not None:
+                await self._cleanup_request(state)
 
     async def _peek_redis_response(self, request_id: str) -> QuestionResponse | None:
         """Best-effort read of a mirrored cross-worker response, used to resolve timeout races."""
@@ -183,20 +233,128 @@ class QuestionManager:
             logger.warning(f"Failed to decode mirrored response for question {request_id} at timeout: {e}")
             return None
 
-    async def _cleanup_request(self, request_id: str) -> None:
-        self.pending_requests.pop(request_id, None)
-        self.response_futures.pop(request_id, None)
-        timeout_task = self.timeout_tasks.pop(request_id, None)
-        if timeout_task and not timeout_task.done():
-            timeout_task.cancel()
-        redis_task = self.redis_tasks.pop(request_id, None)
-        current_task = asyncio.current_task()
-        if redis_task and redis_task is not current_task and not redis_task.done():
-            redis_task.cancel()
-        await self._delete_redis_state(request_id)
+    def _get_pending_state(
+        self,
+        request_id: str,
+        response_future: asyncio.Future[QuestionResponse],
+    ) -> _PendingQuestionState | None:
+        state = self._pending_questions.get(request_id)
+        if state is None or state.response_future is not response_future:
+            return None
+        return state
 
-    async def _mirror_request_and_poll_response(self, request: QuestionRequest, timeout_seconds: int) -> None:
+    def _is_pending(self, state: _PendingQuestionState) -> bool:
+        return self._pending_questions.get(state.request.id) is state
+
+    def _handle_pending_task_done(
+        self,
+        state: _PendingQuestionState,
+        task: asyncio.Task[None],
+    ) -> None:
+        """Fail closed if an owned task stops before its coroutine can clean up."""
+        if not self._is_pending(state) or state.resolution_started:
+            return
+        if task.cancelled():
+            self._detach_pending_state(state, executing_task=task)
+            return
+        if error := task.exception():
+            logger.error(f"Question {state.request.id} background task failed: {error}")
+            self._detach_pending_state(state, executing_task=task)
+
+    def _detach_pending_state(
+        self,
+        state: _PendingQuestionState,
+        *,
+        executing_task: asyncio.Task[None] | None,
+    ) -> tuple[bool, list[asyncio.Task[None]]]:
+        """Synchronously make one state absent and cancel its remaining resources."""
+        if not self._is_pending(state):
+            return False, []
+
+        self._pending_questions.pop(state.request.id)
+        if not state.response_future.done():
+            state.response_future.cancel()
+        sibling_tasks = [
+            task for task in (state.timeout_task, state.redis_task) if task is not executing_task and not task.done()
+        ]
+        for task in sibling_tasks:
+            task.cancel()
+        return True, sibling_tasks
+
+    async def _resolve_request(self, state: _PendingQuestionState, response: QuestionResponse) -> bool:
+        """Atomically resolve the current state, then release all resources it owns."""
+        if not self._is_pending(state) or state.resolution_started:
+            return False
+        if state.response_future.done():
+            await self._cleanup_request(state)
+            return False
+
+        state.resolution_started = True
+        current_task = asyncio.current_task()
+        sibling_tasks = [
+            task for task in (state.timeout_task, state.redis_task) if task is not current_task and not task.done()
+        ]
+        for task in sibling_tasks:
+            task.cancel()
+
+        resolved = False
+        try:
+            try:
+                if sibling_tasks:
+                    await asyncio.gather(*sibling_tasks, return_exceptions=True)
+            finally:
+                await self._delete_redis_state(state.request.id)
+        finally:
+            if self._is_pending(state):
+                self._pending_questions.pop(state.request.id)
+            if not state.response_future.done():
+                try:
+                    state.response_future.set_result(response)
+                    resolved = True
+                except asyncio.InvalidStateError:
+                    pass
+        return resolved
+
+    async def _cleanup_request(self, state: _PendingQuestionState) -> bool:
+        """Idempotently detach a state and finish its process-local and Redis cleanup."""
+        if state.resolution_started:
+            return False
+        detached, sibling_tasks = self._detach_pending_state(state, executing_task=asyncio.current_task())
+        if not detached:
+            return False
+        try:
+            if sibling_tasks:
+                await asyncio.gather(*sibling_tasks, return_exceptions=True)
+        finally:
+            await self._delete_redis_state(state.request.id)
+        return True
+
+    async def _mirror_request_and_poll_response(
+        self,
+        *,
+        request: QuestionRequest,
+        response_future: asyncio.Future[QuestionResponse],
+        registration_complete: asyncio.Event,
+        timeout_seconds: int,
+    ) -> None:
         """Mirror pending question state in Redis and wake the local future on cross-worker responses."""
+        state: _PendingQuestionState | None = None
+        try:
+            await registration_complete.wait()
+            state = self._get_pending_state(request.id, response_future)
+            if state is None:
+                return
+            await self._mirror_request_and_poll_response_inner(state, timeout_seconds)
+        except asyncio.CancelledError:
+            if state is not None:
+                await self._cleanup_request(state)
+
+    async def _mirror_request_and_poll_response_inner(
+        self,
+        state: _PendingQuestionState,
+        timeout_seconds: int,
+    ) -> None:
+        request = state.request
         redis = await get_shared_redis()
         if redis is None:
             return
@@ -209,8 +367,7 @@ class QuestionManager:
             logger.warning(f"Failed to mirror question request {request.id} to Redis: {e}")
             return
 
-        future = self.response_futures.get(request.id)
-        while future is not None and not future.done():
+        while self._is_pending(state) and not state.response_future.done():
             try:
                 raw_response = await redis.get(response_key)
                 if raw_response:
@@ -221,19 +378,13 @@ class QuestionManager:
                         with contextlib.suppress(Exception):
                             await redis.delete(response_key)
                         await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
-                        future = self.response_futures.get(request.id)
                         continue
-                    future.set_result(response)
-                    logger.info(f"Question {request.id} answered via Redis by {response.responder}")
-                    await self._cleanup_request(request.id)
+                    if await self._resolve_request(state, response):
+                        logger.info(f"Question {request.id} answered via Redis by {response.responder}")
                     return
-            except asyncio.InvalidStateError:
-                await self._cleanup_request(request.id)
-                return
             except Exception as e:  # noqa: BLE001 - Redis outage should not break same-worker questions
                 logger.warning(f"Failed polling Redis response for question {request.id}: {e}")
             await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
-            future = self.response_futures.get(request.id)
 
     async def _respond_via_redis(
         self,

@@ -190,9 +190,7 @@ async def test_respond_rejects_empty_answers_skip_resolves_without_them():
             )
         ],
     )
-    answer_future = asyncio.get_running_loop().create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = answer_future
+    answer_future = manager.register_request(request, timeout_seconds=30)
 
     with pytest.raises(ValueError, match="at least one question response"):
         await manager.respond_to_question(
@@ -230,9 +228,7 @@ async def test_auto_skip_pending_question_resolves_manager_as_skipped(monkeypatc
             )
         ],
     )
-    future = asyncio.get_running_loop().create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
+    future = manager.register_request(request, timeout_seconds=30)
 
     marker = SimpleNamespace(id="marker_1", source_type="question_request", source_id=request.id)
 

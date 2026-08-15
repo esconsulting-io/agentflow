@@ -76,15 +76,19 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
     return redis
 
 
-async def test_timeout_prefers_redis_response_when_landing_at_deadline(fake_redis: _FakeRedis):
+async def test_timeout_prefers_redis_response_when_landing_at_deadline(
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+):
     """Bugbot regression: a cross-worker answer mirrored to Redis just before the
     deadline must beat the timeout resolution rather than be lost to it."""
     manager = QuestionManager()
     request = _build_question_request()
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
+
+    async def _disable_poller(**_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(manager, "_mirror_request_and_poll_response", _disable_poller)
 
     cross_worker = QuestionResponse(
         request_id=request.id,
@@ -93,32 +97,32 @@ async def test_timeout_prefers_redis_response_when_landing_at_deadline(fake_redi
     )
     fake_redis.store[f"agentflow:question:response:{request.id}"] = cross_worker.model_dump_json()
 
-    # Drive the timeout path directly with a near-zero sleep to make the race
-    # deterministic — the Redis answer is already present when the timeout
-    # resolver fires.
-    await manager._handle_request_timeout(request.id, 0)
+    future = manager.register_request(request, timeout_seconds=0)
+    resolved = await future
 
-    assert future.done()
-    resolved = future.result()
     assert resolved.timed_out is False
     assert resolved.responder == "owner_user"
     assert resolved.answers == {"q1": "a"}
+    assert request.id not in manager._pending_questions
 
 
-async def test_timeout_falls_back_to_timed_out_when_no_redis_answer(fake_redis: _FakeRedis):  # noqa: ARG001
+async def test_timeout_falls_back_to_timed_out_when_no_redis_answer(
+    fake_redis: _FakeRedis,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+):
     manager = QuestionManager()
     request = _build_question_request()
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
 
-    await manager._handle_request_timeout(request.id, 0)
+    async def _disable_poller(**_kwargs) -> None:
+        return None
 
-    assert future.done()
-    resolved = future.result()
+    monkeypatch.setattr(manager, "_mirror_request_and_poll_response", _disable_poller)
+    future = manager.register_request(request, timeout_seconds=0)
+    resolved = await future
+
     assert resolved.timed_out is True
     assert resolved.responder == "system"
+    assert request.id not in manager._pending_questions
 
 
 async def test_respond_via_redis_treats_malformed_request_as_unavailable(fake_redis: _FakeRedis):
@@ -157,14 +161,11 @@ async def test_polling_discards_malformed_response_and_keeps_waiting(
     monkeypatch.setattr(question_manager_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
     manager = QuestionManager()
     request = _build_question_request()
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future = loop.create_future()
-    manager.pending_requests[request.id] = request
-    manager.response_futures[request.id] = future
+    future = manager.register_request(request, timeout_seconds=30)
+    poller = manager._pending_questions[request.id].redis_task
     response_key = f"agentflow:question:response:{request.id}"
     fake_redis.store[response_key] = "not-json{{"
 
-    poller = asyncio.create_task(manager._mirror_request_and_poll_response(request, timeout_seconds=30))
     try:
         for _ in range(20):
             if response_key not in fake_redis.store:
@@ -186,3 +187,117 @@ async def test_polling_discards_malformed_response_and_keeps_waiting(
     finally:
         if not poller.done():
             poller.cancel()
+
+
+async def test_cancelled_timeout_task_cleans_entire_pending_state(fake_redis: _FakeRedis):
+    """Loop shutdown cancellation cannot strand the future or Redis poller."""
+    manager = QuestionManager()
+    request = _build_question_request()
+    future = manager.register_request(request, timeout_seconds=30)
+    state = manager._pending_questions[request.id]
+
+    state.timeout_task.cancel()
+    await asyncio.gather(state.timeout_task, return_exceptions=True)
+
+    assert request.id not in manager._pending_questions
+    assert future.cancelled()
+    assert state.timeout_task.done()
+    assert state.redis_task.done()
+
+
+async def test_response_cleanup_is_idempotent_and_leaves_no_owned_tasks(fake_redis: _FakeRedis):
+    manager = QuestionManager()
+    request = _build_question_request()
+    future = manager.register_request(request, timeout_seconds=30)
+    state = manager._pending_questions[request.id]
+
+    accepted = await manager.respond_to_question(
+        request_id=request.id,
+        responder="owner_user",
+        answers={"q1": "a"},
+    )
+    duplicate = await manager.respond_to_question(
+        request_id=request.id,
+        responder="owner_user",
+        answers={"q1": "b"},
+    )
+    repeated_cleanup = await manager._cleanup_request(state)
+
+    assert accepted is True
+    assert duplicate is False
+    assert repeated_cleanup is False
+    assert future.result().answers == {"q1": "a"}
+    assert request.id not in manager._pending_questions
+    assert state.timeout_task.done()
+    assert state.redis_task.done()
+
+
+async def test_duplicate_registration_preserves_original_complete_state(fake_redis: _FakeRedis):
+    manager = QuestionManager()
+    request = _build_question_request()
+    future = manager.register_request(request, timeout_seconds=30)
+    state = manager._pending_questions[request.id]
+
+    try:
+        with pytest.raises(ValueError, match="already pending"):
+            manager.register_request(request, timeout_seconds=30)
+
+        assert manager._pending_questions[request.id] is state
+        assert state.request is request
+        assert state.response_future is future
+        assert not state.timeout_task.done()
+        assert not state.redis_task.done()
+    finally:
+        await manager.cancel_request(request.id)
+
+
+async def test_late_response_after_timeout_is_rejected_without_owned_tasks(fake_redis: _FakeRedis):
+    manager = QuestionManager()
+    request = _build_question_request()
+    future = manager.register_request(request, timeout_seconds=0)
+    state = manager._pending_questions[request.id]
+
+    response = await future
+    late_response = await manager.respond_to_question(
+        request_id=request.id,
+        responder="owner_user",
+        answers={"q1": "a"},
+    )
+
+    assert response.timed_out is True
+    assert late_response is False
+    assert request.id not in manager._pending_questions
+    assert state.timeout_task.done()
+    assert state.timeout_task.cancelled() is False
+    assert state.redis_task.done()
+
+
+async def test_response_wins_while_timeout_is_peeking_without_orphans(
+    fake_redis: _FakeRedis,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+):
+    manager = QuestionManager()
+    request = _build_question_request()
+    timeout_is_peeking = asyncio.Event()
+
+    async def _blocked_peek(_request_id: str) -> QuestionResponse | None:
+        timeout_is_peeking.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(manager, "_peek_redis_response", _blocked_peek)
+    future = manager.register_request(request, timeout_seconds=0)
+    state = manager._pending_questions[request.id]
+    await timeout_is_peeking.wait()
+
+    accepted = await manager.respond_to_question(
+        request_id=request.id,
+        responder="owner_user",
+        answers={"q1": "b"},
+    )
+
+    assert accepted is True
+    assert future.result().answers == {"q1": "b"}
+    assert request.id not in manager._pending_questions
+    assert state.timeout_task.done()
+    assert state.timeout_task.cancelled() is False
+    assert state.redis_task.done()
