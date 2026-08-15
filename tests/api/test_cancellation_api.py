@@ -136,7 +136,7 @@ def cancellation_harness(monkeypatch):
 
     async def _require_conversation_access(
         conversation_id: str,
-        user_id: str | None = None,
+        user_id: str,
         *,
         required_access_level: str = "viewer",
     ) -> None:

@@ -131,7 +131,7 @@ def attachments_harness(monkeypatch):
         state["delete_calls"].append({"file_id": file_id, "tenant": tenant})
         return bool(state["delete_success_map"].get(file_id, state["delete_success_default"]))
 
-    async def _allow_conversation_access(_conversation_id: str, _user_id: str | None = None) -> None:
+    async def _allow_conversation_access(_conversation_id: str, _user_id: str) -> None:
         return None
 
     async def _filter_authorized_attachments(

@@ -57,6 +57,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.access_control_service import conversation_exists
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import OutboxPostCommit, register_outbox_handler
@@ -73,15 +74,9 @@ async def _conversation_exists(conversation_id: Any) -> bool:
     Runs in a fresh session because the IntegrityError that triggered this
     check has already aborted the in-flight transaction.
     """
-    if not conversation_id:
+    if not isinstance(conversation_id, str) or not conversation_id:
         return False
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text("SELECT 1 FROM conversations WHERE id = :conversation_id"),
-            {"conversation_id": conversation_id},
-        )
-        return result.scalar_one_or_none() is not None
+    return await conversation_exists(conversation_id)
 
 
 async def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str, Any]) -> bool:

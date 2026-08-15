@@ -16,6 +16,7 @@ from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_TENANT_GRANTEE_ID,
+    ConversationGrantAccessLevel,
     ConversationGrantData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
@@ -318,29 +319,45 @@ class _GrantsMixin:
             logger.error(f"Failed to reconcile managed conversation grants for {conversation_id}: {e}")
             raise
 
+    async def conversation_exists(self, conversation_id: str) -> bool:
+        """Return whether a conversation row exists in the current tenant."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(select(Conversation.id).where(Conversation.id == conversation_id))
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to check conversation existence conversation_id={conversation_id} error={e}")
+            raise
+
     async def verify_conversation_access(
         self,
         conversation_id: str,
-        user_id: str | None = None,
+        user_id: str,
         *,
-        required_access_level: str = "viewer",
+        required_access_level: ConversationGrantAccessLevel = "viewer",
     ) -> bool:
-        """Verify a conversation exists and, when a user is supplied, has a sufficient grant."""
+        """Verify that a user or tenant grant authorizes access to a conversation."""
+        _, validated_user_id, validated_access_level = validate_conversation_grant_values(
+            "user",
+            user_id,
+            required_access_level,
+            allow_owner_grant=True,
+        )
         try:
             async with self.async_session_factory() as session:
-                stmt = select(Conversation.id).where(Conversation.id == conversation_id)
-                if user_id:
-                    stmt = stmt.where(
-                        self._conversation_grant_exists(
-                            user_id=user_id,
-                            required_access_level=required_access_level,
-                        )
-                    )
+                stmt = select(Conversation.id).where(
+                    Conversation.id == conversation_id,
+                    self._conversation_grant_exists(
+                        user_id=validated_user_id,
+                        required_access_level=validated_access_level,
+                    ),
+                )
                 result = await session.execute(stmt)
                 return result.scalar_one_or_none() is not None
         except SQLAlchemyError as e:
             logger.error(
-                f"Failed to verify conversation access conversation_id={conversation_id} user_id={user_id} error={e}"
+                f"Failed to verify conversation access "
+                f"conversation_id={conversation_id} user_id={validated_user_id} error={e}"
             )
             raise
 

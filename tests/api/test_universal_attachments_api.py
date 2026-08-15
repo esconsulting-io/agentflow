@@ -71,7 +71,7 @@ def universal_attachments_harness(monkeypatch):
             name="Universal Attachment Tester",
         )
 
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:
         state["verify_calls"].append(conversation_id)
         if conversation_id not in state["valid_conversations"]:
             raise HTTPException(status_code=404, detail="Conversation not found")

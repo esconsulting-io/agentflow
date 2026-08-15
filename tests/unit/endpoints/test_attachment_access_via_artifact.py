@@ -80,7 +80,7 @@ def mock_get_metadata(monkeypatch: pytest.MonkeyPatch) -> dict:
 def mock_require_conversation_access(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
     calls: list[tuple[str, str | None]] = []
 
-    async def _require(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require(conversation_id: str, user_id: str) -> None:
         calls.append((conversation_id, user_id))
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _require)
@@ -248,7 +248,7 @@ async def test_conversation_access_denied_403_remapped(
 ) -> None:
     mock_artifact_service["artifact"] = _artifact()
 
-    async def _deny(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _deny(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         raise HTTPException(status_code=403, detail="conversation denied")
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _deny)
@@ -270,7 +270,7 @@ async def test_conversation_access_denied_404_remapped_to_403(
 ) -> None:
     mock_artifact_service["artifact"] = _artifact()
 
-    async def _deny(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _deny(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         raise HTTPException(status_code=404, detail="conversation not found")
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _deny)

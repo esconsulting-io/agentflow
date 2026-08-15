@@ -21,7 +21,13 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationRunData, ConversationRunStatus
+from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
+    ConversationData,
+    ConversationGrantAccessLevel,
+    ConversationRunData,
+    ConversationRunStatus,
+)
 from framework.database.connection import get_database
 from framework.llm.model_registry import supports_top_p
 from framework.logging.enhanced_logger import get_logger
@@ -492,7 +498,7 @@ async def _require_agent_lab_session(
     session_id: str,
     user_id: str,
     *,
-    access_level: str = "viewer",
+    access_level: ConversationGrantAccessLevel = "viewer",
 ) -> ConversationData:
     await require_conversation_access(session_id, user_id, required_access_level=access_level)
     conversation = await ConversationService.get_conversation(session_id)

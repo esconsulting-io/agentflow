@@ -59,7 +59,7 @@ async def test_attachment_access_does_not_use_immutable_metadata_conversation() 
 async def test_attachment_access_delegates_linked_conversation_access(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:
         calls.append((conversation_id, user_id))
 
     monkeypatch.setattr(attachment_access, "require_conversation_access", _require_conversation_access)
@@ -120,7 +120,7 @@ async def test_attachment_access_rejects_unscoped_machine_principal_without_conv
 
 
 async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _require_conversation_access(conversation_id: str, user_id: str | None = None) -> None:  # noqa: ARG001
+    async def _require_conversation_access(conversation_id: str, user_id: str) -> None:  # noqa: ARG001
         if conversation_id == "conv-denied":
             raise HTTPException(status_code=404, detail="Conversation not found")
 

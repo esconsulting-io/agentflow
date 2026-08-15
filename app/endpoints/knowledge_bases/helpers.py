@@ -104,7 +104,7 @@ async def resolve_history_for_rewrite(
     *,
     conversation_id: str | None,
     enable_query_rewrite: bool,
-    user_id: str | None = None,
+    user_id: str,
 ) -> list[dict[str, Any]] | None:
     """Fetch recent turns for conversation-aware KB query rewriting.
 
