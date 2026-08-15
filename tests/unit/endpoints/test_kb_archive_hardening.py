@@ -226,7 +226,10 @@ async def test_create_from_files_releases_archive_resources_after_save(
         default_title_alpha=None,
         default_field_alphas=None,
         current_user=authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         ),
     )
 
@@ -288,7 +291,10 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
             default_title_alpha=None,
             default_field_alphas=None,
             current_user=authenticated_principal_fixture(
-                user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+                user_id=canonical_test_user_id("auth0|test"),
+                email="test@example.com",
+                tenant_name="test",
+                token_scopes=("agentflow:admin",),
             ),
         )
 
@@ -423,7 +429,10 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
         default_title_alpha=None,
         default_field_alphas=None,
         current_user=authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         ),
         idempotency_key="create-once",
     )
@@ -539,7 +548,10 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
         default_title_alpha=None,
         default_field_alphas=None,
         current_user=authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         ),
         idempotency_key="cancel-during-staging",
     )

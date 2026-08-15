@@ -31,7 +31,10 @@ def _auth_user_override():
     async def _current_user():
         set_current_tenant("test")
         return authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         )
 
     previous = app.dependency_overrides.get(get_current_user)

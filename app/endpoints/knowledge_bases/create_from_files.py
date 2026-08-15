@@ -321,13 +321,13 @@ async def create_kb_from_files(
 
     Returns KB immediately with optional async enrichment queued in background.
     """
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required to create a knowledge base."
+    )
+
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    if operations_enabled:
-        await require_tenant_admin_principal(
-            current_user, detail="Tenant admin permission required to create a knowledge base."
-        )
 
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []

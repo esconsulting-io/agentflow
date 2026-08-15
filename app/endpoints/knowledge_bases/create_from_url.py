@@ -255,13 +255,13 @@ async def create_kb_from_url(
     endpoint returns 202 immediately; it becomes an active knowledge base only
     after indexing succeeds.
     """
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required to create a knowledge base."
+    )
+
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
-    if operations_enabled:
-        await require_tenant_admin_principal(
-            current_user, detail="Tenant admin permission required to create a knowledge base."
-        )
 
     # Validate URL format
     if not website_url or not website_url.strip():

@@ -374,6 +374,11 @@ def auth_user() -> AuthenticatedPrincipal:
 
 
 @pytest.fixture
+def admin_user(auth_user: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+    return auth_user.model_copy(update={"token_scopes": ("agentflow:admin",)})
+
+
+@pytest.fixture
 def kb_catalog(monkeypatch):
     kb_registry.clear(global_clear=True)
 
@@ -1191,14 +1196,14 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_user: AuthenticatedPrincipal):
+async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
     monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1218,7 +1223,7 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_user: AuthenticatedPrincipal):
+async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, admin_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -1230,7 +1235,7 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_use
     zip_payload = zip_buffer.getvalue()
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1247,7 +1252,7 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_use
 
 
 async def test_create_from_files_processes_only_supported_files_from_zip(
-    monkeypatch, auth_user: AuthenticatedPrincipal
+    monkeypatch, admin_user: AuthenticatedPrincipal
 ):
     async def _noop_validate_kb_config(**_kwargs):
         return None
@@ -1318,7 +1323,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     zip_payload = zip_buffer.getvalue()
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1340,7 +1345,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
 
 async def test_create_from_files_initializes_the_committed_kb(
     monkeypatch: pytest.MonkeyPatch,
-    auth_user: AuthenticatedPrincipal,
+    admin_user: AuthenticatedPrincipal,
     tmp_path,
 ) -> None:
     class EmptyResult:
@@ -1428,7 +1433,7 @@ async def test_create_from_files_initializes_the_committed_kb(
     monkeypatch.setattr(create_from_files_endpoints, "assign_kb_to_main_agent", _noop_async)
 
     try:
-        _set_dependency_override(get_current_user, auth_user)
+        _set_dependency_override(get_current_user, admin_user)
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
