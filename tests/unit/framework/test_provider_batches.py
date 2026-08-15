@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -1348,6 +1349,63 @@ async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkey
     assert usage["pricing_basis"]["provider_reported_cost_source"] == "usage.cost_in_usd_ticks"
     assert usage["pricing_basis"]["estimated_component_allocation"] is True
     assert usage["metadata"]["operation"] == "provider_batch"
+
+
+async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
+    from framework.llm import litellm_service
+    from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+
+    captured: dict[str, Any] = {}
+
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": _BATCH_OWNER_ID}
+
+    async def _enqueue_outbox(handler_name: str, payload: dict[str, Any]) -> str:
+        assert handler_name == HANDLER_RECORD_LLM_USAGE
+        captured.update(payload)
+        return "00000000-0000-0000-0000-000000000001"
+
+    @asynccontextmanager
+    async def _tenant_context(_tenant_id: str):
+        yield
+
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "enqueue_outbox", _enqueue_outbox)
+    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+
+    await processor._record_provider_batch_usage_event(
+        job_id="job-codec-parity",
+        request=_request(model="openai/gpt-5.4-mini", operation="sentiment"),
+        tenant_id="tenant-a",
+        provider_metadata={
+            "provider": "openai",
+            "model": "openai/gpt-5.4-mini",
+            "provider_batch_id": "batch-codec-parity",
+            "provider_status": "completed",
+            "item_count": 1,
+        },
+        item_results=[
+            {
+                "index": 0,
+                "success": True,
+                "result": {"score": 0.8},
+                "error": None,
+                "usage": {"prompt_tokens": 2000, "completion_tokens": 1000},
+            }
+        ],
+    )
+
+    usage_event = LlmUsageOutboxPayload.decode(captured)
+    assert captured == usage_event.to_payload()
+    assert usage_event.usage_event_key == "provider_batch_usage_job-codec-parity"
+    assert usage_event.tenant_name == "tenant-a"
+    assert usage_event.user_id == _BATCH_OWNER_ID
+    assert usage_event.principal_type == "human"
+    assert usage_event.pricing_basis["provider_batch"] is True
+    assert usage_event.metadata["operation"] == "provider_batch"
 
 
 async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(

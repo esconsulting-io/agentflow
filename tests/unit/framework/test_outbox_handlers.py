@@ -37,8 +37,6 @@ from framework.services.outbox_handlers import (
     _goal_progress_after_artifact_action,
     _outbox_aware_datetime,
     _outbox_naive_datetime,
-    _outbox_usage_cost,
-    _outbox_usage_int,
     _record_agent_text_segment,
     _record_llm_usage,
     _trigger_background_follow_up,
@@ -233,21 +231,6 @@ async def test_background_follow_up_handler_rejects_non_bool_success() -> None:
                 "trigger_display": "Background tool completed",
             }
         )
-
-
-def test_llm_usage_numeric_helpers_reject_bool_and_negative_values() -> None:
-    assert _outbox_usage_int(None, "input_tokens") == 0
-    assert _outbox_usage_cost(None, "total_cost_usd") == 0.0
-    assert _outbox_usage_int(3, "input_tokens") == 3
-    assert _outbox_usage_cost(0.25, "total_cost_usd") == 0.25
-
-    for value in (True, 1.2, -1):
-        with pytest.raises(ValueError):
-            _outbox_usage_int(value, "input_tokens")
-
-    for value in (False, "0.25", -0.01):
-        with pytest.raises(ValueError):
-            _outbox_usage_cost(value, "total_cost_usd")
 
 
 @pytest.mark.asyncio
@@ -676,7 +659,7 @@ async def test_record_llm_usage_binds_aware_created_at() -> None:
         {
             "usage_event_key": "evt-1",
             "tenant_name": "tenant",
-            "principal_type": "user",
+            "principal_type": "human",
             "provider": "anthropic",
             "model_name": "claude",
             "pricing_version": "v1",

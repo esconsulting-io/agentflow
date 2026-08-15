@@ -81,6 +81,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
 )
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.billing.pricing import CostBreakdown, compute_cost, get_pricing_version
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
@@ -2625,78 +2626,51 @@ async def record_llm_usage_event(
 ) -> bool:
     if not tenant_id:
         return False
-    for field_name, value in (
-        ("input_tokens", input_tokens),
-        ("output_tokens", output_tokens),
-        ("cached_tokens", cached_tokens),
-        ("cache_write_tokens", cache_write_tokens),
-        ("reasoning_tokens", reasoning_tokens),
-    ):
-        if type(value) is not int or value < 0:
-            raise ValueError(f"LLM usage {field_name} must be a non-negative int")
-    for field_name, value in (
-        ("input_cost_usd", input_cost_usd),
-        ("output_cost_usd", output_cost_usd),
-        ("cached_cost_usd", cached_cost_usd),
-        ("cache_write_cost_usd", cache_write_cost_usd),
-        ("total_cost_usd", total_cost_usd),
-    ):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise ValueError(f"LLM usage {field_name} must be a non-negative number")
-    if pricing_basis is not None and not isinstance(pricing_basis, dict):
-        raise ValueError("LLM usage pricing_basis must be a dict when provided")
-    if metadata is not None and not isinstance(metadata, dict):
-        raise ValueError("LLM usage metadata must be a dict when provided")
-    if not isinstance(success, bool):
-        raise ValueError("LLM usage success must be a bool")
     conversation_id = getattr(context, "conversation_id", None)
     if conversation_id is None:
         conversation_id = get_conversation_id()
-    if conversation_id is not None and (
-        not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip()
-    ):
-        raise ValueError("LLM usage conversation_id must be null or a non-empty, unpadded string")
-    if total_cost_usd <= 0 and budget_reservations and budget_reservations.has_reservations:
-        await _release_budget_reservation_bundle(
-            budget_reservations,
-            model=model,
-            operation=(metadata or {}).get("operation"),
-            raise_on_exhaustion=False,
-        )
     if pricing_version is None:
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
         pricing_version = get_pricing_version()
     canonical_model = get_canonical_model_id(model) or model
-    payload = {
-        "usage_event_key": usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "tenant_name": tenant_id,
-        "user_id": resolve_usage_user_id(context),
-        "principal_type": get_usage_principal_type(),
-        "agent_id": _resolve_usage_agent_id(context),
-        "agent_name": _resolve_usage_agent_name(context),
-        "conversation_id": conversation_id,
-        "call_id": getattr(context, "call_id", None),
-        "provider": get_model_provider(canonical_model),
-        "model_name": canonical_model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "cached_tokens": cached_tokens,
-        "cache_write_tokens": cache_write_tokens,
-        "reasoning_tokens": reasoning_tokens,
-        "input_cost_usd": input_cost_usd,
-        "output_cost_usd": output_cost_usd,
-        "cached_cost_usd": cached_cost_usd,
-        "cache_write_cost_usd": cache_write_cost_usd,
-        "total_cost_usd": total_cost_usd,
-        "pricing_version": pricing_version,
-        "pricing_basis": pricing_basis if pricing_basis is not None else {},
-        "duration_ms": duration_ms,
-        "success": success,
-        "error_type": error_type,
-        "metadata": metadata if metadata is not None else {},
-    }
+    usage_event = LlmUsageOutboxPayload(
+        usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
+        created_at=datetime.now(timezone.utc),
+        tenant_name=tenant_id,
+        user_id=resolve_usage_user_id(context),
+        principal_type=get_usage_principal_type(),
+        agent_id=_resolve_usage_agent_id(context),
+        agent_name=_resolve_usage_agent_name(context),
+        conversation_id=conversation_id,
+        call_id=getattr(context, "call_id", None),
+        provider=get_model_provider(canonical_model),
+        model_name=canonical_model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cached_tokens,
+        cache_write_tokens=cache_write_tokens,
+        reasoning_tokens=reasoning_tokens,
+        input_cost_usd=input_cost_usd,
+        output_cost_usd=output_cost_usd,
+        cached_cost_usd=cached_cost_usd,
+        cache_write_cost_usd=cache_write_cost_usd,
+        total_cost_usd=total_cost_usd,
+        pricing_version=pricing_version,
+        pricing_basis=pricing_basis if pricing_basis is not None else {},
+        duration_ms=duration_ms,
+        success=success,
+        error_type=error_type,
+        metadata=metadata if metadata is not None else {},
+    )
+    payload = usage_event.to_payload()
+    if usage_event.total_cost_usd <= 0 and budget_reservations and budget_reservations.has_reservations:
+        await _release_budget_reservation_bundle(
+            budget_reservations,
+            model=model,
+            operation=usage_event.metadata.get("operation"),
+            raise_on_exhaustion=False,
+        )
     usage_recorded = await _enqueue_llm_usage_event_payload(
         tenant_id=tenant_id,
         model=model,

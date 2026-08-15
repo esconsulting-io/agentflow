@@ -54,6 +54,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
+from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_current_tenant, get_database
 from framework.logging.enhanced_logger import get_logger
@@ -131,51 +132,6 @@ HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 HANDLER_TRIGGER_CHILD_MESSAGE_WAKE = "trigger_child_message_wake"
 
 
-# ``llm_usage_events`` columns that the payload MUST carry explicitly.
-# Everything else is either NULL-able, has a server default, or is a
-# nullable attribution/metadata column. Keep this list in sync with
-# migration ``0029_llm_usage_events``.
-_LLM_USAGE_REQUIRED_FIELDS: tuple[str, ...] = (
-    "tenant_name",
-    "principal_type",
-    "provider",
-    "model_name",
-    "pricing_version",
-)
-_LLM_USAGE_IDEMPOTENCY_FIELD = "usage_event_key"
-_LLM_USAGE_CREATED_AT_FIELD = "created_at"
-
-# Token / cost columns the server defaults to 0, but the writer fills
-# explicitly so cost rollups always see a number rather than relying on
-# DB-side defaults. Listed here so the INSERT is a single bind-list rather
-# than hand-maintained column-by-column SQL.
-_LLM_USAGE_TOKEN_COLUMNS: tuple[str, ...] = (
-    "input_tokens",
-    "output_tokens",
-    "cached_tokens",
-    "cache_write_tokens",
-    "reasoning_tokens",
-)
-_LLM_USAGE_COST_COLUMNS: tuple[str, ...] = (
-    "input_cost_usd",
-    "output_cost_usd",
-    "cached_cost_usd",
-    "cache_write_cost_usd",
-    "total_cost_usd",
-)
-# Optional (NULL-able) attribution / diagnostic columns. Writers may omit
-# any subset; the handler passes ``NULL`` through when absent.
-_LLM_USAGE_OPTIONAL_COLUMNS: tuple[str, ...] = (
-    "user_id",
-    "agent_id",
-    "agent_name",
-    "conversation_id",
-    "call_id",
-    "duration_ms",
-    "error_type",
-)
-
-
 def _outbox_parse_iso(value: Any, field_name: str) -> datetime | None:
     if value is None:
         return None
@@ -230,22 +186,6 @@ def _outbox_non_negative_int(value: Any, field_name: str) -> int | None:
     if type(value) is not int or value < 0:
         raise ValueError(f"Outbox {field_name} must be a non-negative int")
     return value
-
-
-def _outbox_usage_int(value: Any, field_name: str) -> int:
-    if value is None:
-        return 0
-    if type(value) is not int or value < 0:
-        raise ValueError(f"record_llm_usage payload {field_name!r} must be a non-negative int")
-    return value
-
-
-def _outbox_usage_cost(value: Any, field_name: str) -> float:
-    if value is None:
-        return 0.0
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        raise ValueError(f"record_llm_usage payload {field_name!r} must be a non-negative number")
-    return float(value)
 
 
 async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, artifact_action_part_id: str) -> None:
@@ -352,94 +292,23 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
 async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
-    The writer (landing in PR 3) calls ``enqueue_outbox`` once per LiteLLM
-    call with the full column set (tokens, per-bucket cost, pricing_version,
-    duration, success flag, optional attribution + metadata). This handler
-    uses the caller's outbox transaction when one is supplied, otherwise opens
-    a per-tenant session via ``get_database()`` and issues a thin raw SQL
-    INSERT.
+    The producer and this handler decode through ``LlmUsageOutboxPayload``;
+    the handler only owns the SQL/session adapter. It uses the caller's outbox
+    transaction when one is supplied, otherwise opens a per-tenant session via
+    ``get_database()`` and issues a thin raw SQL INSERT.
 
     Design choices:
     - No ORM model. The table is append-only, the writer must be cheap, and
       adding a model would only serve querying (admin UI, PR 4). Keep hot
       path overhead minimal by generating SQL directly.
-    - Required attribution fields (``tenant_name``, ``principal_type``,
-      ``provider``, ``model_name``, ``pricing_version``) raise ``KeyError``
-      on absence. Per engineering rules: no silent defaults for data we
-      actually need. A payload that's missing these is a bug in the writer
-      and should surface as a handler failure so the outbox retries + logs.
-      ``usage_event_key`` is mandatory; accepting usage events without an
-      idempotency key can hide duplicate accounting writes.
-    - ``metadata`` is encoded as JSON text and cast to jsonb at the DB
-      boundary — matches the style used for ``persistence_outbox.payload``
-      in ``outbox_service.py``. Defaults to empty dict so the NOT NULL
-      column always has a valid value.
+    - Malformed accounting payloads fail before SQL execution so the durable
+      outbox retry policy remains authoritative.
+    - JSON objects are encoded as text and cast to jsonb at the DB boundary,
+      matching ``persistence_outbox.payload`` in ``outbox_service.py``.
     """
-    missing = [field for field in _LLM_USAGE_REQUIRED_FIELDS if not payload.get(field)]
-    if missing:
-        raise KeyError(f"record_llm_usage payload missing required fields: {sorted(missing)}")
-
-    usage_event_key = payload.get(_LLM_USAGE_IDEMPOTENCY_FIELD)
-    if not usage_event_key:
-        raise KeyError("record_llm_usage payload missing required idempotency field: usage_event_key")
-
-    params: dict[str, Any] = {field: payload[field] for field in _LLM_USAGE_REQUIRED_FIELDS}
-    params[_LLM_USAGE_IDEMPOTENCY_FIELD] = usage_event_key
-    created_at = _outbox_aware_datetime(payload.get(_LLM_USAGE_CREATED_AT_FIELD), _LLM_USAGE_CREATED_AT_FIELD)
-    if created_at is not None:
-        params[_LLM_USAGE_CREATED_AT_FIELD] = created_at
-    # ``success`` has a DB default of FALSE, but the writer always knows
-    # which branch it's on — require it to say so explicitly. Silently
-    # defaulting here would mean a writer that forgets the flag records
-    # every call as a failure, which would corrupt the failure-rate signal.
-    if "success" not in payload or not isinstance(payload["success"], bool):
-        raise KeyError(
-            f"record_llm_usage payload requires bool 'success' field; got {type(payload.get('success')).__name__}"
-        )
-    params["success"] = payload["success"]
-
-    # Token / cost columns are NOT NULL with a server default of 0. Writers
-    # fill them explicitly in the normal path; if the payload omits them we
-    # bind 0 here so we never send ``None`` against a NOT NULL column. This
-    # is a defaulted-column default, not nullish coalescing over required
-    # data — the rule against silent defaults applies to the attribution
-    # fields enforced above.
-    for col in _LLM_USAGE_TOKEN_COLUMNS:
-        value = payload.get(col, 0)
-        params[col] = _outbox_usage_int(value, col)
-    for col in _LLM_USAGE_COST_COLUMNS:
-        value = payload.get(col, 0)
-        params[col] = _outbox_usage_cost(value, col)
-    for col in _LLM_USAGE_OPTIONAL_COLUMNS:
-        params[col] = payload.get(col)
-
-    metadata = payload.get("metadata", {})
-    if metadata is None:
-        metadata = {}
-    if not isinstance(metadata, dict):
-        raise TypeError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
-    # json.dumps up front so the driver receives a string we cast to jsonb
-    # server-side; binding the dict directly would force SQLAlchemy to
-    # infer the column type and can collide with the explicit ``CAST(...
-    # AS jsonb)`` in our SQL.
-    params["metadata"] = json.dumps(metadata)
-    pricing_basis = payload.get("pricing_basis", {})
-    if pricing_basis is None:
-        pricing_basis = {}
-    if not isinstance(pricing_basis, dict):
-        raise TypeError(f"record_llm_usage payload 'pricing_basis' must be a dict, got {type(pricing_basis).__name__}")
-    params["pricing_basis"] = json.dumps(pricing_basis)
-
-    columns = (
-        [_LLM_USAGE_IDEMPOTENCY_FIELD]
-        + ([_LLM_USAGE_CREATED_AT_FIELD] if _LLM_USAGE_CREATED_AT_FIELD in params else [])
-        + list(_LLM_USAGE_REQUIRED_FIELDS)
-        + ["success"]
-        + list(_LLM_USAGE_TOKEN_COLUMNS)
-        + list(_LLM_USAGE_COST_COLUMNS)
-        + list(_LLM_USAGE_OPTIONAL_COLUMNS)
-        + ["metadata", "pricing_basis"]
-    )
+    usage_event = LlmUsageOutboxPayload.decode(payload)
+    params = usage_event.sql_bind_projection()
+    columns = list(params)
     # JSONB columns need a cast; the rest are simple binds.
     values_sql = ", ".join(
         f"CAST(:{col} AS jsonb)" if col in {"metadata", "pricing_basis"} else f":{col}" for col in columns

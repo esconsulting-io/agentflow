@@ -32,7 +32,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_LLM_USAGE,
     _record_llm_usage,
 )
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import drain_outbox, enqueue_outbox
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -325,8 +325,39 @@ class TestRecordLlmUsageHandler:
     @pytest.mark.asyncio
     async def test_non_dict_metadata_raises(self):
         """``metadata`` must be a dict — we encode via ``json.dumps``."""
-        with pytest.raises(TypeError, match="'metadata' must be a dict"):
+        with pytest.raises(ValueError, match="'metadata' must be a dict"):
             await _record_llm_usage(_minimal_payload(metadata="not-a-dict"))
+        assert await _fetch_all_rows() == []
+
+    @pytest.mark.asyncio
+    async def test_malformed_queued_payload_is_retried_without_landing_usage(self):
+        payload = _minimal_payload(input_tokens=True)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            outbox_id = await session.scalar(
+                sa.text(
+                    "INSERT INTO persistence_outbox (handler, payload) "
+                    "VALUES (:handler, CAST(:payload AS jsonb)) RETURNING id"
+                ),
+                {"handler": HANDLER_RECORD_LLM_USAGE, "payload": json.dumps(payload)},
+            )
+            await session.commit()
+
+        assert await drain_outbox(limit=1) == 0
+
+        async with db.async_session_factory() as session:
+            retry = (
+                (
+                    await session.execute(
+                        sa.text("SELECT attempts, last_error FROM persistence_outbox WHERE id = :id"),
+                        {"id": outbox_id},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert retry["attempts"] == 1
+        assert "input_tokens" in retry["last_error"]
         assert await _fetch_all_rows() == []
 
     @pytest.mark.asyncio

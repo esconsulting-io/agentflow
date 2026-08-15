@@ -70,6 +70,10 @@ def _usage_payload() -> dict[str, Any]:
         "principal_type": "human",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "total_cost_usd": 0.25,
+        "provider": "openai",
+        "model_name": "openai/gpt-5.4",
+        "pricing_version": "2026-08-15",
+        "success": True,
     }
 
 
