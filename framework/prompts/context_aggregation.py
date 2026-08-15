@@ -22,7 +22,7 @@ from framework.prompts.system_context import (
     data_provenance_disclosure,
     escape_context_body,
     named_context_block,
-    wrap_system_context,
+    wrap_turn_context,
 )
 from framework.prompts.utils import xml_attr
 
@@ -391,7 +391,7 @@ def build_llm_input_with_context_tags(
         if isinstance(fi, dict)
     ]
 
-    # Deterministic ordering inside system_context: mentions -> unavailable -> KB -> documents.
+    # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
     parts: list[str] = []
     context_parts = [*entity_tags, *([unavailable_tag] if unavailable_tag else []), *kb_blocks, *doc_tags]
     if context_parts:
@@ -399,7 +399,7 @@ def build_llm_input_with_context_tags(
             "\n\n".join(context_parts),
             source="connected-source content",
         )
-        parts.append(wrap_system_context(connected_source_data))
+        parts.append(wrap_turn_context(connected_source_data))
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()

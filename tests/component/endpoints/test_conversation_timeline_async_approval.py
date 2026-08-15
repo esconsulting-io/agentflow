@@ -722,7 +722,7 @@ def test_timeline_uses_system_event_trigger_type_default():
         _part(
             "system_event",
             0,
-            content="<system_context>Artifact viewed</system_context>",
+            content="<system_events>Artifact viewed</system_events>",
             extra_metadata={"trigger_display": "Artifact viewed"},
         ),
     ]

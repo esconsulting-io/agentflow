@@ -572,7 +572,7 @@ and more widgets.
 
             assert isinstance(resp, dict) and "events" in resp
             assert fake_agent.last_input is not None
-            # Should contain the KB context block inside system_context.
+            # Should contain the KB context block inside turn_context.
             assert "<retrieved_knowledge " in fake_agent.last_input
             assert "KB fact about widgets" in fake_agent.last_input
     finally:

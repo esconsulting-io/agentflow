@@ -924,13 +924,13 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
 
 
 # ---------------------------------------------------------------------------
-# _build_runtime_system_context_blocks integration
+# _build_runtime_context_blocks integration
 # ---------------------------------------------------------------------------
 
 
-def test_runtime_system_context_includes_page_when_present():
+def test_runtime_context_includes_page_when_present():
     host = _MixinHost()
-    context_blocks = host._build_runtime_system_context_blocks(
+    context_blocks = host._build_runtime_context_blocks(
         RuntimeContext(
             runtime_prompt_blocks={"page": "<page_context>dash</page_context>"},
             include_datetime=False,
@@ -941,9 +941,9 @@ def test_runtime_system_context_includes_page_when_present():
     assert "<page_context>dash</page_context>" in context_blocks[0]
 
 
-def test_runtime_system_context_includes_both_datetime_and_page():
+def test_runtime_context_includes_both_datetime_and_page():
     host = _MixinHost()
-    context_blocks = host._build_runtime_system_context_blocks(
+    context_blocks = host._build_runtime_context_blocks(
         RuntimeContext(
             runtime_prompt_blocks={"page": "<page_context>dash</page_context>"},
             include_datetime=True,
@@ -956,9 +956,9 @@ def test_runtime_system_context_includes_both_datetime_and_page():
     assert "<page_context>dash</page_context>" in page_context
 
 
-def test_runtime_system_context_skips_page_when_absent():
+def test_runtime_context_skips_page_when_absent():
     host = _MixinHost()
-    context_blocks = host._build_runtime_system_context_blocks(
+    context_blocks = host._build_runtime_context_blocks(
         RuntimeContext(
             runtime_prompt_blocks={"crm_context": "<crm>crm</crm>"},
             include_datetime=False,
@@ -991,7 +991,7 @@ def test_inject_runtime_context_puts_page_in_latest_user_message():
     # Page context lands on the user message.
     user_content = updated[1]["content"]
     assert "what's on this page?" in user_content
-    assert "<system_context>" in user_content
+    assert "<turn_context>" in user_content
     assert "<page_context>home</page_context>" in user_content
 
 
@@ -1015,10 +1015,37 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
     )
 
     assert updated[0]["content"] == "stable system prefix"
+    assert updated[1]["role"] == "user"
     assert updated[1]["content"] == "continue"
-    suffix_content = updated[-1]["content"]
-    assert "<active_goal_context>" in suffix_content
-    assert "goal_1" in suffix_content
+    assert updated[2]["role"] == "system"
+    assert updated[2]["content"].startswith("<request_context>")
+    assert "<active_goal_context>" in updated[2]["content"]
+    assert "goal_1" in updated[2]["content"]
+
+
+def test_inject_runtime_context_appends_request_context_after_conversation_history():
+    host = _MixinHost()
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "current question"},
+    ]
+    request_context = RuntimeContext(
+        include_datetime=False,
+        runtime_prompt_blocks={
+            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
+        },
+    )
+
+    updated = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=request_context,
+    )
+
+    assert [message["role"] for message in updated] == ["system", "user", "assistant", "user", "system"]
+    assert updated[1:4] == messages[1:]
+    assert updated[4]["content"].startswith("<request_context>")
 
 
 def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active_goal_suffix():
@@ -1049,9 +1076,10 @@ def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active
     assert "<page_context>dashboard</page_context>" in user_content
     assert "<user_memory>" not in user_content
     assert "<active_goal_context>" not in user_content
-    suffix_content = updated[-1]["content"]
-    assert "<active_goal_context>" in suffix_content
-    assert "goal_1" in suffix_content
+    request_content = updated[2]["content"]
+    assert "<request_context>" in request_content
+    assert "<active_goal_context>" in request_content
+    assert "goal_1" in request_content
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():
@@ -1117,10 +1145,10 @@ class _CountingMixinHost(_MixinHost):
         return f"<datetime>\n  tick: {self._datetime_tick}\n</datetime>"
 
 
-class _SystemContextSentinelHost(_MixinHost):
-    def _build_runtime_system_context_blocks(self, request_context, *, include_datetime=True):
+class _RuntimeContextSentinelHost(_MixinHost):
+    def _build_runtime_context_blocks(self, request_context, *, include_datetime=True):
         assert include_datetime is False
-        return ["<system_context_sentinel>from system builder</system_context_sentinel>"]
+        return ["<runtime_context_sentinel>from runtime builder</runtime_context_sentinel>"]
 
     def _build_runtime_user_context_blocks(self, request_context):
         return ["<user_context_sentinel>from user helper</user_context_sentinel>"]
@@ -1138,13 +1166,13 @@ def _fresh_resolve(host_cls, messages, request_context):
     )
 
 
-def test_injection_invariants_use_system_context_builder_without_datetime():
-    host = _SystemContextSentinelHost()
+def test_injection_invariants_use_runtime_context_builder_without_datetime():
+    host = _RuntimeContextSentinelHost()
 
     invariants = host._resolve_runtime_context_invariants(RuntimeContext(include_datetime=False))
 
     assert invariants.context_blocks_without_datetime == [
-        "<system_context_sentinel>from system builder</system_context_sentinel>"
+        "<runtime_context_sentinel>from runtime builder</runtime_context_sentinel>"
     ]
 
 
@@ -1216,13 +1244,13 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     out_pre = host._inject_runtime_context_into_messages(
         messages=list(pre), request_context=request_context, invariants=invariants
     )
-    assert "continue" in out_pre[3]["content"]
-    assert "<page_context>dashboard</page_context>" in out_pre[3]["content"]
+    assert "continue" in out_pre[-2]["content"]
+    assert "<page_context>dashboard</page_context>" in out_pre[-2]["content"]
 
     # Compaction replaces conversation_history wholesale: front + [summary] +
     # recent. The OLD "continue" turn is now a *different*, already-answered
     # message that happens to occupy index 3 again with byte-identical
-    # content. The genuine current user turn is the LAST message.
+    # content. The genuine current user turn is the last user message.
     post = [
         {"role": "system", "content": "stable system prefix"},
         {"role": "user", "content": "kick off the long analysis"},
@@ -1235,7 +1263,7 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
         messages=list(post), request_context=request_context, invariants=invariants
     )
 
-    # The genuine current turn (last message) receives the runtime context...
+    # The genuine current turn (last user message) receives the runtime context...
     assert "now summarize the result" in out_post[-2]["content"]
     assert "<page_context>dashboard</page_context>" in out_post[-2]["content"]
     assert "<reminder>\nbe concise\n</reminder>" in out_post[-2]["content"]
@@ -1252,7 +1280,7 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
 
 def test_injection_byte_identical_to_es_main_behavior_no_memo():
     """The no-memo path and per-run memo path still target and compose the
-    same latest user turn; request-scoped datetime context is isolated in the suffix.
+    same latest user turn; request-scoped datetime context is isolated from history.
     """
     host = _MixinHost()
     request_context = RuntimeContext(
@@ -1275,8 +1303,8 @@ def test_injection_byte_identical_to_es_main_behavior_no_memo():
         invariants=host._resolve_runtime_context_invariants(request_context),
     )
     # Same target (latest user, idx 3); same replay-safe composition.
-    assert no_memo[1] == {"role": "user", "content": "first"}
+    assert no_memo[2] == {"role": "assistant", "content": "ack"}
     assert "what's here?" in no_memo[3]["content"]
     assert no_memo[3]["content"].startswith("<selected_account>")
     assert "<page_context>home</page_context>" in no_memo[3]["content"]
-    assert _strip_datetime_block(no_memo[3]["content"]) == _strip_datetime_block(with_memo[3]["content"])
+    assert _strip_datetime_block(no_memo[4]["content"]) == _strip_datetime_block(with_memo[4]["content"])

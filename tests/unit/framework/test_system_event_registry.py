@@ -157,6 +157,21 @@ def test_registry_declares_exact_internal_action_ownership() -> None:
     assert SYSTEM_EVENT_REGISTRY[SystemEventKind.CHAT_CONFIGURATION_CHANGED].allowed_internal_actions == frozenset()
 
 
+def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
+    """Keep the SPA presentation fixture aligned with the AgentFlow registry."""
+    trigger_types = {definition.trigger_type.value for definition in SYSTEM_EVENT_REGISTRY.values()}
+
+    assert trigger_types == {
+        "artifact_action",
+        "artifact_summary",
+        "chat_configuration_changed",
+        "goal_completed",
+        "history_compaction",
+        "user_cancellation",
+        "wiki_update",
+    }
+
+
 def test_customer_timeline_producers_cannot_bypass_the_canonical_pipeline() -> None:
     bypasses: list[str] = []
     scanned_roots = (_REPO_ROOT / "app", _REPO_ROOT / "framework")

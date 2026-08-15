@@ -3355,15 +3355,15 @@ def _strip_internal_message_keys(
     # Internal user-turn timestamp marker used only while rendering live user
     # messages byte-identically to replay.
     message.pop(USER_TURN_STARTED_AT_KEY, None)
-    # Internal marker for the request-scoped runtime-context suffix. Prompt-cache
-    # placement needs to see it so the suffix is not mistaken for stable
+    # Internal marker for the request-scoped runtime-context message. Prompt-cache
+    # placement needs to see it so the message is not mistaken for stable
     # history, but provider dispatch must never receive it.
     if not keep_runtime_context_marker:
         message.pop(ACTIVE_TURN_RUNTIME_CONTEXT_KEY, None)
 
 
 def _strip_runtime_context_marker(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Remove the runtime-context suffix sidecar from provider payloads."""
+    """Remove the runtime-context sidecar from provider payloads."""
     updated_messages: list[dict[str, Any]] | None = None
     for index, message in enumerate(messages):
         if not isinstance(message, dict) or ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in message:

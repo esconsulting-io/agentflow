@@ -405,7 +405,7 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 
 **Database-backed prompt blocks** — tenant admin APIs persist prompt blocks in the `prompt_blocks` table. Static DB rows provide body content; dynamic DB rows are metadata overrides for same-named registry blocks. Fields include `message`, `type`, `mode`, `scope`, `tags`, `order`, `ttl`, `agents`, `body`, and `enabled`.
 
-**Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns generated `<system_context>`, `<system_events>`, and `<system_reminders>` wrappers.
+**Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns the canonical `request_context`, `turn_context`, `system_reminders`, and `system_events` wrappers.
 
 **Company context** — `prompts/dynamic/company_context/PROMPT.py` is a configurable session block (default-assigned to MainAgent and user-created agents) that injects
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still

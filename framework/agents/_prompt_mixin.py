@@ -57,7 +57,7 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import wrap_request_context
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
@@ -694,8 +694,8 @@ class PromptMixin:
     # land in the session-static system prefix — that would invalidate OpenAI's
     # automatic prompt cache and our Anthropic ``cache_control`` breakpoint
     # every time the value changes. Replay-safe keys are injected on the latest
-    # user message; request-scoped keys are appended as a temporary trailing system
-    # suffix after history cache breakpoints.
+    # user message; request-scoped keys are appended as a temporary trailing
+    # system message after the conversation history.
     # Tuple (not set) — iteration order is the rendered context order, and
     # a stable order keeps provider prompt-cache behaviour deterministic
     # across turns. Extend by appending; don't reorder without a reason.
@@ -803,7 +803,7 @@ class PromptMixin:
         user_session_parts.extend(memory_parts)
         return tenant_static_parts, user_session_parts
 
-    def _build_runtime_system_context_blocks(
+    def _build_runtime_context_blocks(
         self,
         request_context: RuntimeContext | None,
         *,
@@ -824,7 +824,7 @@ class PromptMixin:
         and rendering it via the renderer
         registry in request_preparation.
 
-        ``include_datetime=False`` lets callers reuse this exact system-context
+        ``include_datetime=False`` lets callers reuse this exact runtime-context
         block shape when the datetime slot is resolved separately.
         """
         context_blocks: list[str] = []
@@ -882,7 +882,7 @@ class PromptMixin:
         try:
             content = builder(request_context)
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.debug(f"Failed to build runtime system context block '{block_type}': {e}")
+            logger.debug(f"Failed to build runtime context block '{block_type}': {e}")
             return None
         if not isinstance(content, str) or not content.strip():
             return None
@@ -897,8 +897,7 @@ class PromptMixin:
     ) -> list[dict[str, Any]]:
         """
         Inject replay-safe context into the latest user message for the active
-        turn, and append request-scoped context as a trailing temporary
-        system message.
+        turn, and append request-scoped context as a temporary system message.
 
         Runtime context is injected on the LLM-bound message copy; the persisted
         timeline is unchanged. The active user turn is rendered with the same
@@ -906,8 +905,8 @@ class PromptMixin:
         next request, so prompt-cache writes from this turn can be read by the
         replayed turn. Page / selection context still applies to the user turn
         because it is persisted and replayed. Mutable context (datetime, active
-        goal, wiki, user memory) is a trailing system suffix that is never
-        persisted and therefore never sits before a history cache breakpoint.
+        goal, wiki, user memory) is a trailing system message that is never
+        persisted and never sits before a history cache breakpoint.
 
         ``request_context`` is fixed for the whole ``_do()`` run, so the
         prefixes, reminders, datetime, and dynamic blocks derive from it and
@@ -965,7 +964,7 @@ class PromptMixin:
             updated_messages.append(
                 {
                     "role": MessageRole.SYSTEM,
-                    "content": wrap_system_context("\n\n".join(request_scoped_context_blocks)),
+                    "content": wrap_request_context("\n\n".join(request_scoped_context_blocks)),
                     ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
                 }
             )
@@ -992,7 +991,7 @@ class PromptMixin:
                 if should_include_datetime
                 else None
             ),
-            context_blocks_without_datetime=self._build_runtime_system_context_blocks(
+            context_blocks_without_datetime=self._build_runtime_context_blocks(
                 request_context,
                 include_datetime=False,
             ),

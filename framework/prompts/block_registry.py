@@ -65,6 +65,7 @@ _VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
 _VALID_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockCacheScope))
 _VALID_AGENT_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockAgentCacheScope))
 _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_CONTEXT_SURFACE_PROMPT_BLOCK_NAMES = frozenset({"request_context", "system_reminders", "system_events"})
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
 _MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
@@ -219,6 +220,8 @@ def _validate_prompt_block_tag_name(name: str) -> str:
         raise PromptBlockContractError("prompt block name cannot be empty")
     if name != name.strip():
         raise PromptBlockContractError("prompt block name cannot contain leading or trailing whitespace")
+    if name in _CONTEXT_SURFACE_PROMPT_BLOCK_NAMES:
+        raise PromptBlockContractError(f"Prompt block name {name!r} is reserved for a context surface envelope")
     if not _PROMPT_BLOCK_TAG_RE.fullmatch(name):
         raise PromptBlockContractError(
             f"Invalid prompt block name {name!r}. Names must be XML-tag-compatible "

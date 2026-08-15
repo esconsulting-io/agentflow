@@ -641,7 +641,7 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
                 return_value=[
                     {
                         "role": "user",
-                        "content": "<system_context>now</system_context>\n\nBackground job finished",
+                        "content": "<turn_context>now</turn_context>\n\nBackground job finished",
                         SEQ_KEY: 7,
                     }
                 ]

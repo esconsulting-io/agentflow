@@ -27,7 +27,7 @@ def escape_context_body(body: str) -> str:
 
 
 def named_context_block(name: str, body: str, attrs: Mapping[str, object | None] | None = None) -> str:
-    """Render one child block inside a system context/event envelope."""
+    """Render one child block inside a runtime or event envelope."""
     return f"<{name}{_attrs(attrs)}>\n{escape_context_body(body.strip())}\n</{name}>"
 
 
@@ -42,9 +42,14 @@ def data_provenance_disclosure(body: str, *, source: str) -> str:
     )
 
 
-def wrap_system_context(body: str) -> str:
-    """Wrap generated current-turn context."""
-    return f"<system_context>\n{body.strip()}\n</system_context>"
+def wrap_request_context(body: str) -> str:
+    """Wrap context resolved only for the current model request."""
+    return f"<request_context>\n{body.strip()}\n</request_context>"
+
+
+def wrap_turn_context(body: str) -> str:
+    """Wrap context attached to the active user turn."""
+    return f"<turn_context>\n{body.strip()}\n</turn_context>"
 
 
 def wrap_system_reminders(body: str) -> str:
@@ -67,6 +72,7 @@ __all__ = [
     "escape_context_body",
     "named_context_block",
     "system_event_block",
-    "wrap_system_context",
+    "wrap_request_context",
     "wrap_system_reminders",
+    "wrap_turn_context",
 ]

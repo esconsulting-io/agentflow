@@ -33,7 +33,7 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.prompts.system_context import escape_context_body, wrap_system_context
+from framework.prompts.system_context import escape_context_body, wrap_turn_context
 from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
@@ -225,7 +225,7 @@ def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
     else:
         moment_utc = moment_utc.astimezone(timezone.utc)
     sent_at = moment_utc.isoformat()
-    reminder = wrap_system_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
+    reminder = wrap_turn_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
         # reminder renders inline with image parts.
@@ -375,7 +375,7 @@ def _summarize_replayed_enrichment_omission(
         *lines,
         "</replay_enrichment_omitted>",
     ]
-    return wrap_system_context("\n".join(lines))
+    return wrap_turn_context("\n".join(lines))
 
 
 def _decay_replayed_user_enrichment(

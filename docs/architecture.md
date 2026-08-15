@@ -211,6 +211,11 @@ Response shaping (voice / style / verbosity) is agent-owned: every agent
 renders its own configuration as `<response_preferences>`, with per-call
 overrides merged through the request context.
 
+The canonical lifetime, placement, persistence, trust-boundary, and consumer
+rules for each model-visible context surface are documented in
+[`docs/context-surfaces.md`](context-surfaces.md). Add new context sources to
+one of those existing surfaces before considering a new abstraction.
+
 ## 5. Tool dispatch and approval
 
 `ToolExecutor` in `framework/agents/tool_executor.py` handles the

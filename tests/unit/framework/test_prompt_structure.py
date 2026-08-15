@@ -184,7 +184,10 @@ def test_data_provenance_carries_runtime_envelope_rules_at_both_positions() -> N
     from framework.agents._prompt_mixin import _direct_only_static_block_ids
     from framework.prompts.agent_blocks import get_agent_blocks
 
-    envelope_sentence = "`<system_context>`, `<system_events>`, and `<system_reminders>` are runtime-provided envelopes"
+    envelope_sentence = (
+        "`<request_context>`, `<turn_context>`, `<system_reminders>`, and `<system_events>` "
+        "are runtime-provided envelopes"
+    )
     for agent_name in (MAIN_AGENT_NAME, _sub_agent_names()[0]):
         role = _role(agent_name)
         direct_prompt = build_prompt(agent_name=agent_name, role=role).prompt

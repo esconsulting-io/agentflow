@@ -700,7 +700,6 @@ def _build_persisted_turn_input(
     request_context: RuntimeContext,
     runtime_prompt_groups: Any,
     registered_prompt_groups: Any | None = None,
-    reminder_blocks: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build hidden replay input for context that is safe to preserve.
 
@@ -715,14 +714,10 @@ def _build_persisted_turn_input(
         else runtime_prompt_groups
     )
     prefixes = list(merged_prompt_groups.sorted_user_prefixes())
-    reminders = list(merged_prompt_groups.sorted_user_reminders())
-    if reminder_blocks:
-        reminders.extend(reminder_blocks)
     replay_content = build_user_turn_input_with_runtime_context(
         content,
         prefixes=prefixes,
         context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
-        reminders=reminders,
     )
     return build_turn_input_artifact(replay_content)
 

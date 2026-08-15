@@ -3781,8 +3781,9 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
         ]
     }
     turn_input = persisted_user_parts[0]["turn_input"]["content"]
-    assert "<context_loading_warnings>" in turn_input
-    assert "context_refs (resolution_failed)" in turn_input
+    assert "<system_reminders>" not in turn_input
+    assert "<context_loading_warnings>" not in turn_input
+    assert "context_refs (resolution_failed)" not in turn_input
     request_context = fake_agent.run_kwargs[0]["request_context"]
     assert any("context_refs (resolution_failed)" in block for block in request_context.user_prompt_reminder_blocks)
 
@@ -4867,8 +4868,8 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
 async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch):
     """An agent-default KB search timeout (no explicit ``knowledge_bases``) must
     inject a ``<context_loading_warnings>`` block for the model AND record a
-    ``context_warnings`` payload in the persisted user message for the client —
-    otherwise the model answers confidently with no retrieval."""
+    ``context_warnings`` payload for the client, while excluding the current-turn
+    reminder from persisted replay input."""
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -4912,8 +4913,8 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
 
     turn_input = captured["turn_input"]
     rendered = json.dumps(turn_input)
-    assert "<context_loading_warnings>" in rendered
-    assert "knowledge_bases (search_timeout)" in rendered
+    assert "<context_loading_warnings>" not in rendered
+    assert "knowledge_bases (search_timeout)" not in rendered
 
 
 SECOND_TENANT_USER = authenticated_principal_fixture(

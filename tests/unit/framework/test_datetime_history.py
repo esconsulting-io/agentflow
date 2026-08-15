@@ -3,7 +3,8 @@
 Prior user turns are wrapped at history-rebuild time with compact
 ``<sent_at/>`` anchors derived from ``conversation_parts.started_at``. The
 active-turn injector renders the live user turn with that same compact anchor
-and carries request-scoped datetime/current context in a trailing temporary suffix.
+and carries request-scoped datetime/current context in a trailing temporary
+system message.
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ def test_rebuilder_preserves_multipart_vision_content_with_sent_at_anchor():
     (message,) = rebuilder._history
     assert message["content"][0] == {
         "type": "text",
-        "text": '<system_context>\n<sent_at utc="2026-04-20T14:30:00+00:00"/>\n</system_context>',
+        "text": '<turn_context>\n<sent_at utc="2026-04-20T14:30:00+00:00"/>\n</turn_context>',
     }
     assert message["content"][1:] == content
 
@@ -162,13 +163,13 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
     """Turn N live rendering must match turn N+1 replay through the last tool result.
 
     Volatile active-turn context is still present for the live request, but only
-    as a trailing temporary suffix after the stable history prefix. Session
+    after the conversation history, while remaining request-scoped. Session
     context such as user memory is built into the stable system prefix outside
     this active-turn injector.
     """
     host = _MixinHost()
     started_at = datetime(2026, 4, 20, 14, 30, 0)
-    replay_safe_content = "look this up\n\n<system_context>\n<page_context>Pipeline</page_context>\n</system_context>"
+    replay_safe_content = "look this up\n\n<turn_context>\n<page_context>Pipeline</page_context>\n</turn_context>"
     tool_call_id = str(uuid4())
     root_call_id = str(uuid4())
     conversation_id = str(uuid4())
@@ -257,7 +258,8 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
         for message in replayed
     ]
     assert live_stable_prefix == replayed_stable_prefix
-    assert live_rendered[-1]["role"] == MessageRole.SYSTEM
-    assert "<datetime>" in live_rendered[-1]["content"]
-    assert "<user_memory>" not in live_rendered[-1]["content"]
+    assert live_rendered[4]["role"] == MessageRole.SYSTEM
+    assert "<request_context>" in live_rendered[4]["content"]
+    assert "<datetime>" in live_rendered[4]["content"]
+    assert "<user_memory>" not in live_rendered[4]["content"]
     assert "<user_memory>" not in replayed[0]["content"]

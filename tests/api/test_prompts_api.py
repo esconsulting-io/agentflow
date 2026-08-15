@@ -1400,7 +1400,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert len(data["messages"]) == 8
     assert data["messages"][-1]["role"] == "user"
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
-    assert "<system_context>" in data["messages"][-1]["content"]
+    assert "<turn_context>" in data["messages"][-1]["content"]
 
     assert captures["attachment_calls"][0] == {"file_id": "file-1", "tenant": "test-tenant"}
     assert captures["kb_calls"][0]["kb_ids"] == ["kb-1"]

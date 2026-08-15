@@ -108,6 +108,12 @@ def test_route_prompt_blocks_rejects_invalid_block_names():
         route_prompt_blocks([{"name": "bad name", "body": "ignore me"}])
 
 
+@pytest.mark.parametrize("name", ["request_context", "system_reminders", "system_events"])
+def test_route_prompt_blocks_rejects_context_surface_names(name: str):
+    with pytest.raises(PromptBlockContractError, match="reserved for a context surface"):
+        route_prompt_blocks([{"name": name, "body": "ignore me"}])
+
+
 @pytest.mark.parametrize(
     ("block", "message"),
     [
@@ -604,7 +610,7 @@ def test_add_prompt_block_groups_to_request_context_merges_groups_by_order():
     ]
 
 
-def test_build_user_turn_input_with_runtime_context_persists_model_only_context():
+def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_context():
     request_context = RuntimeContext(
         runtime_prompt_blocks={
             "page": "<page_context>Pipeline</page_context>",
@@ -617,19 +623,15 @@ def test_build_user_turn_input_with_runtime_context_persists_model_only_context(
         "What should I do next?",
         prefixes=["<selected_account>ARR $120k</selected_account>"],
         context_blocks=extract_runtime_user_context_blocks(request_context),
-        reminders=["<current_view>Account page</current_view>"],
     )
 
     assert replay_input == (
         "<selected_account>ARR $120k</selected_account>\n\n"
         "What should I do next?\n\n"
-        "<system_context>\n"
+        "<turn_context>\n"
         "<page_context>Pipeline</page_context>\n\n"
         "<selection_context>Acme Corp</selection_context>\n"
-        "</system_context>\n\n"
-        "<system_reminders>\n"
-        "<current_view>Account page</current_view>\n"
-        "</system_reminders>"
+        "</turn_context>"
     )
 
 
@@ -643,6 +645,7 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
         [
             *tenant_rows,
             {"name": "selected_account", "body": "Acme Corp", "scope": "turn"},
+            {"name": "current_notice", "body": "Only for this request", "scope": "turn", "tags": ["reminder"]},
         ]
     )
     request_context = RuntimeContext()
@@ -658,6 +661,8 @@ def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block
         "content": "<selected_account>\nAcme Corp\n</selected_account>\n\nWhat should I do next?",
     }
     assert "tenant_guidance" not in persisted["content"]
+    assert "current_notice" not in persisted["content"]
+    assert "<system_reminders>" not in persisted["content"]
 
 
 def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
@@ -681,10 +686,10 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
         "kind": "text",
         "content": (
             "What should I do next?\n\n"
-            "<system_context>\n"
+            "<turn_context>\n"
             "<page_context>Pipeline</page_context>\n\n"
             "<selection_context>Acme Corp</selection_context>\n"
-            "</system_context>"
+            "</turn_context>"
         ),
     }
 
@@ -880,7 +885,7 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
         {"type": "text", "text": "<selected_rows>row 1</selected_rows>"},
         {"type": "text", "text": "Analyze this"},
         {"type": "image_url", "image_url": {"url": "https://x"}},
-        {"type": "text", "text": "<system_context>\n<page_context>Sheet</page_context>\n</system_context>"},
+        {"type": "text", "text": "<turn_context>\n<page_context>Sheet</page_context>\n</turn_context>"},
     ]
 
 

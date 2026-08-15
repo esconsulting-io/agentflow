@@ -541,13 +541,13 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
             ],
         }
     }
-    # The persisted replay (``turn_input``) bakes the archival reminder into a
-    # ``<system_reminders>`` envelope so HistoryRebuilder sees the same
-    # current-turn context. The bare message is preserved verbatim too.
+    # The persisted replay keeps the bare message but does not carry the
+    # current-turn archival reminder into future history rebuilds.
     persisted_turn_input = user_parts[0]["turn_input"]["content"]
     assert "What should I do about Acme?" in persisted_turn_input
-    assert "<archival_memory>" in persisted_turn_input
-    assert "Acme renewal deadline is May 12." in persisted_turn_input
+    assert "<system_reminders>" not in persisted_turn_input
+    assert "<archival_memory>" not in persisted_turn_input
+    assert "Acme renewal deadline is May 12." not in persisted_turn_input
 
 
 @pytest.mark.asyncio
