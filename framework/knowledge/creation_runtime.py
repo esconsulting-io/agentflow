@@ -30,7 +30,7 @@ def create_kb_instance(
     icon: str | None,
     icon_color: str | None,
     animation_type: str | None,
-    chunk_size: int,
+    chunk_size: int | None,
     overlap_percentage: float,
     chunking_strategy: str | None,
     vector_db_type: str,

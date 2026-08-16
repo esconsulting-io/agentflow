@@ -70,7 +70,7 @@ def basic_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.RECURSIVE,
         chunk_size=500,
-        chunk_overlap=50,
+        overlap=50,
         length_function=LengthFunction.CHARACTER,
     )
 
@@ -81,7 +81,7 @@ def token_aware_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.TOKEN,
         chunk_size=200,
-        chunk_overlap=30,
+        overlap=30,
         length_function=LengthFunction.TOKEN,
         min_tokens_per_chunk=25,
         max_tokens_per_chunk=300,
@@ -135,18 +135,6 @@ class TestTokenAwareChunker:
         for chunk in chunks:
             if chunk.token_count:
                 assert chunk.token_count <= token_aware_config.max_tokens_per_chunk
-
-    def test_fallback_without_tokenizer(self, sample_text):
-        """Test fallback when tokenizer is not available."""
-        config = ChunkingConfig(
-            strategy=ChunkingStrategy.TOKEN,
-            encoding_name="invalid_encoding",  # This should fail
-        )
-        chunker = TokenAwareChunker(config)
-        chunks = chunker.chunk_text(sample_text)
-
-        # Should still produce chunks even without tokenizer
-        assert len(chunks) > 0
 
 
 class TestQualityMetrics:

@@ -108,6 +108,13 @@ def test_chunking_config_accepts_public_api_chunk_size_limit() -> None:
         ChunkingConfig(chunk_size=MAX_CONFIGURABLE_CHUNK_SIZE + 1)
 
 
+def test_chunking_config_rejects_unknown_fields() -> None:
+    """A misspelled knob (e.g. the long-gone ``chunk_overlap``) must fail loudly,
+    not silently run with the defaults."""
+    with pytest.raises(ValidationError):
+        ChunkingConfig(chunk_size=500, chunk_overlap=50)
+
+
 def test_supported_strategy_metadata_matches_parser() -> None:
     supported = get_supported_chunking_strategies()
     values = [item["value"] for item in supported]

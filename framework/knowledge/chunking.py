@@ -15,7 +15,7 @@ from langchain_text_splitters import (
     RecursiveCharacterTextSplitter,
     RecursiveJsonSplitter,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # tiktoken for token counting (cl100k_base — used by all OpenAI models)
 import tiktoken
@@ -157,6 +157,10 @@ class LengthFunction(str, Enum):
 
 class ChunkingConfig(BaseModel):
     """Configuration for document chunking."""
+
+    # Reject unknown knobs: a misspelled field (e.g. the long-gone
+    # ``chunk_overlap``) must fail loudly, not silently fall back to defaults.
+    model_config = ConfigDict(extra="forbid")
 
     # Strategy selection
     strategy: ChunkingStrategy = ChunkingStrategy.RECURSIVE
@@ -804,19 +808,23 @@ def get_document_type_config(source_type: str) -> ChunkingConfig:
 class ChunkingOverrides:
     """KB-level chunking knobs applied on top of per-document-type YAML defaults.
 
-    ``chunk_size`` and ``overlap`` always override the YAML per-type values;
-    ``strategy`` overrides only when explicitly set (``None`` means "use the
-    document type's YAML strategy").
+    ``overlap`` always overrides the YAML per-type value and follows the same
+    auto-detect rule as ``ChunkingConfig.overlap`` (< 1.0 = fraction of the
+    resolved chunk size, >= 1.0 = absolute). ``chunk_size`` and ``strategy``
+    override only when explicitly set (``None`` means "use the document type's
+    YAML value").
     """
 
-    chunk_size: int
+    chunk_size: int | None
     overlap: float
     strategy: ChunkingStrategy | None = None
 
 
 def resolve_chunking_config(document_type: str, overrides: ChunkingOverrides) -> ChunkingConfig:
     """Resolve a document type's YAML chunking defaults with KB-level overrides applied."""
-    update: dict[str, Any] = {"chunk_size": overrides.chunk_size, "overlap": overrides.overlap}
+    update: dict[str, Any] = {"overlap": overrides.overlap}
+    if overrides.chunk_size is not None:
+        update["chunk_size"] = overrides.chunk_size
     if overrides.strategy is not None:
         update["strategy"] = overrides.strategy
     return get_document_type_config(document_type).model_copy(update=update)

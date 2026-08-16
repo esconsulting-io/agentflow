@@ -1,3 +1,6 @@
+"""PUT /knowledge-bases/{id} contract: request coercion, website settings, and
+chunk_size (sent-as-null switches to auto sizing; omitted leaves the value unchanged)."""
+
 from pydantic import ValidationError
 import pytest
 
@@ -7,25 +10,25 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
+def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
     )
 
 
 class _FakeUpdateKB:
-    def __init__(self) -> None:
+    def __init__(self, source_type: str = "website") -> None:
         # `id` and `description` are surfaced in the endpoint's response dict
         # (`app/endpoints/knowledge_bases/update.py:268-275`); the fixture must
         # carry them or every successful update in this suite trips a 500 with
         # `AttributeError: ... has no attribute 'id'`.
         self.id = "kb-id"
-        self.name = "Website KB"
-        self.description = "Website knowledge base"
-        self.source_config = {"website": {}}
-        self.source_type = "website"
-        self.source_paths = ["https://example.com"]
-        self.chunk_size = 1000
+        self.name = "Test KB"
+        self.description = "Test knowledge base"
+        self.source_type = source_type
+        self.source_config: dict = {"website": {}} if source_type == "website" else {}
+        self.source_paths = ["https://example.com"] if source_type == "website" else ["/uploads/doc.md"]
+        self.chunk_size: int | None = 1000
         self.overlap_percentage = 0.15
         self.updated_at = None
         self._tenant = "syncly"
@@ -35,7 +38,21 @@ class _FakeUpdateKB:
         self.saved = True
 
     def to_dict(self) -> dict[str, object]:
-        return {"source_config": self.source_config}
+        return {"source_config": self.source_config, "chunk_size": self.chunk_size}
+
+
+async def _run_update(monkeypatch: pytest.MonkeyPatch, kb: _FakeUpdateKB, body: UpdateKnowledgeBaseRequest) -> dict:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+        assert write is True
+        return kb
+
+    async def allow_url(url: str) -> str:
+        return url
+
+    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
+    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    return await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user())
 
 
 @pytest.mark.parametrize(
@@ -76,18 +93,6 @@ def test_update_request_coerces_loose_inputs() -> None:
 @pytest.mark.asyncio
 async def test_website_update_persists_valid_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
-
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
-        assert write is True
-        return kb
-
-    async def allow_url(url: str) -> str:
-        return url
-
-    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-    monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
-    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-
     body = UpdateKnowledgeBaseRequest(
         website_url="https://example.com/docs",
         max_crawl_depth="2",
@@ -96,11 +101,8 @@ async def test_website_update_persists_valid_settings(monkeypatch: pytest.Monkey
         include_patterns=["/docs"],
         exclude_patterns=["/admin"],
     )
-    response = await update_endpoint.update_knowledge_base(
-        body,
-        id="kb-id",
-        current_user=_auth_user("syncly"),
-    )
+
+    response = await _run_update(monkeypatch, kb, body)
 
     assert kb.saved is True
     assert kb.source_type == "website"
@@ -137,19 +139,7 @@ async def test_equivalent_website_root_url_does_not_require_refresh(monkeypatch:
     kb = _FakeUpdateKB()
     kb.source_paths = ["https://EXAMPLE.com/"]
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
-        assert write is True
-        return kb
-
-    async def allow_url(url: str) -> str:
-        return url
-
-    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-    monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
-    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-
-    body = UpdateKnowledgeBaseRequest(website_url="https://example.com")
-    response = await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user("syncly"))
+    response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(website_url="https://example.com"))
 
     assert kb.source_paths == ["https://example.com"]
     assert "needs_refresh" not in kb.source_config["website"]
@@ -164,15 +154,7 @@ async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyP
     kb = _FakeUpdateKB()
     kb.source_config = {"website": {"include_patterns": ["/old"], "exclude_patterns": ["/old-bad"]}}
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
-        assert write is True
-        return kb
-
-    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-
-    body = UpdateKnowledgeBaseRequest(include_patterns=None, exclude_patterns=[])
-    await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user("syncly"))
+    await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(include_patterns=None, exclude_patterns=[]))
 
     assert kb.source_config["website"]["include_patterns"] == []
     assert kb.source_config["website"]["exclude_patterns"] == []
@@ -183,17 +165,45 @@ async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyP
 async def test_indexing_refresh_settings_only_lists_changed_values(monkeypatch: pytest.MonkeyPatch) -> None:
     kb = _FakeUpdateKB()
 
-    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
-        assert write is True
-        return kb
-
-    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-
-    body = UpdateKnowledgeBaseRequest(chunk_size=1000, overlap_percentage=0.2)
-    await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user("syncly"))
+    await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(chunk_size=1000, overlap_percentage=0.2))
 
     assert kb.source_config["website"]["refresh_required_settings"] == ["overlap_percentage"]
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_sent_as_null_switches_to_auto_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = _FakeUpdateKB(source_type="file")
+
+    response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"chunk_size": None}))
+
+    assert kb.chunk_size is None
+    assert kb.saved is True
+    assert response["updated_fields"] == ["chunk_size"]
+    assert response["requires_reindex"] is True
+    assert response["configuration"]["chunk_size"] is None
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_omitted_leaves_value_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = _FakeUpdateKB(source_type="file")
+
+    response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"description": "renamed"}))
+
+    assert kb.chunk_size == 1000
+    assert response["updated_fields"] == ["description"]
+    assert response["requires_reindex"] is False
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = _FakeUpdateKB(source_type="file")
+    kb.chunk_size = None
+
+    response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"chunk_size": None}))
+
+    assert kb.chunk_size is None
+    assert response["updated_fields"] == ["chunk_size"]
+    assert response["requires_reindex"] is False
 
 
 def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:

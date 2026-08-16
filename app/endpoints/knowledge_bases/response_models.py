@@ -248,6 +248,7 @@ class KnowledgeBaseUpdateResponse(BaseModel):
     updated_fields: list[str] = Field(..., description="Fields changed by the request")
     configuration: dict[str, Any] = Field(..., description="Updated knowledge-base configuration")
     requires_refresh: bool | None = Field(None, description="Whether website changes require a refresh")
+    requires_reindex: bool = Field(..., description="Whether indexing-setting changes require a reindex")
 
 
 class KnowledgeBaseDocumentUploadResponse(BaseModel):

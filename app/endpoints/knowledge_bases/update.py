@@ -177,10 +177,11 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     Every field is optional. For scalar fields, a non-None value means
     "update this field" and ``null`` / omission both mean "leave
     unchanged" — same as the old ``request.get(...) is not None``
-    pattern. For ``include_patterns`` / ``exclude_patterns``, the
-    endpoint distinguishes "field was sent" (via
-    ``model_fields_set``) from "field omitted" so ``null`` and ``[]``
-    both clear the patterns, matching the old
+    pattern. Two exceptions distinguish "field was sent" (via
+    ``model_fields_set``) from "field omitted": ``chunk_size``, where
+    ``null`` sets auto sizing and omission leaves the value unchanged,
+    and ``include_patterns`` / ``exclude_patterns``, where ``null`` and
+    ``[]`` both clear the patterns, matching the old
     ``_coerce_pattern_list(None) -> []`` semantic. Bounds match the
     previous coerce helpers (``_coerce_int_at_least`` /
     ``_coerce_float_at_least``).
@@ -194,7 +195,15 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     icon: StrictStr | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    chunk_size: int | None = Field(default=None, ge=MIN_KB_CHUNK_SIZE, le=MAX_KB_CHUNK_SIZE)
+    chunk_size: int | None = Field(
+        default=None,
+        ge=MIN_KB_CHUNK_SIZE,
+        le=MAX_KB_CHUNK_SIZE,
+        description=(
+            "Uniform chunk size override. Send null to switch to auto sizing "
+            "(each file's per-document-type default applies); omit the field to leave the value unchanged."
+        ),
+    )
     overlap_percentage: float | None = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
 
     website_url: str | None = None
@@ -302,7 +311,9 @@ async def update_knowledge_base(
     # They are passed to kb.search() method, not stored on the KB instance
     indexing_settings_changed = False
     changed_indexing_settings: set[str] = set()
-    if body.chunk_size is not None:
+    # ``chunk_size`` sent as null means "switch to auto sizing", so this field
+    # keys off ``model_fields_set`` instead of the is-not-None pattern.
+    if "chunk_size" in sent:
         if kb.chunk_size != body.chunk_size:
             indexing_settings_changed = True
             changed_indexing_settings.add("chunk_size")

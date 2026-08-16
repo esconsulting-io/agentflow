@@ -1274,9 +1274,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     ):
         return description or "Generated test description"
 
-    def _fake_apply_adaptive_chunk_size(file_paths: list[str], chunk_size: int) -> int:
-        return chunk_size
-
     class _FakeCreatedKB:
         def __init__(self):
             self.id = "33333333-3333-3333-3333-333333333333"
@@ -1295,7 +1292,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _fake_save_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "determine_source_type", lambda _paths: "file")
-    monkeypatch.setattr(create_from_files_endpoints, "apply_adaptive_chunk_size", _fake_apply_adaptive_chunk_size)
     monkeypatch.setattr(create_from_files_endpoints, "parse_json_field", lambda _v, _f: None)
     monkeypatch.setattr(create_from_files_endpoints, "parse_multi_vector_fields", lambda _v: [])
     monkeypatch.setattr(create_from_files_endpoints, "parse_field_alphas", lambda _v: {})
@@ -1441,3 +1437,56 @@ async def test_create_from_files_initializes_the_committed_kb(
         assert session.commit_count == 1
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    """A real ``PUT {"chunk_size": null}`` must land in ``model_fields_set``
+    through FastAPI's request parsing (switching the KB to auto sizing), and
+    the response model must carry ``requires_reindex`` to the caller —
+    ``KnowledgeBaseUpdateResponse`` silently dropped it before it grew the
+    field, because ``response_model`` discards unknown keys."""
+    from app.endpoints.knowledge_bases import update as update_endpoints
+
+    class _FakeKB:
+        id = "44444444-4444-4444-4444-444444444444"
+        name = "Files KB"
+        description = "File knowledge base"
+        source_type = "file"
+        source_paths = ["/uploads/doc.md"]
+        source_config: dict = {}
+        chunk_size: int | None = 1000
+        overlap_percentage = 0.15
+        updated_at = None
+        _tenant = "test-tenant"
+
+        async def save_to_database(self):
+            pass
+
+        def to_dict(self):
+            return {"chunk_size": self.chunk_size}
+
+    kb = _FakeKB()
+
+    async def fake_get_authorized_kb(_id, _user, *, write=False):
+        return kb
+
+    monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)
+    monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.put(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert kb.chunk_size is None
+    assert payload["updated_fields"] == ["chunk_size"]
+    assert payload["requires_reindex"] is True
+    assert payload["configuration"]["chunk_size"] is None

@@ -21,7 +21,6 @@ from starlette.datastructures import Headers
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    apply_adaptive_chunk_size,
     assign_kb_to_main_agent,
     create_kb_instance,
     generate_kb_description_if_missing,
@@ -41,7 +40,6 @@ from app.endpoints.knowledge_bases.response_models import (
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
@@ -290,8 +288,9 @@ async def create_kb_from_files(
     icon: str | None = Form(None),
     icon_color: str | None = Form(None),
     animation_type: str | None = Form(None),
-    # Chunking configuration
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # Chunking configuration. ``chunk_size`` omitted/null = auto: each file's
+    # per-document-type YAML default size applies; an int overrides uniformly.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.15),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
@@ -423,10 +422,6 @@ async def create_kb_from_files(
         _close_files(opened_archive_files)
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
-
-        # Adapt the KB-level chunk_size to the corpus when the user left the
-        # default; chunking strategy is resolved per file at ingestion time.
-        chunk_size = apply_adaptive_chunk_size(saved_files, chunk_size)
 
         from framework.knowledge.creation import (
             CreationConflictError,

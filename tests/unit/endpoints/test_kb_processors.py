@@ -7,7 +7,6 @@ import pytest
 
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
-    apply_adaptive_chunk_size,
     parse_field_alphas,
     parse_url_patterns,
     resolve_overlap_percentage,
@@ -16,29 +15,6 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_website_crawl_config,
 )
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
-
-
-def test_adaptive_chunk_size_keeps_user_customized_size(tmp_path) -> None:
-    md_path = tmp_path / "guide.md"
-    md_path.write_text("# heading\n\nbody\n")
-
-    assert apply_adaptive_chunk_size([str(md_path)], 555) == 555
-
-
-def test_adaptive_chunk_size_adapts_default_to_predominant_extension(tmp_path) -> None:
-    md_path = tmp_path / "guide.md"
-    md_path.write_text("# heading\n\nbody\n")
-
-    assert apply_adaptive_chunk_size([str(md_path)], DEFAULT_CHUNK_SIZE) == 1000
-
-
-def test_adaptive_chunk_size_raises_default_for_large_corpus(tmp_path) -> None:
-    big_path = tmp_path / "corpus.txt"
-    with big_path.open("wb") as handle:
-        handle.truncate(51 * 1024 * 1024)  # sparse; st_size is what matters
-
-    assert apply_adaptive_chunk_size([str(big_path)], DEFAULT_CHUNK_SIZE) == 1500
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:
@@ -106,6 +82,20 @@ def test_chunk_overlap_rejects_impossible_values_instead_of_clamping() -> None:
 
 def test_website_crawl_config_allows_seed_only_without_delay() -> None:
     validate_website_crawl_config(max_crawl_depth=0, max_crawl_pages=1, crawl_delay=0)
+
+
+def test_legacy_chunk_overlap_with_auto_chunk_size_is_unprocessable() -> None:
+    with pytest.raises(HTTPException) as exc:
+        resolve_overlap_percentage(chunk_size=None, overlap_percentage=0.15, chunk_overlap=300)
+
+    assert exc.value.status_code == 422
+    assert "chunk_overlap requires an explicit chunk_size" in exc.value.detail
+
+
+def test_auto_chunk_size_passes_chunking_validation() -> None:
+    validate_chunking_parameters(chunk_size=None, overlap_percentage=0.15, chunking_strategy="recursive")
+
+    assert resolve_overlap_percentage(chunk_size=None, overlap_percentage=0.15) == 0.15
 
 
 def test_chunking_validation_matches_chunking_model_limits() -> None:

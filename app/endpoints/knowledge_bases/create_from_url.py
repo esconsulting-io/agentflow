@@ -32,7 +32,6 @@ from app.endpoints.knowledge_bases.response_models import (
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.creation_runtime import rebuild_provisional_kb
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.kb_persistence import (
@@ -212,8 +211,9 @@ async def create_kb_from_url(
     icon: str | None = Form(None),
     icon_color: str | None = Form(None),
     animation_type: str | None = Form(None),
-    # Chunking configuration
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # Chunking configuration. ``chunk_size`` omitted/null = auto: the source
+    # document type's YAML default size applies; an int overrides uniformly.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),

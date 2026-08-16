@@ -31,7 +31,6 @@ from framework.knowledge.chunking import (
     parse_chunking_strategy,
     resolve_chunking_config,
 )
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
@@ -40,6 +39,7 @@ from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
 
@@ -193,7 +193,9 @@ def _base_preview_suggestions(
 @router.post("/preview")
 async def preview_knowledge_base(
     files: list[UploadFile] = File(...),
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # ``chunk_size`` omitted/null = auto: each file's per-document-type YAML
+    # default size applies — the same resolution ingestion uses.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.15),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form(None),
@@ -235,8 +237,9 @@ async def preview_knowledge_base(
             chunking_strategy=chunking_strategy,
         )
 
-        # Calculate chunk overlap from percentage
-        effective_chunk_overlap = int(chunk_size * overlap_percentage)
+        # Absolute overlap is only known up front for an explicit uniform size;
+        # under auto sizing each file derives it from its resolved size.
+        effective_chunk_overlap = int(chunk_size * overlap_percentage) if chunk_size is not None else None
 
         # Parse JSON inputs if provided
         default_metadata = parse_json_field(kb_metadata, "kb_metadata")
@@ -256,13 +259,14 @@ async def preview_knowledge_base(
         strategy_override = _parse_strategy_or_400(chunking_strategy)
         warnings: list[str] = []
 
-        # Simple server-side guidance
-        if effective_chunk_overlap > chunk_size * 0.5:
+        # Simple server-side guidance (size-relative checks need an explicit size)
+        if overlap_percentage > 0.5:
             warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
-        if chunk_size > 4000:
-            warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
-        if chunk_size < 200 and chunking_strategy not in (None, "token"):
-            warnings.append("Chunk size is very small; may fragment content excessively.")
+        if chunk_size is not None:
+            if chunk_size > 4000:
+                warnings.append("Chunk size is large; previews may be less responsive and retrieval less precise.")
+            if chunk_size < 200 and chunking_strategy not in (None, "token"):
+                warnings.append("Chunk size is very small; may fragment content excessively.")
 
         async def _process_file(file_item: dict[str, str]) -> dict[str, Any]:
             file_path = file_item.get("path")
@@ -270,12 +274,12 @@ async def preview_knowledge_base(
             document_type = get_document_type_from_extension(file_path)
 
             # Same per-file resolution as ingestion: extension-derived document
-            # type, KB-level size/overlap always applied, strategy only when set.
+            # type, overlap fraction always applied, size/strategy only when set.
             src = FileKnowledgeSource(
                 paths=[file_path],
                 chunking_overrides=ChunkingOverrides(
                     chunk_size=chunk_size,
-                    overlap=effective_chunk_overlap,
+                    overlap=overlap_percentage,
                     strategy=strategy_override,
                 ),
                 kb_metadata=default_metadata,
@@ -336,8 +340,8 @@ async def preview_knowledge_base(
                         break
             except (IndexingError, RuntimeError, OSError) as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
-                load_error = str(e)
-                warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {e}")
+                load_error = redact_text(str(e))
+                warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {load_error}")
 
             return {
                 "filename": Path(file_path).name,
@@ -600,7 +604,9 @@ async def preview_knowledge_base(
 @router.post("/website-preview")
 async def preview_website_knowledge_base(
     website_url: str = Form(...),
-    chunk_size: int = Form(DEFAULT_CHUNK_SIZE),
+    # ``chunk_size`` omitted/null = auto: the website document type's YAML
+    # default size applies — the same resolution ingestion uses.
+    chunk_size: int | None = Form(None),
     overlap_percentage: float = Form(0.125),
     chunk_overlap: int | None = Form(None),
     chunking_strategy: str | None = Form("html"),
@@ -641,7 +647,6 @@ async def preview_website_knowledge_base(
         overlap_percentage=overlap_percentage,
         chunking_strategy=chunking_strategy,
     )
-    effective_chunk_overlap = int(chunk_size * overlap_percentage)
     strategy_override = _parse_strategy_or_400(chunking_strategy)
 
     default_metadata = parse_json_field(kb_metadata, "kb_metadata")
@@ -662,10 +667,13 @@ async def preview_website_knowledge_base(
         "website",
         ChunkingOverrides(
             chunk_size=chunk_size,
-            overlap=effective_chunk_overlap,
+            overlap=overlap_percentage,
             strategy=strategy_override,
         ),
     )
+    # Website preview resolves exactly one config, so the absolute overlap is
+    # derived from the resolved size (YAML default under auto sizing).
+    effective_chunk_overlap = int(chunking_config.chunk_size * overlap_percentage)
 
     source = WebsiteKnowledgeSource(
         url=website_url,
@@ -740,7 +748,7 @@ async def preview_website_knowledge_base(
     warnings: list[str] = []
     if crawl_delay > preview_crawl_delay:
         warnings.append("Preview crawl delay capped at 1 second per request.")
-    if effective_chunk_overlap > chunk_size * 0.5:
+    if effective_chunk_overlap > chunking_config.chunk_size * 0.5:
         warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
     if source.crawl_errors:
         warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
@@ -749,7 +757,7 @@ async def preview_website_knowledge_base(
         "preview": {
             "files": pages,
             "chunking": {
-                "chunk_size": chunk_size,
+                "chunk_size": chunking_config.chunk_size,
                 "chunk_overlap": effective_chunk_overlap,
                 "chunking_strategy": chunking_config.strategy.value,
             },

@@ -50,7 +50,6 @@ from framework.knowledge.chunking import DocumentSplitter, parse_chunking_strate
 
 # Import constants
 from framework.knowledge.constants import (
-    DEFAULT_CHUNK_SIZE,
     DEFAULT_CONTEXT_MAX_CHARS,
     DEFAULT_EMBEDDING_DIMENSION,
 )
@@ -126,8 +125,9 @@ class KnowledgeBase:
         icon_variant: str = "outline",
         icon_color: str = "blue",
         animation_type: str = "none",
-        # Chunking configuration
-        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        # Chunking configuration. ``chunk_size=None`` means "auto": each file's
+        # per-document-type YAML default size applies; an int overrides uniformly.
+        chunk_size: int | None = None,
         overlap_percentage: float = 0.15,
         chunking_strategy: str | None = None,
         # Vector database configuration
@@ -309,11 +309,6 @@ class KnowledgeBase:
         self.updated_at = datetime.now(timezone.utc)
         self.enrichment_completed_at: datetime | None = None
 
-    @property
-    def chunk_overlap(self) -> int:
-        """Calculate chunk overlap from overlap_percentage."""
-        return int(self.chunk_size * self.overlap_percentage)
-
     def _resolved_chunking_strategy(self) -> Any:
         """Return the configured chunking strategy, falling back for stale persisted values."""
         if not self.chunking_strategy:
@@ -404,12 +399,17 @@ class KnowledgeBase:
         return None
 
     def _chunking_overrides(self) -> Any:
-        """KB-level chunking knobs that override per-document-type defaults."""
+        """KB-level chunking knobs that override per-document-type defaults.
+
+        ``overlap`` is passed as the fraction so each chunker computes the
+        absolute overlap from its resolved size — including the per-type YAML
+        size when ``chunk_size`` is None (auto).
+        """
         from framework.knowledge.chunking import ChunkingOverrides
 
         return ChunkingOverrides(
             chunk_size=self.chunk_size,
-            overlap=self.chunk_overlap,
+            overlap=self.overlap_percentage,
             strategy=self._resolved_chunking_strategy(),
         )
 
@@ -1715,7 +1715,7 @@ class KnowledgeBase:
 
     def __str__(self) -> str:
         """String representation of the knowledge base."""
-        return f"KnowledgeBase(name='{self.name}', chunks={self.chunk_size})"
+        return f"KnowledgeBase(name='{self.name}', chunk_size={self.chunk_size})"
 
     def __repr__(self) -> str:
         """Detailed string representation."""

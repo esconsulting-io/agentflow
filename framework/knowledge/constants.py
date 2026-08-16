@@ -10,7 +10,10 @@ config/chunking_defaults.yaml where applicable.
 # CHUNKING DEFAULTS
 # =============================================================================
 
-# Default chunk size in tokens
+# Global fallback chunk size in tokens, matching chunking_defaults.yaml's
+# global_defaults. User-facing chunk_size is nullable: null/omitted = auto
+# (per-document-type YAML sizes); this constant only backs ChunkingConfig's
+# model default and the explicit uniform size pinned by system KBs.
 DEFAULT_CHUNK_SIZE = 1200
 
 # User-configurable chunk size bounds

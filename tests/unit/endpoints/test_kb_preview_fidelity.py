@@ -66,6 +66,47 @@ async def test_preview_and_ingestion_chunk_md_with_same_strategy(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_preview_and_ingestion_resolve_same_yaml_size_under_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Auto sizing twin: preview and ingestion both resolve the .md YAML size (1000)."""
+    from framework.knowledge.sources import file as file_source
+
+    real_resolve = file_source.resolve_chunking_config
+    resolved_sizes: list[tuple[str, int]] = []
+
+    def _spy(document_type: str, overrides):
+        config = real_resolve(document_type, overrides)
+        resolved_sizes.append((document_type, config.chunk_size))
+        return config
+
+    monkeypatch.setattr(file_source, "resolve_chunking_config", _spy)
+
+    upload = UploadFile(file=io.BytesIO(MARKDOWN_TEXT.encode("utf-8")), filename="guide.md")
+    response = await _preview_response([upload], chunk_size=None)
+    preview_resolved = set(resolved_sizes)
+    resolved_sizes.clear()
+
+    assert response["preview"]["chunking"]["chunk_size"] is None
+    assert response["preview"]["chunking"]["chunk_overlap"] is None
+
+    md_path = tmp_path / "guide.md"
+    md_path.write_text(MARKDOWN_TEXT)
+    kb = KnowledgeBase(
+        name="preview-fidelity-auto",
+        description="",
+        source_paths=[str(md_path)],
+        source_type="file",
+        chunk_size=None,
+    )
+    async for _doc in kb._create_source().load():
+        pass
+
+    assert preview_resolved == {("markdown", 1000)}
+    assert set(resolved_sizes) == preview_resolved
+
+
+@pytest.mark.asyncio
 async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
     upload = UploadFile(file=io.BytesIO(b"this is not a spreadsheet"), filename="broken.xlsx")
 
@@ -74,3 +115,26 @@ async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
     warnings = response["preview"]["warnings"]
     assert any("broken.xlsx" in warning for warning in warnings)
     assert response["preview"]["files"][0]["chunks"] == []
+
+
+@pytest.mark.asyncio
+async def test_preview_load_failure_warning_redacts_exception_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.knowledge.exceptions import IndexingError
+    from framework.knowledge.sources import file as file_source
+
+    redacted_value = "sk-" + "proj-" + "SECRET" * 5
+
+    async def _leaky_extract(*_args, **_kwargs):
+        raise IndexingError(
+            f"Failed to extract 'leaky.md': upstream said credential={redacted_value}",
+            document_path="leaky.md",
+        )
+
+    monkeypatch.setattr(file_source, "extract_file_document", _leaky_extract)
+    upload = UploadFile(file=io.BytesIO(b"# heading\ncontent"), filename="leaky.md")
+
+    response = await _preview_response([upload])
+
+    warnings = response["preview"]["warnings"]
+    assert any("leaky.md" in warning for warning in warnings)
+    assert not any(redacted_value in warning for warning in warnings)
