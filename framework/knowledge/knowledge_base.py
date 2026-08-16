@@ -14,7 +14,7 @@ Usage:
     await kb.save_to_database()
     await kb.initialize()
 
-    params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
+    params = SearchParams(top_k=10, search_type="hybrid")
     results = await kb.search("query", params=params)
 """
 
@@ -1552,15 +1552,15 @@ class KnowledgeBase:
         Example:
             from framework.knowledge.search_models import SearchParams
 
-            # With explicit params
-            params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
+            # With explicit params (MMR applies to semantic-only search)
+            params = SearchParams(top_k=10, search_type="semantic", enable_mmr=True)
             results = await kb.search("my query", params=params)
 
             # With default params
             results = await kb.search("my query")
         """
         if timeout_seconds is None:
-            timeout_seconds = float(get_performance_constant("default_search_timeout", 30.0))
+            timeout_seconds = float(get_performance_constant("default_search_timeout", 25.0))
         try:
             return await asyncio.wait_for(
                 self._search_impl(query=query, params=params),
@@ -1640,6 +1640,19 @@ class KnowledgeBase:
                         final_documents = [doc for doc, _ in mmr_results]
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"MMR reranking failed, returning unranked results: {e}")
+
+            # Final stage: attach surrounding chunks to the surviving top
+            # results only, AFTER fusion/rerank/MMR, so neighbors never
+            # influence ranking. The returned list can exceed top_k by the
+            # attached neighbors.
+            if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
+                from framework.knowledge.mixins.context_expansion import expand_final_results
+
+                final_documents = await expand_final_results(
+                    final_documents,
+                    params.neighboring_chunks_count,
+                    self.vector_db,
+                )
             for doc in final_documents:
                 doc.metadata.pop("embedding", None)
 

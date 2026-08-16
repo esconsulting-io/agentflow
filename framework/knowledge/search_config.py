@@ -40,11 +40,13 @@ class SearchPreset:
 
 @dataclass
 class FusionConfig:
-    """Result fusion configuration."""
+    """Result fusion configuration.
+
+    Semantic/keyword balance is controlled solely by the per-request
+    ``alpha`` parameter, so only the RRF ``k`` constant lives here.
+    """
 
     k_parameter: int
-    semantic_weight: float
-    keyword_weight: float
 
 
 @dataclass
@@ -92,11 +94,7 @@ def _load_search_config() -> SearchConfig:
         # Parse fusion algorithms
         fusion_algorithms = {}
         for algo, algo_config in yaml_config.get("fusion_algorithms", {}).items():
-            fusion_algorithms[algo] = FusionConfig(
-                k_parameter=algo_config.get("k_parameter", 60),
-                semantic_weight=algo_config.get("semantic_weight", 1.0),
-                keyword_weight=algo_config.get("keyword_weight", 1.0),
-            )
+            fusion_algorithms[algo] = FusionConfig(k_parameter=algo_config.get("k_parameter", 60))
 
         # Parse other sections
         scoring = yaml_config.get("scoring", {})
@@ -135,11 +133,9 @@ def _create_fallback_config() -> SearchConfig:
                 description="Default balanced preset",
             )
         },
-        fusion_algorithms={
-            "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
-        },
+        fusion_algorithms={"reciprocal_rank_fusion": FusionConfig(k_parameter=60)},
         scoring={"context_score_decay": 0.8},
-        performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
+        performance={"default_search_timeout": 25.0, "max_concurrent_searches": 1},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={
             "similarity_threshold": 0.45,

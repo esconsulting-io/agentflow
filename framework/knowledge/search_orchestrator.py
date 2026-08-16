@@ -257,7 +257,6 @@ class SearchExecutor:
     - Generating query embeddings via the KB's embedder
     - Supporting semantic, keyword, and hybrid search modes
     - Applying metadata filters
-    - Handling context window expansion for surrounding chunks
     - Multi-vector search (title embeddings, field embeddings)
 
     Does NOT handle:
@@ -461,32 +460,43 @@ class SearchExecutor:
         """Execute a single search operation."""
         threshold = request.similarity_threshold if search_type.value != "keyword" else 0.0
 
-        # Inner per-query timeout reads from the same YAML key as the outer
-        # multi-KB layer (multi_kb_search). Keeping them in sync prevents the
-        # inner ceiling from capping a request whose outer budget was raised.
+        # Per-query-variant budget — deliberately below ``default_search_timeout``
+        # (the ``KnowledgeBase.search`` ceiling) so a slow vector-DB query fails
+        # here with a per-query error instead of the generic outer timeout.
+        # Ladder documented in config/search_defaults.yaml.
         from framework.knowledge.search_config import get_performance_constant
 
-        per_query_timeout = float(get_performance_constant("kb_search_timeout", 120))
+        per_query_timeout = float(get_performance_constant("per_query_search_timeout", 15.0))
 
-        # API verified: PGVectorDB.search() via asyncpg
-        return await asyncio.wait_for(
-            self.kb.vector_db.search(
-                query_embedding=query_embedding,
-                top_k=top_k,
-                threshold=threshold,
+        try:
+            # API verified: PGVectorDB.search() via asyncpg
+            return await asyncio.wait_for(
+                self.kb.vector_db.search(
+                    query_embedding=query_embedding,
+                    top_k=top_k,
+                    threshold=threshold,
+                    query=query,
+                    search_type=search_type.value,
+                    metadata_filters=request.get_enhanced_filters(),
+                    alpha=request.alpha,
+                    rrf_k=request.rrf_k,
+                    freshness_boost=request.freshness_boost,
+                    freshness_half_life_days=request.freshness_half_life_days,
+                    title_alpha=request.title_alpha if request.title_alpha is not None else self.kb.default_title_alpha,
+                    field_alphas=request.field_alphas
+                    if request.field_alphas is not None
+                    else self.kb.default_field_alphas,
+                ),
+                timeout=per_query_timeout,
+            )
+        except asyncio.TimeoutError as e:
+            raise SearchError(
+                message=f"Per-query vector search timed out after {per_query_timeout:g}s",
                 query=query,
                 search_type=search_type.value,
-                context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
-                metadata_filters=request.get_enhanced_filters(),
-                alpha=request.alpha,
-                rrf_k=request.rrf_k,
-                freshness_boost=request.freshness_boost,
-                freshness_half_life_days=request.freshness_half_life_days,
-                title_alpha=request.title_alpha if request.title_alpha is not None else self.kb.default_title_alpha,
-                field_alphas=request.field_alphas if request.field_alphas is not None else self.kb.default_field_alphas,
-            ),
-            timeout=per_query_timeout,
-        )
+                kb_name=self.kb.name,
+                details={"timeout_seconds": per_query_timeout},
+            ) from e
 
 
 class ResultProcessor:
@@ -504,7 +514,8 @@ class ResultProcessor:
     - Query processing (use QueryProcessor)
     - Search execution (use SearchExecutor)
     - MMR (Maximal Marginal Relevance) - handled at KnowledgeBase level
-    - Context window expansion - handled in retrieval tool post-MMR
+    - Context window expansion - handled at the final result stage
+      (KnowledgeBase._search_impl post-MMR; multi-KB search post-fusion)
 
     The ResultProcessor uses Reciprocal Rank Fusion (RRF) to combine results
     from multiple queries, with the k parameter configurable via YAML.
@@ -547,15 +558,12 @@ class ResultProcessor:
         # Step 3: Convert to Document format (baseline)
         documents = self._convert_to_documents(ranked_results, request)
 
-        # Context expansion handled in retrieval tool after MMR
-        # (This simplifies orchestrator and avoids metadata complexity)
-
         if self._should_rerank(request) and documents:
-            from framework.utils.timeout_utils import get_timeout
+            from framework.knowledge.search_config import get_performance_constant
 
             documents = await asyncio.wait_for(
                 self._apply_reranking(documents, processed_query.processed_query, request),
-                timeout=get_timeout("knowledge_reranking"),
+                timeout=float(get_performance_constant("default_reranking_timeout", 15.0)),
             )
 
         return documents[: request.top_k]

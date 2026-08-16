@@ -33,8 +33,13 @@ logger = get_logger()
 
 
 def _get_kb_search_timeout() -> float:
-    """Get KB search timeout from YAML config (with fallback)."""
-    return get_performance_constant("kb_search_timeout", 120)
+    """Per-KB budget (init + search) in the multi-KB fan-out.
+
+    Sits just above ``default_search_timeout`` (the ``KnowledgeBase.search``
+    ceiling) so per-KB failures surface with the inner, specific error.
+    Ladder documented in config/search_defaults.yaml.
+    """
+    return get_performance_constant("kb_search_timeout", 28)
 
 
 def _search_type_value(params: SearchParams) -> str:
@@ -157,14 +162,21 @@ async def search_multiple_kbs(
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
     search_params = replace(params, top_k=effective_per_kb_limit)
+    # Surrounding-chunk expansion is a final-stage concern: disable it for the
+    # per-KB searches so neighbor chunks never enter cross-KB fusion, then
+    # expand the fused winners once below.
+    if params.enable_surrounding_chunks:
+        search_params = replace(search_params, enable_surrounding_chunks=False, neighboring_chunks_count=0)
     processing_kb = knowledge_bases[0]
-    # Shared query preparation is a warm-path optimization. Cold KBs initialize
-    # independently inside their bounded search tasks; retrieval must never
-    # load source content or add an unbounded initialization phase here.
-    can_precompute_queries = (
-        processing_kb._initialized
-        and hasattr(processing_kb, "query_rewriter")
-        and (search_type == "keyword" or hasattr(processing_kb, "embedder"))
+    # Shared query preparation runs ONCE for the whole fan-out — including for
+    # cold KBs. It only needs the query rewriter / pipeline (ServiceRegistry)
+    # and the lazily created shared embedder, none of which require KB
+    # initialization; cold KBs still initialize independently inside their
+    # bounded search tasks, and retrieval never loads source content here.
+    # The hasattr guards keep partial KB stand-ins (tests) on the
+    # per-KB-processing path.
+    can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
+        search_type == "keyword" or hasattr(processing_kb, "embedder")
     )
     if can_precompute_queries:
         processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
@@ -177,10 +189,12 @@ async def search_multiple_kbs(
             if len(embeddings) != len(precomputed_queries):
                 raise ValueError("Precomputed query embedding count does not match query count")
             precomputed_embeddings = {}
-            for query, embedding in zip(precomputed_queries, embeddings, strict=True):
+            # NB: do not name the loop variable ``query`` — that would rebind
+            # the user query used by the per-KB searches and metadata below.
+            for variant, embedding in zip(precomputed_queries, embeddings, strict=True):
                 if embedding is None:
-                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
-                precomputed_embeddings[query] = embedding
+                    raise ValueError(f"Missing precomputed embedding for query {variant!r}")
+                precomputed_embeddings[variant] = embedding
         search_params = replace(
             search_params,
             precomputed_queries=precomputed_queries,
@@ -292,6 +306,26 @@ async def search_multiple_kbs(
 
     # Limit results
     final_documents = fused_documents[:result_limit]
+
+    # Final stage: attach surrounding chunks to the fused winners only, so
+    # neighbors never influence fusion ranking. The result list can exceed
+    # ``result_limit`` by the attached neighbors (marked ``is_context_chunk``).
+    if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
+        from framework.knowledge.mixins.context_expansion import expand_final_results
+
+        kb_by_name = {kb.name: kb for kb in knowledge_bases}
+        grouped: dict[str, list[Document]] = {}
+        for doc in final_documents:
+            grouped.setdefault(doc.metadata["kb_name"], []).append(doc)
+        expanded_documents: list[Document] = []
+        for kb_name, docs in grouped.items():
+            expanded = await expand_final_results(docs, params.neighboring_chunks_count, kb_by_name[kb_name].vector_db)
+            for doc in expanded:
+                # Fetched neighbor chunks carry no fusion metadata; stamp the
+                # KB provenance their primary already has.
+                doc.metadata.setdefault("kb_name", kb_name)
+            expanded_documents.extend(expanded)
+        final_documents = expanded_documents
 
     # Format results for response
     formatted_results = _format_search_results(final_documents, knowledge_bases)

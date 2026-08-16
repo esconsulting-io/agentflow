@@ -129,11 +129,9 @@ async def apply_maximal_marginal_relevance(
 class ReciprocalRankFusion:
     """RRF: RRF_score = sum(1 / (k + rank_i))"""
 
-    def __init__(self, k: int = None, semantic_weight: float = None, keyword_weight: float = None):
+    def __init__(self, k: int = None):
         fusion_config = get_fusion_config("reciprocal_rank_fusion")
         self.k = k if k is not None else fusion_config.k_parameter
-        self.semantic_weight = semantic_weight if semantic_weight is not None else fusion_config.semantic_weight
-        self.keyword_weight = keyword_weight if keyword_weight is not None else fusion_config.keyword_weight
 
     def fuse(
         self, semantic_results: list[tuple[Document, float]], keyword_results: list[tuple[Document, float]], **kwargs
@@ -154,19 +152,16 @@ class ReciprocalRankFusion:
         else:
             local_k = self.k or 60
 
+        # ``alpha`` is the single semantic/keyword balance control
+        # (0=keyword, 1=semantic). ``None`` means unweighted RRF.
         alpha = kwargs.get("alpha")
-        if alpha is not None:
-            try:
-                alpha = float(alpha)
-                semantic_w, keyword_w = (
-                    (alpha, 1.0 - alpha) if 0.0 <= alpha <= 1.0 else (self.semantic_weight, self.keyword_weight)
-                )
-            except (ValueError, TypeError):
-                semantic_w = self.semantic_weight
-                keyword_w = self.keyword_weight
+        if alpha is None:
+            semantic_w = keyword_w = 1.0
         else:
-            semantic_w = self.semantic_weight
-            keyword_w = self.keyword_weight
+            alpha = float(alpha)
+            if not 0.0 <= alpha <= 1.0:
+                raise ValueError(f"alpha must be between 0.0 and 1.0, got {alpha}")
+            semantic_w, keyword_w = alpha, 1.0 - alpha
 
         # Collect per-source scores for metadata
         semantic_scores: dict[str, dict[str, Any]] = {}

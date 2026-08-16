@@ -18,8 +18,6 @@ T = TypeVar("T")
 # Default timeouts (in seconds)
 DEFAULT_TIMEOUTS = {
     "salesforce_api": 30,
-    "knowledge_embedding": 600,
-    "knowledge_reranking": 120,
     "file_operations": 30,
     "model_inference": 300,
     "general": 60,
@@ -91,8 +89,3 @@ async def run_with_timeout(
             error_type="EXECUTION_ERROR",
             inputs={"timeout": timeout, "timeout_type": timeout_type},
         ) from e
-
-
-def get_timeout(operation_type: str) -> float:
-    """Get default timeout for operation type."""
-    return DEFAULT_TIMEOUTS.get(operation_type, DEFAULT_TIMEOUTS["general"])

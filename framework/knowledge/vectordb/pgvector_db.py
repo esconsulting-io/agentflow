@@ -66,13 +66,20 @@ _SHARED_POOL_MAX_SIZE = int(os.getenv("PGVECTOR_POOL_MAX_SIZE", "5"))
 
 # HNSW query-time candidate-list size. Higher = better recall, slower scan.
 # Applied via ``SET LOCAL hnsw.ef_search``; the effective value is raised to at
-# least ``top_k * overfetch`` so the graph traversal never silently caps the
-# inner LIMIT below the number of candidates the re-rank needs.
+# least the per-probe candidate count so the graph traversal never silently
+# caps the inner LIMIT below the number of candidates the re-rank needs.
 _HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
-# Candidates fetched by each index-eligible probe are ``top_k * overfetch``.
-# The blended (body/title/field) re-rank + threshold runs over this superset,
-# so overfetch must stay generous enough that re-ranking doesn't lose good hits.
-_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "8"))
+# The ONE semantic candidate-amplification factor in the search stack.
+# The full arithmetic for the retrieval tool's default ``limit=5``:
+#   limit 5 -> per-KB top_k 10 (x2 multi-KB fusion headroom)
+#            -> expanded_top_k 20 (x2 balanced-preset expansion)
+#            -> per-probe LIMIT / returned pool 80 (x4 here, floor 64).
+# ``_semantic_search`` both fetches and RETURNS this pool (not just top_k):
+# the threshold gate runs upstream in ``hybrid_search`` on the returned rows,
+# so the over-fetch is what lets post-threshold survivors still fill top_k.
+_SEMANTIC_OVERFETCH = int(os.getenv("PGVECTOR_SEMANTIC_OVERFETCH", "4"))
+# Floor for the candidate pool so tiny top_k values keep threshold headroom.
+_SEMANTIC_CANDIDATE_FLOOR = int(os.getenv("PGVECTOR_SEMANTIC_CANDIDATE_FLOOR", "64"))
 _HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 # A title/field term gets its OWN index-eligible ANN probe (merged into the
 # candidate set before the blended re-rank) once its renormalized blend weight
@@ -390,28 +397,6 @@ class PGVectorDB(HybridSearchMixin):
             )
         return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
 
-    async def fetch_neighbor_chunks(self, doc_id: str, center_index: int, window: int) -> list[Document]:
-        """
-        Fetch a small window of neighboring chunks around a given chunk_index for a document.
-        """
-        await self._ensure_pool()
-        start = max(center_index - window, 0)
-        end = center_index + window
-        async with self._pool.acquire() as conn:
-            rows = await conn.fetch(
-                f"""
-                SELECT id, content, chunk_metadata, chunk_index, s3_key
-                FROM {self.table_name}
-                WHERE kb_id = $1 AND document_id = $2 AND chunk_index BETWEEN $3 AND $4
-                ORDER BY chunk_index ASC
-                """,
-                self.kb_id,
-                doc_id,
-                start,
-                end,
-            )
-        return [Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows]
-
     async def fetch_neighbor_chunks_batch(
         self,
         requests: list[tuple[str, int, int]],
@@ -433,7 +418,7 @@ class PGVectorDB(HybridSearchMixin):
             idx += 3
 
         sql = (
-            f"SELECT id, content, chunk_metadata, chunk_index, document_id, s3_key "
+            f"SELECT id, content, chunk_metadata, source_file, chunk_index, document_id, s3_key "
             f"FROM {self.table_name} "
             f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
             f"ORDER BY document_id, chunk_index ASC"
@@ -1097,7 +1082,12 @@ class PGVectorDB(HybridSearchMixin):
         ef_search: int = _HNSW_EF_SEARCH,
     ) -> list[tuple[Document, float]]:
         """
-        Return up to ``top_k`` candidates by blended cosine similarity.
+        Return the blended-cosine candidate pool for ``top_k`` requested results.
+
+        The returned list holds up to ``max(top_k * _SEMANTIC_OVERFETCH,
+        _SEMANTIC_CANDIDATE_FLOOR)`` rows — the caller (``hybrid_search``)
+        applies the threshold gate to this pool and cuts to ``top_k``
+        afterwards, so post-threshold survivors can still fill ``top_k``.
 
         Score contract — one canonical relevance score, no intermediate gating:
 
@@ -1224,7 +1214,7 @@ class PGVectorDB(HybridSearchMixin):
         # ef_search is itself bounded by _HNSW_EF_SEARCH_MAX, so the per-probe
         # ``LIMIT`` is clamped to that same ceiling — asking for more candidates
         # than the graph traversal can surface would silently truncate.
-        cand = top_k * _SEMANTIC_OVERFETCH
+        cand = max(top_k * _SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
         effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
         cand = min(cand, effective_ef)
         bind_params.append(cand)
@@ -1246,15 +1236,16 @@ class PGVectorDB(HybridSearchMixin):
             )
         cand_union = " UNION ".join(union_branches)
 
-        bind_params.append(top_k)
-        outer_limit_ph = f"${len(bind_params)}"
+        # The outer LIMIT reuses ``cand``: the whole candidate pool is
+        # returned — the caller's threshold gate + final top_k cut run on it
+        # (see method docstring).
         blended_expr = " + ".join(blend_terms)
         sql_final = (
             f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
             f"({blended_expr}) AS similarity "
             f"FROM {self.table_name} AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
-            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
+            f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {cand_ph}"
         )
 
         results: list[tuple[Document, float]] = []
@@ -1580,7 +1571,6 @@ class PGVectorDB(HybridSearchMixin):
         threshold: float,
         query: str,
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
-        context_window: int = 0,
         metadata_filters: dict | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
@@ -1598,7 +1588,6 @@ class PGVectorDB(HybridSearchMixin):
             top_k=top_k,
             threshold=threshold,
             search_type=search_type,
-            context_window=context_window,
             metadata_filters=metadata_filters,
             alpha=alpha,
             rrf_k=rrf_k,

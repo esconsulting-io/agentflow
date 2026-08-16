@@ -10,10 +10,6 @@ import asyncio
 from typing import Literal
 
 from framework.knowledge.base import Document
-from framework.knowledge.mixins.context_expansion import (
-    enrich_context_source_metadata,
-    expand_context_window,
-)
 from framework.knowledge.mixins.metadata_filtering import MetadataFilterMixin
 from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 from framework.knowledge.mixins.scoring import (
@@ -24,17 +20,6 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-_THRESHOLD_CANDIDATE_MULTIPLIER = 4
-
-
-def _semantic_candidate_k(top_k: int, threshold: float) -> int:
-    """Candidate fan-out for the semantic branch.
-
-    A positive threshold gates the semantic results, so the branch over-fetches
-    candidates to leave enough survivors to fill ``top_k`` after gating.
-    """
-    return top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k
-
 
 class HybridSearchMixin(MetadataFilterMixin):
     """
@@ -43,7 +28,6 @@ class HybridSearchMixin(MetadataFilterMixin):
     This mixin handles:
     - Keyword search abstraction (implemented by vector database)
     - Result fusion strategies
-    - Context window expansion
     - Consistent search behavior across implementations
 
     Vector database implementations should inherit from this mixin and implement
@@ -65,7 +49,13 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_title_embedding: list[float] | None = None,
         query_field_embeddings: dict[str, list[float]] | None = None,
     ) -> list[tuple[Document, float]]:
-        """Return up to ``top_k`` candidates by blended similarity (no threshold applied)."""
+        """Return an over-fetched candidate pool ranked by blended similarity.
+
+        No threshold is applied here. The implementation owns the single
+        candidate-amplification factor and may return more than ``top_k``
+        rows so the caller's threshold gate still has enough survivors to
+        fill ``top_k`` (see ``PGVectorDB._semantic_search``).
+        """
         pass
 
     @abstractmethod
@@ -87,7 +77,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         top_k: int,
         threshold: float,
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
-        context_window: int = 0,
         metadata_filters: dict | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
@@ -125,10 +114,6 @@ class HybridSearchMixin(MetadataFilterMixin):
             top_k: Number of results to return
             threshold: Minimum relevance for the semantic score (cosine scale)
             search_type: Type of search to perform
-            context_window: Number of surrounding chunks to include. ``top_k``
-                bounds the *seed* chunks selected before expansion; when this is
-                > 0 the returned list can exceed ``top_k`` because each seed's
-                neighbors are appended (the final list is not re-truncated).
             metadata_filters: Optional metadata filters
             alpha: Hybrid balance (0=keyword, 1=semantic)
             rrf_k: RRF k parameter
@@ -147,7 +132,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         if search_type == "semantic":
             results = await self._semantic_search(
                 query_embedding,
-                _semantic_candidate_k(top_k, threshold),
+                top_k,
                 metadata_filters,
                 title_alpha=title_alpha,
                 field_alphas=field_alphas,
@@ -188,23 +173,10 @@ class HybridSearchMixin(MetadataFilterMixin):
         # deliberately NOT reapplied here because the post-RRF fused score is on
         # a different scale and keyword-only hits must survive a high semantic
         # threshold. Freshness decay only reorders within the surviving set.
+        # Surrounding-chunk context expansion happens at the final result
+        # stage (post-fusion/rerank/MMR), never here.
         results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-        # ``top_k`` selects the seed chunks for optional context expansion.
-        # When context_window > 0, neighbors can expand the final list beyond
-        # top_k so callers receive the requested surrounding context.
-        results = results[:top_k]
-
-        # Apply context window expansion
-        if context_window > 0:
-            results = await expand_context_window(
-                results,
-                context_window,
-                chunk_fetcher=self,  # self implements the ChunkFetcher protocol
-            )
-            results = enrich_context_source_metadata(results)
-            results.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
-
-        return results
+        return results[:top_k]
 
     async def _execute_hybrid_search(
         self,
@@ -237,7 +209,7 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Run both searches in parallel
         semantic_task = self._semantic_search(
             query_embedding,
-            _semantic_candidate_k(top_k, threshold),
+            top_k,
             metadata_filters,
             title_alpha=title_alpha,
             field_alphas=field_alphas,

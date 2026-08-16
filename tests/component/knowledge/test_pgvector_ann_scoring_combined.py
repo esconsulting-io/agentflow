@@ -152,9 +152,10 @@ async def test_high_title_low_body_chunk_is_recalled():
         chunks = [Document(id="target", content="target chunk", metadata={"document_uuid": "ut", "chunk_index": 0})]
         body_embs = [list(neg_query)]
         title_embs = [list(query)]
-        # >> top_k*_SEMANTIC_OVERFETCH (5*8=40) distractors, all with a strictly
-        # better body than target, so the body-only prefilter drops target.
-        n_distractors = 45
+        # >> max(top_k*_SEMANTIC_OVERFETCH, _SEMANTIC_CANDIDATE_FLOOR)
+        # (max(5*4, 64)=64) distractors, all with a strictly better body than
+        # target, so the body-only prefilter drops target.
+        n_distractors = 70
         for i in range(n_distractors):
             chunks.append(
                 Document(

@@ -5,7 +5,7 @@ This module handles expanding search results to include surrounding
 chunks from the same source document for better context.
 """
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_context_score
@@ -14,177 +14,108 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-@runtime_checkable
 class ChunkFetcher(Protocol):
-    """Protocol for fetching document chunks."""
-
-    async def fetch_document_chunks(self, document_id: str) -> list[Document]:
-        """Fetch all chunks for a document."""
-        ...
-
-    async def fetch_neighbor_chunks(
-        self,
-        document_id: str,
-        center_index: int,
-        window: int,
-    ) -> list[Document]:
-        """Fetch neighboring chunks around a center index."""
-        ...
-
-
-class BatchChunkFetcher(Protocol):
-    """Extended protocol for batch chunk fetching (optional optimization)."""
+    """Protocol for batched neighbor-chunk fetching."""
 
     async def fetch_neighbor_chunks_batch(
         self,
         requests: list[tuple[str, int, int]],  # (document_id, center_index, window)
     ) -> dict[str, list[Document]]:
-        """
-        Fetch neighbor chunks for multiple documents in a single batch.
-
-        Args:
-            requests: List of (document_id, center_index, window) tuples
-
-        Returns:
-            Dict mapping document_id to list of Documents
-        """
+        """Fetch neighbor chunks for multiple documents in a single batch."""
         ...
+
+
+async def expand_final_results(
+    documents: list[Document],
+    context_window: int,
+    chunk_fetcher: "ChunkFetcher",
+) -> list[Document]:
+    """Attach surrounding chunks to the FINAL ranked results.
+
+    This is the single context-expansion stage in the search pipeline: it runs
+    after fusion, reranking, and MMR, so neighbor chunks never participate in
+    ranking — they are attached to the surviving winners only (marked
+    ``is_context_chunk`` with a distance-decayed score) and the returned list
+    can exceed the caller's top_k by those neighbors.
+
+    Every input document must carry a ``score`` in metadata (set by the search
+    pipeline); neighbors keep their decayed ordering score in metadata so
+    downstream formatting stays honest.
+    """
+    scored: list[tuple[Document, float]] = []
+    for doc in documents:
+        score = doc.metadata.get("score")
+        if score is None:
+            raise ValueError(f"Document missing 'score' in metadata for context expansion. Doc ID: {doc.id}")
+        scored.append((doc, float(score)))
+
+    expanded = await expand_context_window(scored, context_window, chunk_fetcher=chunk_fetcher)
+    # ``expand_context_window`` re-emits every chunk as a rebuilt copy of the
+    # fetched row — including a winner that sits inside another winner's
+    # window, which it would demote to a context chunk with a decayed score.
+    # Winners are FINAL ranked results: restore their original documents and
+    # scores so none is demoted and no pipeline metadata (rrf_score,
+    # fusion_sources, citation fields, ...) is lost.
+    winners = {doc.id: (doc, score) for doc, score in scored}
+    expanded = [winners.get(doc.id, (doc, score)) for doc, score in expanded]
+    expanded = enrich_context_source_metadata(expanded)
+    expanded.sort(key=lambda x: (-float(x[1] or 0.0), str(getattr(x[0], "id", ""))))
+
+    results: list[Document] = []
+    for doc, score in expanded:
+        if doc.metadata.get("is_context_chunk"):
+            doc.metadata["score"] = score
+        doc.metadata["neighboring_chunks_applied"] = True
+        results.append(doc)
+    return results
 
 
 async def expand_context_window(
     results: list[tuple[Document, float]],
     context_window: int,
-    source_doc_map: dict[str, list[Document]] | None = None,
-    chunk_fetcher: ChunkFetcher | None = None,
+    chunk_fetcher: ChunkFetcher,
 ) -> list[tuple[Document, float]]:
     """
-    Expand results to include surrounding chunks from the same source.
+    Expand results to include surrounding chunks from the same document.
 
-    This function supports batch fetching for better performance when
-    the chunk_fetcher implements the BatchChunkFetcher protocol.
+    All neighbor windows are fetched in one batched query.
 
     Args:
         results: Original search results
         context_window: Number of surrounding chunks to include on each side
-        source_doc_map: Optional map of source file to document chunks (for in-memory lookup)
-        chunk_fetcher: Optional protocol for fetching chunks from database
+        chunk_fetcher: Batched neighbor-chunk fetcher (the vector DB)
 
     Returns:
         Expanded results including context chunks
     """
-    # Check if batch fetching is available
-    supports_batch = chunk_fetcher is not None and hasattr(chunk_fetcher, "fetch_neighbor_chunks_batch")
-
-    if supports_batch:
-        return await _expand_context_batched(results, context_window, source_doc_map, chunk_fetcher)
-    else:
-        return await _expand_context_sequential(results, context_window, source_doc_map, chunk_fetcher)
-
-
-async def _expand_context_batched(
-    results: list[tuple[Document, float]],
-    context_window: int,
-    source_doc_map: dict[str, list[Document]] | None,
-    chunk_fetcher: Any,
-) -> list[tuple[Document, float]]:
-    """
-    Expand context using batch fetching for better performance.
-
-    Collects all fetch requests first, then executes a single batch query.
-    """
     expanded_docs: set[str] = set()
     expanded_results: list[tuple[Document, float]] = []
 
-    # Phase 1: Identify what needs to be fetched
-    docs_needing_fetch: list[tuple[Document, float]] = []  # (doc, score)
+    docs_needing_fetch: list[tuple[Document, float]] = []
     fetch_requests: list[tuple[str, int, int]] = []  # (document_id, center_index, window)
-
     for doc, score in results:
-        source_file = doc.metadata.get("source_file")
+        document_id = doc.metadata.get("document_id")
+        if document_id:
+            center = int(doc.metadata.get("chunk_index", 0) or 0)
+            fetch_requests.append((document_id, center, context_window))
+            docs_needing_fetch.append((doc, score))
+        elif doc.id not in expanded_docs:
+            # No document_id, include as-is
+            expanded_results.append((doc, score))
+            expanded_docs.add(doc.id)
 
-        # Check in-memory map first
-        if source_file and source_doc_map and source_file in source_doc_map:
-            source_chunks = source_doc_map[source_file]
-            _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)
-        else:
-            # Need to fetch from database
-            document_id = doc.metadata.get("document_id")
-            if document_id:
-                center = int(doc.metadata.get("chunk_index", 0) or 0)
-                fetch_requests.append((document_id, center, context_window))
-                docs_needing_fetch.append((doc, score))
-            else:
-                # No document_id, include as-is
-                if doc.id not in expanded_docs:
-                    expanded_results.append((doc, score))
-                    expanded_docs.add(doc.id)
-
-    # Phase 2: Batch fetch
     if fetch_requests:
         try:
             batch_results = await chunk_fetcher.fetch_neighbor_chunks_batch(fetch_requests)
-
-            # Phase 3: Process batch results
-            for (doc, score), (document_id, _center, _window) in zip(docs_needing_fetch, fetch_requests, strict=False):
-                source_chunks = batch_results.get(document_id, [])
-                if source_chunks:
-                    _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)
-                else:
-                    # No chunks found, include original
-                    if doc.id not in expanded_docs:
-                        expanded_results.append((doc, score))
-                        expanded_docs.add(doc.id)
-        except Exception as e:  # noqa: BLE001 — batch fetch resilience; fall back to sequential
-            logger.warning(f"Batch fetch failed, falling back to sequential: {e}")
-            # Fall back to sequential for remaining docs
-            for doc, score in docs_needing_fetch:
-                if doc.id not in expanded_docs:
-                    expanded_results.append((doc, score))
-                    expanded_docs.add(doc.id)
-
-    return expanded_results
-
-
-async def _expand_context_sequential(
-    results: list[tuple[Document, float]],
-    context_window: int,
-    source_doc_map: dict[str, list[Document]] | None,
-    chunk_fetcher: ChunkFetcher | None,
-) -> list[tuple[Document, float]]:
-    """
-    Expand context using sequential fetching (original implementation).
-    """
-    expanded_docs: set[str] = set()
-    expanded_results: list[tuple[Document, float]] = []
-
-    for doc, score in results:
-        source_file = doc.metadata.get("source_file")
-        source_chunks: list[Document] | None = None
-
-        # Try in-memory map first
-        if source_file and source_doc_map and source_file in source_doc_map:
-            source_chunks = source_doc_map[source_file]
-        elif chunk_fetcher:
-            # Fallback: fetch from backend using document_id
-            document_id = doc.metadata.get("document_id")
-            if document_id:
-                try:
-                    if hasattr(chunk_fetcher, "fetch_document_chunks"):
-                        source_chunks = await chunk_fetcher.fetch_document_chunks(document_id)
-                    elif hasattr(chunk_fetcher, "fetch_neighbor_chunks"):
-                        center = int(doc.metadata.get("chunk_index", 0) or 0)
-                        source_chunks = await chunk_fetcher.fetch_neighbor_chunks(
-                            document_id, center, max(5, context_window)
-                        )
-                except Exception as e:  # noqa: BLE001 — per-document isolation in expansion loop
-                    logger.debug(f"Failed to fetch chunks for document {document_id}: {e}")
-                    source_chunks = None
-
-        if source_chunks:
-            _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)
-        else:
-            # No context available, include original document
-            if doc.id not in expanded_docs:
+        except Exception as e:  # noqa: BLE001 — expansion is additive; keep the winners unexpanded
+            logger.warning(f"Neighbor-chunk batch fetch failed, returning results unexpanded: {e}")
+            batch_results = {}
+        for (doc, score), (document_id, _center, _window) in zip(docs_needing_fetch, fetch_requests, strict=True):
+            source_chunks = batch_results.get(document_id, [])
+            if source_chunks:
+                _process_source_chunks(doc, score, source_chunks, context_window, expanded_docs, expanded_results)
+            elif doc.id not in expanded_docs:
+                # No chunks found, include original
                 expanded_results.append((doc, score))
                 expanded_docs.add(doc.id)
 
