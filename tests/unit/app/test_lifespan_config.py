@@ -6,17 +6,34 @@ import pytest
 from app import lifespan as lifespan_module
 
 
-def test_worker_mode_defaults_to_both(monkeypatch):
-    """Default is ``both`` so existing single-replica deployments don't
-    silently lose batch processing / outbox draining / scheduled jobs on
-    upgrade. Multi-replica deployments must explicitly set
-    ``WORKER_MODE=web`` on extra API replicas."""
+@pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
+def test_worker_mode_defaults_to_both_only_in_local_development(monkeypatch, environment):
     monkeypatch.delenv("WORKER_MODE", raising=False)
+    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
 
     assert lifespan_module.resolve_worker_mode() == "both"
 
 
+@pytest.mark.parametrize("environment", ["dev-next", "stage", "staging", "prod", "production", "qa"])
+def test_worker_mode_is_required_outside_local_development(monkeypatch, environment):
+    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", environment)
+    monkeypatch.delenv("WORKER_MODE", raising=False)
+
+    with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set"):
+        lifespan_module.resolve_worker_mode()
+
+
+@pytest.mark.parametrize("configured_value", ["", "   "])
+def test_blank_worker_mode_is_not_an_explicit_production_role(monkeypatch, configured_value):
+    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
+    monkeypatch.setenv("WORKER_MODE", configured_value)
+
+    with pytest.raises(RuntimeError, match="WORKER_MODE must be explicitly set"):
+        lifespan_module.resolve_worker_mode()
+
+
 def test_worker_mode_accepts_known_modes(monkeypatch):
+    monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
     for mode in ("web", "worker", "both"):
         monkeypatch.setenv("WORKER_MODE", mode)
         assert lifespan_module.resolve_worker_mode() == mode
@@ -92,8 +109,7 @@ def test_llmobs_unexpected_errors_surface(monkeypatch):
     warning.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
+def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI, AsyncMock, list[AsyncMock]]:
     class Application:
         registry = object()
         main_agent = object()
@@ -108,19 +124,27 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
         return None
 
     initialize_worker_tenants = AsyncMock()
+    worker_loops = [AsyncMock() for _ in range(8)]
     monkeypatch.setattr(lifespan_module, "_enable_llmobs", lambda: None)
     monkeypatch.setattr(lifespan_module, "_check_customer_toolkit_sandbox", lambda _app: None)
     monkeypatch.setattr(lifespan_module, "_prewarm_llm_providers", no_async_work)
-    monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: "worker")
+    monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "_initialize_worker_tenant_names", initialize_worker_tenants)
-    monkeypatch.setattr(lifespan_module, "_run_worker_tenant_discovery", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_batch_worker", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_stale_calls_cleanup", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_approval_cleanup", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_expired_cache_cleanup", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_scheduled_job_worker", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_outbox_worker", no_async_work)
-    monkeypatch.setattr(lifespan_module, "_run_mcp_token_refresh_worker", no_async_work)
+    for name, worker_loop in zip(
+        (
+            "_run_worker_tenant_discovery",
+            "_run_batch_worker",
+            "_run_stale_calls_cleanup",
+            "_run_approval_cleanup",
+            "_run_expired_cache_cleanup",
+            "_run_scheduled_job_worker",
+            "_run_outbox_worker",
+            "_run_mcp_token_refresh_worker",
+        ),
+        worker_loops,
+        strict=True,
+    ):
+        monkeypatch.setattr(lifespan_module, name, worker_loop)
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_work)
     monkeypatch.setattr(lifespan_module, "_cleanup_knowledge_bases", no_async_work)
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)
@@ -134,6 +158,24 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
     monkeypatch.setattr("framework.utils.sse.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
+    return FastAPI(), initialize_worker_tenants, worker_loops
 
-    async with lifespan_module.lifespan(FastAPI()):
+
+@pytest.mark.asyncio
+async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
+    app, initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
+    async with lifespan_module.lifespan(app):
+        assert app.state.worker_mode == "worker"
         initialize_worker_tenants.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_web_lifespan_skips_background_workers(monkeypatch):
+    app, initialize_worker_tenants, worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="web")
+
+    async with lifespan_module.lifespan(app):
+        assert app.state.worker_mode == "web"
+        initialize_worker_tenants.assert_not_awaited()
+        assert app.state.worker_tasks == []
+        for worker_loop in worker_loops:
+            worker_loop.assert_not_called()

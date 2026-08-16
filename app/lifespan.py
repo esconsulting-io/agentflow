@@ -5,6 +5,7 @@ import os
 
 from fastapi import FastAPI
 
+from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, settings
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -26,16 +27,23 @@ def _explicit_worker_tenant_configured() -> bool:
 def resolve_worker_mode() -> str:
     """Return the validated process role for this replica.
 
-    Default is ``both`` to preserve the historical single-replica behavior
-    (HTTP serving + background workers in one process). Multi-replica
-    deployments should explicitly set ``WORKER_MODE=web`` on the extra API
-    replicas and ``WORKER_MODE=worker`` (or ``both``) on a single dedicated
-    worker process so background tasks aren't duplicated. Silently
-    defaulting to ``web`` would disable batch processing, outbox draining,
-    and scheduled jobs for any existing deployment that hadn't explicitly
-    set the variable on upgrade — surfacing only as data staleness.
+    Local development keeps the historical ``both`` default so a single
+    process serves HTTP and drains background work. Every non-local
+    environment must choose a role explicitly: defaulting to ``both`` would
+    duplicate every worker loop across API replicas, while defaulting to
+    ``web`` would silently strand background work in single-replica installs.
     """
-    worker_mode = os.getenv("WORKER_MODE", "both").strip().lower()
+    configured_worker_mode = os.getenv("WORKER_MODE")
+    if configured_worker_mode is None or not configured_worker_mode.strip():
+        environment = settings.ENVIRONMENT.strip().lower()
+        if environment in LOCAL_DEVELOPMENT_ENVIRONMENTS:
+            return "both"
+        raise RuntimeError(
+            f"WORKER_MODE must be explicitly set to one of: web, worker, both "
+            f"when ENVIRONMENT={settings.ENVIRONMENT!r}; omission defaults to both only in local development"
+        )
+
+    worker_mode = configured_worker_mode.strip().lower()
     if worker_mode not in {"web", "worker", "both"}:
         raise RuntimeError("WORKER_MODE must be one of: web, worker, both")
     return worker_mode
@@ -64,6 +72,17 @@ def _enable_llmobs() -> None:
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
     logger.info("Starting application initialization...")
+
+    # Resolve the process role before initializing shared services or starting
+    # any asynchronous work. A deployment configuration error must fail before
+    # this replica can produce side effects.
+    worker_mode = resolve_worker_mode()
+    app.state.worker_mode = worker_mode
+    logger.info(
+        f"Application process role resolved (WORKER_MODE={worker_mode})",
+        event="application.process_role.resolved",
+        data={"worker_mode": worker_mode, "background_workers_enabled": worker_mode in {"worker", "both"}},
+    )
     _enable_llmobs()
 
     # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.
@@ -107,7 +126,6 @@ async def lifespan(app: FastAPI):
     #   "web"    — HTTP only, no background workers
     #   "both"   — HTTP serving + background workers
     #   "worker" — background workers only (still serves /health for probes)
-    worker_mode = resolve_worker_mode()
     if worker_mode in ("both", "worker"):
         await _initialize_worker_tenant_names()
 

@@ -106,6 +106,51 @@ the prod `agentflow-infra` deploy with that same image tag.
 The app repo's `dev` and `prod` GitHub environments must provide
 `WORKFLOW_DISPATCH_TOKEN` so the image workflow can dispatch the infra workflow.
 
+### Process roles
+
+Every non-local process must set `WORKER_MODE` explicitly. The accepted roles
+use the same application image and entrypoint:
+
+| Role | HTTP server | Durable worker loops | Intended deployment |
+|---|---:|---:|---|
+| `web` | Yes | No | Each API replica in a multi-replica service. |
+| `worker` | Yes, for probes | Yes | A dedicated background-worker service. Do not register it for application traffic. |
+| `both` | Yes | Yes | An intentionally combined single-replica deployment. |
+
+Omitting `WORKER_MODE` defaults to `both` only when `ENVIRONMENT` is `dev`,
+`development`, `test`, `testing`, or `local`. All other environments fail
+startup before shared services or background work initialize. This prevents a
+scaled API service from silently multiplying batch, cleanup, scheduled-job,
+outbox, and token-refresh loops. It also avoids the opposite unsafe default:
+silently choosing `web` would strand work in an existing single-replica
+installation.
+
+Before rolling out this contract, set every API task definition to
+`WORKER_MODE=web` and every dedicated worker task definition to
+`WORKER_MODE=worker`. Existing non-local single-replica installations must set
+`WORKER_MODE=both` before deploying the new image. Confirm each process through
+the structured `application.process_role.resolved` startup event and verify that
+only the intended worker service reports `background_workers_enabled=true`.
+The resolved role is also retained on application state for internal
+diagnostics. Health and readiness responses intentionally remain limited to
+their existing stable probe contracts; deployment role is configuration and
+startup state, not a liveness or readiness condition.
+
+If a multi-replica deployment does not yet have a dedicated general worker
+service, its safe first rollout is to set `WORKER_MODE=both` explicitly on the
+existing API task definition. That preserves processing while making the
+duplicate-loop risk visible; it does not solve the duplication. Provision a
+dedicated service from the same image and entrypoint with `WORKER_MODE=worker`,
+verify it is draining work, and only then change the API service to
+`WORKER_MODE=web`. The dedicated Slack Socket Mode worker is a separate process
+and does not replace this general lifecycle worker.
+
+This is a configuration-only rollout with no schema or worker-internal change.
+Rollback by restoring the previous image; keep the explicit role variables in
+place because all three values are backward compatible. If an unconfigured
+non-local process fails startup, set its intended role and restart it rather
+than temporarily restoring the ambiguous default.
+
 ### Tenant Provisioning
 
 Create net-new tenants through the manual `.github/workflows/provision-tenant.yml`
@@ -180,6 +225,7 @@ so attempted changes fail with a clear message.
 
 | Variable | Required | Scope | Notes |
 |---|---:|---|---|
+| `WORKER_MODE` | Non-local | API, workers | `web`, `worker`, or `both`. Omission defaults to `both` only in local/dev/test environments; all other environments fail startup. |
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
