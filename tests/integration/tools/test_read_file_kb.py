@@ -301,7 +301,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
 ) -> None:
     from framework.database.connection import get_database, set_current_tenant
     from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
-    from framework.knowledge import creation_runtime, kb_registry
+    from framework.knowledge import creation_runtime, kb_registry, knowledge_base
     from framework.knowledge.base import BaseEmbedder
     from framework.services import s3_service
     from framework.utils.file_utils import determine_source_type
@@ -344,6 +344,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     fake_s3 = _FakeS3Service({})
     monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: fake_s3)
 
     set_current_tenant("syncly")
     db = await get_database()
@@ -372,7 +373,8 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
 
         persisted_extensions = {Path(row.source_file).suffix for row in rows}
         assert result["files_uploaded"] == 5
-        assert len(rows) == 5
+        # One document per source; large sources legitimately persist multiple chunk rows.
+        assert len({row.document_id for row in rows}) == 5
         assert persisted_extensions == {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}
 
         await creation_runtime.register_kb_in_registry(kb, strict=True)

@@ -24,13 +24,17 @@ from app.endpoints.knowledge_bases.processors import (
     validate_website_crawl_config,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
 from framework.knowledge.chunking import (
     get_document_type_config,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -289,47 +293,11 @@ async def preview_knowledge_base(
             if strategy_override:
                 chunking_config.strategy = strategy_override
 
-            # Choose source class based on file type
-            if source_type == "pdf":
-                from framework.knowledge.sources.pdf import PdfKnowledgeSource
-
-                src = PdfKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "docx":
-                from framework.knowledge.sources.docx import DocxKnowledgeSource
-
-                src = DocxKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "powerpoint":
-                from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
-
-                src = PowerPointKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            elif source_type == "excel":
-                from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
-
-                src = ExcelKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
-            else:
-                from framework.knowledge.sources.file import FileKnowledgeSource
-
-                src = FileKnowledgeSource(
-                    paths=[file_path],
-                    chunking_config=chunking_config,
-                    kb_metadata=default_metadata,
-                )
+            src = FileKnowledgeSource(
+                paths=[file_path],
+                chunking_config=chunking_config,
+                kb_metadata=default_metadata,
+            )
 
             # Load up to MAX_CHUNKS_PER_FILE chunks and collect metrics
             chunks: list[dict[str, Any]] = []
@@ -337,6 +305,7 @@ async def preview_knowledge_base(
             per_file_word_total = 0
             per_file_char_total = 0
             per_file_estimated_total_chunks = None
+            load_error: str | None = None
             try:
                 gen = src.load()
                 count = 0
@@ -383,13 +352,16 @@ async def preview_knowledge_base(
                     count += 1
                     if count >= MAX_CHUNKS_PER_FILE:
                         break
-            except (RuntimeError, OSError) as e:
+            except (IndexingError, RuntimeError, OSError) as e:
                 logger.warning(f"Preview loading failed for {file_path}: {e}")
+                load_error = str(e)
+                warnings.append(f"Failed to extract '{original_name or Path(file_path).name}': {e}")
 
             return {
                 "filename": Path(file_path).name,
                 "original_name": original_name or Path(file_path).name,
                 "source_type": source_type,
+                "error": load_error,
                 "chunks": chunks,
                 "metrics": {
                     "sampled_chunks": len(chunks),
@@ -401,7 +373,6 @@ async def preview_knowledge_base(
             }
 
         if stream:
-            import json as _json
 
             async def _sse_gen():
                 total_chunks = 0
@@ -416,12 +387,12 @@ async def preview_knowledge_base(
                         "supported_strategies": supported_strategies,
                         "warnings": warnings,
                     }
-                    yield f"event: header\ndata: {_json.dumps(header)}\n\n"
+                    yield f"event: header\ndata: {json.dumps(header)}\n\n"
 
                     for file_item in preview_files:
                         file_result = await _process_file(file_item)
                         total_chunks += len(file_result.get("chunks", []))
-                        yield f"event: file\ndata: {_json.dumps(file_result)}\n\n"
+                        yield f"event: file\ndata: {json.dumps(file_result)}\n\n"
 
                     suggestions = _base_preview_suggestions(
                         metadata_keys,
@@ -429,7 +400,7 @@ async def preview_knowledge_base(
                         enable_llm_enrichment=enable_llm_enrichment,
                         include_extended_fields=False,
                     )
-                    yield f"event: suggestions\ndata: {_json.dumps(suggestions)}\n\n"
+                    yield f"event: suggestions\ndata: {json.dumps(suggestions)}\n\n"
 
                     # Done summary
                     done = {
@@ -438,10 +409,10 @@ async def preview_knowledge_base(
                             "total_sampled_chunks": total_chunks,
                         }
                     }
-                    yield f"event: done\ndata: {_json.dumps(done)}\n\n"
+                    yield f"event: done\ndata: {json.dumps(done)}\n\n"
                 except (RuntimeError, OSError):
                     err = {"error": "Preview stream failed"}
-                    yield f"event: error\ndata: {_json.dumps(err)}\n\n"
+                    yield f"event: error\ndata: {json.dumps(err)}\n\n"
                 finally:
                     _cleanup_preview_materialized(temp_files, temp_dirs)
 
@@ -495,8 +466,6 @@ async def preview_knowledge_base(
                 f"Metadata keys: {sorted(metadata_keys)[:20]}\n\n"
                 f"Samples:\n{preview_blob}"
             )
-            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-
             cache_key = _preview_llm_cache_key(
                 prompt=prompt,
                 model=DEFAULT_ENRICHMENT_LLM_MODEL,
@@ -710,8 +679,6 @@ async def preview_website_knowledge_base(
     chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
     if strategy_override:
         chunking_config.strategy = strategy_override
-
-    from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 
     source = WebsiteKnowledgeSource(
         url=website_url,

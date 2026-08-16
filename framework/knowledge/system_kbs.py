@@ -28,10 +28,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json as _json
+from pathlib import Path
 from typing import Any
+
+from sqlalchemy import text
 
 from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.exceptions import KnowledgeBaseError
+from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.llm.litellm_errors import litellm_exception_types
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -80,9 +87,7 @@ SYSTEM_KB_SPECS: dict[str, SystemKBSpec] = {}
 
 def _best_effort_reindex_exception_types() -> tuple[type[BaseException], ...]:
     """Errors that should be reported per-KB during explicit reindex jobs."""
-    from framework.llm.litellm_errors import litellm_exception_types
-
-    return (RuntimeError, OSError, ValueError, *litellm_exception_types())
+    return (KnowledgeBaseError, RuntimeError, OSError, ValueError, *litellm_exception_types())
 
 
 def system_kb(
@@ -196,10 +201,6 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     it performs database metadata/assignment writes only and never constructs a
     KnowledgeBase, crawler, embedder, or vector index.
     """
-    from sqlalchemy import text
-
-    from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
-
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
 
@@ -389,8 +390,6 @@ async def reindex_system_kb_sources(
     cache-fingerprint rebuilds, embeddings, and vector writes. Deploy migration
     and bootstrap paths must use ``sync_system_kb_catalog`` instead.
     """
-    from sqlalchemy import text
-
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
 
@@ -406,8 +405,6 @@ async def reindex_system_kb_sources(
     }
 
     if specs_with_sources:
-        from pathlib import Path
-
         project_root = Path(__file__).resolve().parents[2]
 
         # Single query: get doc counts for all system KB IDs at once
@@ -429,8 +426,6 @@ async def reindex_system_kb_sources(
                 continue
 
             try:
-                from framework.knowledge.knowledge_base import KnowledgeBase
-
                 kb = await KnowledgeBase.load_from_database(spec.id)
                 if not kb:
                     stats["source_kbs_missing"] += 1

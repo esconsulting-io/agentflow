@@ -1,167 +1,41 @@
-from collections.abc import AsyncGenerator
-import logging
-import os
+"""DOCX text extraction for knowledge ingestion."""
 
 import docx
 
-from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import (
-    ChunkingConfig,
-)
 from framework.utils.timeout_utils import run_with_timeout
 
-logger = logging.getLogger(__name__)
 
+async def read_docx(file_path: str) -> tuple[str, dict]:
+    """Reads a DOCX file and returns its text content with metadata."""
 
-class DocxKnowledgeSource(BaseKnowledgeSource):
-    """
-    A knowledge source that loads text from DOCX files using enhanced chunking strategies.
-    """
+    def read_sync():
+        doc = docx.Document(file_path)
+        text_parts = []
 
-    def __init__(
-        self,
-        paths: list[str],
-        chunking_config: ChunkingConfig,
-        enrichment_schema=None,
-        kb_metadata: dict | None = None,
-    ):
-        self.paths = paths
-        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
-
-    async def _read_docx(self, file_path: str) -> tuple[str, dict]:
-        """Reads a DOCX file and returns its text content with metadata."""
-
-        def read_sync():
-            doc = docx.Document(file_path)
-            text_parts = []
-            metadata = {
-                "paragraph_count": len(doc.paragraphs),
-                "has_tables": len(doc.tables) > 0,
-                "table_count": len(doc.tables),
-                "has_headers": False,
-                "has_footers": False,
-            }
-
-            # Check for headers and footers
-            if doc.sections:
-                section = doc.sections[0]
-                if section.header.paragraphs:
-                    metadata["has_headers"] = any(p.text.strip() for p in section.header.paragraphs)
-                if section.footer.paragraphs:
-                    metadata["has_footers"] = any(p.text.strip() for p in section.footer.paragraphs)
-
-            # Extract text from paragraphs with structure preservation
-            current_section = None
-            for para in doc.paragraphs:
-                text = para.text.strip()
-                if not text:
-                    continue
-
-                # Detect potential headers based on style or formatting
-                if para.style.name.startswith("Heading") or len(text) < 100:
-                    if current_section != text:
-                        current_section = text
-                        text_parts.append(f"\n\n## {text}\n\n")
-                    continue
-                else:
-                    text_parts.append(text)
-
-            # Extract table content
-            for table_idx, table in enumerate(doc.tables):
-                text_parts.append(f"\n\n--- Table {table_idx + 1} ---\n")
-                for row in table.rows:
-                    row_cells = [cell.text.strip() for cell in row.cells]
-                    if any(row_cells):  # Only add non-empty rows
-                        text_parts.append(" | ".join(row_cells))
-                text_parts.append("\n")
-
-            return "\n".join(text_parts), metadata
-
-        return await run_with_timeout(
-            read_sync,
-            timeout_type="general",
-            wrap_errors=False,
-        )
-
-    async def load(self) -> AsyncGenerator[Document, None]:
-        """
-        Reads DOCX files from the specified paths, extracts text, chunks using
-        enhanced strategies, and yields Documents with batch enrichment.
-        """
-        # Step 1: Load all files and prepare metadata
-        files_to_process = []
-
-        for file_path in self.paths:
-            if not os.path.isfile(file_path) or not file_path.lower().endswith(".docx"):
-                logger.warning(f"Path {file_path} is not a valid DOCX file. Skipping.")
+        # Extract text from paragraphs with structure preservation
+        for para in doc.paragraphs:
+            text = para.text.strip()
+            if not text:
                 continue
 
-            try:
-                # Read DOCX asynchronously
-                content, docx_metadata = await self._read_docx(file_path)
+            if para.style.name.startswith("Heading"):
+                text_parts.append(f"\n\n## {text}\n\n")
+            else:
+                text_parts.append(text)
 
-                if not content.strip():
-                    logger.warning(f"No text content found in DOCX {file_path}. Skipping.")
-                    continue
+        # Extract table content
+        for table_idx, table in enumerate(doc.tables):
+            text_parts.append(f"\n\n--- Table {table_idx + 1} ---\n")
+            for row in table.rows:
+                row_cells = [cell.text.strip() for cell in row.cells]
+                if any(row_cells):  # Only add non-empty rows
+                    text_parts.append(" | ".join(row_cells))
+            text_parts.append("\n")
 
-                # Get file metadata
-                file_mod_time = os.path.getmtime(file_path)
-                file_size = os.path.getsize(file_path)
+        return "\n".join(text_parts), {}
 
-                # Prepare metadata for chunking
-                chunking_metadata = {
-                    "source_file": file_path,
-                    "source_type": "docx",
-                    "last_modified": file_mod_time,
-                    "file_size": file_size,
-                    "file_extension": ".docx",
-                    **docx_metadata,  # Include DOCX-specific metadata
-                }
-
-                # Merge user-supplied metadata (global and per-file)
-
-                if self.kb_metadata:
-                    chunking_metadata.update(self.kb_metadata)
-
-                files_to_process.append(
-                    {
-                        "path": file_path,
-                        "content": content,
-                        "metadata": chunking_metadata,
-                    }
-                )
-
-            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
-                logger.error(f"Error loading DOCX file {file_path}: {e}")
-                continue
-
-        # Step 2: Batch enrich all files if configured
-        await self._apply_batch_enrichment(files_to_process)
-
-        # Step 3: Chunk and yield documents
-        for file_data in files_to_process:
-            try:
-                # Split content into enhanced chunks
-                enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                    file_data["content"],
-                    file_data["path"],
-                    file_data["metadata"],
-                    enable_llm_enrichment=False,
-                )
-
-                for enhanced_doc in enhanced_chunks:
-                    # Convert to base Document format for compatibility
-                    yield Document(
-                        id=enhanced_doc.id,
-                        content=enhanced_doc.content,
-                        metadata={
-                            **enhanced_doc.metadata,
-                            "chunking_strategy": self.chunking_config.strategy.value,
-                            "token_count": enhanced_doc.token_count,
-                            "character_count": enhanced_doc.character_count,
-                        },
-                    )
-
-            except Exception as e:  # noqa: BLE001 — per-file isolation; continue to next file
-                logger.error(f"Error processing DOCX file {file_data['path']}: {e}")
-                continue
+    return await run_with_timeout(
+        read_sync,
+        timeout_type="general",
+        wrap_errors=False,
+    )

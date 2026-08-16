@@ -693,12 +693,11 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         def async_session_factory(self) -> SessionContext:
             return SessionContext(self.session)
 
-    from framework.database import connection as connection_module
-    from framework.services import s3_service as s3_service_module
+    from framework.knowledge import knowledge_base as knowledge_base_module
 
     committed_session = Session()
-    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(committed_session)))
-    monkeypatch.setattr(s3_service_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
+    monkeypatch.setattr(knowledge_base_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
 
     kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a")
     await kb.save_to_database()
@@ -709,7 +708,7 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     assert len(committed_session.added) == 1
 
     failed_session = Session(commit_error=RuntimeError("commit failed"))
-    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(failed_session)))
+    monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(failed_session)))
     failed_kb = KnowledgeBase(name="transient", description="test", tenant="tenant-a")
 
     with pytest.raises(RuntimeError, match="commit failed"):
@@ -797,7 +796,7 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
     monkeypatch.setattr(kb, "_create_source", lambda: EmptySource())
     monkeypatch.setattr(kb, "_create_vector_db", lambda: MagicMock())
     mark_completed = AsyncMock()
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == set()
     assert kb.enrichment_completed_at is None
@@ -831,7 +830,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -967,7 +966,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -1046,7 +1045,7 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
     fake_s3 = MagicMock()
     fake_s3.upload_bytes = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
 
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: fake_s3)
 
     s3_key = await kb._upload_source_bytes("source content", filename="source.txt", content_type="text/plain")
 

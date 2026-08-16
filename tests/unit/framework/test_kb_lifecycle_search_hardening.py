@@ -103,7 +103,7 @@ async def test_add_content_compensates_new_source_without_deleting_existing_sour
         "_upload_local_source_object",
         AsyncMock(return_value="knowledge_bases/kb-id/source.txt"),
     )
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: s3_service)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: s3_service)
 
     with pytest.raises(RuntimeError, match="vector write failed"):
         await kb.add_content(path=str(source_path))
@@ -122,7 +122,7 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
     async def slow_search(*_args, **_kwargs):
         await asyncio.sleep(0.05)
 
-    monkeypatch.setattr("framework.knowledge.search_config.get_performance_constant", lambda *_args: 0.001)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_performance_constant", lambda *_args: 0.001)
     monkeypatch.setattr("framework.knowledge.search_orchestrator.SearchOrchestrator.search", slow_search)
 
     with pytest.raises(SearchError, match="timed out"):

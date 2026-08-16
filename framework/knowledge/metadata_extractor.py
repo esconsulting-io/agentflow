@@ -39,7 +39,7 @@ class MetadataType(str, Enum):
 
     BASIC = "basic"  # File-level metadata (name, size, type, etc.)
     STRUCTURAL = "structural"  # Document structure (headers, sections, etc.)
-    CONTENT = "content"  # Content stats (word/char/paragraph counts, readability)
+    CONTENT = "content"  # Content stats (word/char counts, readability)
     TEMPORAL = "temporal"  # Time-based metadata (creation, modification, etc.)
     SEMANTIC = "semantic"  # Semantic understanding (entities, concepts, etc.)
 
@@ -65,7 +65,6 @@ class DocumentMetadata:
     headers: list[str] | None = None
     sections: list[dict[str, Any]] | None = None
     page_count: int | None = None
-    paragraph_count: int | None = None
 
     # Content characteristics
     language: str | None = None
@@ -255,7 +254,6 @@ class MetadataExtractor:
         return {
             "word_count": len(content.split()),
             "character_count": len(content),
-            "paragraph_count": len([p for p in content.split("\n\n") if p.strip()]),
         }
 
     def _extract_structural_metadata(self, content: str, file_ext: str) -> dict[str, Any]:
@@ -387,7 +385,6 @@ class MetadataExtractor:
             "keywords": props.keywords.split(",") if props.keywords else [],
             "created_date": props.created,
             "modified_date": props.modified,
-            "paragraph_count": len(doc.paragraphs),
             "extraction_method": "python-docx",
         }
 

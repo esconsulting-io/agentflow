@@ -257,10 +257,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         enrichment_completed_at=None,
         available=True,
     )
-    monkeypatch.setattr(
-        "framework.database.connection.get_database",
-        AsyncMock(return_value=_Db([record])),
-    )
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
 
     kb = await KnowledgeBase.load_from_database(str(record.id))
 

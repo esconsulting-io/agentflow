@@ -121,7 +121,11 @@ async def test_file_loader_publishes_exact_path_before_chunking(
         assert content == "Exact local source bytes"
         assert metadata["source_file"] == str(source_path)
         assert enable_llm_enrichment is False
-        return [SimpleNamespace(id="chunk", content="transformed chunk", metadata=metadata)]
+        return [
+            SimpleNamespace(
+                id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17
+            )
+        ]
 
     monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
 
@@ -152,7 +156,11 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
         assert content == "Exact archive member bytes"
         assert metadata["source_file"] == stable_source_file
         assert enable_llm_enrichment is False
-        return [SimpleNamespace(id="chunk", content="transformed chunk", metadata=metadata)]
+        return [
+            SimpleNamespace(
+                id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17
+            )
+        ]
 
     monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
 

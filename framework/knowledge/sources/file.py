@@ -4,67 +4,69 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from typing import Any
 import zipfile
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import ChunkingConfig
+from framework.knowledge.chunking import (
+    ChunkingConfig,
+    DocumentSplitter,
+)
+from framework.knowledge.exceptions import IndexingError
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
-from framework.utils.file_utils import safe_extract_zip
+from framework.utils.file_utils import safe_extract_zip, save_temp_file
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 STRUCTURED_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx", ".xls", ".xlsx"})
 
 
-async def extract_file_text(
-    file_path: str,
-    *,
-    chunking_config: ChunkingConfig | None = None,
-    full_source: bool = False,
-) -> str:
-    """Extract the same unchunked text used when a file enters a KB."""
+async def extract_file_document(file_path: str, *, full_source: bool = False) -> tuple[str, dict, str]:
+    """Extract a file's unchunked text, extractor metadata, and canonical source_type."""
     ext = Path(file_path).suffix.lower()
-    config = chunking_config or ChunkingConfig()
 
     if ext == ".docx":
-        from framework.knowledge.sources.docx import DocxKnowledgeSource
+        # Reader modules are imported lazily on purpose: they pull heavy third-party
+        # parser dependencies (PyMuPDF, pandas/openpyxl, python-docx, python-pptx),
+        # and staying lazy keeps module import cheap for every process that never
+        # parses that format. Framework-internal and stdlib imports live at module top.
+        from framework.knowledge.sources.docx import read_docx
 
-        source = DocxKnowledgeSource(paths=[file_path], chunking_config=config)
-        content, _ = await source._read_docx(file_path)
-        return content
+        content, metadata = await read_docx(file_path)
+        return content, metadata, "docx"
     if ext == ".pdf":
-        from framework.knowledge.sources.pdf import PdfKnowledgeSource
+        from framework.knowledge.sources.pdf import read_pdf
 
-        source = PdfKnowledgeSource(paths=[file_path], chunking_config=config)
-        content, _ = await source._read_pdf(file_path)
-        return content
+        content, metadata = await read_pdf(file_path)
+        return content, metadata, "pdf"
     if ext in {".xlsx", ".xls"}:
-        from framework.knowledge.sources.xlsx import ExcelKnowledgeSource
+        from framework.knowledge.sources.xlsx import read_excel
 
-        source = ExcelKnowledgeSource(paths=[file_path], chunking_config=config)
-        content, _ = await source._read_excel(
-            file_path,
-            max_rows=None if full_source else 1000,
-            full_content=full_source,
-        )
-        return content
+        content, metadata = await read_excel(file_path, max_rows=None if full_source else 1000)
+        return content, metadata, "excel"
     if ext == ".pptx":
-        from framework.knowledge.sources.pptx import PowerPointKnowledgeSource
+        from framework.knowledge.sources.pptx import read_powerpoint
 
-        source = PowerPointKnowledgeSource(paths=[file_path], chunking_config=config)
-        content, _ = await source._read_powerpoint(file_path)
-        return content
+        content, metadata = await read_powerpoint(file_path)
+        return content, metadata, "powerpoint"
 
-    return await run_with_timeout(
+    content = await run_with_timeout(
         Path(file_path).read_text,
         encoding="utf-8",
         timeout_type="general",
         wrap_errors=False,
     )
+    return content, {}, get_document_type_from_extension(ext)
+
+
+async def extract_file_text(file_path: str, *, full_source: bool = False) -> str:
+    """Extract the same unchunked text used when a file enters a KB."""
+    content, _, _ = await extract_file_document(file_path, full_source=full_source)
+    return content
 
 
 async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
@@ -72,8 +74,6 @@ async def extract_file_bytes(content: bytes, *, source_name: str) -> str:
     suffix = Path(source_name).suffix.lower()
     if suffix not in STRUCTURED_FILE_SUFFIXES:
         return content.decode("utf-8")
-
-    from framework.utils.file_utils import save_temp_file
 
     temp_path = await save_temp_file(content, suffix=suffix, prefix="kb_source_")
     try:
@@ -94,6 +94,9 @@ class _SourceFile:
 class FileKnowledgeSource(BaseKnowledgeSource):
     """
     A knowledge source that loads and chunks text from local files using enhanced chunking strategies.
+
+    Structured formats (PDF, DOCX, XLSX/XLS, PPTX) are extracted by their dedicated readers and
+    contribute their extractor metadata; everything else is read as text.
     """
 
     def __init__(
@@ -104,7 +107,10 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
         self._temp_dirs = []  # Track temp directories for cleanup
 
     def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:
@@ -139,20 +145,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
 
     def __del__(self):
         """Cleanup temporary directories created for zip extraction."""
-        import shutil
-
         for temp_dir in self._temp_dirs:
             with contextlib.suppress(Exception):
                 shutil.rmtree(temp_dir)
-
-    async def _load_file_with_appropriate_handler(self, file_path: str) -> str:
-        """
-        Load file content using appropriate handler based on extension.
-
-        For structured files like DOCX/PDF, delegate to specialized handlers.
-        For plain text, read directly.
-        """
-        return await extract_file_text(file_path, chunking_config=self.chunking_config)
 
     async def load(self) -> AsyncGenerator[Document, None]:
         """Load and chunk files, yielding Documents with batch enrichment."""
@@ -166,13 +161,24 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             if not os.path.isfile(file_path):
                 continue
 
-            content = await self._load_file_with_appropriate_handler(file_path)
+            try:
+                content, extraction_metadata, source_type = await extract_file_document(file_path)
+            except Exception as e:
+                raise IndexingError(
+                    f"Failed to extract '{source_file.source_file}': {e}", document_path=file_path
+                ) from e
+
+            if not content.strip():
+                logger.warning(f"No text content extracted from {source_file.source_file}. Skipping.")
+                continue
 
             metadata = {
-                "source_type": get_document_type_from_extension(os.path.splitext(file_path)[1].lower()),
+                "source_type": source_type,
+                "file_name": Path(file_path).name,
                 "last_modified": os.path.getmtime(file_path),
                 "file_size": os.path.getsize(file_path),
-                "file_extension": os.path.splitext(file_path)[1].lower(),
+                "file_extension": Path(file_path).suffix.lower(),
+                **extraction_metadata,
                 **self.kb_metadata,
                 "source_file": source_file.source_file,
             }
@@ -201,5 +207,14 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             )
 
             for chunk in chunks:
-                chunk.metadata["source_file"] = source_file
-                yield Document(id=chunk.id, content=chunk.content, metadata=chunk.metadata)
+                yield Document(
+                    id=chunk.id,
+                    content=chunk.content,
+                    metadata={
+                        **chunk.metadata,
+                        "source_file": source_file,
+                        "chunking_strategy": self.chunking_config.strategy.value,
+                        "token_count": chunk.token_count,
+                        "character_count": chunk.character_count,
+                    },
+                )

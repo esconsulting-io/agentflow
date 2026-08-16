@@ -1348,6 +1348,10 @@ async def test_create_from_files_initializes_the_committed_kb(
     admin_user: AuthenticatedPrincipal,
     tmp_path,
 ) -> None:
+    # This test supplies its own database double; keep the CI cleanup fixture from
+    # probing the disposable integration database before the mocked save runs.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
     class EmptyResult:
         @staticmethod
         def scalar_one_or_none() -> None:
@@ -1416,13 +1420,11 @@ async def test_create_from_files_initializes_the_committed_kb(
     async def _noop_async(*_args: object, **_kwargs: object) -> None:
         return None
 
-    from framework.database import connection as connection_module
-    from framework.knowledge import creation_runtime
-    from framework.services import s3_service as s3_service_module
+    from framework.knowledge import creation_runtime, knowledge_base
 
     session = Session()
-    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(session)))
-    monkeypatch.setattr(s3_service_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(knowledge_base, "get_database", AsyncMock(return_value=Database(session)))
+    monkeypatch.setattr(knowledge_base, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
     monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: S3Service())
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _kb: Embedder()))
     monkeypatch.setattr(KnowledgeBase, "build_or_load", _build_or_load)

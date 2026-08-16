@@ -703,7 +703,7 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
             )
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.WebsiteKnowledgeSource", _FakeWebsiteSource)
+    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FakeWebsiteSource)
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",
@@ -754,7 +754,7 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
             yield  # pragma: no cover
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.WebsiteKnowledgeSource", _FailingWebsiteSource)
+    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FailingWebsiteSource)
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",

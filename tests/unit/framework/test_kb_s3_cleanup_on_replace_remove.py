@@ -74,11 +74,11 @@ def _make_kb(monkeypatch: pytest.MonkeyPatch, vector_db: _FakeVectorDB, s3_servi
 
     # Tenant context resolves to a fixed tenant; s3 service factory returns our stub.
     monkeypatch.setattr(
-        "framework.database.connection.get_current_tenant",
+        "framework.knowledge.knowledge_base.get_current_tenant",
         lambda: "acme",
     )
     monkeypatch.setattr(
-        "framework.services.s3_service.get_s3_service",
+        "framework.knowledge.knowledge_base.get_s3_service",
         lambda _tenant: s3_service,
     )
     return kb
