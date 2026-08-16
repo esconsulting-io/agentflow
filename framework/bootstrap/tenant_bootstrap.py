@@ -16,6 +16,7 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 from typing import TYPE_CHECKING, Any
+import uuid
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
@@ -134,6 +135,38 @@ async def _get_existing_agent_row_by_name(db: Any, name: str) -> Any | None:
             {"name": name},
         )
         return result.one_or_none()
+
+
+def _system_agent_ids_by_name(rows: Any) -> dict[str, str]:
+    """Map system agent names to ids, refusing rows no grant contract covers.
+
+    Default resource grants write through these ids into uuid-typed resource
+    bindings, so a malformed id does not degrade — it crashes the seeding
+    INSERT as an untraceable asyncpg cast error and bricks the whole tenant
+    bootstrap. Every production writer mints UUID agent ids, but ``agents.id``
+    is varchar and bootstrap's upsert keys system agents by name, so a stray
+    slug-id row that claims a system agent's name (toolkit import, fixture
+    leftovers) gets adopted as that agent. Name ambiguity itself cannot occur:
+    ``uq_agents_name_ci`` makes names case-insensitively unique.
+
+    Raising ``RuntimeError`` here rides the resource-catalog sync's existing
+    error handling into ``BootstrapResult.errors`` — the same terminal outcome
+    the downstream cast error produced, but naming the row to fix.
+    """
+    ids_by_name = {row.name: row.id for row in rows}
+    malformed = {name: agent_id for name, agent_id in ids_by_name.items() if not _is_uuid(agent_id)}
+    if malformed:
+        detail = "; ".join(f"{name!r}: {agent_id!r}" for name, agent_id in sorted(malformed.items()))
+        raise RuntimeError(f"System agent rows carry non-UUID ids — refusing default resource grants: {detail}")
+    return ids_by_name
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return True
 
 
 def _configured_database_name(db: Any) -> str | None:
@@ -531,7 +564,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 text(lookup_sql),
                 lookup_params,
             )
-            name_to_agent_id = {r.name: r.id for r in rows}
+            name_to_agent_id = _system_agent_ids_by_name(rows)
 
     synced_skill_defaults = []
     for default in skill_defaults:

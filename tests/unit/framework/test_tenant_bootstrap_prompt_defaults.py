@@ -29,6 +29,12 @@ class _ExecResult:
     rowcount: int = 0
 
 
+# Canonical-shape agent ids: grant resolution refuses non-UUID system agent ids.
+MAIN_AGENT_ID = "11111111-1111-4111-8111-111111111111"
+CHILD_AGENT_ID = "22222222-2222-4222-8222-222222222222"
+NEW_AGENT_ID = "33333333-3333-4333-8333-333333333333"
+
+
 class _FakeRowsResult:
     def __init__(self, rows: list[object]) -> None:
         self._rows = rows
@@ -110,7 +116,7 @@ class _FakePromptSnapshotDb:
 
     async def seed_agent_prompt_snapshot_in_session(self, _session, **kwargs):
         self.ensure_calls.append(kwargs)
-        return 1 if kwargs["agent_id"] == "agent-new" else 0
+        return 1 if kwargs["agent_id"] == NEW_AGENT_ID else 0
 
 
 @pytest.fixture
@@ -152,8 +158,8 @@ class _FakeRelationshipSyncSession:
             self.select_params.append(params)
             return _FakeRowsResult(
                 [
-                    SimpleNamespace(name="MainAgent", id="agent-main-1"),
-                    SimpleNamespace(name="ChildAgent", id="agent-child-1"),
+                    SimpleNamespace(name="MainAgent", id=MAIN_AGENT_ID),
+                    SimpleNamespace(name="ChildAgent", id=CHILD_AGENT_ID),
                 ]
             )
 
@@ -163,7 +169,7 @@ class _FakeRelationshipSyncSession:
 
         if "SELECT parent_id, child_id FROM agent_subagents" in sql:
             self.select_params.append(params)
-            return _FakeRowsResult([SimpleNamespace(parent_id="agent-main-1", child_id="agent-child-1")])
+            return _FakeRowsResult([SimpleNamespace(parent_id=MAIN_AGENT_ID, child_id=CHILD_AGENT_ID)])
 
         if "DELETE FROM agent_subagents" in sql:
             self.deleted_edges.append(params)
@@ -259,7 +265,7 @@ class _FakeResourceCatalogSession:
         self.execute_calls.append({"stmt": stmt, "params": params})
         sql = str(stmt)
         if "SELECT name, id FROM agents" in sql:
-            return _FakeRowsResult([SimpleNamespace(name="MainAgent", id="agent-main-1")])
+            return _FakeRowsResult([SimpleNamespace(name="MainAgent", id=MAIN_AGENT_ID)])
         if "WITH stale AS" in sql and "UPDATE skills" in sql:
             return _FakeRowsResult([0])
         raise AssertionError(f"Unexpected SQL: {sql}")
@@ -447,7 +453,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
             ),
             SimpleNamespace(
                 name="User Agent",
-                id="agent-new",
+                id=NEW_AGENT_ID,
                 is_system_agent=False,
                 block_ids=None,
                 configuration_source=None,
@@ -485,7 +491,7 @@ async def test_sync_prompt_defaults_snapshots_all_active_agents_without_shared_a
     assert fake_session.commit_count == 1
     assert len(fake_session.execute_calls) == 1
     assert "ORDER BY agents.id" in str(fake_session.execute_calls[0]["stmt"])
-    assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", "agent-new"]
+    assert [call["agent_id"] for call in fake_db.ensure_calls] == ["agent-system", NEW_AGENT_ID]
     assert fake_db.ensure_calls[0]["block_ids"] == ["saved_system"]
     assert fake_db.ensure_calls[1]["block_ids"] == ["default_user_agent"]
     assert fake_db.ensure_calls[0]["configuration_source"] == "tenant_custom"
@@ -602,7 +608,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         rows=[
             SimpleNamespace(
                 name="MainAgent",
-                id="agent-new",
+                id=NEW_AGENT_ID,
                 is_system_agent=True,
                 block_ids=None,
                 configuration_source=None,
@@ -620,7 +626,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         seeded = await _sync_prompt_defaults(fake_db)
 
         assert seeded == 1
-        assert fake_db.ensure_calls[0]["agent_id"] == "agent-new"
+        assert fake_db.ensure_calls[0]["agent_id"] == NEW_AGENT_ID
         assert "disabled_context" not in fake_db.ensure_calls[0]["block_ids"]
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
@@ -871,7 +877,7 @@ async def test_sync_relationships_prunes_stale_edge_when_subagent_has_no_parents
 
     assert synced == 0
     assert fake_session.inserted_edges == []
-    assert fake_session.deleted_edges == [{"parent_id": "agent-main-1", "child_id": "agent-child-1"}]
+    assert fake_session.deleted_edges == [{"parent_id": MAIN_AGENT_ID, "child_id": CHILD_AGENT_ID}]
     assert fake_session.commit_count == 1
 
 
@@ -901,7 +907,7 @@ async def test_sync_relationships_includes_extension_defaults(monkeypatch):
         extension_contribution_registry.restore(snapshot)
 
     assert synced == 1
-    assert fake_session.inserted_edges == [{"parent_id": "agent-main-1", "child_id": "agent-child-1"}]
+    assert fake_session.inserted_edges == [{"parent_id": MAIN_AGENT_ID, "child_id": CHILD_AGENT_ID}]
     assert fake_session.deleted_edges == []
     assert fake_session.commit_count == 1
 
@@ -969,8 +975,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         "names": ["MainAgent"],
         "tenant_id": "tenant-a",
     }
-    assert fake_db.skill_assignments == [("agent-main-1", "skill-1")]
-    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-1")]
+    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-1")]
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-1")]
 
 
 @pytest.mark.asyncio
@@ -1009,7 +1015,7 @@ async def test_sync_resource_catalog_applies_extension_agent_artifact_default(mo
         extension_contribution_registry.restore(snapshot)
 
     assert synced == (0, 1)
-    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-warehouse")]
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-warehouse")]
 
 
 @pytest.mark.asyncio
@@ -1122,5 +1128,5 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
     assert synced == (1, 1)
     assert [row["id"] for row in fake_db.skills] == ["skill-ok"]
     assert [row["id"] for row in fake_db.artifacts] == ["artifact-ok"]
-    assert fake_db.skill_assignments == [("agent-main-1", "skill-ok")]
-    assert fake_db.artifact_assignments == [("agent-main-1", "artifact-ok")]
+    assert fake_db.skill_assignments == [(MAIN_AGENT_ID, "skill-ok")]
+    assert fake_db.artifact_assignments == [(MAIN_AGENT_ID, "artifact-ok")]
