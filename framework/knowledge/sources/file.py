@@ -9,10 +9,7 @@ from typing import Any
 import zipfile
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import (
-    ChunkingConfig,
-    DocumentSplitter,
-)
+from framework.knowledge.chunking import ChunkingConfig
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
@@ -107,10 +104,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
         self._temp_dirs = []  # Track temp directories for cleanup
 
     def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:

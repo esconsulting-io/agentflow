@@ -43,6 +43,19 @@ async def test_attachment_access_rejects_unassigned_attachment_for_other_user() 
     assert exc_info.value.status_code == 404
 
 
+@pytest.mark.parametrize("conversation_id", [None, "", 123, " conv-1 "])
+async def test_attachment_access_uses_uploader_for_noncanonical_conversation_metadata(
+    conversation_id: object,
+) -> None:
+    await attachment_access.require_attachment_access(
+        {
+            "conversation_id": conversation_id,
+            "uploaded_by_user_id": canonical_test_user_id("auth0|owner"),
+        },
+        _user(),
+    )
+
+
 async def test_attachment_access_does_not_use_immutable_metadata_conversation() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access(

@@ -47,8 +47,11 @@ remain unregistered until it runs in a real container/OS sandbox with scrubbed
 environment, network policy, resource limits, and tenant-scoped opaque
 workspace IDs.
 
-`python_analysis` relies on `SecureExecutor`; the WASM sandbox is preferred.
-RestrictedPython is a development/test fallback and should not be treated as a
+`python_analysis` relies on `SecureExecutor` and the legacy RestrictedPython
+execution path in development/test environments. Customer JavaScript/TypeScript
+toolkits use the Deno sandbox runner instead. The explicit
+`AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true` override can enable the
+compatibility path elsewhere, but RestrictedPython must not be treated as a
 full isolation boundary for arbitrary production code.
 
 ## Tests

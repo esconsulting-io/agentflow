@@ -6,7 +6,7 @@ from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.chunking import ChunkingConfig
 from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -31,10 +31,7 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.urls = [parse_http_url(url).geturl() for url in urls]
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
     async def _fetch_url_content(self, session: aiohttp.ClientSession, url: str) -> tuple[str, dict]:
         """Fetches content from a URL and returns text with metadata."""

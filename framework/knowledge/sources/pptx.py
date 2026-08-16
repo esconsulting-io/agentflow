@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.chunking import ChunkingConfig
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -36,10 +36,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
     async def _read_powerpoint(self, file_path: str) -> tuple[str, dict]:
         """

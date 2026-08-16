@@ -1,13 +1,18 @@
 """Knowledge framework base classes."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.base.document import Document as Document
+
+if TYPE_CHECKING:
+    from framework.knowledge.chunking import ChunkingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +35,19 @@ class SourceDocumentUnavailableError(RuntimeError):
 
 
 class BaseKnowledgeSource(ABC):
+    def _initialize_source(
+        self,
+        chunking_config: ChunkingConfig,
+        enrichment_schema: Any | None = None,
+        kb_metadata: dict | None = None,
+    ) -> None:
+        from framework.knowledge.chunking import DocumentSplitter
+
+        self.enrichment_schema = enrichment_schema
+        self.kb_metadata = kb_metadata or {}
+        self.chunking_config = chunking_config
+        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+
     def _reset_source_documents(self) -> None:
         self._source_documents: dict[str, SourceDocument] = {}
 

@@ -10,10 +10,7 @@ from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
-from framework.knowledge.chunking import (
-    ChunkingConfig,
-    DocumentSplitter,
-)
+from framework.knowledge.chunking import ChunkingConfig
 from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -60,10 +57,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.include_patterns = include_patterns or []
         self.timeout = timeout
         self.user_agent = user_agent
-        self.enrichment_schema = enrichment_schema
-        self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self._initialize_source(chunking_config, enrichment_schema, kb_metadata)
 
         # Crawling state
         self.visited_urls: set[str] = set()

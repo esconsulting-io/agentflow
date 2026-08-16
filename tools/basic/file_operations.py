@@ -19,6 +19,7 @@ from pydantic import Field
 from config.settings import settings
 from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
 from framework.attachments import get_attachment_content, get_attachment_metadata, ingest_bytes, search_attachment_files
+from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import (
     get_agent_id,
     get_conversation_id,
@@ -162,15 +163,6 @@ def _workspace_root() -> Path:
     return root
 
 
-def _metadata_conversation_id(metadata: dict) -> str | None:
-    value = metadata.get("conversation_id")
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        return None
-    return value if value == value.strip() else None
-
-
 async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
     """Apply request-scoped attachment visibility for tool results."""
     if get_is_tenant_admin():
@@ -183,7 +175,7 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     visible: list[dict] = []
     conversation_visibility: dict[str, bool] = {}
     for file_info in results:
-        conversation_id = _metadata_conversation_id(file_info)
+        conversation_id = metadata_conversation_id(file_info)
         if conversation_id:
             allowed = conversation_visibility.get(conversation_id)
             if allowed is None:
@@ -243,7 +235,7 @@ async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_
         return
 
     user_id = get_user_id()
-    conversation_id = _metadata_conversation_id(metadata)
+    conversation_id = metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
             raise _not_found_error(tool_name=tool_name, message=_attachment_not_found_message(file_id))

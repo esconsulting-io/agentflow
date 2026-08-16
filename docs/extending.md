@@ -265,18 +265,32 @@ naming rules, and args schemas are derived from the TypeScript signature plus
 Operational checks:
 
 - Production should leave `CUSTOMER_TOOLKITS_ENABLED` enabled and set
-  `CUSTOMER_TOOLKITS_REQUIRE_WASM=true` or `ENVIRONMENT=production`; either
-  makes startup/readiness fail closed when the WASM sandbox is unavailable.
-- Do not set `AGENTFLOW_DISABLE_WASM=true` in production. RestrictedPython
-  fallback is intentionally disabled outside development/test unless explicitly
-  overridden.
+  `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=true` or `ENVIRONMENT=production`;
+  either makes startup/readiness fail closed when the Deno sandbox runner is
+  unavailable.
+- Customer toolkit JavaScript/TypeScript always uses the Deno sandbox runner.
+- `AGENTFLOW_DENO_PATH` selects the Deno binary when it is not on `PATH`, and
+  `AGENTFLOW_SANDBOX_RUNNER_ENTRY` overrides the bundled runner entrypoint.
+  `SANDBOX_MAX_WORKERS`, `SANDBOX_WORKER_IDLE_TTL_SECONDS`, and
+  `SANDBOX_WORKER_EVICT_INTERVAL_SECONDS` control the warm worker pool per API
+  replica; their defaults are `20`, `300`, and `60` seconds.
+- Inline Path A tools do not require S3. Imported Path B modules do: configure
+  `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO
+  during local development, then provision the tenant bucket with
+  `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
+- The legacy RestrictedPython path is used by Python `function_code` tools and
+  `python_analysis` only in development/test environments. The explicit
+  `AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true` override can enable it in
+  another environment, but it is a compatibility/testing escape hatch and must
+  not be treated as a production isolation boundary.
 - Validate the release image, not only a developer shell:
 
 ```bash
 uv run python scripts/check_deno_sandbox.py
 ```
 
-`scripts/check_wasm_sandbox.py` is a legacy alias for the same check.
+`scripts/check_wasm_sandbox.py` is a backward-compatible wrapper for the same
+Deno readiness check.
 
 Every tenant-owned sandboxed tool execution emits redacted telemetry with the
 tenant, tool name, toolkit id/version, sandbox mode, success/failure, duration,

@@ -13,19 +13,11 @@ from fastapi import HTTPException
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_metadata
+from framework.attachments.metadata import metadata_conversation_id
 from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
-
-
-def _metadata_conversation_id(metadata: dict) -> str | None:
-    value = metadata.get("conversation_id")
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        return None
-    return value if value == value.strip() else None
 
 
 async def _require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
@@ -34,7 +26,7 @@ async def _require_attachment_context_access(metadata: dict, *, file_id: str, to
         return
 
     user_id = get_user_id()
-    conversation_id = _metadata_conversation_id(metadata)
+    conversation_id = metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
             raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name)

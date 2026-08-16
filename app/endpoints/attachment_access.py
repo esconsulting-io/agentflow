@@ -12,6 +12,7 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import collect_file_ids_from_artifact_content, get_attachment_metadata
+from framework.attachments.metadata import metadata_conversation_id
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_service import ArtifactService
@@ -52,15 +53,6 @@ def _require_unpadded_id(value: str, *, field_name: str) -> str:
     return value
 
 
-def _metadata_conversation_id(metadata: dict[str, Any]) -> str | None:
-    value = metadata.get("conversation_id")
-    if value in (None, ""):
-        return None
-    if not isinstance(value, str):
-        return None
-    return value if value == value.strip() else None
-
-
 async def require_attachment_access(metadata: dict[str, Any], current_user: AuthenticatedPrincipal) -> None:
     """Require caller access to an attachment.
 
@@ -73,7 +65,7 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         return
 
-    normalized_conversation_id = _metadata_conversation_id(metadata)
+    normalized_conversation_id = metadata_conversation_id(metadata)
     if normalized_conversation_id:
         await require_conversation_access(normalized_conversation_id, current_user.user_id)
         return
