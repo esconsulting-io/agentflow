@@ -16,6 +16,7 @@ import yaml
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+MAX_NEIGHBORING_CHUNKS = 10
 
 
 class SearchQuality(Enum):
@@ -33,8 +34,6 @@ class SearchPreset:
 
     similarity_threshold: float
     top_k_expansion_factor: int
-    enable_reranking: bool
-    context_window: int
     description: str
 
 
@@ -86,8 +85,6 @@ def _load_search_config() -> SearchConfig:
             quality_presets[quality] = SearchPreset(
                 similarity_threshold=preset_config["similarity_threshold"],
                 top_k_expansion_factor=preset_config["top_k_expansion_factor"],
-                enable_reranking=preset_config["enable_reranking"],
-                context_window=preset_config["context_window"],
                 description=preset_config["description"],
             )
 
@@ -128,8 +125,6 @@ def _create_fallback_config() -> SearchConfig:
             "balanced": SearchPreset(
                 similarity_threshold=0.5,
                 top_k_expansion_factor=2,
-                enable_reranking=True,
-                context_window=1,
                 description="Default balanced preset",
             )
         },
@@ -216,7 +211,7 @@ def get_context_score(base_score: float, distance_from_match: int) -> float:
 
 
 def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Validate and normalize search configuration."""
+    """Validate search configuration and apply configured defaults."""
     validated = config.copy()
     global_config = _load_search_config()
 
@@ -234,6 +229,10 @@ def validate_search_config(config: dict[str, Any]) -> dict[str, Any]:
     context_window = validated.get("context_window")
     if context_window is None:
         context_window = global_config.global_defaults.get("context_window", 0)
-    validated["context_window"] = max(0, min(5, int(context_window)))
+    if isinstance(context_window, bool) or not isinstance(context_window, int):
+        raise ValueError("context_window must be an integer")
+    if not 0 <= context_window <= MAX_NEIGHBORING_CHUNKS:
+        raise ValueError(f"context_window must be between 0 and {MAX_NEIGHBORING_CHUNKS}")
+    validated["context_window"] = context_window
 
     return validated

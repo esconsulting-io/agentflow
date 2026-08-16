@@ -9,9 +9,6 @@ from typing import Protocol
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_context_score
-from framework.logging.enhanced_logger import get_logger
-
-logger = get_logger()
 
 
 class ChunkFetcher(Protocol):
@@ -105,11 +102,7 @@ async def expand_context_window(
             expanded_docs.add(doc.id)
 
     if fetch_requests:
-        try:
-            batch_results = await chunk_fetcher.fetch_neighbor_chunks_batch(fetch_requests)
-        except Exception as e:  # noqa: BLE001 — expansion is additive; keep the winners unexpanded
-            logger.warning(f"Neighbor-chunk batch fetch failed, returning results unexpanded: {e}")
-            batch_results = {}
+        batch_results = await chunk_fetcher.fetch_neighbor_chunks_batch(fetch_requests)
         for (doc, score), (document_id, _center, _window) in zip(docs_needing_fetch, fetch_requests, strict=True):
             source_chunks = batch_results.get(document_id, [])
             if source_chunks:

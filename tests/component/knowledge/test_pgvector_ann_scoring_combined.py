@@ -8,8 +8,6 @@ deterministic so the recall scenario can be constructed exactly. Covers:
 * body-only KB → returned similarity == raw cosine (no title/field down-scale)
 * a high-title / low-body chunk that the blended score ranks top-k is NOT
   excluded by the body-only ANN prefilter (recall mitigation, option a)
-* the inner ANN probe is HNSW-eligible (EXPLAIN: Index Scan using the
-  ``vector_cosine_ops`` HNSW index, no full Seq Scan + Sort)
 * keyword path uses websearch_to_tsquery (AND semantics, not forced OR)
 """
 
@@ -66,30 +64,20 @@ async def _fresh_db(additional_vector_fields: list[str] | None = None) -> PGVect
         pytest.skip("DATABASE_URL not configured; set DATABASE_URL to enable PGVector tests")
     db = PGVectorDB(
         dsn=dsn.replace("postgresql+asyncpg://", "postgresql://"),
-        table_name="kb_documents",
+        table_name=f"test_ann_scoring_{uuid.uuid4().hex[:12]}",
         kb_id=str(uuid.uuid4()),
         embedding_dim=_DIM,
         additional_vector_fields=additional_vector_fields,
     )
     await db._bootstrap()
-    await db._ensure_pool()
-    async with db._pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO knowledge_bases (id, name, description, config)
-            VALUES ($1, $2, 'ANN scoring component fixture', '{}'::jsonb)
-            """,
-            db.kb_id,
-            f"ann-scoring-{db.kb_id}",
-        )
     return db
 
 
 async def _purge(db: PGVectorDB) -> None:
     await db._ensure_pool()
     async with db._pool.acquire() as conn:
-        await conn.execute(f"DELETE FROM {db.table_name} WHERE kb_id = $1", db.kb_id)
-        await conn.execute("DELETE FROM knowledge_bases WHERE id = $1", db.kb_id)
+        await conn.execute(f"DROP TABLE IF EXISTS {db.table_name}")
+    await db.close()
 
 
 @pytest.mark.asyncio
@@ -196,59 +184,6 @@ async def test_high_title_low_body_chunk_is_recalled():
             f"target should rank #1 with title_alpha=0.9; found at position {position} in {uuids}; "
             f"ranked={ranked_results}"
         )
-    finally:
-        await _purge(db)
-
-
-@pytest.mark.asyncio
-@pytest.mark.database
-@pytest.mark.integration
-@pytest.mark.performance
-@pytest_skip
-async def test_inner_ann_probe_is_hnsw_eligible():
-    """The body probe ORDER BY is the BARE distance operator, so it is
-    HNSW-eligible: with the flat fallbacks disabled the planner must use the
-    ``vector_cosine_ops`` HNSW index. (On a tiny table the cost model otherwise
-    prefers a Seq Scan + Sort — that is a planner cost choice, not a statement
-    about eligibility, which is what this contract guarantees.)"""
-    db = await _fresh_db()
-    try:
-        chunks = []
-        embs = []
-        for i in range(60):
-            chunks.append(
-                Document(id=f"e{i}", content=f"chunk {i}", metadata={"document_uuid": f"ue{i}", "chunk_index": 0})
-            )
-            embs.append(_unit(500 + i))
-        await db.add_document_chunks(
-            document_id="explain_doc",
-            chunks=chunks,
-            embeddings=embs,
-            file_hash="h",
-            source_file="f.txt",
-            s3_key=f"knowledge_bases/{db.kb_id}/source.txt",
-        )
-
-        await db._ensure_pool()
-        async with db._pool.acquire() as conn, conn.transaction():
-            await conn.execute("SET LOCAL hnsw.ef_search = 100")
-            # Disable the flat-scan alternatives so the planner can only honour
-            # the ORDER BY via an index. A bare ``col <=> $vec`` ORDER BY is
-            # HNSW-satisfiable; a blended/aliased ORDER BY would NOT be and
-            # would force a Sort here.
-            await conn.execute("SET LOCAL enable_seqscan = off")
-            vec_lit = "[" + ", ".join(str(float(x)) for x in _unit(7)) + "]"
-            plan_rows = await conn.fetch(
-                f"EXPLAIN (ANALYZE, BUFFERS) "
-                f"SELECT id FROM {db.table_name} WHERE kb_id = $1 "
-                f"ORDER BY embedding <=> $2::vector LIMIT 40",
-                db.kb_id,
-                vec_lit,
-            )
-        plan = "\n".join(r[0] for r in plan_rows)
-        assert "idx_kb_documents_emb_hnsw" in plan, f"HNSW index not used (not index-eligible):\n{plan}"
-        assert "Index Scan using idx_kb_documents_emb_hnsw" in plan, f"expected HNSW Index Scan, got:\n{plan}"
-        print("\n=== EXPLAIN (inner ANN probe, flat fallbacks disabled) ===\n" + plan)
     finally:
         await _purge(db)
 

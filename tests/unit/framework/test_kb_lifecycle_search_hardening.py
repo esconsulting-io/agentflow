@@ -192,6 +192,17 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_rerank_fails_before_initialization_without_a_reranker():
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+    with pytest.raises(SearchError, match="rerank=True requested"):
+        await kb.search("rerank", params=SearchParams(search_type="keyword", rerank=True))
+
+    assert kb._initialized is False
+    assert kb._vector_db is None
+
+
+@pytest.mark.asyncio
 async def test_multi_kb_timeout_includes_initialization(monkeypatch):
     initialization_modes: list[bool] = []
 

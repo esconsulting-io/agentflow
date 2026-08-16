@@ -47,6 +47,11 @@ def test_explicit_semantic_threshold_is_not_rewritten():
     assert config["similarity_threshold"] == 0.38
 
 
+def test_neighboring_chunk_limit_rejects_invalid_values():
+    with pytest.raises(ValueError, match="context_window must be between 0 and 10"):
+        validate_search_config({"context_window": 11})
+
+
 # ---------------------------------------------------------------------------
 # BUG #15 — freshness decay must not gate the relevance threshold
 # ---------------------------------------------------------------------------

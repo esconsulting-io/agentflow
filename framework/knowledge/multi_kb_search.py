@@ -8,7 +8,7 @@ Both the retrieval tool and API endpoints should use this to ensure consistent b
 import asyncio
 from dataclasses import replace
 import time
-from typing import Any
+from typing import Any, cast
 
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
@@ -25,7 +25,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.logging.enhanced_logger import get_logger
 
@@ -43,8 +43,7 @@ def _get_kb_search_timeout() -> float:
 
 
 def _search_type_value(params: SearchParams) -> str:
-    search_type = params.search_type
-    return search_type if isinstance(search_type, str) else search_type.value
+    return cast(SearchType, params.search_type).value
 
 
 def _all_kbs_share_embedder(knowledge_bases: list[Any], shared_embedder: Any) -> bool:
@@ -223,6 +222,9 @@ async def search_multiple_kbs(
                 # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``
                 # itself doesn't accept a timeout kwarg.
                 results = await asyncio.wait_for(_initialize_and_search(), timeout=kb_timeout)
+                for document in results:
+                    document.metadata["kb_id"] = str(kb.id)
+                    document.metadata["kb_name"] = kb.name
 
                 duration_ms = round((time.monotonic() - kb_start) * 1000, 2)
                 logger.info(f"KB '{kb.name}' search returned {len(results)} documents in {duration_ms}ms")
@@ -302,7 +304,7 @@ async def search_multiple_kbs(
     # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
     # not commensurate across heterogeneous KBs. Each KB's list is already in
     # its final order; RRF preserves that order for a single KB.
-    fused_documents = fuse_cross_kb_results(fusion_input)
+    fused_documents = fuse_cross_kb_results(fusion_input, k=params.rrf_k)
 
     # Limit results
     final_documents = fused_documents[:result_limit]
@@ -313,17 +315,19 @@ async def search_multiple_kbs(
     if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
         from framework.knowledge.mixins.context_expansion import expand_final_results
 
-        kb_by_name = {kb.name: kb for kb in knowledge_bases}
+        kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
         grouped: dict[str, list[Document]] = {}
         for doc in final_documents:
-            grouped.setdefault(doc.metadata["kb_name"], []).append(doc)
+            grouped.setdefault(str(doc.metadata["kb_id"]), []).append(doc)
         expanded_documents: list[Document] = []
-        for kb_name, docs in grouped.items():
-            expanded = await expand_final_results(docs, params.neighboring_chunks_count, kb_by_name[kb_name].vector_db)
+        for kb_id, docs in grouped.items():
+            kb = kb_by_id[kb_id]
+            expanded = await expand_final_results(docs, params.neighboring_chunks_count, kb.vector_db)
             for doc in expanded:
                 # Fetched neighbor chunks carry no fusion metadata; stamp the
                 # KB provenance their primary already has.
-                doc.metadata.setdefault("kb_name", kb_name)
+                doc.metadata.setdefault("kb_id", kb_id)
+                doc.metadata.setdefault("kb_name", kb.name)
             expanded_documents.extend(expanded)
         final_documents = expanded_documents
 
@@ -390,7 +394,6 @@ def _format_search_results(
 
     Output matches the structure expected by RetrievalResult and API responses.
     """
-    kb_by_name = {kb.name: kb for kb in knowledge_bases}
     kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
 
     formatted = []
@@ -408,16 +411,13 @@ def _format_search_results(
         canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
         chunk_index = canonical_chunk_index if canonical_chunk_index is not None else i
 
-        # Get KB info from fusion sources
-        fusion_sources = metadata.get("fusion_sources", [])
-        kb_name = metadata.get("kb_name")
-        if not kb_name and fusion_sources:
-            kb_name = fusion_sources[0]
         kb_id = metadata.get("kb_id")
-        if not kb_id and isinstance(kb_name, str):
-            matching_kb = kb_by_name.get(kb_name)
-            kb_id = matching_kb.id if matching_kb else None
-        matching_kb = kb_by_id.get(str(kb_id)) if kb_id else kb_by_name.get(kb_name)
+        if kb_id is None:
+            raise ValueError(f"Search result {doc.id!r} is missing stamped kb_id")
+        matching_kb = kb_by_id.get(str(kb_id))
+        if matching_kb is None:
+            raise ValueError(f"Search result {doc.id!r} references unknown kb_id {kb_id!r}")
+        kb_name = metadata.get("kb_name", matching_kb.name)
 
         document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
 

@@ -70,7 +70,7 @@ from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.search_config import get_performance_constant
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url import UrlKnowledgeSource
@@ -1630,10 +1630,19 @@ class KnowledgeBase:
             response = await orchestrator.search(params)
             final_documents = response.results
 
-            if params.enable_mmr and params.search_type.value == "semantic" and final_documents:
+            search_type = cast(SearchType, params.search_type).value
+            if params.enable_mmr and search_type == "semantic" and final_documents:
                 # Reuse the embedding from the search executor instead of re-embedding
                 query_embedding = response.query_embedding or await self.embedder.embed_query(query)
-                if query_embedding:
+                if not query_embedding:
+                    raise SearchError(
+                        message="MMR reranking requires a non-empty query embedding",
+                        query=query,
+                        search_type="semantic",
+                        kb_name=self.name,
+                        retryable=False,
+                    )
+                try:
                     await self._attach_stored_embeddings(final_documents)
                     document_score_tuples = []
                     for doc in final_documents:
@@ -1642,17 +1651,22 @@ class KnowledgeBase:
                             raise ValueError(f"Document missing 'score' in metadata. Doc ID: {doc.id}")
                         document_score_tuples.append((doc, score))
 
-                    try:
-                        mmr_results = await apply_maximal_marginal_relevance(
-                            document_score_tuples,
-                            query_embedding,
-                            top_k=params.top_k,
-                            lambda_param=params.mmr_lambda,
-                            embedder=self.embedder,
-                        )
-                        final_documents = [doc for doc, _ in mmr_results]
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning(f"MMR reranking failed, returning unranked results: {e}")
+                    mmr_results = await apply_maximal_marginal_relevance(
+                        document_score_tuples,
+                        query_embedding,
+                        top_k=params.top_k,
+                        lambda_param=params.mmr_lambda,
+                        embedder=self.embedder,
+                    )
+                    final_documents = [doc for doc, _ in mmr_results]
+                except Exception as e:  # noqa: BLE001
+                    raise SearchError(
+                        message=f"MMR reranking failed: {e}",
+                        query=query,
+                        search_type="semantic",
+                        kb_name=self.name,
+                        retryable=False,
+                    ) from e
 
             # Final stage: attach surrounding chunks to the surviving top
             # results only, AFTER fusion/rerank/MMR, so neighbors never
@@ -1661,11 +1675,20 @@ class KnowledgeBase:
             if params.enable_surrounding_chunks and params.neighboring_chunks_count > 0 and final_documents:
                 from framework.knowledge.mixins.context_expansion import expand_final_results
 
-                final_documents = await expand_final_results(
-                    final_documents,
-                    params.neighboring_chunks_count,
-                    self.vector_db,
-                )
+                try:
+                    final_documents = await expand_final_results(
+                        final_documents,
+                        params.neighboring_chunks_count,
+                        self.vector_db,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    raise SearchError(
+                        message=f"Neighboring chunk expansion failed: {e}",
+                        query=query,
+                        search_type=search_type,
+                        kb_name=self.name,
+                        retryable=False,
+                    ) from e
             for doc in final_documents:
                 doc.metadata.pop("embedding", None)
 

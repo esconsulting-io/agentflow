@@ -1,3 +1,5 @@
+import pytest
+
 from framework.knowledge.base import Document
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
@@ -141,6 +143,16 @@ def test_missing_stored_chunk_index_never_gets_a_fabricated_citation() -> None:
     assert results[0]["chunk"]["chunk_index"] == 0
     assert "citation_id" not in results[0]["chunk"]
     assert "viewer_locator" not in results[0]["chunk"]
+
+
+def test_multi_kb_result_requires_the_stamped_kb_id() -> None:
+    class _KB:
+        id = "kb-1"
+        name = "Docs"
+        source_type = "file"
+
+    with pytest.raises(ValueError, match="missing stamped kb_id"):
+        _format_search_results([Document(id="chunk-7", content="answer", metadata={"kb_name": "Docs"})], [_KB()])
 
 
 def test_multi_kb_result_omits_viewer_locator_without_an_addressable_source() -> None:
