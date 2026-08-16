@@ -41,7 +41,7 @@ RUN deno cache main.ts \
 FROM base AS production-dependencies
 
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-default-groups --no-install-project
 
 FROM base AS development-dependencies
 
