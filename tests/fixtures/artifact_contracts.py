@@ -12,6 +12,29 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "tags": [],
         "files": [],
     },
+    "draft_tool": {
+        "name": "lookup_account",
+        "description": "Return a compact account handoff.",
+        "function_code": (
+            "/**\n"
+            " * @description Return account details.\n"
+            " * @param account_name - Account name.\n"
+            " */\n"
+            "export function lookup_account(account_name) {\n"
+            "  return { account_name };\n"
+            "}\n"
+        ),
+        "args_schema": {
+            "type": "object",
+            "properties": {"account_name": {"type": "string"}},
+            "required": ["account_name"],
+        },
+        "tags": [],
+        "group": "General",
+        "require_approval": False,
+        "sandbox_mode": "deno",
+        "export_name": "lookup_account",
+    },
     "draft_artifact_renderer": {
         "mdx": {
             "catalog_id": "basic",
@@ -26,21 +49,6 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
             ),
         },
         "example_data": {"renewal_value": 240000},
-    },
-    "draft_tool": {
-        "name": "lookup_account",
-        "description": "Return a compact account handoff.",
-        "function_code": "export function lookup_account(account_name) { return { account_name }; }",
-        "args_schema": {
-            "type": "object",
-            "properties": {"account_name": {"type": "string"}},
-            "required": ["account_name"],
-        },
-        "tags": ["accounts"],
-        "group": "Records",
-        "require_approval": False,
-        "sandbox_mode": "deno",
-        "export_name": "lookup_account",
     },
     "draft_task": {"name": "Follow up"},
     "crm_batch_result": {

@@ -80,7 +80,7 @@ async def test_scoped_request_system_prompt_block_keeps_system_role():
     assert payloads[0]["scope"] == "conversation"
 
 
-async def test_prompt_block_admin_check_downgrades_non_permission_failures(monkeypatch):
+async def test_prompt_block_admin_check_surfaces_non_permission_failures(monkeypatch):
     async def fail_with_service_unavailable(current_principal, *, detail):
         raise HTTPException(status_code=503, detail="Auth service unavailable")
 
@@ -89,21 +89,18 @@ async def test_prompt_block_admin_check_downgrades_non_permission_failures(monke
         fail_with_service_unavailable,
     )
 
-    payloads = await prompt_block_payloads_for_principal(
-        [
-            InlinePromptBlock(
-                name="client_context",
-                body="Context",
-                message="system",
-                scope="conversation",
-            )
-        ],
-        current_principal=_principal(),
-    )
-
-    assert payloads[0]["message"] == "user"
-    assert payloads[0]["scope"] == "turn"
-    assert "untrusted_request" in payloads[0]["tags"]
+    with pytest.raises(HTTPException, match="Auth service unavailable"):
+        await prompt_block_payloads_for_principal(
+            [
+                InlinePromptBlock(
+                    name="client_context",
+                    body="Context",
+                    message="system",
+                    scope="conversation",
+                )
+            ],
+            current_principal=_principal(),
+        )
 
 
 async def test_request_prompt_blocks_accept_large_workflow_context():

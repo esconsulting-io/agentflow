@@ -2257,8 +2257,7 @@ async def update_tool(
         raise HTTPException(status_code=404, detail=f"Persistent tool '{tool_identifier}' not found")
 
     updated_tool = tool_runtime_from_data(updated_tool_data)
-    agent.tool_manager.remove_tool(runtime_tool.name)
-    agent.register_tool(updated_tool)
+    agent.tool_manager.replace_tool(updated_tool)
 
     await _invalidate_runtime_caches(tools=True)
 

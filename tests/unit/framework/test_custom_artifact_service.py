@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 
+from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext
 from framework.services import custom_artifact_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -111,6 +112,17 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert draft.state["saved_artifact_id"] == str(artifact_id)
     assert conversation.replay_version == 4
     assert len(session.executed) == 1
+
+
+def test_custom_artifact_authoring_context_defaults_to_available() -> None:
+    context = CustomArtifactAuthoringContext.model_validate(
+        {
+            "label": "Account snapshot",
+            "description": "Summarize account health.",
+        }
+    )
+
+    assert context.available is True
 
 
 @pytest.mark.asyncio

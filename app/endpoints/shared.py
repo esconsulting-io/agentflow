@@ -956,19 +956,10 @@ class InlinePromptBlock(BaseModel):
 async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:
     if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
         return True
-    # ``is_tenant_admin_principal`` swallows the 403 path internally, but
-    # any other ``HTTPException`` (e.g. a future auth-config change that
-    # raises 503 from the guard) would propagate out and 500 a request
-    # whose prompt blocks merely needed to be downgraded to user-role.
-    # Treat any auth failure as "not admin" — the safe downgrade is
-    # exactly the fallback the caller wants.
-    try:
-        return await is_tenant_admin_principal(
-            current_principal,
-            detail="Tenant admin permission required to submit system prompt blocks.",
-        )
-    except HTTPException:
-        return False
+    return await is_tenant_admin_principal(
+        current_principal,
+        detail="Tenant admin permission required to submit system prompt blocks.",
+    )
 
 
 async def prompt_block_payloads_for_principal(

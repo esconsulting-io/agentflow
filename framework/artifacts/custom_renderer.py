@@ -215,6 +215,7 @@ class CustomArtifactAuthoringContext(BaseModel):
 
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(min_length=1, max_length=1024)
+    available: bool = Field(default=True, strict=True)
 
     @field_validator("label", "description")
     @classmethod

@@ -36,16 +36,13 @@ def test_definition_accepts_strict_basic_catalog_document() -> None:
     assert definition.example_data == {"health": "healthy"}
 
 
-def test_authoring_context_excludes_catalog_availability() -> None:
+def test_authoring_context_defaults_to_available() -> None:
     context = CustomArtifactAuthoringContext(label="Renewal", description="Show renewal health.")
-    assert context.model_dump() == {"label": "Renewal", "description": "Show renewal health."}
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        CustomArtifactAuthoringContext(
-            label="Renewal",
-            description="Show renewal health.",
-            available=False,
-        )
+    assert context.model_dump() == {
+        "label": "Renewal",
+        "description": "Show renewal health.",
+        "available": True,
+    }
 
 
 def test_definition_accepts_trailing_newline_from_multiline_json_source() -> None:
