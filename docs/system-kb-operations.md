@@ -17,9 +17,29 @@ and bounded database readiness checks. It upserts system KB rows and agent
 assignments, but it must not crawl websites, read KB source files, initialize
 embedding providers, rebuild cache fingerprints, or write vectors.
 
-## Explicit Source Reindexing
+## Source Reindexing
 
-System KB source indexing is an operational job:
+System KB source indexing is a tenant-aware scheduled worker job. The built-in
+`system_kb_reindex` job runs at `0 6 * * 0` in UTC, records each occurrence in
+`scheduled_job_executions`, and enqueues the effectful work onto the durable
+batch worker. The batch job uses the application's tenant database, provider
+credentials, processing lease, and runtime catalog. Tenant bootstrap seeds the
+schedule idempotently; existing operator edits to its active state, schedule,
+timezone, and config remain authoritative.
+
+Set `config_json.force_rebuild` to a JSON boolean to bypass cache validation for
+scheduled executions. The scheduled handler returns after enqueueing, so a
+long crawl does not block that tenant's scheduler poll or consume scheduled-job
+worker capacity. At most one active reindex batch job is allowed per tenant,
+and each worker process runs only one system-KB reindex across tenants at a
+time. The batch job has a two-hour execution timeout, renews its durable lease,
+and processes sources sequentially. A failed source fails the batch job while
+preserving the prior published website index. If a worker dies after claiming
+the job, stale recovery fails that attempt instead of replaying potentially
+effectful crawl and embedding work; the next scheduled occurrence or an
+explicit operator run performs the next attempt.
+
+For an operator-initiated reindex, the CLI remains available:
 
 ```bash
 uv run python scripts/reindex_system_kbs.py
@@ -27,16 +47,20 @@ uv run python scripts/reindex_system_kbs.py
 
 Use `--tenant <name>` to target specific tenants, `--force-rebuild` to bypass
 cache validation, and `--continue-on-error` to keep processing later tenants
-after a failure. Manual workflow tenant input and the
-`SYSTEM_KB_REINDEX_TENANTS` repo variable accept letters, digits, underscores,
-and hyphens separated by commas or spaces; letters are normalized lowercase to
-match Python tenant validation. Any tenant or source failure still exits
-non-zero so scheduled runs surface partial failures. The
-`System KB Reindex` workflow exposes the same operation for manual or scheduled
-runs.
+after a failure. Any tenant or source failure still exits non-zero. This path is
+for explicit operator use; periodic execution belongs to the application worker
+and does not require direct database or provider credentials in GitHub Actions.
 
 Provider credentials such as Bedrock, OpenAI, or Cohere belong to this reindex
 job. Migration success does not validate model-provider access.
+
+Before rolling back to an application version without this batch operation,
+set the `system_kb_reindex` schedule inactive and let any queued or processing
+`system_kb_reindex` batch job finish or cancel it while the current worker code
+is still running. The rollback leaves the converged schedule row in each tenant
+database. Older scheduled-job workers only claim registered job types, so that
+row remains dormant and its next run is not advanced. No schema or data
+rollback is required; reactivating the row after redeploy resumes the schedule.
 
 ## KB-009 Icon Migration Audit
 

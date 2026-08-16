@@ -15,6 +15,7 @@ import sqlalchemy as sa
 
 from framework.batch import job_store
 from framework.batch.job_store import (
+    FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
     BatchJobClaimLost,
@@ -483,6 +484,30 @@ async def test_expired_self_managed_job_is_failed_not_replayed(batch_job_id: str
             operation="conversation_compression",
             tenant_id=os.environ["TENANT"],
             config={"managed_by": SELF_MANAGED_JOB_MARKER},
+        ),
+    )
+    claim = await mark_processing(batch_job_id)
+    assert claim is not None
+    await _expire(batch_job_id)
+
+    assert await recover_stale_batch_jobs(tenant_id=os.environ["TENANT"]) == 1
+    row = await _job_row(batch_job_id)
+    assert row["status"] == "failed"
+    assert row["processed_items"] == 1
+    assert row["abandonment_reason"] == "lease_expired"
+    assert await mark_processing(batch_job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_expired_fail_policy_job_is_failed_not_replayed(batch_job_id: str) -> None:
+    await create_job(
+        batch_job_id,
+        None,
+        [{"force_rebuild": False}],
+        JobMetadata(
+            operation="system_kb_reindex",
+            tenant_id=os.environ["TENANT"],
+            config={"stale_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY},
         ),
     )
     claim = await mark_processing(batch_job_id)

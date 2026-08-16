@@ -47,6 +47,7 @@ ASYNC_JOB_OPERATIONS = {
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
+FAIL_ON_STALE_RECOVERY_POLICY = "fail"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
 STALE_RECOVERY_BATCH_SIZE = 100
 _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
@@ -1874,7 +1875,10 @@ async def recover_stale_batch_jobs(
                         abandonment_reason = 'lease_expired'
                     WHERE status = 'processing'
                       AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
-                      AND metadata->'config'->>'managed_by' = :managed_by
+                      AND (
+                          metadata->'config'->>'managed_by' = :managed_by
+                          OR metadata->'config'->>'stale_recovery_policy' = :fail_recovery_policy
+                      )
                     RETURNING id
                 ), failed_items AS (
                     UPDATE batch_job_items
@@ -1895,6 +1899,7 @@ async def recover_stale_batch_jobs(
                 "job_ids": stale_job_ids,
                 "managed_error": managed_error,
                 "managed_by": SELF_MANAGED_JOB_MARKER,
+                "fail_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY,
             },
         )
         managed_counts = managed_result.mappings().one()
@@ -1914,19 +1919,21 @@ async def recover_stale_batch_jobs(
                 WHERE status = 'processing'
                   AND id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                   AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
+                  AND COALESCE(metadata->'config'->>'stale_recovery_policy', '') <> :fail_recovery_policy
                   AND COALESCE(metadata->'config'->>'execution_mode', '') <> 'provider_batch'
                 """
             ),
             {
                 "job_ids": stale_job_ids,
                 "managed_by": SELF_MANAGED_JOB_MARKER,
+                "fail_recovery_policy": FAIL_ON_STALE_RECOVERY_POLICY,
             },
         )
         recovered = int(result.rowcount or 0)
         await session.commit()
     if recovered or failed_managed or ambiguous_provider_jobs:
         logger.info(
-            f"Recovered {recovered} stale batch job(s) and failed {failed_managed} self-managed "
+            f"Recovered {recovered} stale batch job(s) and failed {failed_managed} non-replayable "
             f"background job(s) with {failed_managed_items} item(s) for tenant {tenant_id or 'all'}"
         )
     return recovered + failed_managed + ambiguous_provider_jobs
@@ -2367,6 +2374,7 @@ __all__ = [
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
     "SELF_MANAGED_JOB_MARKER",
+    "FAIL_ON_STALE_RECOVERY_POLICY",
     "SUB_AGENT_ASYNC_JOB_ID_PREFIX",
     "TOOL_ASYNC_JOB_ID_PREFIX",
     "BatchJobAlreadyExists",

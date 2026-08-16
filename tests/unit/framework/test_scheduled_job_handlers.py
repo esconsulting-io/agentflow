@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -361,6 +362,61 @@ async def test_kb_processing_reaper_no_stranded_returns_empty(monkeypatch):
     result = await handlers.handle_kb_processing_reaper(_TENANT_ID, {})
 
     assert result == {"reaped": 0, "results": []}
+
+
+@pytest.mark.asyncio
+async def test_system_kb_reindex_enqueues_durable_batch_work(monkeypatch):
+    from framework.knowledge import system_kb_reindex_job
+
+    enqueue = AsyncMock(
+        return_value=system_kb_reindex_job.SystemKBReindexSubmission(
+            job_id="system_kb_reindex_123",
+            status="queued",
+            deduplicated=False,
+        )
+    )
+    monkeypatch.setattr(system_kb_reindex_job, "enqueue_system_kb_reindex", enqueue)
+
+    result = await handlers.handle_system_kb_reindex(_TENANT_ID, {})
+
+    enqueue.assert_awaited_once_with(tenant_id=_TENANT_ID, force_rebuild=False)
+    assert result == {
+        "batch_job_id": "system_kb_reindex_123",
+        "batch_job_status": "queued",
+        "deduplicated": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_system_kb_reindex_reports_active_job_deduplication(monkeypatch):
+    from framework.knowledge import system_kb_reindex_job
+
+    enqueue = AsyncMock(
+        return_value=system_kb_reindex_job.SystemKBReindexSubmission(
+            job_id="system_kb_reindex_active",
+            status="processing",
+            deduplicated=True,
+        )
+    )
+    monkeypatch.setattr(system_kb_reindex_job, "enqueue_system_kb_reindex", enqueue)
+
+    result = await handlers.handle_system_kb_reindex(_TENANT_ID, {"force_rebuild": True})
+
+    enqueue.assert_awaited_once_with(tenant_id=_TENANT_ID, force_rebuild=True)
+    assert result["deduplicated"] is True
+    assert result["batch_job_status"] == "processing"
+
+
+@pytest.mark.asyncio
+async def test_system_kb_reindex_rejects_non_boolean_force_rebuild() -> None:
+    with pytest.raises(ValueError, match="force_rebuild must be a boolean"):
+        await handlers.handle_system_kb_reindex(_TENANT_ID, {"force_rebuild": "true"})
+
+
+def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:
+    spec = next(spec for spec in handlers.DEFAULT_SCHEDULED_JOBS if spec["job_type"] == "system_kb_reindex")
+
+    assert spec == {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"}
 
 
 @pytest.mark.asyncio

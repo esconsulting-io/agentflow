@@ -387,6 +387,37 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "system_kb_reindex":
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                if not self._has_background_capacity():
+                    logger.info(
+                        "Deferring system KB reindex because background task capacity is full",
+                        extra={
+                            "job_id": job_id,
+                            "tenant": self.tenant,
+                            "active_tasks": len(self._async_job_tasks),
+                            "max_tasks": self._max_background_tasks,
+                        },
+                    )
+                    return
+
+                from framework.knowledge.system_kb_reindex_job import process_system_kb_reindex_job
+
+                task = asyncio.create_task(
+                    self._run_background_job(
+                        job_id,
+                        "system_kb_reindex",
+                        process_system_kb_reindex_job(
+                            job_id=job_id,
+                            request_payload=request_payload if isinstance(request_payload, dict) else {},
+                            tenant_id=self.tenant,
+                        ),
+                    ),
+                    name=f"system_kb_reindex_{job_id}",
+                )
+                self._async_job_tasks[job_id] = task
+                logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation in ASYNC_JOB_OPERATIONS:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
