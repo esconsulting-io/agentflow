@@ -2715,7 +2715,7 @@ class LLMRequestBlob(Base):
 
 
 class LLMRequestSnapshot(Base):
-    """Hash-only assembled request snapshot linked by usage event key."""
+    """Assembled request snapshot linked by usage event key."""
 
     __tablename__ = "llm_request_snapshots"
 

@@ -10,6 +10,7 @@ from scripts.eval import utils as eval_utils
 from scripts.eval.models import EvalDataset
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
+    assess_cache_hydration,
     base_eval_scenario_id,
     compute_tool_f1,
     dashboard_scenario_id,
@@ -32,6 +33,45 @@ from scripts.eval.utils import (
 )
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_assess_cache_hydration_uses_explicit_summary_completeness():
+    events = [
+        {
+            "type": "end",
+            "call_id": "source_lossy",
+            "content": {"result": {"cache_id": "cr_lossy", "summary_completeness": "lossy"}},
+        },
+        {
+            "type": "end",
+            "call_id": "source_complete",
+            "content": {"result": {"cache_id": "cr_complete", "summary_completeness": "complete"}},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "cr_lossy"}'},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "cr_complete"}'},
+        },
+        {
+            "type": "start",
+            "content": {"name": "get_cached_result", "role": "tool", "input": '{"cache_id": "call_old_trace"}'},
+        },
+    ]
+
+    assert assess_cache_hydration(events) == {
+        "calls": 3,
+        "justified": 1,
+        "needless": 1,
+        "unknown": 1,
+        "details": [
+            {"status": "justified", "cache_id": "cr_lossy"},
+            {"status": "needless", "cache_id": "cr_complete"},
+            {"status": "unknown", "cache_id": "call_old_trace"},
+        ],
+    }
 
 
 def test_parse_logged_calls_drops_none_sentinel_and_trims():
@@ -233,6 +273,7 @@ def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
                     "user_message": "route this",
                     "reference_response": "done",
                     "reference_tool_calls": '["RecordsAgent", "search_records"]',
+                    "required_tool_calls": '["search_records"]',
                 },
                 {
                     "user_message": "no calls",
@@ -244,6 +285,7 @@ def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
     )
 
     assert dataset.turns[0].reference_tool_calls == ["RecordsAgent", "search_records"]
+    assert dataset.turns[0].required_tool_calls == ["search_records"]
     assert dataset.turns[1].reference_tool_calls == []
 
 
@@ -340,6 +382,8 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
                 "--- scenario_a_t0 ---",
                 "agent_id: 314c9222-262c-4110-822f-f81e34b7859f",
                 "agent_name: MainAgent",
+                "--- Model access ---",
+                "  [ok] Model 'openai/gpt-5.4' is reachable",
                 "model: openai/gpt-5.4",
                 "tag: local",
                 "user: hello",

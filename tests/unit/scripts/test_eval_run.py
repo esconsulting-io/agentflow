@@ -272,12 +272,30 @@ def test_trace_record_includes_run_and_goal_state() -> None:
         },
         goal_state={"goal": {"id": goal_id, "status": "waiting"}},
         goal_continuations=[{"id": continuation_id, "status": "active"}],
+        events=[
+            {
+                "part_type": "tool_response",
+                "output_data": {"cache_id": "cr_lossy", "summary_completeness": "lossy"},
+            },
+            {
+                "part_type": "tool_request",
+                "tool_name": "get_cached_result",
+                "input_data": {"cache_id": "cr_lossy"},
+            },
+        ],
     )
     record = eval_run._trace_record(result)
     assert record["conversation_run_id"] == "run_abc123"
     assert record["run_context"]["guardrails"]["evaluations"]["prompt:background"]["status"] == "blocked"
     assert record["goal_state"]["goal"]["status"] == "waiting"
     assert record["goal_continuations"] == [{"id": continuation_id, "status": "active"}]
+    assert record["cache_hydration"] == {
+        "calls": 1,
+        "justified": 1,
+        "needless": 0,
+        "unknown": 0,
+        "details": [{"status": "justified", "cache_id": "cr_lossy"}],
+    }
 
 
 def test_goal_behavior_dataset_matches_fixture_turns() -> None:

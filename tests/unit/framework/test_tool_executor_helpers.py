@@ -2842,6 +2842,53 @@ async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cached_summary_trace_labels_completeness(monkeypatch):
+    tool = _TerminalResultTool(
+        name="cached_trace_result",
+        result={"records": [{"id": "record-1"}]},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(
+            return_value={
+                "summary": {"total": 1},
+                "cache_id": "cr_trace123456",
+                "summary_completeness": "lossy",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cached_trace",
+        persist_trace_phases=True,
+        verbose=True,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx)]
+
+    cache_events = [event for event in events if event.metadata and event.metadata.display_name == "Result Cache"]
+    assert [event.type for event in cache_events] == [EventType.START, EventType.END]
+    assert cache_events[1].content["result"] == {
+        "tool_name": "cached_trace_result",
+        "cache_id": "cr_trace123456",
+        "summary_completeness": "lossy",
+        "written": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_cache_optimization_failure_cannot_turn_successful_tool_into_failure(monkeypatch):
     enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
     tool = _TerminalResultTool(

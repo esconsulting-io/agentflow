@@ -423,7 +423,9 @@ def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
             "updated_at": page["updated_at"],
             "content": page["content"],
         }
-    memories = [entry["content"] for entry in knowledge.get("memories", {}).values()]
+    memories = [
+        entry["content"] for entry in knowledge.get("memories", {}).values() if entry.get("kind", "core") == "core"
+    ]
     return {
         "wiki_pages": wiki_pages,
         "knowledge_bases": knowledge["knowledge_bases"],
@@ -1395,6 +1397,7 @@ def build_knowledge_interactions(
 ) -> list[dict[str, Any]]:
     launch = knowledge["wiki_pages"]["projects/launch.md"]
     memory = knowledge["memories"]["mem-001"]
+    archival_memory = knowledge["memories"]["mem-archive-001"]
     write_template = knowledge["write_templates"]["notes/q3-planning.md"]
     listing = knowledge["wiki_listings"]["projects/"]
     interactions: list[dict[str, Any]] = []
@@ -1465,6 +1468,11 @@ def build_knowledge_interactions(
                 "recall_memory",
                 {"memories": [{"id": "mem-001", "content": memory["content"]}]},
                 is_default=True,
+            ),
+            read_interaction(
+                "recall_memory",
+                {"memories": [{"id": "mem-archive-001", "content": archival_memory["content"]}]},
+                match_query_contains="adams group renewal pricing",
             ),
             read_interaction(
                 "forget_memory",

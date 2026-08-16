@@ -376,12 +376,13 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
     """Upsert the prompt-prefix + tool blobs and write one ``llm_request_snapshots`` row.
 
     The writer (``framework.services.llm_request_snapshot_service``) enqueues one
-    event per LLM call carrying hex hashes, the gzip+base64 prefix/tool blobs,
-    the explicit history scope, and the request ``params``. Required fields raise
-    ``KeyError`` on absence
-    (no silent defaults for data we need); the snapshot row is idempotent via
-    ``ON CONFLICT (usage_event_key) DO NOTHING`` so a handler retry collapses to
-    a no-op. ``tools_hash`` is NULL-able — calls without tools omit it.
+    event per LLM call carrying hex hashes, the gzip+base64 prefix/message/tool
+    blobs, and the request ``params``. Required fields raise ``KeyError`` on
+    absence (no silent defaults for data we need); older outbox rows may omit
+    the message blob because the exact-message field was added after the
+    handler shipped. The snapshot row is idempotent via ``ON CONFLICT
+    (usage_event_key) DO NOTHING`` so a handler retry collapses to a no-op.
+    ``tools_hash`` is NULL-able — calls without tools omit it.
     """
     missing = _missing_llm_request_snapshot_fields(payload, _LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS)
     if missing:
@@ -390,6 +391,15 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
     params = _outbox_json_object(payload.get("params"), "params")
     created_at = _outbox_aware_datetime(payload.get("created_at"), "created_at")
     tools_hash_hex = payload.get("tools_hash")
+    message_blob_fields = ("messages_blob_b64", "messages_byte_size")
+    has_message_blob = any(field in payload for field in message_blob_fields)
+    if has_message_blob:
+        missing_message_blob = _missing_llm_request_snapshot_fields(payload, message_blob_fields)
+        if missing_message_blob:
+            raise KeyError(
+                "record_llm_request_snapshot payload missing required message fields: "
+                + str(sorted(missing_message_blob))
+            )
     history_scope = payload.get("history_scope")
     if history_scope is not None and history_scope not in {"conversation", "delegated"}:
         raise ValueError(f"record_llm_request_snapshot history_scope has invalid value {history_scope!r}")
@@ -401,6 +411,13 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             blob_b64=payload["system_blob_b64"],
             byte_size=payload["system_byte_size"],
         )
+        if has_message_blob:
+            await _upsert_request_blob(
+                active_session,
+                blob_hash_hex=payload["messages_hash"],
+                blob_b64=payload["messages_blob_b64"],
+                byte_size=payload["messages_byte_size"],
+            )
         if tools_hash_hex is not None:
             if not tools_hash_hex:
                 raise KeyError("record_llm_request_snapshot payload has blank tools_hash")

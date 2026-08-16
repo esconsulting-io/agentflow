@@ -33,6 +33,7 @@ class EvalTurn(BaseModel):
     agent: str | None = None
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
+    required_tool_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None

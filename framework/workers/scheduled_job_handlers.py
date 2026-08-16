@@ -309,6 +309,7 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
                 text(
                     "DELETE FROM llm_request_blobs b "
                     "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
+                    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
                     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
                 )
             )

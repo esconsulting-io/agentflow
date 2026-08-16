@@ -26,7 +26,7 @@ def _recording_enqueue(monkeypatch):
     async def _fake_tenant_context(_tenant_id):
         yield
 
-    monkeypatch.setattr(snapshot_service, "enqueue_outbox", _fake_enqueue)
+    monkeypatch.setattr(snapshot_service, "enqueue_outbox_and_apply", _fake_enqueue)
     monkeypatch.setattr(snapshot_service, "tenant_context", _fake_tenant_context)
     return calls
 

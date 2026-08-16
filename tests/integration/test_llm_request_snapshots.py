@@ -3,14 +3,14 @@
 Exercises the end-to-end contract against a real tenant Postgres:
 - ``record_llm_request_snapshot`` -> outbox -> ``_record_llm_request_snapshot``
   writes one ``llm_request_snapshots`` row plus the content-addressed
-  ``llm_request_blobs`` rows for the prompt prefix and tool schema.
+  ``llm_request_blobs`` rows for the prompt prefix, exact messages, and tool schema.
 - Content-addressed blob dedup: two snapshots sharing a prompt prefix store the
   prefix blob once (``ON CONFLICT (hash) DO NOTHING``).
 - Snapshot rows are idempotent on ``usage_event_key`` (handler retry is a no-op).
 - ``tools_hash`` is NULL for calls without tools.
 - Redaction is applied before hashing/storing - secrets never reach a blob.
-- The read path decompresses the prefix blob and verifies the reconstructed
-  message array against ``messages_hash`` (match vs. drift).
+- The read path decompresses the prefix and exact message blobs and verifies
+  the request without relying on mutable conversation history.
 
 Runs against a disposable migrated tenant created by the shared integration
 fixture, then clears only this module's tables before/after each test.
@@ -89,6 +89,8 @@ def _payload(
         "call_id": call_id,
         "system_hash": _sha256(system_bytes).hex(),
         "messages_hash": _sha256(messages_bytes).hex(),
+        "messages_blob_b64": _compress_b64(messages_bytes),
+        "messages_byte_size": len(messages_bytes),
         "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
         "history_scope": history_scope,
         "params": params if params is not None else {"model": "openai/gpt-5.4", "temperature": 1.0},
@@ -168,8 +170,8 @@ class TestRecordLlmRequestSnapshotHandler:
         assert row["params"] == {"model": "openai/gpt-5.4", "temperature": 1.0}
         assert row["rebuild_hash_matched_at_capture"] is True
         assert row["history_scope"] == "conversation"
-        # Prefix + tools blobs both landed.
-        assert await _count_blobs() == 2
+        # Prefix, exact messages, and tools blobs all landed.
+        assert await _count_blobs() == 3
 
     @pytest.mark.asyncio
     async def test_no_tools_leaves_tools_hash_null_and_one_blob(self):
@@ -179,7 +181,7 @@ class TestRecordLlmRequestSnapshotHandler:
         rows = await _fetch_snapshots()
         assert len(rows) == 1
         assert rows[0]["tools_hash"] is None
-        assert await _count_blobs() == 1
+        assert await _count_blobs() == 2
 
     @pytest.mark.asyncio
     async def test_shared_system_blob_is_deduped(self):
@@ -192,8 +194,8 @@ class TestRecordLlmRequestSnapshotHandler:
         )
 
         assert len(await _fetch_snapshots()) == 2
-        # Two calls, identical prompt prefix, no tools -> exactly one blob.
-        assert await _count_blobs() == 1
+        # Two calls, identical prompt prefix, and distinct exact messages.
+        assert await _count_blobs() == 3
 
     @pytest.mark.asyncio
     async def test_duplicate_usage_event_key_is_idempotent(self):
@@ -538,15 +540,18 @@ class TestGetRequestSnapshotReadPath:
         assert snapshot.system == [{"role": "system", "content": system_prompt}]
         # Tool blob decompresses to the exact original tool schema.
         assert snapshot.tools == tools
+        assert snapshot.request_messages == messages
+        assert snapshot.messages_hash_matches is True
         # messages_hash verifies against a faithful (system-only) reconstruction.
         assert snapshot.rebuild_hash_matched_at_capture is True
         assert snapshot.fidelity == "verified_at_capture"
         assert snapshot.params == {"model": "openai/gpt-5.4", "temperature": 0.0}
 
     @pytest.mark.asyncio
-    async def test_missing_user_turn_flags_mismatch_at_capture(self):
+    async def test_missing_user_turn_flags_mismatch_at_capture_and_preserves_exact_request(self):
         # A user message was sent but the capture-time rebuild (no conversation,
-        # so no parts) cannot reproduce it: real drift caught at capture.
+        # so no parts) cannot reproduce it: real drift caught at capture. The
+        # exact request remains available for replay without persisted parts.
         messages = [
             {"role": "system", "content": "Be helpful."},
             {"role": "user", "content": "What is the capital of France?"},
@@ -564,6 +569,8 @@ class TestGetRequestSnapshotReadPath:
 
         snapshot = await get_request_snapshot("call_drift")
         assert snapshot is not None
+        assert snapshot.request_messages == messages
+        assert snapshot.messages_hash_matches is False
         assert snapshot.rebuild_hash_matched_at_capture is False
         assert snapshot.fidelity == "mismatch_at_capture"
 
@@ -753,12 +760,12 @@ class TestSnapshotReaper:
             await session.commit()
 
         result = await handle_llm_request_snapshot_reaper("syncly", {"retention_days": 30})
-        assert result == {"deleted_snapshots": 2, "deleted_blobs": 1}
+        assert result == {"deleted_snapshots": 2, "deleted_blobs": 3}
 
         rows = await _fetch_snapshots()
         assert {r["usage_event_key"] for r in rows} == {"k_new"}
-        # Shared blob survives (still referenced by k_new); lonely blob swept.
-        assert await _count_blobs() == 1
+        # Shared prefix and k_new's exact messages survive; old request blobs are swept.
+        assert await _count_blobs() == 2
 
 
 async def _drain_until_clear() -> None:

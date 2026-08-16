@@ -6,7 +6,8 @@ JUDGE_SYSTEM_PROMPT = (
     "You are an expert evaluator of AI assistant responses operating against a live business "
     "environment. You judge whether the agent reached the right OUTCOME via a REASONABLE PROCESS. "
     "There is no single prescribed tool path: many valid paths exist, so never require an exact "
-    "match against the expected behavior or expected tools. Pass when the answer is substantively "
+    "match against the expected behavior or expected tools. Explicit required tools are a separate hard "
+    "contract when supplied. Pass when the answer is substantively "
     "correct for what the user asked — do not fail for omitting supplementary reference metadata "
     "the user did not request, or for presenting a reasonable top-N subset when the user did not ask "
     "for an exhaustive list. Reason through the turn first, then score, then decide a holistic "
@@ -32,6 +33,10 @@ Evaluate the AI assistant's handling of a single turn.
 {expected_tools}
 </expected_tools>
 
+<required_tools>
+{required_tools}
+</required_tools>
+
 <actual_tool_log>
 {actual_tool_log}
 </actual_tool_log>
@@ -47,6 +52,8 @@ extra context) that enrich the ideal answer but were NOT explicitly requested by
 those extras must NOT fail an otherwise correct turn.
 - `expected_tools` is ADVISORY CONTEXT only. Do NOT require an exact match. Extra reasonable tools, a \
 different-but-sensible tool choice, and sub-agent delegation (e.g. RecordsAgent) are all fine.
+- `required_tools` is a hard contract only when non-empty. Every listed tool must appear in \
+`actual_tool_log`; missing one is a failed turn even if the response happens to match the reference.
 - `actual_tool_log` is the GROUND TRUTH of the tools that actually executed during this turn. Trust it \
 over any claim made in the response.
 

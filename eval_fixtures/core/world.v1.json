@@ -6748,6 +6748,20 @@
       "is_default": true
     },
     {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "mem-archive-001",
+            "content": "Adams Group renewal pricing: 125 seats at $48 per seat per month; pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "adams group renewal pricing"
+    },
+    {
       "tool": "forget_memory",
       "arguments": {},
       "result": {

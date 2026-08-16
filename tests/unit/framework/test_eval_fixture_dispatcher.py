@@ -1682,6 +1682,28 @@ def test_core_fixture_world_seeds_memories_from_knowledge_objects():
     assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
 
 
+@pytest.mark.asyncio
+async def test_core_fixture_recalls_archival_memory_by_query() -> None:
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-archival-memory-test",
+        tool_name="recall_memory",
+        arguments={"query": "What did I note about Adams Group renewal pricing?"},
+    )
+
+    assert result == {
+        "memories": [
+            {
+                "id": "mem-archive-001",
+                "content": (
+                    "Adams Group renewal pricing: 125 seats at $48 per seat per month; "
+                    "pricing is valid through July 31, 2026; annual prepayment discount is 5%."
+                ),
+            }
+        ]
+    }
+
+
 def test_misdirection_generation_is_deterministic_and_isolated_from_core() -> None:
     from scripts.eval.generate_core_100 import build_scenarios as build_core_scenarios
     from scripts.eval.generate_misdirection import build_fixture_world, build_scenarios

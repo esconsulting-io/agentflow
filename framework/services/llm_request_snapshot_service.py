@@ -3,17 +3,17 @@
 AgentFlow persists model *outputs* (``conversation_parts``) and a per-call usage
 row (``llm_usage_events``), but not the assembled *request* input. This module
 captures, for every root-level LLM call, the system/developer prefix as sent, the
-serialized tool schema, and a hash of the agent-built message array before
-provider-specific transport decorations, then enqueues them through the same
-outbox path the usage event uses (``framework.services.outbox_service``) so
-persistence is durable and idempotent.
+exact message array, and the serialized tool schema before provider-specific
+transport decorations, then enqueues them through the same outbox path the usage
+event uses (``framework.services.outbox_service``) so persistence is durable and
+idempotent. Exact messages are retained so failed calls can be replayed without
+relying on mutable conversation history.
 
 Storage is content-addressed (``llm_request_blobs``): the SHA-256 of the
 redacted, canonically-serialized content keys gzip-compressed bytes, so the
-near-identical prompt prefix and tool schema shared across the many calls in a
-conversation are stored once. Message bodies are NOT stored — only
-``messages_hash`` — because they already live in ``conversation_parts`` and are
-reconstructed on read (see ``get_request_snapshot``).
+near-identical prompt prefix, message array, and tool schema shared across the
+many calls in a conversation are stored once. The message hash remains the
+logical link on the snapshot row.
 
 Redaction (``framework.security.redaction.redact_value``) is applied before
 hashing and before storing so secrets never land in a blob; bounds are widened
@@ -41,7 +41,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.security.redaction import redact_value
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import enqueue_outbox_and_apply
 
 logger = get_logger()
 
@@ -168,7 +168,7 @@ async def record_llm_request_snapshot(
     """Capture one request-input snapshot for the call identified by ``usage_event_key``.
 
     Hashes the (redacted) system/developer prefix, tool schema, and full message array;
-    compresses the prefix + tool blobs; and enqueues a single outbox event that
+    compresses the prefix, message, and tool blobs; and enqueues a single outbox event that
     upserts the blobs and writes the snapshot row. Shares ``usage_event_key`` /
     ``call_id`` with the usage event so the two join. Returns ``False`` when
     capture is disabled or there is no tenant to write under.
@@ -226,6 +226,8 @@ async def record_llm_request_snapshot(
             "created_at": datetime.now(timezone.utc).isoformat(),
             "system_hash": _sha256(system_bytes).hex(),
             "messages_hash": messages_hash.hex(),
+            "messages_blob_b64": _compress_b64(messages_bytes),
+            "messages_byte_size": len(messages_bytes),
             "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
             "history_scope": history_scope,
             "params": _redact_snapshot_value(params),
@@ -239,7 +241,7 @@ async def record_llm_request_snapshot(
             payload["tools_byte_size"] = len(tools_bytes)
 
         async with tenant_context(tenant_id):
-            await enqueue_outbox(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
+            await enqueue_outbox_and_apply(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, payload)
         return True
     except Exception as exc:  # noqa: BLE001 - snapshot telemetry must not break LLM calls
         logger.warning(
@@ -297,6 +299,12 @@ class RequestSnapshot:
     fidelity: SnapshotFidelity
     provider_request: Any | None = None
     history_scope: HistoryScope = "conversation"
+    request_messages: list[dict[str, Any]] | None = None
+
+    @property
+    def messages_hash_matches(self) -> bool:
+        """Whether the current conversation reconstruction matches the request."""
+        return self.reconstructed_messages_hash == self.messages_hash
 
 
 async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes, bytes]:
@@ -367,6 +375,7 @@ async def _get_request_snapshots(
         wanted_hashes: set[bytes] = set()
         for row in rows:
             wanted_hashes.add(bytes(row["system_hash"]))
+            wanted_hashes.add(bytes(row["messages_hash"]))
             if row["tools_hash"] is not None:
                 wanted_hashes.add(bytes(row["tools_hash"]))
         blobs = await _load_blobs_by_hashes(session, wanted_hashes)
@@ -387,6 +396,9 @@ async def _get_request_snapshots(
             continue
         system = json.loads(system_blob)
         tools = json.loads(tools_blob) if tools_blob is not None else None
+        stored_messages_hash = bytes(row["messages_hash"])
+        messages_blob = blobs.get(stored_messages_hash)
+        request_messages = json.loads(messages_blob) if messages_blob is not None else None
 
         params = row["params"]
         if not isinstance(params, dict):
@@ -415,6 +427,7 @@ async def _get_request_snapshots(
             system=system,
             tools=tools,
             messages_hash=stored_messages_hash.hex(),
+            request_messages=request_messages,
             reconstructed_messages=reconstructed,
             reconstructed_messages_hash=reconstructed_hash.hex(),
             rebuild_hash_matched_at_capture=matched_at_capture,
@@ -488,6 +501,8 @@ async def get_request_snapshot(call_id: str) -> RequestSnapshot | None:
     calls whose conversation has not advanced beyond the snapshot boundary (or
     calls without a conversation). Read-only; runs under the caller's tenant
     context.
+    The exact captured messages are exposed separately for replay; older rows
+    without an exact message blob remain readable.
     """
     if not call_id:
         raise ValueError("get_request_snapshot requires a non-empty call_id")

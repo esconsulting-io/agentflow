@@ -484,6 +484,66 @@ class _ToolCallBatch:
     assistant_tool_turn_index: int = 0
 
 
+async def _cache_tool_result(
+    result: dict[str, Any],
+    *,
+    tool_name: str,
+    tool_call_id: str,
+    conversation_id: str | None,
+    mode: str,
+    context: ExecutionContext,
+    event_queue: "asyncio.Queue[Event | None]",
+) -> tuple[dict[str, Any] | None, int]:
+    cache_trace_phase = None
+    if context.persist_trace_phases:
+        cache_trace_phase = TracePhase.start(
+            context,
+            "result_cache",
+            "Result Cache",
+            input_data={"tool_name": tool_name, "mode": mode},
+        )
+        await event_queue.put(cache_trace_phase.start_event())
+
+    cache_start = time.perf_counter()
+    cache_phase_error = None
+    cached_summary = None
+    try:
+        cached_summary = await cache_large_result(
+            result=result,
+            tool_name=tool_name,
+            conversation_id=conversation_id,
+            mode=mode,
+        )
+    except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
+        cache_phase_error = type(exc).__name__
+        logger.warning(
+            "Tool result caching failed after successful execution; preserving the full result",
+            data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
+        )
+    finally:
+        if cache_trace_phase is not None:
+            await event_queue.put(
+                cache_trace_phase.end_event(
+                    context,
+                    result={
+                        "tool_name": tool_name,
+                        "cache_id": cached_summary.get("cache_id") if cached_summary else None,
+                        "summary_completeness": (
+                            cached_summary.get("summary_completeness") if cached_summary else None
+                        ),
+                        "written": cached_summary is not None,
+                    },
+                    success=cache_phase_error is None,
+                    error_type=cache_phase_error,
+                )
+            )
+
+    artifact_ids = tool_result_artifact_ids(result)
+    if cached_summary is not None and artifact_ids is not None:
+        cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
+    return cached_summary, int((time.perf_counter() - cache_start) * 1000)
+
+
 @dataclasses.dataclass
 class _RunnerConsumptionResult:
     final_result: Any = None
@@ -3191,31 +3251,24 @@ class ToolExecutor:
                 dispatch_outcome.kind == "completed"
                 and isinstance(dispatch_outcome.llm_result, dict)
                 and not empty_output_marker
+                and tool_name is not None
+                and tool_call_id is not None
                 and cache_mode != "never"
             ):
-                cache_start = time.perf_counter()
-                try:
-                    cached_summary = await cache_large_result(
-                        result=dispatch_outcome.llm_result,
-                        tool_name=tool_name,
-                        conversation_id=context.conversation_id,
-                        mode=cache_mode,
-                    )
-                except Exception as exc:  # noqa: BLE001 — caching is an optimization, never the tool result
-                    logger.warning(
-                        "Tool result caching failed after successful execution; preserving the full result",
-                        data={"tool_name": tool_name, "tool_call_id": tool_call_id, "error": str(exc)},
-                    )
-                artifact_ids = tool_result_artifact_ids(dispatch_outcome.llm_result)
-                if cached_summary is not None and artifact_ids is not None:
-                    cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
-                result_cache_duration_ms = int((time.perf_counter() - cache_start) * 1000)
-                if tool_call_id:
-                    batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
-                        tool_name=tool_name,
-                        retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
-                        cached_summary=cached_summary,
-                    )
+                cached_summary, result_cache_duration_ms = await _cache_tool_result(
+                    dispatch_outcome.llm_result,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    conversation_id=context.conversation_id,
+                    mode=cache_mode,
+                    context=context,
+                    event_queue=batch.event_queue,
+                )
+                batch.tool_results[tool_call_id] = dispatch_outcome.to_batch_tool_result(
+                    tool_name=tool_name,
+                    retrieval_source=_response_part_type_for_dispatch(is_sub_agent),
+                    cached_summary=cached_summary,
+                )
 
             # Synthetic progress is a live projection of the execution terminal,
             # not of the later durability attempt. Preserve the public SSE order:

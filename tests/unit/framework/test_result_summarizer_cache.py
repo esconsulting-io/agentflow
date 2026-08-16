@@ -183,8 +183,8 @@ def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> Non
 def test_cached_result_description_hint_is_shape_only_and_covers_cache_error() -> None:
     hint = result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
 
-    assert "{summary, cache_id, tool_name, cached_at, expires_at}" in hint
-    assert "{tool_name, summary, cache_error}" in hint
+    assert "{summary, summary_completeness, cache_id, tool_name, cached_at, expires_at}" in hint
+    assert "{tool_name, summary, summary_completeness, cache_error}" in hint
     assert "only when the preview is insufficient" in hint
     assert "for the full set" not in hint
 
@@ -389,6 +389,7 @@ async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_ca
     assert result is not None
     assert result["tool_name"] == "cache_oversize_fixture"
     assert result["summary"] == {"total": 3}
+    assert result["summary_completeness"] == "lossy"
     assert "cache_error" in result
     assert "narrower query" in result["cache_error"]
 
@@ -417,7 +418,6 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
     assert result is None
 
 
-@pytest.mark.asyncio
 async def test_large_result_serialized_exactly_once_and_size_matches_stored_bytes(monkeypatch):
     """``cache_large_result`` must json.dumps the payload exactly once and hand
     ``ResultCache.store`` an ``encoded``/``encoded_byte_length`` pair that is
@@ -479,9 +479,38 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
         "cache_id": "cr_abc123def456",
         "tool_name": "serialize_once_fixture",
         "summary": {"total": 6000},
+        "summary_completeness": "lossy",
         "cached_at": "2026-05-31T12:00:00+00:00",
         "expires_at": "2026-05-31T12:30:00+00:00",
     }
+
+
+@pytest.mark.asyncio
+async def test_cache_summary_can_explicitly_declare_complete(monkeypatch):
+    class _RecordingCache:
+        async def store_ref(self, *_args, **_kwargs):
+            return CachedResultRef(cache_id="cr_complete", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+    result_summarizers._REGISTRY["complete_summary_fixture"] = result_summarizers._CacheConfig(
+        lambda result: result,
+        "items",
+        summary_completeness="complete",
+    )
+
+    try:
+        cached = await result_summarizers.cache_large_result(
+            result={"items": [1, 2, 3]},
+            tool_name="complete_summary_fixture",
+            conversation_id="conv_complete",
+            mode="always",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("complete_summary_fixture", None)
+
+    assert cached is not None
+    assert cached["summary_completeness"] == "complete"
 
 
 @pytest.mark.asyncio
@@ -522,6 +551,7 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
 
     assert summary is not None, "cache must use the full value, not the truncated preview"
     assert summary["summary"] == {"total": 2500}
+    assert summary["summary_completeness"] == "lossy"
     # The persisted bytes are the full result, not the preview placeholder.
     assert '"truncated"' not in str(captured["encoded_data"])
     assert '"items"' in str(captured["encoded_data"])

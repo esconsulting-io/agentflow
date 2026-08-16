@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import Callable
 import json
 import threading
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.result_cache import MAX_RESULT_CACHE_BYTES, get_result_cache
@@ -26,9 +26,9 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
-    "Cached results return {summary, cache_id, tool_name, cached_at, expires_at}; "
-    "fetch via get_cached_result only when the preview is insufficient; "
-    "oversized results return {tool_name, summary, cache_error} instead."
+    "Cached results return {summary, summary_completeness, cache_id, tool_name, cached_at, expires_at}; "
+    "use get_cached_result(cache_id=...) only when the preview is insufficient; "
+    "oversized results return {tool_name, summary, summary_completeness, cache_error}."
 )
 DEEP_RESEARCH_SUMMARY_CHARS = 2400
 DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
@@ -179,6 +179,7 @@ class _CacheConfig(NamedTuple):
     items_key: str
     ttl_seconds: int = DEFAULT_TTL_SECONDS
     minimum_items: int | None = None
+    summary_completeness: Literal["complete", "lossy"] = "lossy"
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
@@ -229,6 +230,7 @@ def register_cached_tool(
     ttl_seconds: int = TTL_CRM,
     items_key: str = "",
     minimum_items: int | None = None,
+    summary_completeness: Literal["complete", "lossy"] = "lossy",
 ) -> None:
     """Wire a tool into the result-cache registry.
 
@@ -252,6 +254,7 @@ def register_cached_tool(
         items_key=items_key,
         ttl_seconds=ttl_seconds,
         minimum_items=minimum_items,
+        summary_completeness=summary_completeness,
     )
     _apply_cached_result_description_hint_to_registered_tool(tool_name)
 
@@ -379,6 +382,7 @@ async def cache_large_result(
             return {
                 "tool_name": tool_name,
                 "summary": summary,
+                "summary_completeness": config.summary_completeness,
                 "cache_error": (
                     f"Full result was {encoded_byte_length} bytes, above the "
                     f"{MAX_RESULT_CACHE_BYTES} byte cache limit. Ask for a narrower query."
@@ -405,6 +409,7 @@ async def cache_large_result(
         "cache_id": cache_ref.cache_id,
         "tool_name": tool_name,
         "summary": summary,
+        "summary_completeness": config.summary_completeness,
         **cache_ref.as_summary_metadata(),
     }
 

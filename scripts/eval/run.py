@@ -53,6 +53,7 @@ from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_fixture_initial_state_value
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
+    assess_cache_hydration,
     extract_artifact_content_from_events,
     extract_artifact_marker_refs,
     list_remote_scenarios,
@@ -921,6 +922,7 @@ def _trace_record(result: EvalRunResult) -> dict:
         "sub_agent_calls": result.sub_agent_calls,
         "task_calls": result.task_calls,
         "events": result.events,
+        "cache_hydration": assess_cache_hydration(result.events),
     }
     if result.conversation_run_id:
         record["conversation_run_id"] = result.conversation_run_id
@@ -1081,6 +1083,9 @@ async def _replay_turn(
         "message_id": message_id,
         "stream": True,
         "verbose": True,
+        # Eval runs are trace investigations, so persist the exact AgentFlow
+        # request payload even when the provider returns an error or empty turn.
+        "debug": True,
     }
     normalized_timezone = client_timezone.strip() if isinstance(client_timezone, str) else ""
     if normalized_timezone:

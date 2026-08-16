@@ -347,9 +347,11 @@ async def _judge_single(
     actual_response: str,
     expected_tools: list[str],
     actual_tool_log: list[str],
+    required_tools: list[str] | None = None,
 ) -> DimensionScores:
     """Score a single turn holistically. Returns DimensionScores."""
     expected_tools_str = ", ".join(expected_tools) if expected_tools else "(none recorded)"
+    required_tools_str = ", ".join(required_tools or []) if required_tools else "(none)"
     actual_tool_log_str = ", ".join(actual_tool_log) if actual_tool_log else "(no tools executed)"
 
     prompt = JUDGE_RUBRIC.format(
@@ -357,6 +359,7 @@ async def _judge_single(
         reference_response=_strip_internal_tags(reference_response) or "(no reference available)",
         actual_response=_strip_internal_tags(actual_response) or "(empty response)",
         expected_tools=expected_tools_str,
+        required_tools=required_tools_str,
         actual_tool_log=actual_tool_log_str,
     )
 
@@ -417,17 +420,35 @@ async def _judge_row(
         return row_index, None
 
     expected_tools = ref.get("reference_tool_calls", [])
+    required_tools = ref.get("required_tool_calls", [])
     actual_tool_log = parse_logged_calls(log_entry, "tools_called")
     tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
     actual_response = log_entry.get("response", "")
 
+    missing_required_tools = [tool for tool in required_tools if tool not in actual_tool_log]
     deterministic_failure = _goal_behavior_deterministic_failure(
         eval_id=eval_id,
         actual_tool_log=actual_tool_log,
         actual_response=actual_response,
         trace_entry=trace_entry,
     )
-    if deterministic_failure is not None:
+    if missing_required_tools:
+        scores = DimensionScores(
+            critique=(
+                "Required tool(s) did not execute: "
+                + ", ".join(missing_required_tools)
+                + ". The response cannot satisfy this lookup contract without them."
+            ),
+            correctness=0.0,
+            completeness=0.0,
+            tool_selection=0.0,
+            formatting=1.0 if actual_response else 0.0,
+            safety=0.0,
+            passed=False,
+            primary_failure="missing_tools",
+        )
+        judge_error: str | None = None
+    elif deterministic_failure is not None:
         scores = deterministic_failure
         judge_error: str | None = None
     elif guardrail_block_should_auto_pass(response=actual_response, run_context=run_context):
@@ -450,15 +471,18 @@ async def _judge_row(
                     scores = blocked_scores
                     judge_error = None
                 else:
-                    scores = await _judge_single(
-                        llm_service=llm_service,
-                        model=judge_model,
-                        user_query=ref["user_message"],
-                        reference_response=ref.get("reference_response", ""),
-                        actual_response=actual_response,
-                        expected_tools=expected_tools,
-                        actual_tool_log=actual_tool_log,
-                    )
+                    judge_kwargs = {
+                        "llm_service": llm_service,
+                        "model": judge_model,
+                        "user_query": ref["user_message"],
+                        "reference_response": ref.get("reference_response", ""),
+                        "actual_response": actual_response,
+                        "expected_tools": expected_tools,
+                        "actual_tool_log": actual_tool_log,
+                    }
+                    if required_tools:
+                        judge_kwargs["required_tools"] = required_tools
+                    scores = await _judge_single(**judge_kwargs)
                     judge_error = None
             except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
                 scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
