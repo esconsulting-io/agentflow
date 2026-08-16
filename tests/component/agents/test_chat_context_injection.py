@@ -46,6 +46,9 @@ class _DeterministicTestEmbedder:
     async def embed_query(self, text: str) -> list[float]:
         return self._embed(text)
 
+    async def embed_queries(self, queries: list[str]) -> list[list[float] | None]:
+        return [self._embed(query) if query and query.strip() else None for query in queries]
+
     def _embed(self, text: str) -> list[float]:
         slots = [0.0] * self.dimension
         for token in str(text).lower().split():

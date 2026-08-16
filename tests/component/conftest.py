@@ -32,44 +32,6 @@ def _set_test_tenant():
     kb_registry.clear()
 
 
-@pytest.fixture
-async def clean_test_kbs():
-    """Delete any test KBs from the database after the test.
-
-    Collects KB IDs created during the test and removes them from both
-    the in-memory registry and the database. Use when tests call
-    kb.initialize() or kb.save_to_database().
-    """
-    created_ids: list[str] = []
-    yield created_ids
-    # Cleanup: remove from DB
-    if created_ids:
-        try:
-            import sqlalchemy as sa
-
-            from framework.database.connection import get_database
-            from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
-
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                for kb_id in created_ids:
-                    import uuid
-
-                    try:
-                        uid = uuid.UUID(str(kb_id))
-                    except ValueError:
-                        continue
-                    await session.execute(sa.delete(KBDocumentModel).where(KBDocumentModel.kb_id == uid))
-                    await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == uid))
-                await session.commit()
-        except (ConnectionError, TimeoutError):
-            pass  # Best-effort cleanup
-    # Cleanup: clear in-memory registry
-    from framework.knowledge import kb_registry
-
-    kb_registry.clear()
-
-
 @pytest.fixture(autouse=True)
 async def _cleanup_test_kbs_after_each():
     """Auto-cleanup: delete any KBs created during this test.
@@ -119,37 +81,3 @@ async def _cleanup_test_kbs_after_each():
                 await session.commit()
     except (RuntimeError, OSError, ConnectionError, sa.exc.OperationalError, sa.exc.ProgrammingError):
         pass
-
-
-@pytest.fixture(scope="session")
-def component_test_config():
-    """Configuration for component tests."""
-    return {
-        "test_timeout": 30,
-        "mock_external_services": True,
-        "log_level": "INFO",
-    }
-
-
-@pytest.fixture
-def component_agent():
-    """Create a basic agent for component testing."""
-    from framework.agents.agent import Agent
-
-    return Agent(
-        name="TestComponentAgent",
-        description="Agent for component testing",
-    )
-
-
-@pytest.fixture
-def component_knowledge_base():
-    """Create a basic knowledge base for component testing."""
-    from framework.knowledge.knowledge_base import KnowledgeBase
-
-    return KnowledgeBase(
-        name="TestComponentKB",
-        description="KB for component testing",
-        source_paths=[],
-        tenant="syncly",
-    )
