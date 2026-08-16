@@ -337,8 +337,26 @@ async def begin_operation(
         raise ValueError("Idempotency-Key must be a non-empty value of at most 255 characters")
     if not manifests:
         raise ValueError("At least one source manifest is required")
+    # The fingerprint covers the request's content identity only. object_key is
+    # storage identity — it embeds a per-request random staging segment — so
+    # including it would make every replay of an identical request look like
+    # different input and 409 instead of deduplicating.
     fingerprint = request_fingerprint(
-        {"name": name, "source_type": source_type, "settings": settings, "manifests": [m.__dict__ for m in manifests]}
+        {
+            "name": name,
+            "source_type": source_type,
+            "settings": settings,
+            "manifests": [
+                {
+                    "source_type": manifest.source_type,
+                    "source_definition": manifest.source_definition,
+                    "checksum_sha256": manifest.checksum_sha256,
+                    "media_type": manifest.media_type,
+                    "size_bytes": manifest.size_bytes,
+                }
+                for manifest in manifests
+            ],
+        }
     )
     operation_id = operation_id or uuid.uuid4()
     target_kb_id = uuid.uuid4()
@@ -393,6 +411,10 @@ async def begin_operation(
             updated_at=now,
         )
         session.add_all([operation, attempt])
+        # The ledger rows below FK-reference the attempt, but no ORM
+        # relationship links those mappers, so the unit of work will not
+        # order the inserts; the parents must land first.
+        await session.flush()
         for manifest in manifests:
             session.add(
                 KBCreationSourceManifestModel(
@@ -563,14 +585,36 @@ async def get_operation(operation_id: str, tenant_id: str) -> dict[str, Any]:
         return serialize_operation(operation, attempt)
 
 
+async def get_operation_owner_id(operation_id: str, tenant_id: str) -> str:
+    """Resolve the immutable creator of an operation for endpoint ownership checks."""
+    async with get_async_session() as session:
+        owner_id = (
+            await session.execute(
+                sa.select(KBCreationOperationModel.created_by_user_id).where(
+                    KBCreationOperationModel.id == operation_id,
+                    KBCreationOperationModel.tenant_id == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+    if owner_id is None:
+        raise CreationNotFoundError("Knowledge-base creation operation was not found")
+    return owner_id
+
+
 async def list_operations(
-    tenant_id: str, *, cursor: datetime | None = None, limit: int = 50
+    tenant_id: str,
+    *,
+    cursor: datetime | None = None,
+    limit: int = 50,
+    created_by_user_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], datetime | None]:
     async with get_async_session() as session:
         query = sa.select(KBCreationOperationModel).where(
             KBCreationOperationModel.tenant_id == tenant_id,
             KBCreationOperationModel.dismissed_at.is_(None),
         )
+        if created_by_user_id is not None:
+            query = query.where(KBCreationOperationModel.created_by_user_id == created_by_user_id)
         if cursor is not None:
             query = query.where(KBCreationOperationModel.updated_at < cursor)
         operations = (
@@ -687,6 +731,10 @@ async def retry_operation(
             updated_at=_now(),
         )
         session.add(attempt)
+        # The transition row below FK-references the attempt, but no ORM
+        # relationship links those mappers, so the unit of work will not
+        # order the inserts; the attempt must land first.
+        await session.flush()
         operation.status = "queued"
         operation.terminal_intent = None
         operation.version += 1
@@ -1064,15 +1112,12 @@ async def compensate_operation(
         cancelled = _cancellation_requested(operation, attempt)
         cleanup_inputs = cancelled or (operation.terminal_intent == "failed" and operation.retention_expires_at is None)
         session.expunge(operation)
-    from framework.knowledge.creation_runtime import create_kb_instance
-    from framework.knowledge.kb_lifecycle import delete_kb_resources
+    from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 
-    cleanup_settings = dict(operation.settings)
-    cleanup_settings["source_paths"] = []
-    cleanup_settings["tenant"] = tenant_id
-    kb = create_kb_instance(**cleanup_settings)
-    kb._id = str(operation.target_kb_id)
-    result = await delete_kb_resources(kb)
+    # Cleanup must never depend on settings constructibility: delete by the
+    # operation row's identities instead of rebuilding a KnowledgeBase from
+    # stored settings, whose shape can outgrow the constructor.
+    result = await delete_kb_resources_by_identity(kb_id=str(operation.target_kb_id), kb_name=operation.name)
     async with get_async_session() as session:
         await session.execute(
             sa.update(KBCreationResourceLedgerModel)
@@ -1582,11 +1627,15 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
 
         from framework.knowledge.creation_runtime import (
             create_kb_instance,
+            generate_and_persist_kb_description,
             process_and_index_kb,
             rebuild_provisional_kb,
         )
 
         create_settings = dict(settings)
+        # Not a KnowledgeBase constructor argument — consumed by post-publish description generation.
+        # Website operations never carry the key and never generate descriptions.
+        enable_llm_enrichment = create_settings.pop("enable_llm_enrichment", True)
         create_settings["source_paths"] = source_paths
         create_settings["tenant"] = tenant_id
         kb = create_kb_instance(**create_settings)
@@ -1616,6 +1665,18 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")
         await publish_operation(operation_id, tenant_id, lease_token)
+
+        if source_type != "website" and enable_llm_enrichment and not settings["description"].strip():
+            try:
+                file_names = [manifest.source_definition["filename"] for manifest in manifests]
+                await generate_and_persist_kb_description(kb, file_names=file_names, tenant_id=tenant_id)
+            except Exception:  # noqa: BLE001 - the KB is already published; description enrichment is best-effort
+                logger.warning(
+                    "Failed to auto-generate description for published knowledge base",
+                    event="knowledge_base_creation_description_generation_failed",
+                    data={"kb_id": str(kb.id), "tenant": tenant_id},
+                    exc_info=True,
+                )
 
         await finalize_ready_operation(operation_id, tenant_id)
         if not await mark_completed(ownership):
@@ -1701,6 +1762,7 @@ __all__ = [
     "finalize_ready_operation",
     "finalize_staging_operation",
     "get_operation",
+    "get_operation_owner_id",
     "lease_operation",
     "list_operations",
     "operation_execution_context",

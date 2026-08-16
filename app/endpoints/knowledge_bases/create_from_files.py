@@ -21,14 +21,9 @@ from starlette.datastructures import Headers
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    assign_kb_to_main_agent,
-    create_kb_instance,
-    generate_kb_description_if_missing,
     parse_field_alphas,
     parse_json_field,
     parse_multi_vector_fields,
-    process_and_index_kb,
-    register_kb_in_registry,
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
@@ -38,9 +33,15 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreateResponse,
     KnowledgeBaseCreationOperationResponse,
 )
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from framework.knowledge.creation_runtime import (
+    assign_kb_to_main_agent,
+    create_kb_instance,
+    generate_and_persist_kb_description,
+    process_and_index_kb,
+    register_kb_in_registry,
+)
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
@@ -57,6 +58,7 @@ from framework.utils.file_utils import (
     determine_source_type,
     resolve_kb_upload_dir,
     safe_extract_zip,
+    safe_upload_filename,
     save_temp_file,
     save_uploaded_files,
     validate_uploaded_files,
@@ -124,7 +126,7 @@ async def _append_archive_bytes(
     label: str,
 ) -> None:
     if not data_bytes:
-        return
+        raise HTTPException(status_code=400, detail="Archive file is empty")
     if len(data_bytes) > MAX_ARCHIVE_BYTES:
         raise HTTPException(status_code=400, detail="Archive file is too large")
 
@@ -172,6 +174,7 @@ def _prepare_durable_source_manifests(
     *,
     source_type: str,
     operation_id: uuid.UUID,
+    original_filenames: list[str],
     staging_root: Path = Path("uploads/kb_creation_operations"),
 ) -> tuple[Path, list[Path], list[Any]]:
     from framework.knowledge.creation import ManifestInput
@@ -183,7 +186,7 @@ def _prepare_durable_source_manifests(
     manifests: list[ManifestInput] = []
     staged_paths: list[Path] = []
     try:
-        for index, source_path in enumerate(saved_files):
+        for index, (source_path, original_name) in enumerate(zip(saved_files, original_filenames, strict=True)):
             source = Path(source_path)
             destination = staging_dir / f"{index:04d}-{source.name}"
             if source.resolve() != destination.resolve():
@@ -204,7 +207,10 @@ def _prepare_durable_source_manifests(
             manifests.append(
                 ManifestInput(
                     source_type=source_type,
-                    source_definition={"filename": source.name, "storage": "s3"},
+                    # The user's filename, not the randomized saved name: the
+                    # manifest describes the request's input, and the request
+                    # fingerprint must be stable across identical replays.
+                    source_definition={"filename": original_name, "storage": "s3"},
                     object_key=object_key,
                     checksum_sha256=digest.hexdigest(),
                     media_type=mimetypes.guess_type(destination)[0],
@@ -243,46 +249,6 @@ async def _transition_failed_staging_operation(
     except Exception:  # noqa: BLE001 - preserve the recorded failure when compensation must be retried
         logger.exception(f"Failed to compensate KB staging failure; diagnostic_ref={diagnostic_ref}")
         return failed_operation
-
-
-async def _generate_and_persist_description(
-    *,
-    kb_id: str,
-    saved_files: list[str],
-    enable_llm_enrichment: bool,
-    tenant_name: str | None = None,
-    kb: Any | None = None,
-) -> None:
-    """Detached task: generate a KB description via LLM and patch the row.
-
-    Scheduled via ``fire_and_forget``, which holds a strong reference (so
-    the task can't be GC'd mid-flight) and drains on lifespan shutdown
-    (so a SIGTERM during the LLM call doesn't silently abandon the row).
-    Done-callback error logging is centralized there too — no local
-    try/except needed.
-    """
-    generated = await generate_kb_description_if_missing(
-        description="",
-        enable_llm_enrichment=enable_llm_enrichment,
-        saved_files=saved_files,
-        tenant_id=tenant_name,
-    )
-    if not generated or not generated.strip():
-        return
-
-    # Keep the registry-cached KB instance in sync with the targeted DB
-    # patch below; otherwise a later save on that object can write its stale
-    # empty description back over the generated one.
-    if kb is not None:
-        kb.description = generated
-
-    from framework.knowledge.kb_persistence import update_kb_description
-
-    await update_kb_description(kb_id, generated)
-    if tenant_name:
-        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-        invalidate_tenant_prompt_block_cache(tenant_name)
 
 
 @router.post(
@@ -338,13 +304,11 @@ async def create_kb_from_files(
 
     Returns KB immediately with optional async enrichment queued in background.
     """
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to create a knowledge base."
-    )
-
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()
+    if operations_enabled:
+        idempotency_key = require_idempotency_key(idempotency_key)
 
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []
@@ -390,7 +354,10 @@ async def create_kb_from_files(
                         zip_bytes = await file_obj.read()
                     except OSError as e:
                         logger.warning(f"Error handling file '{getattr(file_obj, 'filename', 'unknown')}': {e}")
-                        continue
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Failed to read uploaded file '{file_obj.filename or 'unknown'}'",
+                        ) from e
                     await _append_archive_bytes(
                         zip_bytes,
                         all_files=all_files,
@@ -410,16 +377,9 @@ async def create_kb_from_files(
             elif archive is not None:
                 try:
                     data_bytes = await archive.read()
-                except OSError:
-                    try:
-                        await archive.seek(0)
-                        data_bytes = await archive.read()
-                    except OSError:
-                        try:
-                            archive.file.seek(0)
-                            data_bytes = archive.file.read()
-                        except OSError:
-                            data_bytes = b""
+                except OSError as e:
+                    logger.warning(f"Error reading uploaded archive '{getattr(archive, 'filename', 'unknown')}': {e}")
+                    raise HTTPException(status_code=400, detail="Failed to read uploaded archive") from e
 
             await _append_archive_bytes(
                 data_bytes,
@@ -451,12 +411,12 @@ async def create_kb_from_files(
         )
 
         if operations_enabled:
-            idempotency_key = require_idempotency_key(idempotency_key)
             operation_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{current_user.tenant_name}:kb-create:{idempotency_key}")
             staging_dir, staged_paths, manifests = _prepare_durable_source_manifests(
                 saved_files,
                 source_type=source_type,
                 operation_id=operation_id,
+                original_filenames=[safe_upload_filename(file_obj.filename) for file_obj in all_files],
             )
             settings = {
                 "name": name,
@@ -473,6 +433,7 @@ async def create_kb_from_files(
                 "vector_db_type": vector_db_type,
                 "kb_meta": kb_meta,
                 "chunk_context_model": chunk_context_model,
+                "enable_llm_enrichment": enable_llm_enrichment,
                 "enrichment_schema": parsed_enrichment_schema,
                 "multi_vector_fields": fields_list,
                 "reranker_model": reranker_model,
@@ -580,18 +541,13 @@ async def create_kb_from_files(
 
         # Auto-generate description in the background so the POST returns
         # immediately. The KB row already exists at this point — the task
-        # just patches ``description`` once the LLM call returns.
-        if not (description and description.strip()):
+        # just patches ``description`` once the LLM call returns, and
+        # ``fire_and_forget`` owns lifecycle and error logging.
+        if enable_llm_enrichment and not description.strip():
             from framework.utils.async_tasks import fire_and_forget
 
             fire_and_forget(
-                _generate_and_persist_description(
-                    kb_id=kb.id,
-                    saved_files=saved_files,
-                    enable_llm_enrichment=enable_llm_enrichment,
-                    tenant_name=current_user.tenant_name,
-                    kb=kb,
-                ),
+                generate_and_persist_kb_description(kb, file_names=saved_files, tenant_id=current_user.tenant_name),
                 description=f"kb-description-gen kb_id={kb.id}",
             )
 

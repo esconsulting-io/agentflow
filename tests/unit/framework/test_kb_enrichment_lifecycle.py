@@ -1277,13 +1277,22 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
 @pytest.mark.asyncio
 async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detached description task must update both DB and the registry-cached KB."""
-    import app.endpoints.knowledge_bases.create_from_files as create_from_files
+    from framework.knowledge import creation_runtime
 
-    kb = SimpleNamespace(description="")
+    kb = SimpleNamespace(id="kb-1", description="")
+    fake_llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Generated description."))]
+            )
+        )
+    )
+    from framework.services import ServiceRegistry
+
     monkeypatch.setattr(
-        create_from_files,
-        "generate_kb_description_if_missing",
-        AsyncMock(return_value="Generated description."),
+        ServiceRegistry,
+        "get",
+        lambda *_args, **_kwargs: fake_llm,
     )
     update_description = AsyncMock()
     invalidations: list[str] = []
@@ -1293,12 +1302,10 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
         lambda tenant_name: invalidations.append(tenant_name),
     )
 
-    await create_from_files._generate_and_persist_description(
-        kb_id="kb-1",
-        saved_files=["doc.txt"],
-        enable_llm_enrichment=True,
-        tenant_name="tenant-a",
-        kb=kb,
+    await creation_runtime.generate_and_persist_kb_description(
+        kb,
+        file_names=["doc.txt"],
+        tenant_id="tenant-a",
     )
 
     assert kb.description == "Generated description."

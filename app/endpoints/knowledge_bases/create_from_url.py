@@ -14,12 +14,10 @@ from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Respo
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    create_kb_instance,
     parse_field_alphas,
     parse_json_field,
     parse_multi_vector_fields,
     parse_url_patterns,
-    register_kb_in_registry,
     resolve_overlap_percentage,
     validate_kb_animation_type_request,
     validate_kb_config,
@@ -30,10 +28,9 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseCreationOperationResponse,
     KnowledgeBaseUrlCreateResponse,
 )
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.creation_runtime import rebuild_provisional_kb
+from framework.knowledge.creation_runtime import create_kb_instance, rebuild_provisional_kb, register_kb_in_registry
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.kb_persistence import (
     WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
@@ -256,10 +253,6 @@ async def create_kb_from_url(
     endpoint returns 202 immediately; it becomes an active knowledge base only
     after indexing succeeds.
     """
-    await require_tenant_admin_principal(
-        current_user, detail="Tenant admin permission required to create a knowledge base."
-    )
-
     from framework.knowledge.creation import creation_operations_enabled
 
     operations_enabled = creation_operations_enabled()

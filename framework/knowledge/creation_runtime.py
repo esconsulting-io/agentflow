@@ -6,9 +6,56 @@ from typing import Any
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
+from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
+
+
+async def generate_and_persist_kb_description(kb: KnowledgeBase, *, file_names: list[str], tenant_id: str) -> None:
+    """Generate a KB description from its source file names and patch the KB row.
+
+    Raises on LLM/persistence failure — each caller owns its own best-effort
+    boundary (fire_and_forget for the inline flow, the durable worker's
+    post-publish guard for the operations flow).
+    """
+    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+    from framework.knowledge.kb_persistence import update_kb_description
+    from framework.llm.litellm_service import LiteLLMService
+    from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
+    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+
+    llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
+    file_list_preview = "\n".join(f"- {Path(name).name}" for name in file_names[:20])
+    prompt = (
+        "You are summarizing a knowledge base composed of uploaded documents.\n"
+        "Write a concise 2-4 sentence description suitable for end-users.\n"
+        "Focus on what kinds of information the KB contains.\n\n"
+        f"Files (sample):\n{file_list_preview}\n\n"
+        "Return only the description."
+    )
+    completion = await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=DEFAULT_ENRICHMENT_LLM_MODEL,
+        temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+        stream=False,
+        tenant_id=tenant_id,
+        context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+    )
+    choices = getattr(completion, "choices", None)
+    if not choices:
+        return
+    message = getattr(choices[0], "message", None)
+    generated = (getattr(message, "content", None) or "").strip()
+    if not generated:
+        return
+
+    # Keep the in-memory KB instance in sync with the targeted DB patch;
+    # otherwise a later save on that object can write its stale empty
+    # description back over the generated one.
+    kb.description = generated
+    await update_kb_description(kb.id, generated)
+    invalidate_tenant_prompt_block_cache(tenant_id)
 
 
 async def rebuild_provisional_kb(kb: KnowledgeBase) -> set[str]:

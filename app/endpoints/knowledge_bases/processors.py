@@ -7,24 +7,15 @@ Reduces code duplication and centralizes business logic.
 
 import json
 import math
-from pathlib import Path
 import re
 from typing import Any
 
 from fastapi import HTTPException
 
-from app.endpoints.knowledge_bases import logger
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
-from framework.knowledge.creation_runtime import (
-    assign_kb_to_main_agent,
-    create_kb_instance,
-    process_and_index_kb,
-    register_kb_in_registry,
-)
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.models.enums import AnimationType
-from framework.services import ServiceRegistry
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
@@ -338,81 +329,14 @@ def parse_field_alphas(default_field_alphas: str | None) -> dict[str, float] | N
     return result
 
 
-async def generate_kb_description_if_missing(
-    description: str | None,
-    enable_llm_enrichment: bool,
-    saved_files: list[str],
-    tenant_id: str | None = None,
-) -> str:
-    """
-    Auto-generate KB description if missing and enrichment is enabled.
-
-    Args:
-        description: Current description (may be None/empty)
-        enable_llm_enrichment: Whether LLM enrichment is enabled
-        saved_files: List of file paths for analysis
-
-    Returns:
-        Description (original or generated)
-    """
-    if description and description.strip():
-        return description
-
-    if not enable_llm_enrichment or not saved_files:
-        return description or ""
-
-    try:
-        from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
-        from framework.llm.litellm_service import LiteLLMService
-        from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
-
-        llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-
-        # Sample file names for context
-        file_list_preview = "\n".join([f"- {Path(p).name}" for p in saved_files[:20]])
-
-        prompt = (
-            "You are summarizing a knowledge base composed of uploaded documents.\n"
-            "Write a concise 2-4 sentence description suitable for end-users.\n"
-            "Focus on what kinds of information the KB contains.\n\n"
-            f"Files (sample):\n{file_list_preview}\n\n"
-            "Return only the description."
-        )
-
-        completion = await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_ENRICHMENT_LLM_MODEL,
-            temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-            stream=False,
-            tenant_id=tenant_id,
-            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
-        )
-
-        if completion and hasattr(completion, "choices") and completion.choices:
-            generated = (completion.choices[0].message.content or "").strip()
-            if generated:
-                logger.info(f"Auto-generated KB description: {generated[:100]}...")
-                return generated
-
-    except (ConnectionError, TimeoutError, ValueError) as e:
-        logger.warning(f"Failed to auto-generate KB description: {e}")
-
-    return description or ""
-
-
 __all__ = [
     "validate_kb_config",
     "validate_chunking_parameters",
     "validate_chunking_strategy",
-    "create_kb_instance",
-    "process_and_index_kb",
     "parse_json_field",
     "parse_multi_vector_fields",
     "parse_field_alphas",
     "resolve_overlap_percentage",
     "parse_url_patterns",
     "validate_website_crawl_config",
-    "generate_kb_description_if_missing",
-    "assign_kb_to_main_agent",
-    "register_kb_in_registry",
 ]

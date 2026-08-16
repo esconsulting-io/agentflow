@@ -29,6 +29,7 @@ def test_durable_source_prep_cleans_staging_directory_on_hash_failure(monkeypatc
             [str(source)],
             source_type="file",
             operation_id=uuid.uuid4(),
+            original_filenames=["source.txt"],
             staging_root=staging_root,
         )
 
@@ -44,6 +45,7 @@ def test_durable_source_manifest_uses_canonical_s3_key_normalization(tmp_path: P
         [str(source)],
         source_type="file",
         operation_id=operation_id,
+        original_filenames=["file.txt"],
         staging_root=tmp_path / "staging",
     )
 
@@ -146,6 +148,258 @@ async def test_append_archive_bytes_rejects_invalid_zip() -> None:
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Invalid or unsupported archive"
+
+
+class _BrokenReadFile:
+    """File double whose reads always fail with OSError."""
+
+    def read(self, _size: int = -1) -> bytes:
+        raise OSError("unreadable upload")
+
+    def seek(self, _offset: int) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+async def _call_create_kb_from_files(**overrides):
+    kwargs = {
+        "response": Response(),
+        "files": [UploadFile(file=io.BytesIO(b"plain text"), filename="notes.txt")],
+        "archive": None,
+        "archive_bytes": None,
+        "name": "hardening-kb",
+        "description": "Hardening KB",
+        "tags": "",
+        "group": "Knowledge Bases",
+        "icon": None,
+        "icon_color": None,
+        "animation_type": None,
+        "chunk_size": 1000,
+        "overlap_percentage": 0.15,
+        "chunk_overlap": None,
+        "chunking_strategy": None,
+        "vector_db_type": "pgvector",
+        "enable_llm_enrichment": True,
+        "enrichment_schema": None,
+        "chunk_context_model": None,
+        "reranker_model": None,
+        "multi_vector_fields": None,
+        "kb_metadata": None,
+        "default_title_alpha": None,
+        "default_field_alphas": None,
+        "current_user": authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+        ),
+        "idempotency_key": None,
+    }
+    kwargs.update(overrides)
+    return await create_from_files.create_kb_from_files(**kwargs)
+
+
+def _patch_inline_creation_success(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, object]]:
+    """Stub the flag-off creation chain so an accepted request would succeed."""
+    created: list[dict[str, object]] = []
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(*_args, **_kwargs) -> list[str]:
+        return [str(tmp_path / "saved.txt")]
+
+    def _create_kb_instance(**kwargs) -> SimpleNamespace:
+        created.append(kwargs)
+        return SimpleNamespace(id="00000000-0000-0000-0000-000000000042", name=kwargs["name"], to_dict=lambda: {})
+
+    async def _process_and_index_kb(*_args, **_kwargs) -> dict[str, object]:
+        return {"files_uploaded": 1, "status": "completed"}
+
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)
+    monkeypatch.setattr(create_from_files, "process_and_index_kb", _process_and_index_kb)
+    monkeypatch.setattr(create_from_files, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
+    return created
+
+
+@pytest.mark.asyncio
+async def test_unreadable_zip_in_files_returns_400_and_creates_no_kb(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    created = _patch_inline_creation_success(monkeypatch, tmp_path)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(
+            files=[
+                UploadFile(file=io.BytesIO(b"plain text"), filename="notes.txt"),
+                UploadFile(file=_BrokenReadFile(), filename="broken.zip"),
+            ],
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Failed to read uploaded file 'broken.zip'"
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_unreadable_archive_param_returns_400_and_creates_no_kb(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    created = _patch_inline_creation_success(monkeypatch, tmp_path)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(archive=UploadFile(file=_BrokenReadFile(), filename="archive.zip"))
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Failed to read uploaded archive"
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_explicitly_supplied_empty_archive_returns_400(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    created = _patch_inline_creation_success(monkeypatch, tmp_path)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(archive=UploadFile(file=io.BytesIO(b""), filename="empty.zip"))
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Archive file is empty"
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_empty_zip_in_files_list_returns_400(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    created = _patch_inline_creation_success(monkeypatch, tmp_path)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(
+            files=[
+                UploadFile(file=io.BytesIO(b"plain text"), filename="notes.txt"),
+                UploadFile(file=io.BytesIO(b""), filename="empty.zip"),
+            ],
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Archive file is empty"
+    assert created == []
+
+
+def _queued_operation(operation_id: object) -> dict[str, object]:
+    now = "2026-07-15T12:00:00Z"
+    return {
+        "id": str(operation_id),
+        "name": "hardening-kb",
+        "source_type": "files",
+        "status": "queued",
+        "terminal_intent": None,
+        "attempt": {"id": str(uuid.uuid4()), "number": 1, "stage": "queued", "progress_percent": 5},
+        "allowed_actions": ["cancel"],
+        "safe_error": None,
+        "retention_expires_at": None,
+        "version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+@pytest.mark.asyncio
+async def test_flag_on_create_is_open_to_non_admin_users(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    async def _begin_operation(**kwargs) -> dict[str, object]:
+        return _queued_operation(kwargs["operation_id"])
+
+    # No admin-guard patching: the default fixture principal carries no
+    # tenant-admin scope, so this proves the durable regime accepts any
+    # authenticated user.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+
+    response = await _call_create_kb_from_files(idempotency_key="open-create")
+
+    assert response.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_missing_idempotency_key_rejected_before_files_touch_disk(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(idempotency_key=None)
+
+    assert exc_info.value.status_code == 400
+    assert "Idempotency-Key" in exc_info.value.detail
+    assert not (tmp_path / "uploads").exists()
+
+
+@pytest.mark.asyncio
+async def test_durable_settings_carry_enable_llm_enrichment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    captured: dict[str, object] = {}
+
+    async def _begin_operation(**kwargs) -> dict[str, object]:
+        captured.update(kwargs)
+        return _queued_operation(kwargs["operation_id"])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+
+    response = await _call_create_kb_from_files(enable_llm_enrichment=False, idempotency_key="carry-enrichment")
+
+    assert response.status_code == 202
+    settings = captured["settings"]
+    assert settings["enable_llm_enrichment"] is False
 
 
 @pytest.mark.asyncio
@@ -384,17 +638,17 @@ async def test_create_from_files_returns_pollable_failure_after_durable_staging_
 
     original_prepare = create_from_files._prepare_durable_source_manifests
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
-    monkeypatch.setattr(create_from_files, "require_tenant_admin_principal", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
     monkeypatch.setattr(
         create_from_files,
         "_prepare_durable_source_manifests",
-        lambda saved_files, *, source_type, operation_id: original_prepare(
+        lambda saved_files, *, source_type, operation_id, original_filenames: original_prepare(
             saved_files,
             source_type=source_type,
             operation_id=operation_id,
+            original_filenames=original_filenames,
             staging_root=tmp_path / "staging",
         ),
     )
@@ -499,17 +753,17 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
     compensate = AsyncMock(return_value=_operation("failed_clean"))
     original_prepare = create_from_files._prepare_durable_source_manifests
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
-    monkeypatch.setattr(create_from_files, "require_tenant_admin_principal", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
     monkeypatch.setattr(
         create_from_files,
         "_prepare_durable_source_manifests",
-        lambda saved_files, *, source_type, operation_id: original_prepare(
+        lambda saved_files, *, source_type, operation_id, original_filenames: original_prepare(
             saved_files,
             source_type=source_type,
             operation_id=operation_id,
+            original_filenames=original_filenames,
             staging_root=tmp_path / "staging",
         ),
     )
@@ -559,3 +813,30 @@ async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
     payload = json.loads(response.body)
     assert payload["status"] == "failed_clean"
     compensate.assert_awaited_once_with(str(operation_id), "test")
+
+
+@pytest.mark.asyncio
+async def test_replay_after_publish_returns_name_conflict_not_operation_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decided contract, pinned: once an operation publishes its KB, replaying
+    the same Idempotency-Key hits name validation (400 "already exists") before
+    operation dedupe. Idempotent replay is guaranteed only while the operation
+    is in flight — the retry window the key exists for. If this ever changes,
+    change it deliberately, not by reordering validation as a side effect."""
+    from framework.knowledge import creation
+
+    async def _name_taken(*_args, **kwargs) -> None:
+        raise HTTPException(status_code=400, detail="Knowledge base 'hardening-kb' already exists")
+
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _name_taken)
+    begin = AsyncMock()
+    monkeypatch.setattr(creation, "begin_operation", begin)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_create_kb_from_files(idempotency_key="replay-after-publish")
+
+    assert exc_info.value.status_code == 400
+    assert "already exists" in exc_info.value.detail
+    begin.assert_not_awaited()

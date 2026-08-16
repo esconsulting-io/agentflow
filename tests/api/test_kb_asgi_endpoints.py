@@ -1276,7 +1276,7 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, admin_us
             )
 
         assert response.status_code == 400, response.text
-        _assert_error_detail(response, "No files provided. Upload at least one file or archive.")
+        _assert_error_detail(response, "Archive file is empty")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -1324,14 +1324,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
         saved_filenames.extend([f.filename for f in files])
         return [f"/tmp/{f.filename}" for f in files]
 
-    async def _fake_generate_description_if_missing(
-        description: str,
-        enable_llm_enrichment: bool,
-        saved_files: list[str],
-        tenant_id: str | None = None,
-    ):
-        return description or "Generated test description"
-
     class _FakeCreatedKB:
         def __init__(self):
             self.id = "33333333-3333-3333-3333-333333333333"
@@ -1353,9 +1345,6 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     monkeypatch.setattr(create_from_files_endpoints, "parse_json_field", lambda _v, _f: None)
     monkeypatch.setattr(create_from_files_endpoints, "parse_multi_vector_fields", lambda _v: [])
     monkeypatch.setattr(create_from_files_endpoints, "parse_field_alphas", lambda _v: {})
-    monkeypatch.setattr(
-        create_from_files_endpoints, "generate_kb_description_if_missing", _fake_generate_description_if_missing
-    )
     monkeypatch.setattr(create_from_files_endpoints, "create_kb_instance", lambda **_kwargs: _FakeCreatedKB())
     monkeypatch.setattr(create_from_files_endpoints, "process_and_index_kb", _fake_process_and_index_kb)
     monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)

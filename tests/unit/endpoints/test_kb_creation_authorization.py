@@ -14,7 +14,9 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
 
-_ADMIN_DETAIL = "Tenant admin permission required to create a knowledge base."
+# Owner decision (#1254, supersedes #1269): KB creation is OPEN to all
+# authenticated users. Admin and non-admin principals alike must clear the
+# route and reach config validation with no side effects fired beforehand.
 _POST_AUTH_VALIDATION_DETAIL = "post-auth validation reached"
 
 
@@ -82,18 +84,16 @@ async def test_file_creation_authorizes_before_mode_selection_and_side_effects(
         "/api/v1/knowledge-bases",
         files={"files": ("source.txt", b"source content", "text/plain")},
         data={"name": "authorized-files-kb"},
+        # The durable regime requires an Idempotency-Key before config
+        # validation; supply one so this test still reaches validate_kb_config.
+        headers={"Idempotency-Key": "authz-ordering-test"},
     )
 
-    if is_admin:
-        assert response.status_code == 400
-        assert response.json()["detail"] == _POST_AUTH_VALIDATION_DETAIL
-        mode_selector.assert_called_once_with()
-        validate_config.assert_awaited_once()
-    else:
-        assert response.status_code == 403
-        assert response.json()["detail"] == _ADMIN_DETAIL
-        mode_selector.assert_not_called()
-        validate_config.assert_not_awaited()
+    # Open creation: both admin and non-admin reach post-auth validation.
+    assert response.status_code == 400
+    assert response.json()["detail"] == _POST_AUTH_VALIDATION_DETAIL
+    mode_selector.assert_called_once_with()
+    validate_config.assert_awaited_once()
 
     save_uploaded_files.assert_not_awaited()
     prepare_durable_source_manifests.assert_not_called()
@@ -136,18 +136,12 @@ async def test_url_creation_authorizes_before_mode_selection_and_side_effects(
         },
     )
 
-    if is_admin:
-        assert response.status_code == 400
-        assert response.json()["detail"] == _POST_AUTH_VALIDATION_DETAIL
-        mode_selector.assert_called_once_with()
-        check_url_safety.assert_awaited_once_with("https://docs.example.test")
-        validate_config.assert_awaited_once()
-    else:
-        assert response.status_code == 403
-        assert response.json()["detail"] == _ADMIN_DETAIL
-        mode_selector.assert_not_called()
-        check_url_safety.assert_not_awaited()
-        validate_config.assert_not_awaited()
+    # Open creation: both admin and non-admin reach post-auth validation.
+    assert response.status_code == 400
+    assert response.json()["detail"] == _POST_AUTH_VALIDATION_DETAIL
+    mode_selector.assert_called_once_with()
+    check_url_safety.assert_awaited_once_with("https://docs.example.test")
+    validate_config.assert_awaited_once()
 
     submit_operation.assert_not_awaited()
     create_kb_instance.assert_not_called()
