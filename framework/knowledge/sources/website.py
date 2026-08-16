@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
 import ipaddress
-import logging
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -19,8 +18,14 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+# The bare stdlib module logger never reaches output under the app's logging
+# config (only uvicorn.* loggers get handlers; everything else inherits the
+# root logger's WARNING level and lastResort handler), which made robots.txt
+# compliance unobservable in production. The framework logger owns its own
+# INFO-level structured handler.
+logger = get_logger()
 
 # Hard cap for request pacing. robots.txt Crawl-delay clamps to this, and the
 # KB endpoints validate user-configured crawl delays against the same value.
@@ -394,12 +399,10 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         logger.info(
             "Website crawl completed",
-            extra={
-                "event": "knowledge.website.crawl_summary",
-                "data": {
-                    "crawl_errors": len(self.crawl_errors),
-                    "extracted_pages": len(crawled_content),
-                },
+            event="knowledge.website.crawl_summary",
+            data={
+                "crawl_errors": len(self.crawl_errors),
+                "extracted_pages": len(crawled_content),
             },
         )
 

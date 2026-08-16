@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from framework.knowledge.chunking import get_document_type_config
+from framework.knowledge.sources import website
 from framework.knowledge.sources.website import (
     MAX_CRAWL_DELAY_SECONDS,
     WebsiteIngestionError,
@@ -91,6 +94,41 @@ async def test_robots_disallowed_seed_fails_loudly(monkeypatch: pytest.MonkeyPat
         await _source()._crawl_website()
 
     assert [url for url in calls if not url.endswith("/robots.txt")] == []
+
+
+class _CaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@pytest.mark.asyncio
+async def test_robots_fetch_outcome_reaches_log_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """robots.txt compliance must be observable: the fetch-outcome INFO record has to
+    reach the framework logger's own handlers. A bare ``logging.getLogger(__name__)``
+    module logger fails this — under the app's logging config only ``uvicorn.*``
+    loggers get handlers, so the module logger inherits the root WARNING level and
+    its INFO records are dropped before any handler sees them."""
+    calls: list[str] = []
+    _stub_fetch(monkeypatch, None, calls)
+
+    emitting_logger = website.logger.logger  # stdlib logger owned by the framework EnhancedLogger
+    capture = _CaptureHandler()
+    emitting_logger.addHandler(capture)
+    try:
+        await _source()._crawl_website()
+    finally:
+        emitting_logger.removeHandler(capture)
+
+    robots_records = [r for r in capture.records if "robots.txt" in r.getMessage()]
+    assert robots_records, "robots.txt fetch outcome never reached the log stream"
+    assert robots_records[0].levelno == logging.INFO
+    # The logger must surface INFO through its own handlers; nothing upstream would.
+    assert emitting_logger.isEnabledFor(logging.INFO)
+    assert [h for h in emitting_logger.handlers if h is not capture]
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,4 @@
 from collections.abc import AsyncGenerator
-import logging
 
 import aiohttp
 from aiohttp import TCPConnector
@@ -14,8 +13,11 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+# Framework logger: the bare stdlib module logger has no handler under the
+# app's logging config, so its records never reach output.
+logger = get_logger()
 
 
 class UrlKnowledgeSource(BaseKnowledgeSource):
