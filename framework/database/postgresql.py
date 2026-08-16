@@ -4572,10 +4572,24 @@ class PostgreSQLDatabase(
                 if not row:
                     return None
 
+                now = utc_now_naive()
                 row_kind = typing_cast(str, row.kind)
                 if row_kind == "core" or kind == "core":
                     final_kind = kind if kind is not None else row_kind
                     if final_kind == "core":
+                        final_content = content if content is not None else row.content
+                        key = (typing_cast(str, row.scope), row.agent_id, final_content)
+                        duplicate = (
+                            await self._find_core_memory_duplicates(
+                                session,
+                                owner_user_id,
+                                [key],
+                                excluded_ids=frozenset({str(row.id)}),
+                            )
+                        ).get(key)
+                        if duplicate is not None:
+                            duplicate.deleted_at = now
+                            duplicate.updated_at = now
                         await self._validate_core_memory_scope_budget(
                             session,
                             owner_user_id,
@@ -4583,7 +4597,7 @@ class PostgreSQLDatabase(
                             agent_id=row.agent_id,
                             max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
                             replacing_memory_id=str(row.id),
-                            replacement_content=content if content is not None else row.content,
+                            replacement_content=final_content,
                         )
 
                 if content is not None:
@@ -4594,7 +4608,7 @@ class PostgreSQLDatabase(
                     row.source_conversation_id = source_conversation_id
                 if set_valid_until:
                     row.valid_until = valid_until
-                row.updated_at = utc_now_naive()
+                row.updated_at = now
                 await session.flush()
                 if content is not None or kind is not None:
                     await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
@@ -4758,10 +4772,25 @@ class PostgreSQLDatabase(
                     for operation in operations
                     if operation.action == "add" and operation.kind == "core" and operation.content is not None
                 ]
+                core_updates = []
+                for operation in operations:
+                    if operation.action != "update" or operation.id is None:
+                        continue
+                    row = existing_by_id.get(operation.id)
+                    if row is None:
+                        continue
+                    final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
+                    if final_kind == "core":
+                        final_content = operation.content if operation.content is not None else row.content
+                        core_updates.append((row.scope, row.agent_id, final_content))
+                if len(core_updates) != len(set(core_updates)):
+                    raise ValueError("multiple core updates would produce identical memory rows")
+                if set(core_adds).intersection(core_updates):
+                    raise ValueError("core add and update would produce identical memory rows")
                 core_duplicates = await self._find_core_memory_duplicates(
                     session,
                     owner_user_id,
-                    core_adds,
+                    [*core_adds, *core_updates],
                     excluded_ids=frozenset(touched_ids),
                 )
                 now = utc_now_naive()
@@ -4828,6 +4857,14 @@ class PostgreSQLDatabase(
                             if operation.content_embedding is not None:
                                 embedding_writes.append((row, operation.content_embedding))
                             continue
+                        final_kind = operation.kind if operation.kind is not None else typing_cast(str, row.kind)
+                        if final_kind == "core":
+                            final_content = operation.content if operation.content is not None else row.content
+                            key = (row.scope, row.agent_id, final_content)
+                            duplicate = core_duplicates.get(key)
+                            if duplicate is not None:
+                                duplicate.deleted_at = now
+                                duplicate.updated_at = now
                         if operation.content is not None:
                             row.content = operation.content
                         if operation.kind is not None:

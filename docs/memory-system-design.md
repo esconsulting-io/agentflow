@@ -152,7 +152,7 @@ Initial work should focus on deterministic hygiene:
 
 - Reject empty or obviously malformed memories.
 - Preserve one canonical record when the same memory is re-saved through an
-  exact or near-exact normalized match.
+  exact same-content match.
 - Refresh recency and provenance instead of creating unbounded copies.
 - Keep deleted rows out of active retrieval and prompt injection.
 - Keep a changed fact as a new state transition rather than pretending it is a
@@ -328,6 +328,11 @@ The initial deterministic slice is implemented:
   and kind. The database transaction preserves the existing row ID, refreshes
   `updated_at`, and records a new source conversation when one is supplied.
   The same rule applies to single-row writes and memory batches.
+- Exact same-content core updates coalesce within the same owner, scope, and
+  agent. The explicitly updated row remains canonical and the pre-existing
+  duplicate is soft-deleted in the same transaction. A batch rejects multiple
+  explicit core updates that would converge to the same key rather than
+  guessing which row's provenance should win.
 - Core and archival dedup never cross user/agent scope boundaries. No content
   normalization or new semantic threshold was introduced for core rows.
 - Whitespace-only archival recall queries are trimmed before reaching the FTS
@@ -340,9 +345,6 @@ The initial deterministic slice is implemented:
 The remaining lifecycle gaps are deliberate and visible:
 
 - Existing duplicate rows are not backfilled or merged.
-- Updating one row to content that already exists in another row does not yet
-  coalesce the two rows. Retaining stable IDs and choosing which provenance to
-  preserve needs a separate decision.
 - Archival near-duplicate detection still uses the existing conservative
   similarity probe and has a non-atomic probe/write race. It is not a
   contradiction resolver.

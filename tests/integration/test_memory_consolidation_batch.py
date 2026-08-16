@@ -222,6 +222,76 @@ async def test_core_budget_rejects_an_update_without_partial_write(memory_case: 
     assert unchanged.content == "x"
 
 
+async def test_single_core_update_retires_exact_duplicate(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    seeded = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(action="add", kind="core", content="old preference"),
+            MemoryMutationData(action="add", kind="core", content="new preference"),
+        ],
+    )
+    target, duplicate = seeded
+
+    updated = await database.update_memory(user_id, target.id, content=duplicate.content)
+
+    assert updated is not None
+    assert updated.id == target.id
+    assert updated.content == duplicate.content
+    assert await database.get_memory(user_id, duplicate.id) is None
+    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert [(row.id, row.content) for row in rows] == [(target.id, "new preference")]
+
+
+async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    seeded = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(action="add", kind="core", content="old preference"),
+            MemoryMutationData(action="add", kind="core", content="new preference"),
+        ],
+    )
+    target, duplicate = seeded
+
+    results = await database.apply_memory_operations(
+        user_id,
+        [MemoryMutationData(action="update", id=target.id, kind="core", content=duplicate.content)],
+    )
+
+    assert [row.id for row in results] == [target.id]
+    assert await database.get_memory(user_id, duplicate.id) is None
+    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert [(row.id, row.content) for row in rows] == [(target.id, "new preference")]
+
+
+async def test_batch_rejects_converging_core_updates_without_partial_write(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    seeded = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(action="add", kind="core", content="first preference"),
+            MemoryMutationData(action="add", kind="core", content="second preference"),
+        ],
+    )
+    first, second = seeded
+
+    with pytest.raises(ValueError, match="multiple core updates"):
+        await database.apply_memory_operations(
+            user_id,
+            [
+                MemoryMutationData(action="update", id=first.id, kind="core", content="same preference"),
+                MemoryMutationData(action="update", id=second.id, kind="core", content="same preference"),
+            ],
+        )
+
+    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert {row.content for row in rows} == {"first preference", "second preference"}
+
+
 async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     memory_case: MemoryTestCase,
 ) -> None:
