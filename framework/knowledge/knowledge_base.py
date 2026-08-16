@@ -1175,39 +1175,6 @@ class KnowledgeBase:
             if Path(local_path).exists():
                 os.remove(local_path)
 
-    async def refresh_from_s3(self, *, force_reprocess: bool = False) -> dict[str, Any]:
-        """Refresh KB by processing all files from S3 incrementally."""
-        if not self._db_backed or not self._s3_prefix:
-            return {"status": "error", "message": "KB is not database-backed"}
-
-        tenant = get_current_tenant()
-        if not tenant:
-            return {"status": "error", "message": "Tenant context not available for S3 access"}
-        s3_service = get_s3_service(tenant)
-
-        files = await s3_service.list_kb_files(self._id)
-
-        results = {
-            "added": 0,
-            "updated": 0,
-            "skipped": 0,
-            "errors": 0,
-            "total_chunks": 0,
-        }
-
-        for file_meta in files:
-            s3_key = file_meta["key"]
-            result = await self.process_file_incrementally(s3_key, force_reprocess=force_reprocess)
-
-            status = result.get("status")
-            if status in results:
-                results[status] += 1
-
-            if result.get("chunk_count"):
-                results["total_chunks"] += result["chunk_count"]
-
-        return results
-
     async def add_content(
         self,
         path: str | None = None,

@@ -30,6 +30,7 @@ from app.endpoints.knowledge_bases.processors import (
     process_and_index_kb,
     register_kb_in_registry,
     resolve_overlap_percentage,
+    validate_kb_animation_type_request,
     validate_kb_config,
     validate_kb_icon_request,
 )
@@ -358,6 +359,7 @@ async def create_kb_from_files(
 
         # Parse cheap request-shape fields before any database-backed validation.
         validate_kb_icon_request(icon)
+        validate_kb_animation_type_request(animation_type)
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
         kb_meta = parse_json_field(kb_metadata, "kb_metadata")
         parsed_enrichment_schema = (

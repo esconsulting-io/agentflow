@@ -67,18 +67,6 @@ def _strict_job_uuid(job: dict[str, Any]) -> UUID:
         ) from exc
 
 
-async def _authorized_refresh_kb(
-    kb_id: str,
-    current_user: AuthenticatedPrincipal,
-    *,
-    write: bool,
-) -> Any:
-    # Preserve the KB authorization error verbatim.  A missing or inaccessible
-    # KB is distinct from a missing refresh job and must not be reported as the
-    # latter to clients.
-    return await get_authorized_kb_from_database(kb_id, current_user, write=write)
-
-
 def _validated_refresh_job(job: dict[str, Any], *, kb_id: str, tenant_id: str) -> dict[str, Any]:
     try:
         metadata = parse_job_metadata(job)
@@ -197,18 +185,20 @@ async def _refresh_response(job: dict[str, Any], *, kb_id: str) -> KnowledgeBase
 )
 async def refresh_knowledge_base(
     id: Annotated[UUID, Path(description="Knowledge base ID")],
-    force: bool = Query(False, description="Reprocess all source documents even when file hashes match."),
+    force: bool = Query(False, description="Accepted for API compatibility; a refresh always recrawls the source."),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return a queued job; poll the sibling status route until terminal."""
     kb_id = str(id)
-    kb = await _authorized_refresh_kb(kb_id, current_user, write=True)
+    # Preserve the KB authorization error verbatim. A missing or inaccessible
+    # KB is distinct from a missing refresh job and must not be reported as
+    # the latter to clients.
+    kb = await get_authorized_kb_from_database(kb_id, current_user, write=True)
     try:
         submission = await submit_refresh_job(
             kb=kb,
             user_id=current_user.user_id,
             tenant_id=current_user.tenant_name,
-            force=force,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -242,7 +232,7 @@ async def get_knowledge_base_refresh_status(
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
     kb_id = str(id)
-    kb = await _authorized_refresh_kb(kb_id, current_user, write=False)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, write=False)
     job = await get_status(str(job_id))
     if job is None:
         raise HTTPException(
@@ -276,7 +266,7 @@ async def refresh_single_document(
             detail="Single document refresh only supported for PGVector knowledge bases",
         )
 
-    if not (hasattr(kb, "_db_backed") and kb._db_backed):
+    if not kb._db_backed:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Knowledge base is not database-backed")
 
     doc_info = await kb.vector_db.get_document_info(document_id)

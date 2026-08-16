@@ -1,8 +1,10 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from botocore.exceptions import ClientError
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints.knowledge_bases import files as files_endpoint, filter as filter_endpoint
@@ -37,9 +39,11 @@ class _FakeVectorDB:
 
 
 class _FakeKB:
-    _initialized = True
+    id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     vector_db_type = "pgvector"
+    source_type = "file"
     source_paths: list[str] = []
+    _initialized = True
     vector_db = _FakeVectorDB()
 
 
@@ -59,10 +63,11 @@ class _FakeVectorDBWithoutS3Key:
 
 
 class _FakeKBWithoutS3Key:
-    _initialized = True
+    id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     vector_db_type = "pgvector"
     source_type = "website"
     source_paths: list[str] = []
+    _initialized = True
     vector_db = _FakeVectorDBWithoutS3Key()
 
 
@@ -87,10 +92,11 @@ class _FakeWebsiteVectorDB:
 
 
 class _FakeWebsiteKB:
-    _initialized = True
+    id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     vector_db_type = "pgvector"
     source_type = "website"
     source_paths: list[str] = []
+    _initialized = True
     vector_db = _FakeWebsiteVectorDB()
 
 
@@ -112,10 +118,11 @@ class _FakeWebsiteVectorDBWithoutSourceFile:
 
 
 class _FakeWebsiteKBWithoutSourceFile:
-    _initialized = True
+    id = "d4e5f6a7-b8c9-0123-defa-345678901234"
     vector_db_type = "pgvector"
     source_type = "website"
     source_paths: list[str] = []
+    _initialized = True
     vector_db = _FakeWebsiteVectorDBWithoutSourceFile()
 
 
@@ -146,10 +153,11 @@ def _pgvector_kb(documents: list[dict]):
     vector_db = _StaticVectorDB(documents)
     return (
         SimpleNamespace(
-            _initialized=True,
+            id="d4e5f6a7-b8c9-0123-defa-345678901234",
             vector_db_type="pgvector",
             source_type="file",
             source_paths=[],
+            _initialized=True,
             vector_db=vector_db,
         ),
         vector_db,
@@ -268,6 +276,30 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
             "media_type": "text/markdown",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_connects_uninitialized_kb_without_loading_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb, _vector_db = _pgvector_kb([])
+    kb._initialized = False
+    kb.initialize = AsyncMock()
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+        return kb
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
+
+    assert (
+        await files_endpoint.list_kb_files(
+            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            current_user=_auth_user(),
+        )
+        == []
+    )
+    kb.initialize.assert_awaited_once_with(load_source=False)
 
 
 @pytest.mark.asyncio
@@ -501,3 +533,22 @@ async def test_list_kb_files_normalizes_url_only_document_before_deriving_metada
     assert response[0]["media_type"] == "text/plain"
     assert response[0]["source_type"] == "website"
     assert "viewer_locator" in response[0]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_rejects_non_pgvector_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = SimpleNamespace(vector_db_type="faiss", source_paths=["uploads/own.txt"])
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> SimpleNamespace:
+        return kb
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+
+    with pytest.raises(HTTPException) as exc:
+        await files_endpoint.list_kb_files(
+            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            current_user=_auth_user(),
+        )
+
+    assert exc.value.status_code == 500
+    assert "unsupported vector_db_type 'faiss'" in exc.value.detail

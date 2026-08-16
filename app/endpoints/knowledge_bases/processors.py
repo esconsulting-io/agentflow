@@ -23,6 +23,7 @@ from framework.knowledge.creation_runtime import (
 )
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
+from framework.models.enums import AnimationType
 from framework.services import ServiceRegistry
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
@@ -59,6 +60,25 @@ def validate_kb_icon_request(icon: str | None) -> None:
     """Reject unsupported KB icon keys before any create-side effects."""
     try:
         validate_kb_icon(icon)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
+def validate_kb_animation_type(value: str | None) -> str | None:
+    """Return the canonical animation type, rejecting values outside ``AnimationType``."""
+    if value is None:
+        return None
+    try:
+        return AnimationType(value).value
+    except ValueError as e:
+        supported = ", ".join(sorted(member.value for member in AnimationType))
+        raise ValueError(f"animation_type must be one of: {supported}; got {value!r}") from e
+
+
+def validate_kb_animation_type_request(animation_type: str | None) -> None:
+    """Reject unsupported KB animation types before any create-side effects."""
+    try:
+        validate_kb_animation_type(animation_type)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 

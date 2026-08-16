@@ -196,7 +196,6 @@ async def submit_refresh_job(
     kb: KnowledgeBase,
     user_id: str,
     tenant_id: str,
-    force: bool,
 ) -> RefreshJobSubmission:
     """Create or deduplicate a durable refresh job for one authorized KB."""
     kb_id = _canonical_uuid(str(kb.id), field_name="knowledge-base ID")
@@ -209,7 +208,7 @@ async def submit_refresh_job(
     job_id = str(uuid.uuid4())
     metadata = JobMetadata(
         operation=KB_REFRESH_OPERATION,
-        config={"kb_id": kb_id, "force": force},
+        config={"kb_id": kb_id},
         tenant_id=tenant_id,
         idempotency_key=idempotency_key,
     )
@@ -233,7 +232,7 @@ async def submit_refresh_job(
             session,
             job_id=job_id,
             user_id=user_id,
-            items=[{"kb_id": kb_id, "force": force}],
+            items=[{"kb_id": kb_id}],
             metadata=metadata,
         )
         await session.commit()
@@ -398,13 +397,9 @@ async def process_kb_refresh_job(
 
         await kb.initialize(load_source=False)
         had_existing_index = (await kb.vector_db.document_count()) > 0
-        force = request_payload.get("force")
-        if not isinstance(force, bool):
-            raise ValueError("Refresh job has an invalid force flag")
         await _persist_website_status(kb, status="processing")
-        # A refresh is always a recrawl. The flag remains strict job metadata,
-        # but passing False would let a cache-valid KB skip the website source
-        # entirely and incorrectly terminalize the submitted refresh as empty.
+        # A refresh is always a full recrawl; a cache-valid KB would otherwise
+        # skip the website source and terminalize the refresh as empty.
         result = await _refresh_website(kb, force_rebuild=True)
         index_built = True
         finalization_marker = await _prepare_refresh_finalization(kb, job_id=job_id, result=result)

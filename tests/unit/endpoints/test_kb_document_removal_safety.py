@@ -168,6 +168,59 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
 
 
 @pytest.mark.asyncio
+async def test_multipart_append_rejects_disallowed_extension_before_staging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    kb = _FailingAppendKB()
+    monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+
+    with pytest.raises(HTTPException) as exc:
+        await update_module.update_kb_files(
+            id="kb-a",
+            action="append",
+            files=[UploadFile(file=io.BytesIO(b"MZ binary payload"), filename="payload.exe")],
+            remove_filenames=None,
+            current_user=_principal(),
+        )
+
+    assert exc.value.status_code == 415
+    assert "'.exe' not supported" in exc.value.detail
+    assert not (tmp_path / "uploads").exists()
+    kb.add_content.assert_not_awaited()
+    kb.get_stats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_multipart_append_rejects_oversized_upload_before_staging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    kb = _FailingReplaceKB()
+    monkeypatch.setattr(update_module, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
+
+    from framework.utils import file_utils
+
+    monkeypatch.setattr(file_utils, "MAX_FILE_SIZE", 8)
+
+    with pytest.raises(HTTPException) as exc:
+        await update_module.update_kb_files(
+            id="kb-a",
+            action="replace",
+            files=[UploadFile(file=io.BytesIO(b"more than eight bytes"), filename="big.txt")],
+            remove_filenames=None,
+            current_user=_principal(),
+        )
+
+    assert exc.value.status_code == 413
+    assert not (tmp_path / "uploads").exists()
+    kb.replace_files.assert_not_awaited()
+    kb.get_stats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_save_uploaded_files_only_stages_local_files(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,

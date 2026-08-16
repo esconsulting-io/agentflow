@@ -15,6 +15,7 @@ from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CRAWL_DEPTH,
     MAX_KB_CRAWL_PAGES,
     MIN_KB_CHUNK_SIZE,
+    validate_kb_animation_type,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -228,6 +229,11 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     def _icon_is_canonical(cls, value: str | None) -> str | None:
         return validate_kb_icon(value)
 
+    @field_validator("animation_type", mode="after")
+    @classmethod
+    def _animation_type_is_supported(cls, value: str | None) -> str | None:
+        return validate_kb_animation_type(value)
+
     @field_validator("include_patterns", "exclude_patterns", mode="after")
     @classmethod
     def _strip_pattern_list(cls, value: list[str] | None) -> list[str] | None:
@@ -286,42 +292,23 @@ async def update_knowledge_base(
     sent = body.model_fields_set
     updated_fields: list[str] = []
 
-    if body.description is not None:
-        kb.description = body.description
-        updated_fields.append("description")
-    if body.tags is not None:
-        kb.tags = body.tags
-        updated_fields.append("tags")
-    if body.group is not None:
-        kb.group = body.group
-        updated_fields.append("group")
-    if body.icon is not None:
-        kb.icon = body.icon
-        updated_fields.append("icon")
-    if body.icon_color is not None:
-        kb.icon_color = body.icon_color
-        updated_fields.append("icon_color")
-    if body.animation_type is not None:
-        try:
-            kb.animation_type = body.animation_type
-            updated_fields.append("animation_type")
-        except (TypeError, ValueError) as e:
-            logger.warning(f"Invalid animation_type for KB '{id}': {e}")
+    for field in ("description", "tags", "group", "icon", "icon_color", "animation_type"):
+        value = getattr(body, field)
+        if value is not None:
+            setattr(kb, field, value)
+            updated_fields.append(field)
     # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
     # They are passed to kb.search() method, not stored on the KB instance
-    indexing_settings_changed = False
     changed_indexing_settings: set[str] = set()
     # ``chunk_size`` sent as null means "switch to auto sizing", so this field
     # keys off ``model_fields_set`` instead of the is-not-None pattern.
     if "chunk_size" in sent:
         if kb.chunk_size != body.chunk_size:
-            indexing_settings_changed = True
             changed_indexing_settings.add("chunk_size")
         kb.chunk_size = body.chunk_size
         updated_fields.append("chunk_size")
     if body.overlap_percentage is not None:
         if kb.overlap_percentage != body.overlap_percentage:
-            indexing_settings_changed = True
             changed_indexing_settings.add("overlap_percentage")
         kb.overlap_percentage = body.overlap_percentage
         updated_fields.append("overlap_percentage")
@@ -336,7 +323,6 @@ async def update_knowledge_base(
     }
     if website_fields & sent:
         website_config = dict((kb.source_config or {}).get("website") or {})
-        website_settings_changed = False
         changed_refresh_settings: set[str] = set()
 
         if body.website_url is not None:
@@ -349,55 +335,32 @@ async def update_knowledge_base(
             # Storage still uses safe_url unchanged.
             current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
             same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
-            website_settings_changed = kb.source_type != "website" or not same_url
-            if website_settings_changed:
+            if kb.source_type != "website" or not same_url:
                 changed_refresh_settings.add("website_url")
             kb.source_type = "website"
             kb.source_paths = [safe_url]
             updated_fields.append("website_url")
 
-        if body.max_crawl_depth is not None:
-            website_settings_changed = (
-                website_settings_changed or website_config.get("max_crawl_depth") != body.max_crawl_depth
-            )
-            if website_config.get("max_crawl_depth") != body.max_crawl_depth:
-                changed_refresh_settings.add("max_crawl_depth")
-            website_config["max_crawl_depth"] = body.max_crawl_depth
-            updated_fields.append("max_crawl_depth")
-        if body.max_crawl_pages is not None:
-            website_settings_changed = (
-                website_settings_changed or website_config.get("max_crawl_pages") != body.max_crawl_pages
-            )
-            if website_config.get("max_crawl_pages") != body.max_crawl_pages:
-                changed_refresh_settings.add("max_crawl_pages")
-            website_config["max_crawl_pages"] = body.max_crawl_pages
-            updated_fields.append("max_crawl_pages")
-        if body.crawl_delay is not None:
-            website_settings_changed = website_settings_changed or website_config.get("crawl_delay") != body.crawl_delay
-            if website_config.get("crawl_delay") != body.crawl_delay:
-                changed_refresh_settings.add("crawl_delay")
-            website_config["crawl_delay"] = body.crawl_delay
-            updated_fields.append("crawl_delay")
+        for field in ("max_crawl_depth", "max_crawl_pages", "crawl_delay"):
+            value = getattr(body, field)
+            if value is not None:
+                if website_config.get(field) != value:
+                    changed_refresh_settings.add(field)
+                website_config[field] = value
+                updated_fields.append(field)
         # Pattern lists clear when sent as ``null`` or ``[]`` — match the
         # old ``_coerce_pattern_list(None) -> []`` semantic. Use
         # ``model_fields_set`` so ``null`` is "send empty" and an
         # entirely missing key is "leave unchanged".
-        if "include_patterns" in sent:
-            value = body.include_patterns or []
-            website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
-            if website_config.get("include_patterns") != value:
-                changed_refresh_settings.add("include_patterns")
-            website_config["include_patterns"] = value
-            updated_fields.append("include_patterns")
-        if "exclude_patterns" in sent:
-            value = body.exclude_patterns or []
-            website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
-            if website_config.get("exclude_patterns") != value:
-                changed_refresh_settings.add("exclude_patterns")
-            website_config["exclude_patterns"] = value
-            updated_fields.append("exclude_patterns")
+        for field in ("include_patterns", "exclude_patterns"):
+            if field in sent:
+                value = getattr(body, field) or []
+                if website_config.get(field) != value:
+                    changed_refresh_settings.add(field)
+                website_config[field] = value
+                updated_fields.append(field)
 
-        if website_settings_changed:
+        if changed_refresh_settings:
             website_config["needs_refresh"] = True
             website_config["refresh_required_settings"] = sorted(
                 set(website_config.get("refresh_required_settings") or []) | changed_refresh_settings
@@ -405,10 +368,10 @@ async def update_knowledge_base(
 
         kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
-    if indexing_settings_changed:
+    if changed_indexing_settings:
         source_config = dict(kb.source_config or {})
         source_config["needs_reindex"] = True
-        if getattr(kb, "source_type", None) == "website":
+        if kb.source_type == "website":
             website_config = dict(source_config.get("website") or {})
             website_config["needs_refresh"] = True
             changed_settings = set(website_config.get("refresh_required_settings") or [])
@@ -418,18 +381,18 @@ async def update_knowledge_base(
         kb.source_config = source_config
 
     kb.updated_at = utc_now_naive()
-    if not getattr(kb, "_tenant", None):
+    # System-KB rows are seeded without a tenant in their config (see
+    # framework/knowledge/system_kbs.py), so an admin edit must backfill it
+    # here or save_to_database cannot resolve the tenant S3 bucket.
+    if not kb._tenant:
         kb._tenant = current_user.tenant_name
 
-    # Save changes to database (critical - this was missing!)
     if updated_fields:
         await kb.save_to_database()
         # Catalog-visible fields (description, icon, ...) may have changed,
         # so the rendered `<available_knowledge_bases>` block is stale.
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
         logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
-
-    # No manifest persistence (database is the source of truth)
 
     result = {
         "message": f"Knowledge base '{id}' updated successfully",
@@ -439,7 +402,7 @@ async def update_knowledge_base(
         "updated_fields": updated_fields,
         "configuration": kb.to_dict(),
     }
-    if getattr(kb, "source_type", None) == "website":
+    if kb.source_type == "website":
         result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
     result["requires_reindex"] = bool((kb.source_config or {}).get("needs_reindex"))
     logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
@@ -460,8 +423,9 @@ async def update_kb_files(
     if action in ("append", "replace"):
         if not files:
             raise HTTPException(status_code=400, detail="files must contain at least one upload for append/replace.")
-        from framework.utils.file_utils import save_uploaded_files
+        from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
 
+        await validate_uploaded_files(files)
         saved = await save_uploaded_files(files, kb.name)
         new_paths.extend(saved)
     elif action == "remove":
