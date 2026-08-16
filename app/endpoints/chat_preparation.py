@@ -2,7 +2,7 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
@@ -1316,6 +1316,7 @@ async def _prepare_agent_chat_run(
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
     preflight_started_at: float | None = None,
+    preflight_timings_ms: Mapping[str, float] | None = None,
     eval_fixture_set: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
@@ -1355,6 +1356,12 @@ async def _prepare_agent_chat_run(
         # Endpoint receipt -> preparation start: dedup lock, auth, conversation
         # resolution, replay check, and turn-serialization guard.
         record_preparation_timing("endpoint_preflight", preflight_started_at)
+    # The endpoint measured each serial step inside that total. Carrying them
+    # here rather than emitting a parallel metric family means they ride the
+    # existing latency-stage pipeline and show up beside the total they sum to.
+    # Steps that did not run for this request are absent, not zero.
+    for step_name, duration_ms in (preflight_timings_ms or {}).items():
+        preparation_timings_ms[f"preflight.{step_name}"] = duration_ms
 
     async def timed_preparation_step(name: str, awaitable):
         step_start = time.perf_counter()

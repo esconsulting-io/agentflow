@@ -342,12 +342,12 @@ def test_make_call_declares_framework_async_control() -> None:
     assert "root_call_id" not in schema["properties"]
     assert schema["properties"]["phone_number"]["pattern"] == call_tools.E164_PHONE_PATTERN
     assert schema["properties"]["objective"]["maxLength"] == call_tools.MAX_CALL_OBJECTIVE_CHARS
-    context_schema = next(
-        branch for branch in schema["properties"]["context"]["anyOf"] if branch.get("type") == "string"
-    )
-    first_message_schema = next(
-        branch for branch in schema["properties"]["first_message"]["anyOf"] if branch.get("type") == "string"
-    )
+    # Optional strings are emitted as ``type: ["string", "null"]`` with their
+    # bounds on the same object, not as ``anyOf`` branches.
+    context_schema = schema["properties"]["context"]
+    first_message_schema = schema["properties"]["first_message"]
+    assert "string" in context_schema["type"]
+    assert "string" in first_message_schema["type"]
     assert context_schema["maxLength"] == call_tools.MAX_CALL_CONTEXT_CHARS
     assert first_message_schema["maxLength"] == call_tools.MAX_CALL_FIRST_MESSAGE_CHARS
 

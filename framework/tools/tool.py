@@ -62,6 +62,7 @@ from framework.services.executable_approval import (
 )
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
+    compact_tool_schema,
     create_model_from_openai_schema,
     create_model_from_signature,
     get_parameter_schema_clean,
@@ -919,7 +920,7 @@ class Tool(Executable):
         required = base_schema.get("required")
         if isinstance(required, list):
             base_schema["required"] = [r for r in required if r != "blocking"]
-        return base_schema
+        return compact_tool_schema(base_schema)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:

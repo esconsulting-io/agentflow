@@ -83,9 +83,11 @@ async def test_read_conversation_schema_exposes_bounds():
     schema = rc.read_conversation.get().input_schema_openai
     assert schema["properties"]["target_conversation_id"]["maxLength"] == rc._MAX_CONVERSATION_ID_CHARS
     assert schema["properties"]["limit"]["maximum"] == rc._MAX_LIMIT
+    # Optional int is emitted as ``type: ["integer", "null"]`` with its bound
+    # on the same object, not as an ``anyOf`` branch.
     from_seq_schema = schema["properties"]["from_seq"]
-    integer_branch = next(branch for branch in from_seq_schema["anyOf"] if branch.get("type") == "integer")
-    assert integer_branch["minimum"] == 0
+    assert "integer" in from_seq_schema["type"]
+    assert from_seq_schema["minimum"] == 0
 
 
 async def test_missing_user_id_raises():

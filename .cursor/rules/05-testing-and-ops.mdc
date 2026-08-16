@@ -123,6 +123,20 @@ Before claiming a behaviour is covered, **break it on purpose and watch the test
 Mutate the *contract*, not the syntax: revert the guard, widen a cache key, drop a filter, remove an invalidation
 hook, skip a pop. One mutation per behaviour, so a failure names the gap.
 
+`scripts/mutation_gate.py` automates this for a curated catalog of high-value behaviours, so the
+requirement above is measurable rather than per-author discipline. It checks the suite is green first (a
+red suite makes every mutation look caught), restores each file byte-identically, and exits with the
+number of survivors:
+
+```bash
+uv run python scripts/mutation_gate.py            # whole catalog (~15 min)
+uv run python scripts/mutation_gate.py --id M4    # one behaviour, while iterating
+uv run python scripts/mutation_gate.py --list     # what is covered and why it matters
+```
+
+Add a mutation whenever you land a behaviour whose loss would be silent. The catalog is the list of
+regressions we have decided must never ship green.
+
 ### Ways A Passing Test Covers Nothing
 
 - **Stubbing the layer under test.** Monkeypatching the function whose query, SQL, or payload is the thing that
@@ -147,6 +161,32 @@ hook, skip a pop. One mutation per behaviour, so a failure names the gap.
   and records nothing — and `assert any(... in caplog.records)` then passes whether or not the line is ever logged.
   Name the logger: `caplog.at_level("WARNING", logger="framework.knowledge.base")`, which is what every existing
   caplog test here does. Either way, break the log call once and watch the assertion fail.
+
+### Non-Functional Regressions Need Tests Too
+
+Every rule above is about correctness: values, events, persisted state, exact errors. A whole class of
+production regression here produces **correct output** and is therefore invisible to all of them — the
+answer is right, it just took four seconds longer, or the telemetry that would have told you stopped
+being written.
+
+The mutation catalog in `scripts/mutation_gate.py` is authoritative. Every
+listed mutation must be caught by executed tests; a mutation that survives is a
+coverage defect, not a reason to weaken the gate.
+
+So when a change exists to make something faster, cheaper, or observable, the test must assert the
+property that motivated it — not merely that the code still returns the right answer:
+
+- **Assert the setting reaches the real object**, not a monkeypatched probe. `_http2_available` was
+  stubbed by every HTTP/2 test, so forcing it to `False` broke nothing. Read the negotiated value off
+  the constructed client instead.
+- **Assert the metric's shape and its guards.** A "record once per run" rule needs a test that calls it
+  twice. A prefix that keeps two stage families apart needs a test with both families present.
+- **Assert the wiring at its origin.** A test that calls the middle of a chain with an explicit argument
+  proves the middle works and pins nothing about the caller that supplies it. `M7` survived for exactly
+  this reason: the forwarding was covered, the binding was not. Wiring from an HTTP handler down to a
+  metric is integration-tier; a unit test cannot stand in for it.
+- **Never assert wall-clock durations.** Assert the mechanism — pool config, cache-control marker, effort
+  value, the presence and identity of a stamp — not elapsed time. See the wall-clock prohibition above.
 
 ### When A Mutation Survives, Ask Which Bug It Is
 

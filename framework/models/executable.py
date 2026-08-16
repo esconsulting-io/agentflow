@@ -7,7 +7,7 @@ LLM features and retry logic handled by dedicated modules.
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -38,6 +38,7 @@ from framework.services.execution_contract import (
     validate_terminal_outcome_status,
 )
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
@@ -223,6 +224,18 @@ class ExecutionContext:
     assistant_message_state_part_id: str | None = None
     assistant_message_state: str | None = None
     persist_trace_phases: bool = False
+    # ``time.perf_counter()`` stamped when the HTTP request was received, so the
+    # run can measure user-perceived TTFT across the whole request rather than
+    # only the provider stream window. Set on request-backed root runs; ``None``
+    # for sub-agents, workers, and batch runs, which have no user waiting on a
+    # first token.
+    request_started_at: float | None = None
+    # Published by the execution body when it has metrics worth persisting, and
+    # invoked exactly once by ``Executable.run``'s ``finally`` with the terminal
+    # outcome. The body knows the metrics but not how the run ended; run() knows
+    # how it ended but not the metrics. Handing a finalizer across that seam is
+    # what keeps a call to exactly one metrics row.
+    finalize_execution_metrics: Callable[..., Coroutine[Any, Any, None]] | None = None
 
     class LLMMetrics(TypedDict):
         total_tokens: int
@@ -659,6 +672,9 @@ class Executable(ABC):
         persist_trace_phases = kwargs.pop("persist_trace_phases", False)
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
+        request_started_at = kwargs.pop("request_started_at", None)
+        if request_started_at is not None and type(request_started_at) is not float:
+            raise ValueError("request_started_at must be a float perf_counter stamp or None")
 
         # If external cancellation token provided, use it; otherwise register our own
         if cancellation_token is not None:
@@ -688,6 +704,7 @@ class Executable(ABC):
             tenant_id=kwargs.get("tenant_id") or get_tenant_id(),
             user_id=kwargs.get("user_id") or get_user_id(),
             persist_trace_phases=persist_trace_phases,
+            request_started_at=request_started_at,
             initial_seq=initial_seq,
             depth=kwargs.get("depth", 0),
         )
@@ -1230,35 +1247,68 @@ class Executable(ABC):
                         "Failed to clear last_response_id after failed root execution",
                         data={"conversation_id": context.conversation_id, "error": str(e)},
                     )
-                try:
-                    from framework.services.execution_service import ExecutionService
-
-                    llm_metrics = context.get_llm_metrics()
-                    custom_metrics = dict(context.get_custom_metrics() or {})
-                    models_used = llm_metrics.get("models_used") or []
-                    primary_model = custom_metrics.get("primary_model") or (
-                        models_used[0] if models_used else "unknown"
+            # One metrics row per call. The execution body published a finalizer
+            # holding everything only it knows (per-turn latency stages, token
+            # aggregates, run duration); the terminal outcome is only known here.
+            # Invoking it here — rather than letting the body write its own row
+            # and adding a second insert for the error — is what keeps failed
+            # runs from persisting two rows for the same call_id.
+            #
+            # Fired in the background: the DB round-trip must not gate the
+            # terminal stream events below. The shutdown lifespan drains these
+            # tasks so a rolling deploy doesn't lose the row.
+            finalize_metrics = context.finalize_execution_metrics
+            if finalize_metrics is not None:
+                context.finalize_execution_metrics = None
+                if self.enable_metrics:
+                    fire_and_forget(
+                        finalize_metrics(
+                            success=success,
+                            error_type=(
+                                redact_text(terminal_error_type or "ExecutionError", max_chars=256)
+                                if execution_status == "failed"
+                                else None
+                            ),
+                            error_message=(
+                                redact_text(terminal_error_message)
+                                if execution_status == "failed" and terminal_error_message
+                                else None
+                            ),
+                        ),
+                        description="agent final execution metrics",
                     )
-                    primary_total_tokens = custom_metrics.get("primary_total_tokens")
-                    if primary_total_tokens is None:
-                        primary_total_tokens = llm_metrics.get("total_tokens", 0)
-                    primary_context_window_size = custom_metrics.get("primary_context_window_size")
-                    if primary_context_window_size is None:
-                        primary_context_window_size = llm_metrics.get("context_window_size")
-                    if primary_context_window_size is None:
-                        primary_context_window_size = 0
-                    primary_context_usage_percentage = custom_metrics.get("primary_context_usage_percentage")
-                    if primary_context_usage_percentage is None:
-                        primary_context_usage_percentage = llm_metrics.get("context_usage_percentage")
-                    if primary_context_usage_percentage is None:
-                        primary_context_usage_percentage = 0.0
+            elif (
+                self.enable_metrics
+                and not success
+                and self.role == ExecutionType.AGENT
+                and parent_call_id is None
+                and context.conversation_id
+            ):
+                # Agent._do publishes its richer finalizer only after run
+                # preparation succeeds. Failures before that point (for
+                # example an unavailable LLM service, invalid selected tools,
+                # or a prompt guardrail rejection) still need one terminal
+                # execution_metrics row. Keep this fallback here, where the
+                # terminal outcome is known, and only use it when the body did
+                # not publish a finalizer so normal runs cannot double-write.
+                from framework.services.execution_service import ExecutionService
 
-                    custom_metrics["primary_model"] = primary_model
-                    custom_metrics["primary_total_tokens"] = primary_total_tokens
-                    custom_metrics["primary_context_window_size"] = primary_context_window_size
-                    custom_metrics["primary_context_usage_percentage"] = primary_context_usage_percentage
-
-                    await ExecutionService.log_execution_metrics(
+                llm_metrics = context.get_llm_metrics()
+                custom_metrics = dict(context.get_custom_metrics() or {})
+                models_used = llm_metrics.get("models_used") or []
+                primary_model = custom_metrics.get("primary_model") or (models_used[0] if models_used else "unknown")
+                custom_metrics.setdefault("primary_model", primary_model)
+                custom_metrics.setdefault("primary_total_tokens", llm_metrics.get("total_tokens", 0))
+                custom_metrics.setdefault(
+                    "primary_context_window_size",
+                    llm_metrics.get("context_window_size") or 0,
+                )
+                custom_metrics.setdefault(
+                    "primary_context_usage_percentage",
+                    llm_metrics.get("context_usage_percentage") or 0.0,
+                )
+                fire_and_forget(
+                    ExecutionService.log_execution_metrics(
                         call_id=call_id,
                         conversation_id=context.conversation_id,
                         execution_type=ExecutionType.AGENT,
@@ -1285,10 +1335,9 @@ class Executable(ABC):
                             context_usage_percentage=llm_metrics.get("context_usage_percentage"),
                             custom_metrics=custom_metrics,
                         ),
-                    )
-                except (ValueError, TypeError, RuntimeError):
-                    # Never block terminal stream events on metrics persistence failures.
-                    pass
+                    ),
+                    description="early agent execution metrics",
+                )
 
             if success:
                 if self.enable_metrics:

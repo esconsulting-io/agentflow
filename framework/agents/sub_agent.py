@@ -42,7 +42,7 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.tools.clean_validation import get_parameter_schema_clean
+from framework.tools.clean_validation import compact_tool_schema, get_parameter_schema_clean
 from framework.tools.progress import DeclarativeProgressEmitter
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.serialization import safe_json_loads
@@ -241,7 +241,7 @@ class SubAgent(Agent):
         if isinstance(required, list):
             schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
 
-        return schema
+        return compact_tool_schema(schema)
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:

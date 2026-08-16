@@ -20,6 +20,7 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.services import ServiceRegistry
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from framework.utils.async_tasks import drain_background_tasks
 from tests.utils.mock_services import MockLLMService
 
 
@@ -781,9 +782,19 @@ class TestResponseIdChaining:
     async def test_cancelled_root_execution_clears_previous_response_id(self, isolated_registry):
         """Cancelled root executions clear the persisted response chain for the next turn."""
 
+        finalized: list[dict] = []
+
+        async def _record_finalize(**kwargs):
+            finalized.append(kwargs)
+
         async def _cancelled_do(_self, _input, context, **_kwargs):
-            raise OperationCancelled(context.call_id)
-            yield  # noqa: F841 — unreachable; required to make this an async generator matching _do's signature
+            # Mirror the real ``_do``: publish the finalizer from the ``finally``
+            # so cancellation still reaches run()'s single metrics write.
+            try:
+                raise OperationCancelled(context.call_id)
+                yield  # noqa: F841 — unreachable; required to make this an async generator matching _do's signature
+            finally:
+                context.finalize_execution_metrics = _record_finalize
 
         agent = Agent(name="TestAgent")
 
@@ -800,7 +811,7 @@ class TestResponseIdChaining:
             patch(
                 "framework.services.execution_service.ExecutionService.log_execution_metrics",
                 new=AsyncMock(),
-            ) as mock_log_execution_metrics,
+            ),
         ):
             events = [
                 event
@@ -815,10 +826,10 @@ class TestResponseIdChaining:
         assert events[-1].content["result"]["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
         assert events[-1].metadata.additional_data["execution_status"] == "cancelled"
         mock_clear_last_response_id.assert_awaited_once_with("conv_cancelled_chain")
-        logged_metrics = mock_log_execution_metrics.await_args.kwargs["metrics"]
-        assert logged_metrics.success is False
-        assert logged_metrics.error_type is None
-        assert logged_metrics.error_message is None
+        # A cancellation is not a failure: the row records it as unsuccessful,
+        # but carries no error type/message. And it is written exactly once.
+        await drain_background_tasks(timeout=2.0)
+        assert finalized == [{"success": False, "error_type": None, "error_message": None}]
 
     @pytest.mark.asyncio
     async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):

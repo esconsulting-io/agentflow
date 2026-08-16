@@ -508,8 +508,49 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
+  mutation-gate:
+    needs: lockfiles
+    name: test / mutation gate
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.8.3
+          cache: true
+
+      - name: Export Deno runtime path
+        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Run mutation gate
+        run: uv run python scripts/mutation_gate.py
+
   test:
-    needs: [test-unit, test-serial]
+    needs: [test-unit, test-serial, mutation-gate]
     if: always()
     name: test
     runs-on: ubicloud-standard-2
@@ -740,10 +781,11 @@ jobs:
         env:
           UNIT_RESULT: ${{ needs.test-unit.result }}
           SERIAL_RESULT: ${{ needs.test-serial.result }}
+          MUTATION_RESULT: ${{ needs.mutation-gate.result }}
           MERGE_RESULT: ${{ steps.merge-reports.outcome }}
         run: |
-          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
-            echo "::error::CI test shards or report aggregation failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, reports=$MERGE_RESULT)."
+          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MUTATION_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI test shards, mutation gate, or report aggregation failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, mutation=$MUTATION_RESULT, reports=$MERGE_RESULT)."
             exit 1
           fi
 

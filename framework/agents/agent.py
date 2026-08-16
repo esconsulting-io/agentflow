@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 import contextlib
 import dataclasses
 from datetime import datetime
+import functools
 from functools import cached_property
 import hashlib
 import json
@@ -91,6 +92,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     LLMProtocolError,
     StreamIdleTimeout,
+    _chunk_has_model_payload,
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
@@ -671,19 +673,23 @@ def _build_latency_stage_summary_ms(custom_metrics: dict[str, Any]) -> dict[str,
     # Structured latency metrics reject bools rather than treating True/False
     # as 1/0; a boolean here means a caller violated the numeric metric
     # contract, not a legitimate zero/one-second duration.
-    first_chunk_seconds = custom_metrics.get("first_llm_first_chunk_seconds")
-    if not isinstance(first_chunk_seconds, bool) and isinstance(first_chunk_seconds, int | float):
-        stages["user_perceived.first_llm_first_chunk"] = round(max(0.0, float(first_chunk_seconds)) * 1000.0, 1)
-    elif first_chunk_seconds is not None:
-        logger.warning(
-            "Skipping invalid latency stage metric",
-            event="agent.latency_stage_metric_invalid",
-            data={
-                "metric_key": "first_llm_first_chunk_seconds",
-                "stage": "user_perceived.first_llm_first_chunk",
-                "value_type": type(first_chunk_seconds).__name__,
-            },
-        )
+    for metric_key, stage_name in (
+        ("first_llm_first_chunk_seconds", "user_perceived.first_llm_first_chunk"),
+        ("request_to_first_chunk_seconds", "user_perceived.ttft_total"),
+    ):
+        seconds = custom_metrics.get(metric_key)
+        if not isinstance(seconds, bool) and isinstance(seconds, int | float):
+            stages[stage_name] = round(max(0.0, float(seconds)) * 1000.0, 1)
+        elif seconds is not None:
+            logger.warning(
+                "Skipping invalid latency stage metric",
+                event="agent.latency_stage_metric_invalid",
+                data={
+                    "metric_key": metric_key,
+                    "stage": stage_name,
+                    "value_type": type(seconds).__name__,
+                },
+            )
     return stages
 
 
@@ -695,12 +701,20 @@ def _record_first_llm_chunk_latency(
 ) -> float:
     if first_chunk_seconds is not None:
         return first_chunk_seconds
-    first_chunk_seconds = time.perf_counter() - stream_phase_started
+    now = time.perf_counter()
+    first_chunk_seconds = now - stream_phase_started
     # User-perceived TTFT is the first LLM chunk for the whole run. Later model
     # turns keep their own trace phase durations, but must not overwrite this
     # value.
     if "first_llm_first_chunk_seconds" not in context.custom_metrics:
         context.add_custom_metric("first_llm_first_chunk_seconds", round(first_chunk_seconds, 3))
+    # ``first_llm_first_chunk_seconds`` starts at the stream phase, so it omits
+    # preflight, preparation, dispatch, and every pre-stream agent phase — the
+    # span a user actually waits through. Measuring from request receipt closes
+    # that gap in one number instead of leaving callers to sum stages that were
+    # never designed to add up.
+    if context.request_started_at is not None and "request_to_first_chunk_seconds" not in context.custom_metrics:
+        context.add_custom_metric("request_to_first_chunk_seconds", round(now - context.request_started_at, 3))
     return first_chunk_seconds
 
 
@@ -889,6 +903,7 @@ class Agent(PromptMixin, Executable):
         max_turns: int | None = None,
         max_conversation_messages: int | None = None,
         keep_messages: int | None = None,
+        enable_metrics: bool = True,
         **config_overrides,
     ):
         """
@@ -913,6 +928,7 @@ class Agent(PromptMixin, Executable):
             max_conversation_messages: Maximum total messages before pruning
             keep_messages: Recent-tail size kept after compaction (also used by
                 the reactive ContextWindowExceededError recovery path)
+            enable_metrics: Persist execution metrics for this agent.
             **config_overrides: Additional configuration overrides
         """
         # Get class-level config from decorator (if any)
@@ -956,6 +972,7 @@ class Agent(PromptMixin, Executable):
             description=self.config.description,
             label=self.config.label,
             icon=self.config.icon,
+            enable_metrics=enable_metrics,
         )
 
         self._llm_timeout = DEFAULT_LLM_TIMEOUT
@@ -1930,12 +1947,6 @@ class Agent(PromptMixin, Executable):
 
                     if not getattr(chunk, "choices", None):
                         continue
-                    if first_chunk_seconds is None:
-                        first_chunk_seconds = _record_first_llm_chunk_latency(
-                            context,
-                            first_chunk_seconds=first_chunk_seconds,
-                            stream_phase_started=stream_phase_started,
-                        )
                     choice = chunk.choices[0]
                     choice_finish_reason = _finish_reason_value(getattr(choice, "finish_reason", None))
                     if choice_finish_reason is not None:
@@ -1944,14 +1955,13 @@ class Agent(PromptMixin, Executable):
                         # chunk reflects the stream's newer terminal state.
                         finish_reason = choice_finish_reason
                     delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
-                    has_model_payload = any(
-                        (
-                            getattr(delta, "content", None),
-                            getattr(delta, "reasoning_content", None),
-                            getattr(delta, "tool_calls", None),
-                            getattr(delta, "thinking_blocks", None),
+                    has_model_payload = _chunk_has_model_payload(chunk)
+                    if has_model_payload and first_chunk_seconds is None:
+                        first_chunk_seconds = _record_first_llm_chunk_latency(
+                            context,
+                            first_chunk_seconds=first_chunk_seconds,
+                            stream_phase_started=stream_phase_started,
                         )
-                    )
                     if has_model_payload and not thinking_progress_emitted:
                         yield (
                             Event.delta(
@@ -3038,17 +3048,22 @@ class Agent(PromptMixin, Executable):
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
-            # Final metrics persistence is a best-effort DB write; awaiting
-            # it here would gate the async generator's completion (and thus
-            # the SSE connection close / worker release) on a DB round-trip
-            # the user is no longer waiting on. Fire-and-forget it so the
-            # generator finishes the moment the last content event is
-            # yielded. The module-level drain in the shutdown lifespan
-            # awaits this task so a rolling deploy doesn't lose the row.
-            # The LLMObs span close stays synchronous — it's a local
-            # in-process annotation/close with no I/O and must run on
-            # every exit (success, exception, generator close) so the
-            # trace tree is consistent.
+            # The metrics row cannot be written here: the terminal outcome
+            # (cancelled, failed, the error that ended the run) is only known
+            # to ``Executable.run``, one frame out. Writing here anyway is what
+            # produced two rows per failed call — this one, plus run()'s own
+            # insert carrying the error. So publish a finalizer instead and let
+            # run() invoke it exactly once from its ``finally``.
+            #
+            # run() fires it in the background: awaiting the DB round-trip
+            # would gate the async generator's completion (and thus the SSE
+            # connection close / worker release) on work the user is no longer
+            # waiting on. The module-level drain in the shutdown lifespan awaits
+            # that task so a rolling deploy doesn't lose the row.
+            #
+            # The LLMObs span close stays synchronous — it's a local in-process
+            # annotation/close with no I/O and must run on every exit (success,
+            # exception, generator close) so the trace tree is consistent.
             final_duration_seconds = time.perf_counter() - run_state.execution_start
             context.add_custom_metric(
                 "turn_budget",
@@ -3059,13 +3074,11 @@ class Agent(PromptMixin, Executable):
                     "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
                 },
             )
-            fire_and_forget(
-                self._log_final_metrics(
-                    context=context,
-                    run_state=run_state,
-                    duration_seconds=final_duration_seconds,
-                ),
-                description="agent final execution metrics",
+            context.finalize_execution_metrics = functools.partial(
+                self._log_final_metrics,
+                context=context,
+                run_state=run_state,
+                duration_seconds=final_duration_seconds,
             )
             self._close_llmobs_span(context=context, run_state=run_state)
 
@@ -5423,8 +5436,17 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
         duration_seconds: float,
+        success: bool,
+        error_type: str | None,
+        error_message: str | None,
     ) -> None:
-        """Emit the per-call ExecutionMetrics row. Best-effort — never raises."""
+        """Emit the per-call ExecutionMetrics row. Best-effort — never raises.
+
+        The single writer for this call's row. ``Executable.run`` invokes it
+        from its ``finally`` once the terminal outcome is known, so the row
+        carries the run's real success and error without a second insert
+        racing this one.
+        """
         if not context.conversation_id:
             return
         # ``get_llm_metrics`` reads aggregator state that's been mutated
@@ -5445,7 +5467,9 @@ class Agent(PromptMixin, Executable):
                 execution_type=ExecutionType.AGENT,
                 metrics=ExecutionMetrics(
                     duration=duration_seconds,
-                    success=run_state.turn_state.completed,
+                    success=success,
+                    error_type=error_type,
+                    error_message=error_message,
                     total_tokens=llm["total_tokens"],
                     input_tokens=llm["input_tokens"],
                     output_tokens=llm["output_tokens"],

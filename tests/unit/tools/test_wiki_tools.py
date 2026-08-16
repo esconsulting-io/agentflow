@@ -24,7 +24,10 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     field = schema["properties"][field_name]
-    if field.get("type") == schema_type:
+    declared = field.get("type")
+    # Optional fields are emitted as ``type: [X, "null"]`` after schema
+    # compaction; the constraints stay on the same object.
+    if declared == schema_type or (isinstance(declared, list) and schema_type in declared):
         return field
     for branch in field.get("anyOf", []):
         if isinstance(branch, dict) and branch.get("type") == schema_type:

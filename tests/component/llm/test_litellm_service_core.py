@@ -316,6 +316,25 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
 
 
 @pytest.mark.asyncio
+async def test_lazy_provider_stream_is_primed_before_open_returns():
+    """Provider-open timing must include adapters that defer HTTP until iteration."""
+    from framework.llm.litellm_service import _prime_async_stream
+
+    started = False
+
+    async def _lazy_stream():
+        nonlocal started
+        started = True
+        yield "first"
+        yield "second"
+
+    primed = await _prime_async_stream(_lazy_stream())
+
+    assert started is True
+    assert [chunk async for chunk in primed] == ["first", "second"]
+
+
+@pytest.mark.asyncio
 async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
     async def _fake_stream():
         yield SimpleNamespace(
@@ -1435,7 +1454,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
             patch("framework.observability.metrics.MetricsClient.get"),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -1452,6 +1471,9 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         current_auth_principal.reset(principal_token)
 
     assert result is fake_response
+    emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
+    assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
+    assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
     from tests.fixtures.principals import canonical_test_user_id
 
     alice_user_id = canonical_test_user_id("auth0|alice")

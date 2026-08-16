@@ -2538,7 +2538,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
             patch("framework.llm.litellm_service.start_span"),
-            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
             patch("framework.observability.metrics.MetricsClient.get"),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
@@ -2557,6 +2557,9 @@ class TestCreateResponse:
             )
 
         assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
+        emitted_histograms = [call.kwargs["histograms"] for call in emit_metrics.call_args_list]
+        assert any("llm.completion_seconds" in histograms for histograms in emitted_histograms)
+        assert all("llm.ttft_seconds" not in histograms for histograms in emitted_histograms)
         assert compute_cost.call_args.kwargs["service_tier"] == "default"
         usage_event.assert_awaited_once()
         pricing_basis = usage_event.await_args.kwargs["pricing_basis"]

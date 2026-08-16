@@ -3,8 +3,8 @@
 Purpose
 -------
 
-Every request LiteLLM makes to an LLM provider (OpenAI, Anthropic, xAI,
-Gemini, etc.) goes through an ``httpx.AsyncClient``. By default, LiteLLM
+Every request LiteLLM makes to an HTTP-backed LLM provider (OpenAI, Anthropic,
+xAI, Gemini, etc.) goes through an ``httpx.AsyncClient``. By default, LiteLLM
 lets httpx pick the protocol (typically HTTP/1.1) and uses its own
 client-per-request lifecycle. Two latency wins are available:
 
@@ -50,12 +50,63 @@ tuning below applies to both.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+import contextlib
+from contextvars import ContextVar
 import importlib.util
+import time
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+# Per-request wire timings, published by the httpx event hooks below and read by
+# the caller that opened the span. A ContextVar rather than a parameter because
+# the hooks fire deep inside LiteLLM, which offers no way to thread a handle
+# through. Hooks run in the task that issued the request, so each concurrent LLM
+# call sees only its own record.
+_request_timing: ContextVar[dict[str, float] | None] = ContextVar(
+    "agentflow_llm_request_timing",
+    default=None,
+)
+
+
+@contextlib.contextmanager
+def capture_request_timing() -> Iterator[dict[str, float]]:
+    """Collect wire timings for the LLM request issued inside this block.
+
+    The populated record carries ``dispatched_at`` (httpx is about to write the
+    request) and ``headers_at`` (response headers are back). Together with the
+    caller's own start stamp they split an open into local work — LiteLLM param
+    transformation, client resolution, connection acquisition — versus network
+    and provider time, which is the split that decides where to optimize.
+
+    Keys are absent, never zero, when a hook did not fire (an open that failed
+    before dispatch, or a client built without hooks). Callers must treat a
+    missing key as "unknown" rather than "instant".
+    """
+    record: dict[str, float] = {}
+    token = _request_timing.set(record)
+    try:
+        yield record
+    finally:
+        _request_timing.reset(token)
+
+
+async def _record_request_dispatch(request: Any) -> None:  # noqa: ARG001 — httpx hook signature
+    record = _request_timing.get()
+    # First write wins: ``follow_redirects`` can drive several requests through
+    # one block, and the first dispatch is the one the span started measuring.
+    if record is not None and "dispatched_at" not in record:
+        record["dispatched_at"] = time.perf_counter()
+
+
+async def _record_response_headers(response: Any) -> None:  # noqa: ARG001 — httpx hook signature
+    record = _request_timing.get()
+    if record is not None and "headers_at" not in record:
+        record["headers_at"] = time.perf_counter()
 
 
 # Providers we prewarm at startup. Keyed by LiteLLM provider prefix so a
@@ -124,6 +175,7 @@ def _build_async_client(*, http2: bool) -> Any:
         ),
         timeout=httpx.Timeout(_DEFAULT_TIMEOUT, connect=_DEFAULT_CONNECT_TIMEOUT),
         follow_redirects=True,
+        event_hooks={"request": [_record_request_dispatch], "response": [_record_response_headers]},
     )
 
 
@@ -350,6 +402,18 @@ async def close_shared_http_client() -> None:
     except Exception as e:  # noqa: BLE001 — tolerate any close error
         logger.debug(f"Shared HTTP client close raised: {e}")
     finally:
+        # LiteLLM caches AsyncOpenAI instances constructed with
+        # ``aclient_session``. Clearing only the module-level handle is not
+        # enough: a same-process restart or hot reload can otherwise retrieve
+        # an AsyncOpenAI still bound to this now-closed pool.
+        if _installed_litellm_module is not None:
+            cache = getattr(_installed_litellm_module, "in_memory_llm_clients_cache", None)
+            if cache is not None:
+                try:
+                    cache.flush_cache()
+                    logger.info("Cleared LiteLLM in-memory client cache during shared HTTP client shutdown")
+                except Exception as e:  # noqa: BLE001 — cache cleanup must not block shutdown
+                    logger.debug(f"Could not clear LiteLLM in-memory client cache: {e}")
         _shared_client = None
         # The Responses handler is a wrapper over the httpx just closed;
         # dropping it here is the whole cleanup (closing it again would

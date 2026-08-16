@@ -677,3 +677,54 @@ def get_parameter_schema_clean(param_model: type[BaseModel], *, tool_name: str |
                 "error_message": str(e),
             },
         ) from e
+
+
+def _collapse_nullable_any_of(branches: list[Any]) -> dict[str, Any] | None:
+    """``anyOf: [<schema>, {"type": "null"}]`` -> that schema, made nullable.
+
+    Pydantic spells ``X | None`` as a two-branch ``anyOf``. ``type: [X, "null"]``
+    is the identical JSON Schema at roughly half the tokens. Only fires when
+    exactly one non-null branch remains and it carries a plain string ``type``;
+    a union of two real types keeps its ``anyOf`` untouched.
+    """
+    nulls = [b for b in branches if isinstance(b, dict) and b.get("type") == "null" and len(b) == 1]
+    others = [b for b in branches if not (isinstance(b, dict) and b.get("type") == "null" and len(b) == 1)]
+    if len(nulls) != 1 or len(others) != 1:
+        return None
+    only = others[0]
+    if not isinstance(only, dict) or not isinstance(only.get("type"), str):
+        return None
+    return {**only, "type": [only["type"], "null"]}
+
+
+_NULLABLE_SCHEMA_ANNOTATIONS = frozenset(
+    {"$comment", "default", "deprecated", "description", "examples", "readOnly", "title", "writeOnly"}
+)
+
+
+def compact_tool_schema(node: Any) -> Any:
+    """Compact redundant nullable-union wrappers without changing annotations.
+
+    Tool schemas are re-sent on every LLM call, and measured against the
+    Responses API their size moves TTFT directly. Pydantic's nullable-union
+    wrapper is redundant: the same accepted values can be expressed by one
+    schema with a two-item ``type`` array.
+
+    Semantics-preserving only: no description, constraint, enum, or required
+    entry is touched.
+    """
+    if isinstance(node, list):
+        return [compact_tool_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    compacted: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "anyOf" and isinstance(value, list) and set(node) - {"anyOf"} <= _NULLABLE_SCHEMA_ANNOTATIONS:
+            collapsed = _collapse_nullable_any_of(value)
+            if collapsed is not None:
+                for merged_key, merged_value in collapsed.items():
+                    compacted[merged_key] = compact_tool_schema(merged_value)
+                continue
+        compacted[key] = compact_tool_schema(value)
+    return compacted

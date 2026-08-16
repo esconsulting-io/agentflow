@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from starlette.requests import Request as StarletteRequest
 
 from app.endpoints.execution import _chat_with_agent_impl, internal_router
 from app.endpoints.principal_guards import (
@@ -14,6 +15,7 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
 from framework.agents.display_name import resolve_agent_display_name
 from framework.batch.job_store import get_status, parse_metadata_dict
@@ -84,6 +86,7 @@ async def get_eval_conversation_run_context(
 @internal_router.post("/{id}/chat")
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
+    http_request: StarletteRequest = None,  # type: ignore[assignment]
     id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -103,6 +106,9 @@ async def chat_with_agent_internal(
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
         eval_fixture_set=fixture_set,
+        request_started_at=(
+            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None
+        ),
     )
 
 

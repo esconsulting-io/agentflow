@@ -37,7 +37,7 @@ without a migration — other modules (and customer extensions) catch by type.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 import contextlib
 import contextvars
 import copy
@@ -100,7 +100,11 @@ from framework.llm._prompt_cache import (
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
 )
-from framework.llm.http_client import install_shared_http_client, install_shared_responses_client
+from framework.llm.http_client import (
+    capture_request_timing,
+    install_shared_http_client,
+    install_shared_responses_client,
+)
 from framework.llm.model_registry import (
     get_canonical_model_id,
     get_model_context_window,
@@ -538,6 +542,56 @@ def _diagnostic_span(
         raise
     else:
         _finish_diagnostic_span(span, result=dict(result) if result is not None else None)
+
+
+def _record_provider_open_timing(span: dict[str, Any] | None, timing: Mapping[str, float]) -> None:
+    """Attach the local-vs-remote split of a provider stream open to *span*.
+
+    ``open_provider_stream`` is one of the largest pre-first-token spans, but on
+    its own it cannot say whether the time went to LiteLLM building the request
+    or to the provider answering it — which are opposite fixes. The httpx hooks
+    in ``framework.llm.http_client`` timestamp the moment the request hits the
+    wire and the moment headers come back, splitting the span into:
+
+    - ``pre_dispatch_ms``: LiteLLM param transformation, client resolution, and
+      connection acquisition — local work we own.
+    - ``provider_ttfb_ms``: network flight plus provider time to first response
+      byte — not ours to optimize except by sending less.
+    - ``post_headers_ms``: our own handling between headers and the first stream item.
+
+    A hook that never fired leaves its key absent rather than zero, so a missing
+    split reads as "not measured" instead of "took no time".
+    """
+    if span is None:
+        return
+    started_perf = span.get("_started_perf")
+    if not isinstance(started_perf, float):
+        return
+    opened_at = time.perf_counter()
+    result: dict[str, Any] = dict(span.get("result") or {})
+    result["total_ms"] = round((opened_at - started_perf) * 1000.0, 1)
+    dispatched_at = timing.get("dispatched_at")
+    if isinstance(dispatched_at, float):
+        result["pre_dispatch_ms"] = round((dispatched_at - started_perf) * 1000.0, 1)
+        headers_at = timing.get("headers_at")
+        if isinstance(headers_at, float):
+            result["provider_ttfb_ms"] = round((headers_at - dispatched_at) * 1000.0, 1)
+            result["post_headers_ms"] = round((opened_at - headers_at) * 1000.0, 1)
+    span["result"] = result
+
+
+def _chunk_has_model_payload(chunk: Any) -> bool:
+    """Return whether a provider chunk carries model output, not metadata."""
+    choices = getattr(chunk, "choices", None)
+    if not choices:
+        return False
+    for choice in choices:
+        delta = getattr(choice, "delta", None) or getattr(choice, "message", None)
+        if delta is not None and any(
+            getattr(delta, field, None) for field in ("content", "reasoning_content", "tool_calls", "thinking_blocks")
+        ):
+            return True
+    return False
 
 
 class LLMProtocolError(RuntimeError):
@@ -1062,6 +1116,51 @@ async def _close_async_resource(resource: Any) -> None:
                 await maybe_awaitable
 
 
+class _PrefetchedAsyncStream:
+    """Replay one prefetched chunk before continuing the provider iterator."""
+
+    def __init__(self, iterator: Any, first_chunk: Any = None, *, exhausted: bool = False) -> None:
+        self._iterator = iterator
+        self._first_chunk = first_chunk
+        self._has_first_chunk = not exhausted
+        self._closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._has_first_chunk:
+            self._has_first_chunk = False
+            return self._first_chunk
+        return await self._iterator.__anext__()
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await _close_async_resource(self._iterator)
+
+
+async def _prime_async_stream(stream: Any) -> _PrefetchedAsyncStream:
+    """Open a lazy provider wrapper before handing it to retry/metrics code.
+
+    Several LiteLLM adapters return a lazy stream object from
+    ``acompletion``; the HTTP request is not issued until the first
+    ``__anext__``. Prefetching one chunk keeps provider-open timing inside its
+    capture context and makes transient open failures retryable at the same
+    boundary as eager adapters.
+    """
+    iterator = stream.__aiter__()
+    try:
+        first_chunk = await iterator.__anext__()
+    except StopAsyncIteration:
+        return _PrefetchedAsyncStream(iterator, exhausted=True)
+    except BaseException:
+        await _close_async_resource(iterator)
+        raise
+    return _PrefetchedAsyncStream(iterator, first_chunk)
+
+
 class _LLMSlotStream:
     """Async iterator that releases the LLM slot even if closed before iteration."""
 
@@ -1205,19 +1304,22 @@ LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = (
 _litellm_any = cast(Any, litellm)
 
 
+_SHARED_CHAT_HTTP_HANDLER_PROVIDERS = frozenset({"anthropic", "gemini", "vertex_ai"})
+
+
 def _install_shared_http_client_for_request(
     *,
     path: Literal["chat_completion", "responses_api"],
+    model: str | None = None,
 ) -> Any | None:
     """Install/heal the shared HTTP client and return the client *this*
     request will actually use, or ``None`` if it will fall back to one of
     LiteLLM's own.
 
-    The two call paths reach the pool differently. The chat path reads back
-    ``litellm.aclient_session`` because that is the attribute
-    ``BaseOpenAILLM._get_async_http_client`` consults; the Responses path
-    reports the handler the caller is about to pass as ``client=``, which is
-    the only way that path sees our pool.
+    The two call paths reach the pool differently. OpenAI-compatible chat
+    handlers read ``litellm.aclient_session``; generic HTTP-backed chat
+    handlers and the Responses API require the ``AsyncHTTPHandler`` passed as
+    ``client=``.
     """
     if path == "responses_api":
         request_client = install_shared_responses_client(_litellm_any)
@@ -1236,7 +1338,23 @@ def _install_shared_http_client_for_request(
             )
     else:
         install_shared_http_client(_litellm_any)
-        request_client = getattr(_litellm_any, "aclient_session", None)
+        provider = extract_provider(model, default="openai") if model is not None else None
+        if provider in _SHARED_CHAT_HTTP_HANDLER_PROVIDERS:
+            # LiteLLM's generic provider handlers do not consult
+            # ``aclient_session``. They accept an AsyncHTTPHandler instead,
+            # so pass the adapter bound to the same shared httpx pool.
+            request_client = install_shared_responses_client(_litellm_any)
+            if request_client is None:
+                logger.warning(
+                    "Chat completion is running on LiteLLM's own HTTP client for a generic provider",
+                    event="llm.chat_shared_client_unavailable",
+                    data={"provider": provider},
+                )
+        else:
+            # OpenAI-compatible handlers expect AsyncOpenAI, not an
+            # AsyncHTTPHandler. They continue to resolve the shared raw
+            # ``aclient_session`` through LiteLLM's OpenAI path.
+            request_client = None
     return request_client
 
 
@@ -4331,7 +4449,7 @@ class LiteLLMService:
                 ):
                     raise OperationCancelled(getattr(context, "call_id", "unknown"))
 
-                if chunk and hasattr(chunk, "choices") and chunk.choices:
+                if _chunk_has_model_payload(chunk):
                     if first_token_time is None:
                         first_token_time = time.perf_counter()
                         ttft = first_token_time - stream_start
@@ -4820,7 +4938,11 @@ class LiteLLMService:
         # call is a fast no-op when the client is alive; on a closed client
         # it rebuilds and clears LiteLLM's cached OpenAI clients so the next
         # ``litellm.acompletion`` doesn't reuse a dead instance.
-        _install_shared_http_client_for_request(path="chat_completion")
+        chat_http_client = _install_shared_http_client_for_request(
+            path="chat_completion",
+            model=target_model,
+        )
+        chat_client_kwargs = {"client": chat_http_client} if chat_http_client is not None else {}
 
         # Keep JSON-mode guidance out of the first system/developer slot so
         # Anthropic prompt-cache tagging still lands on the durable prompt.
@@ -5213,17 +5335,23 @@ class LiteLLMService:
                         # no-op — this is the single retry owner for the
                         # interactive path (no stacking, jittered backoff).
                         async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
-                            with _diagnostic_span(
-                                response_metadata,
-                                _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
-                                "open_provider_stream",
-                                "Open provider stream",
-                                input_data={"operation": "chat_completion", "model": target_model},
+                            with (
+                                capture_request_timing() as wire_timing,
+                                _diagnostic_span(
+                                    response_metadata,
+                                    _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                                    "open_provider_stream",
+                                    "Open provider stream",
+                                    input_data={"operation": "chat_completion", "model": target_model},
+                                ) as open_span,
                             ):
                                 result = await litellm.acompletion(
                                     **litellm_params,
                                     num_retries=0,
+                                    **chat_client_kwargs,
                                 )
+                                result = await _prime_async_stream(result)
+                                _record_provider_open_timing(open_span, wire_timing)
 
                             request_duration = time.perf_counter() - request_start
                             # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
@@ -5333,7 +5461,7 @@ class LiteLLMService:
                             tags=_cc_llmobs_tags,
                         )
                         async with self._llm_semaphore:
-                            result = await litellm.acompletion(**litellm_params)
+                            result = await litellm.acompletion(**litellm_params, **chat_client_kwargs)
 
                     result = _fold_encoded_thought_signatures(result)
 
@@ -5544,9 +5672,9 @@ class LiteLLMService:
                             _cc_llmobs_span_handle = None
 
                     # Emit DD metrics for non-streaming completion
-                    _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                    _llm_span.set_tag("llm.completion_seconds", request_duration)
                     nonstream_histograms: dict[str, float] = {
-                        "llm.ttft_seconds": request_duration,
+                        "llm.completion_seconds": request_duration,
                         # Prompt cache counters: emit unconditionally so
                         # dashboards see zero-hit calls as cache misses.
                         "llm.cache_read_tokens": cache_read_tokens,
@@ -7058,14 +7186,14 @@ class LiteLLMService:
                             total_cost_usd=float(total_cost or 0.0),
                         )
 
-                    _resp_span.set_tag("llm.ttft_seconds", request_duration)
+                    _resp_span.set_tag("llm.completion_seconds", request_duration)
                     _resp_span.set_tag("llm.input_tokens", input_tokens)
                     _resp_span.set_tag("llm.output_tokens", output_tokens)
                     if total_cost is not None:
                         _resp_span.set_tag("llm.cost", total_cost)
 
                     histograms: dict[str, float] = {
-                        "llm.ttft_seconds": request_duration,
+                        "llm.completion_seconds": request_duration,
                         "llm.input_tokens": input_tokens,
                         "llm.output_tokens": output_tokens,
                         "llm.cache_read_tokens": cache_read_tokens,
@@ -7214,12 +7342,15 @@ class LiteLLMService:
                     # propagates immediately and the outer handler maps it to
                     # the typed ``InvalidPreviousResponseIdError`` unchanged.
                     async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
-                        with _diagnostic_span(
-                            response_metadata,
-                            _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
-                            "open_provider_stream",
-                            "Open provider stream",
-                            input_data={"operation": "responses_api", "model": target_model},
+                        with (
+                            capture_request_timing() as wire_timing,
+                            _diagnostic_span(
+                                response_metadata,
+                                _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+                                "open_provider_stream",
+                                "Open provider stream",
+                                input_data={"operation": "responses_api", "model": target_model},
+                            ) as open_span,
                         ):
                             responses_http_client = _install_shared_http_client_for_request(
                                 path="responses_api",
@@ -7229,6 +7360,8 @@ class LiteLLMService:
                                 num_retries=0,
                                 client=responses_http_client,
                             )
+                            raw_stream = await _prime_async_stream(raw_stream)
+                            _record_provider_open_timing(open_span, wire_timing)
 
                         request_duration = time.perf_counter() - request_start
                         logger.info(

@@ -34,6 +34,10 @@ from framework.llm.response_formats import strict_json_schema
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+def test_default_reasoning_effort_stays_latency_conservative() -> None:
+    assert model_registry.DEFAULT_REASONING_EFFORT == "low"
+
+
 def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
     spec = get_model_spec("openai/gpt-5.5")
 

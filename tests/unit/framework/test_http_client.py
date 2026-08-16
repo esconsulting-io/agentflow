@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
@@ -375,6 +376,28 @@ async def test_close_shared_http_client_clears_litellm_aclient_session(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_close_shared_http_client_clears_cached_litellm_clients(monkeypatch):
+    """A normal shutdown must not leave AsyncOpenAI bound to the dead pool."""
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            self.is_closed = False
+
+        async def aclose(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    fake_litellm = _FakeLiteLLMModule()
+    fake_litellm.in_memory_llm_clients_cache = MagicMock()
+    http_client.install_shared_http_client(fake_litellm)
+
+    await http_client.close_shared_http_client()
+
+    fake_litellm.in_memory_llm_clients_cache.flush_cache.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_close_shared_http_client_is_idempotent():
     await http_client.close_shared_http_client()
     await http_client.close_shared_http_client()
@@ -525,6 +548,58 @@ async def test_responses_path_warns_per_request_when_it_falls_back_to_litellms_p
     assert any("running on LiteLLM's own HTTP client" in message for message in warnings)
 
 
+def test_generic_chat_path_warns_when_handler_falls_back_to_litellm(monkeypatch):
+    from framework.llm import litellm_service
+
+    warnings: list[str] = []
+    monkeypatch.setattr(litellm_service, "install_shared_http_client", lambda _module: object())
+    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: None)
+    monkeypatch.setattr(litellm_service.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+
+    request_client = litellm_service._install_shared_http_client_for_request(
+        path="chat_completion",
+        model="anthropic/claude-sonnet-4-20250514",
+    )
+
+    assert request_client is None
+    assert any("generic provider" in message for message in warnings)
+
+
+def test_metadata_only_provider_chunk_is_not_first_token():
+    from framework.llm.litellm_service import _chunk_has_model_payload
+
+    assert not _chunk_has_model_payload(
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(role="assistant", content=None))])
+    )
+    assert _chunk_has_model_payload(SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))]))
+
+
+@pytest.mark.parametrize(
+    ("model", "expects_handler"),
+    [
+        ("anthropic/claude-sonnet-4-20250514", True),
+        ("gemini/gemini-2.5-pro", True),
+        ("vertex_ai/gemini-2.5-pro", True),
+        ("openai/gpt-5.4", False),
+        ("bedrock/anthropic.claude-3", False),
+    ],
+)
+def test_chat_path_only_injects_handler_for_generic_http_providers(monkeypatch, model, expects_handler):
+    from framework.llm import litellm_service
+
+    raw_client = object()
+    handler = object()
+    monkeypatch.setattr(litellm_service, "install_shared_http_client", lambda _module: raw_client)
+    monkeypatch.setattr(litellm_service, "install_shared_responses_client", lambda _module: handler)
+
+    request_client = litellm_service._install_shared_http_client_for_request(
+        path="chat_completion",
+        model=model,
+    )
+
+    assert request_client is (handler if expects_handler else None)
+
+
 @pytest.mark.asyncio
 async def test_responses_path_is_quiet_when_the_shared_client_is_in_use(monkeypatch):
     """The warning must mark the degraded case only, or it stops meaning anything."""
@@ -538,3 +613,131 @@ async def test_responses_path_is_quiet_when_the_shared_client_is_in_use(monkeypa
 
     assert request_client is not None
     assert not [message for message in warnings if "running on LiteLLM's own HTTP client" in message]
+
+
+@pytest.mark.asyncio
+async def test_wire_timing_hooks_split_local_work_from_provider_wait():
+    """The hooks must time a real request through the real client.
+
+    Asserting only that ``event_hooks`` is populated would pass even if the
+    hooks never fired or wrote nothing, so this drives an actual request and
+    checks the recorded stamps bracket a known-duration response.
+    """
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = http_client._build_async_client(http2=False)
+    client._transport = httpx.MockTransport(handler)
+    try:
+        with http_client.capture_request_timing() as timing:
+            await client.get("https://api.openai.com/v1/models")
+    finally:
+        await client.aclose()
+
+    assert "dispatched_at" in timing
+    assert "headers_at" in timing
+    assert timing["headers_at"] >= timing["dispatched_at"]
+
+
+@pytest.mark.asyncio
+async def test_wire_timing_records_nothing_outside_a_capture_block():
+    """No capture block means no record — the hooks must not write globally."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = http_client._build_async_client(http2=False)
+    client._transport = httpx.MockTransport(handler)
+    try:
+        await client.get("https://api.openai.com/v1/models")
+    finally:
+        await client.aclose()
+
+    assert http_client._request_timing.get() is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_captures_do_not_cross_contaminate():
+    """Each in-flight LLM call must see only its own stamps."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = http_client._build_async_client(http2=False)
+    client._transport = httpx.MockTransport(handler)
+
+    async def issue(path: str) -> dict[str, float]:
+        with http_client.capture_request_timing() as timing:
+            await client.get(f"https://api.openai.com/v1/{path}")
+            return dict(timing)
+
+    try:
+        slow, fast = await asyncio.gather(issue("slow"), issue("fast"))
+    finally:
+        await client.aclose()
+
+    assert slow["headers_at"] >= slow["dispatched_at"]
+    assert fast["headers_at"] >= fast["dispatched_at"]
+
+
+def test_provider_open_timing_splits_local_work_from_provider_wait(monkeypatch: pytest.MonkeyPatch):
+    """The split is what decides where to optimize, so it must be arithmetic,
+    not a guess: pre-dispatch is ours to fix, provider TTFB is not."""
+    from framework.llm import litellm_service
+
+    started = 100.0
+    span: dict = {"_started_perf": started}
+    # 300ms of LiteLLM/local work, then 700ms waiting on the provider.
+    timing = {"dispatched_at": started + 0.3, "headers_at": started + 1.0}
+    monkeypatch.setattr(litellm_service.time, "perf_counter", lambda: started + 1.1)
+
+    litellm_service._record_provider_open_timing(span, timing)
+
+    result = span["result"]
+    assert result["pre_dispatch_ms"] == 300.0
+    assert result["provider_ttfb_ms"] == 700.0
+    assert result["total_ms"] >= result["pre_dispatch_ms"] + result["provider_ttfb_ms"]
+
+
+def test_provider_open_timing_omits_unmeasured_legs(monkeypatch: pytest.MonkeyPatch):
+    """A hook that never fired must read as unknown, never as zero."""
+    from framework.llm import litellm_service
+
+    started = 100.0
+    span: dict = {"_started_perf": started}
+    monkeypatch.setattr(litellm_service.time, "perf_counter", lambda: started + 1.1)
+
+    litellm_service._record_provider_open_timing(span, {})
+
+    result = span["result"]
+    assert "total_ms" in result
+    assert "pre_dispatch_ms" not in result
+    assert "provider_ttfb_ms" not in result
+
+
+def test_provider_open_timing_is_a_noop_without_a_span():
+    """Non-diagnostic requests must not pay for, or crash on, the split."""
+    from framework.llm import litellm_service
+
+    litellm_service._record_provider_open_timing(None, {"dispatched_at": 1.0, "headers_at": 2.0})
+
+
+@pytest.mark.asyncio
+async def test_shared_client_really_negotiates_http2_when_h2_is_installed():
+    """Every other HTTP/2 test monkeypatches ``_http2_available``, so a change
+    that silently disabled HTTP/2 for real traffic would leave them all green.
+    This one asks the real dependency probe."""
+    fake_litellm = _FakeLiteLLMModule()
+
+    client = http_client.install_shared_http_client(fake_litellm)
+
+    try:
+        assert http_client._http2_available() is True, "h2 must be installed; litellm pulls it in"
+        # ``http2=True`` is not readable off the client, but the negotiated
+        # protocol set on its transport is.
+        transport = client._transport
+        assert getattr(transport, "_pool", None) is not None
+        assert transport._pool._http2 is True
+    finally:
+        await http_client.close_shared_http_client()

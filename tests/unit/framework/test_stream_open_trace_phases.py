@@ -171,6 +171,34 @@ async def test_failed_provider_open_still_reports_the_wait(monkeypatch):
     assert provider_end.content["duration"] == pytest.approx(PROVIDER_SECONDS, abs=0.1)
 
 
+@pytest.mark.asyncio
+async def test_metadata_only_first_chunk_does_not_start_ttft_clock(monkeypatch):
+    agent = Agent(name="TestAgent")
+
+    async def _create_response(**kwargs):
+        response_metadata = kwargs["response_metadata"]
+        with litellm_service._diagnostic_span(
+            response_metadata,
+            _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
+            "open_provider_stream",
+            "Open provider stream",
+            input_data={"operation": "responses_api", "model": "openai/gpt-5.4"},
+        ):
+            pass
+
+        async def _stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop")])
+
+        return _stream()
+
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+    context = _make_context()
+
+    await _drain_chat(agent, context)
+
+    assert "first_llm_first_chunk_seconds" not in context.custom_metrics
+
+
 # ---------------------------------------------------------------------------
 # Producer side: both provider call paths record the span in its own section.
 # ---------------------------------------------------------------------------
