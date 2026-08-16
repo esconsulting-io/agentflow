@@ -142,7 +142,7 @@ from framework.utils.conversation_stream_notifications import (
 )
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 logger = get_logger()
 _T = TypeVar("_T")
@@ -3059,12 +3059,12 @@ async def stream_conversation_updates(
         if resume_cursor is not None
         else None
     )
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
+    )
+    try:
         initial_snapshot = await _build_conversation_stream_snapshot(
             conversation_id,
             current_user.user_id,
@@ -3079,9 +3079,14 @@ async def stream_conversation_updates(
             resume_cursor=resume_cursor,
             resume_seq=resume_seq,
         )
-        response = create_sse_response(event_generator, cancel_on_disconnect=False)
-        sse_lease.handed_off = True
-        return response
+        return create_sse_response(
+            event_generator,
+            cancel_on_disconnect=False,
+            sse_lease=sse_lease,
+        )
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 @router.patch(

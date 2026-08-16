@@ -29,8 +29,9 @@ async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
         await asyncio.Event().wait()
 
-    assert await try_acquire_sse_slot() is True
-    response = create_sse_response(event_generator())
+    lease = await try_acquire_sse_slot()
+    assert lease is not None
+    response = create_sse_response(event_generator(), sse_lease=lease)
 
     await _consume_until_blocked(response.body_iterator)
 
@@ -46,8 +47,9 @@ async def test_sse_disconnect_can_detach_without_cancelling_root_call(monkeypatc
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
         await asyncio.Event().wait()
 
-    assert await try_acquire_sse_slot() is True
-    response = create_sse_response(event_generator(), cancel_on_disconnect=False)
+    lease = await try_acquire_sse_slot()
+    assert lease is not None
+    response = create_sse_response(event_generator(), cancel_on_disconnect=False, sse_lease=lease)
 
     await _consume_until_blocked(response.body_iterator)
 
@@ -62,26 +64,18 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
 
-    release_calls = 0
-    original_release_sse_slot = sse_utils.release_sse_slot
-
-    def release_sse_slot_once_tracked():
-        nonlocal release_calls
-        release_calls += 1
-        original_release_sse_slot()
-
-    monkeypatch.setattr(sse_utils, "release_sse_slot", release_sse_slot_once_tracked)
-
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
         await asyncio.Event().wait()
 
-    assert await try_acquire_sse_slot() is True
-    response = create_sse_response(event_generator())
+    lease = await try_acquire_sse_slot()
+    assert lease is not None
+    response = create_sse_response(event_generator(), sse_lease=lease)
 
     await _consume_until_blocked(response.body_iterator)
 
-    assert release_calls == 1
-    assert await try_acquire_sse_slot() is True
-    original_release_sse_slot()
+    assert lease.released is True
+    next_lease = await try_acquire_sse_slot()
+    assert next_lease is not None
+    next_lease.release()
     cancel_call.assert_awaited_once_with("root-call")

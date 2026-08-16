@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -843,7 +843,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         return 0
 
     async def _fake_try_acquire_sse_slot(**_kwargs):
-        return True
+        return Mock()
 
     sse_kwargs: dict = {}
 

@@ -1339,14 +1339,13 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     start_run = AsyncMock(return_value="run-sub-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     persist_error = AsyncMock(return_value=None)
 
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1376,7 +1375,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
 
     assert resp.status_code == 500
     fire_and_forget.assert_not_called()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-sub-stream-fail",
         status="failed",
@@ -1421,12 +1420,11 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     agent_id = test_registry.register(master)
 
     start_run = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     start_detached = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
     release_request_lock = AsyncMock(return_value=None)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
     monkeypatch.setattr(
@@ -1458,7 +1456,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     assert "conversation run tracking could not start" in resp.json()["detail"]
     start_run.assert_awaited_once()
     start_detached.assert_not_awaited()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     # Existing conversation → the turn-serialization guard runs and acquires the
     # conversation-turn lock, so cleanup releases BOTH it and the per-turn lock.
     release_request_lock.assert_any_await(
@@ -1493,7 +1491,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
 
     reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
@@ -2049,11 +2047,10 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     agent_id = test_registry.register(master)
     lock_mock = AsyncMock(side_effect=[True, RequestLockUnavailable(retry_after_seconds=29)])
     release_request_lock = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
 
@@ -2080,7 +2077,7 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     assert response.headers["retry-after"] == "29"
     assert response.json()["error_category"] == "request_coordination"
     assert response.json()["retryable"] is True
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     release_request_lock.assert_awaited_once_with(
         "test-tenant",
         f"conv_second_lock_unavailable:agent:{agent_id}",
@@ -2117,11 +2114,10 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         AsyncMock(side_effect=PromptConfigReadTimeout),
     )
     release_request_lock = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
+    sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
 
@@ -2172,9 +2168,9 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         owner_token=None,
     )
     if stream:
-        release_sse_slot.assert_called_once_with()
+        sse_lease.release.assert_called_once_with()
     else:
-        release_sse_slot.assert_not_called()
+        sse_lease.release.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2324,7 +2320,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     )
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -2364,9 +2360,8 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     )
     start_run = AsyncMock(return_value=None)
     start_execution_part = AsyncMock(return_value=None)
-    release_sse_slot = Mock()
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    sse_lease = Mock()
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -2389,7 +2384,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     resolve_conversation.assert_awaited_once()
     start_run.assert_awaited_once()
     start_execution_part.assert_not_awaited()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -2540,17 +2535,9 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
     master.register_tool(Tool(name="streaming_tool", description="d", func=streaming_tool))
     agent_id = test_registry.register(master)
 
-    release_calls = 0
-    original_release = sse_utils.release_sse_slot
-
-    def tracked_release() -> None:
-        nonlocal release_calls
-        release_calls += 1
-        if release_calls == 1:
-            original_release()
-
-    monkeypatch.setattr(sse_utils, "release_sse_slot", tracked_release)
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", tracked_release)
+    semaphore = asyncio.Semaphore(0)
+    sse_lease = sse_utils.SseSlotLease(semaphore=semaphore)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     async def _mock_create_conversation(**kwargs):
         return _conversation_stub(
@@ -2575,7 +2562,8 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
         async for _chunk in resp.aiter_text():
             pass
 
-    assert release_calls == 1
+    assert sse_lease.released is True
+    assert semaphore._value == 1
 
 
 @pytest.mark.asyncio
@@ -2592,13 +2580,12 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     start_run = AsyncMock(return_value="run-tool-stream-fail")
     finish_run = AsyncMock(return_value=None)
     fire_and_forget = Mock()
-    release_sse_slot = Mock()
+    sse_lease = Mock()
 
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
@@ -2619,7 +2606,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
 
     assert resp.status_code == 500
     fire_and_forget.assert_not_called()
-    release_sse_slot.assert_called_once_with()
+    sse_lease.release.assert_called_once_with()
     finish_run.assert_awaited_once_with(
         run_id="run-tool-stream-fail",
         status="failed",

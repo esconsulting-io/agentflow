@@ -25,7 +25,7 @@ from framework.services.agent_chat_error_classifier import classification_from_e
 from framework.utils import detached_run_state
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.request_dedup import RequestLockLease
-from framework.utils.sse import create_sse_response
+from framework.utils.sse import SseSlotLease, create_sse_response
 
 PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0
 
@@ -448,6 +448,7 @@ async def _start_detached_sse_response(
     accepted_event: dict[str, Any] | None = None,
     event_generator: Any | None = None,
     include_trace_phases: bool = False,
+    sse_lease: SseSlotLease | None = None,
 ) -> Any:
     """Publish the accepted event and fire ``run_detached`` on a fresh relay.
 
@@ -470,10 +471,13 @@ async def _start_detached_sse_response(
             relay.stream(),
             cancel_on_disconnect=False,
             include_trace_phases=include_trace_phases,
+            sse_lease=sse_lease,
         )
         fire_and_forget(run_detached(relay), description=description)
         return response
-    except Exception:
+    except BaseException:
+        if sse_lease is not None:
+            sse_lease.release()
         await _finish_detached_run_watchdog(root_call_id)
         if event_generator is not None and hasattr(event_generator, "aclose"):
             with contextlib.suppress(Exception):

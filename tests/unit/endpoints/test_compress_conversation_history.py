@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from fastapi import HTTPException
 import pytest
@@ -176,10 +177,10 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
             "updated_at": "2026-05-07T00:00:00+00:00",
         }
 
-    async def _try_acquire_sse_slot(*, tenant_id: str, user_id: str) -> bool:
+    async def _try_acquire_sse_slot(*, tenant_id: str, user_id: str):
         assert tenant_id == "test-tenant"
         assert user_id == canonical_test_user_id("auth0|test")
-        return True
+        return Mock()
 
     async def _find_job_by_idempotency_key(**_kwargs):
         return None
@@ -313,8 +314,8 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
     async def _allow_access(_conversation_id: str, _user_id: str, **_kwargs) -> None:
         return None
 
-    async def _try_acquire_sse_slot(**_kwargs) -> bool:
-        return True
+    async def _try_acquire_sse_slot(**_kwargs):
+        return Mock()
 
     async def _find_job_by_idempotency_key(**_kwargs):
         return None
@@ -402,8 +403,8 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _get_checkpoint(_conversation_id: str):
         return None
 
-    async def _try_acquire_sse_slot(**_kwargs) -> bool:
-        return True
+    async def _try_acquire_sse_slot(**_kwargs):
+        return Mock()
 
     async def _find_job_by_idempotency_key(**_kwargs):
         return None
@@ -478,9 +479,9 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
         call_order.append("create_job")
         return make_batch_job_ownership(_args[0])
 
-    async def _try_acquire_sse_slot(**_kwargs) -> bool:
+    async def _try_acquire_sse_slot(**_kwargs):
         call_order.append("sse_slot")
-        return False
+        return None
 
     async def _save_results(ownership: SimpleNamespace, records: list[dict]) -> None:
         saved_results.append((ownership.job_id, records))

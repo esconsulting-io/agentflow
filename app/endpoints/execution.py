@@ -170,7 +170,6 @@ from framework.utils.sse import (
     SseSlotLease,
     acquire_sse_slot_or_503,
     create_sse_response,
-    release_sse_slot,
     try_acquire_sse_slot,
 )
 
@@ -1014,17 +1013,39 @@ async def _existing_chat_turn_response(
     existing_response: dict[str, Any],
     stream: bool,
     lock_lease: RequestLockLease | None,
+    sse_lease: SseSlotLease | None,
 ) -> Any:
-    # The turn already ran; free the dedup slot now so a fast-follow retry
-    # replays the persisted turn instead of waiting out the TTL.
-    if lock_lease is not None:
-        await lock_lease.release()
-    if stream:
-        return create_sse_response(
-            _existing_chat_stream_events(existing_response),
-            cancel_on_disconnect=False,
-        )
-    return existing_response
+    try:
+        # The turn already ran; free the dedup slot now so a fast-follow retry
+        # replays the persisted turn instead of waiting out the TTL.
+        if lock_lease is not None:
+            await lock_lease.release()
+        if stream:
+            return create_sse_response(
+                _existing_chat_stream_events(existing_response),
+                cancel_on_disconnect=False,
+                sse_lease=sse_lease,
+            )
+        return existing_response
+    except BaseException:
+        if sse_lease is not None:
+            sse_lease.release()
+        raise
+
+
+async def _existing_chat_turn_lifecycle_response(
+    *,
+    lifecycle: "_ExecutionLifecycle",
+    existing_response: dict[str, Any],
+    stream: bool,
+) -> Any:
+    """Move the lifecycle's exact SSE lease into a persisted-turn replay response."""
+    return await _existing_chat_turn_response(
+        existing_response=existing_response,
+        stream=stream,
+        lock_lease=lifecycle.lock_lease,
+        sse_lease=lifecycle.take_sse_lease(),
+    )
 
 
 def _http_exception_message(http_exc: HTTPException) -> str:
@@ -1104,14 +1125,16 @@ class _ExecutionLifecycle:
 
     def hand_off(self) -> None:
         self.handed_off = True
-        if self.sse_lease is not None:
-            self.sse_lease.handed_off = True
 
-    def release_sse_slot(self) -> None:
-        if self.sse_lease is not None:
-            self.sse_lease.release_if_unhanded()
-            if self.sse_lease.released:
-                self.sse_lease = None
+    def take_sse_lease(self) -> SseSlotLease | None:
+        lease = self.sse_lease
+        self.sse_lease = None
+        return lease
+
+    def release_sse_lease(self) -> None:
+        lease = self.take_sse_lease()
+        if lease is not None:
+            lease.release()
 
     async def release_conversation_turn_lock(self) -> None:
         """Drop the conversation-turn lock once the run row exists (or on failure).
@@ -1143,7 +1166,7 @@ class _ExecutionLifecycle:
                 await self.lock_lease.release()
 
     async def fail(self, *, status: str, error_info: dict[str, Any] | None = None) -> None:
-        self.release_sse_slot()
+        self.release_sse_lease()
         if not self.handed_off and self.run_id and not self.run_finalized:
             await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=self.run_id,
@@ -1299,7 +1322,6 @@ async def _acquire_request_lock_and_slot(
                 tenant_id=current_user.tenant_name,
                 user_id=current_user.user_id,
                 acquire=try_acquire_sse_slot,
-                release=release_sse_slot,
             )
     except BaseException:
         await lifecycle.release_lock_if_unhanded()
@@ -2038,10 +2060,9 @@ async def _execute_prepared_run(
     ``lifecycle.run_id`` from ``start_conversation_run``). The lifecycle's
     exactly-once lock/slot release is preserved across every exit:
 
-    * **Stream** — hand the generator to the detached SSE consumer, which owns
-      the lease (passed through ``lifecycle.lock_lease``) and releases it when
-      consumption finishes; ``hand_off()`` flips the lifecycle so the request's
-      own ``release_lock_if_unhanded``/``fail`` become no-ops.
+    * **Stream** — move the SSE lease into the response and hand the generator
+      to the detached consumer. Request-lock ownership remains independent;
+      ``hand_off()`` only governs that lock and run finalization.
     * **Non-stream success** — the shielded run task owns the lease release
       (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
       shield await so a client disconnect does not strand the lease.
@@ -2076,6 +2097,7 @@ async def _execute_prepared_run(
                 active_goal_target=goal_review_target,
             ),
             description=detached_description,
+            sse_lease=lifecycle.take_sse_lease(),
         )
         lifecycle.hand_off()
         return response
@@ -2521,10 +2543,10 @@ async def _chat_with_agent_impl(
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
-                response = await _existing_chat_turn_response(
+                response = await _existing_chat_turn_lifecycle_response(
+                    lifecycle=lifecycle,
                     existing_response=existing_response,
                     stream=request.stream,
-                    lock_lease=lifecycle.lock_lease,
                 )
                 lifecycle.hand_off()
                 return response
@@ -2847,6 +2869,7 @@ async def _chat_with_agent_impl(
                 run_detached=_run_stream_after_accepted,
                 description=f"detached chat execution {conversation_id}",
                 include_trace_phases=request.debug,
+                sse_lease=lifecycle.take_sse_lease(),
             )
             lifecycle.hand_off()
             return response
@@ -2900,10 +2923,10 @@ async def _chat_with_agent_impl(
                 raise
             await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
-            response = await _existing_chat_turn_response(
+            response = await _existing_chat_turn_lifecycle_response(
+                lifecycle=lifecycle,
                 existing_response=existing_response,
                 stream=request.stream,
-                lock_lease=lifecycle.lock_lease,
             )
             lifecycle.hand_off()
             return response
@@ -3052,7 +3075,7 @@ async def _chat_with_agent_impl(
         )
         raise
     except (PromptConfigReadTimeout, RequestLockUnavailable):
-        lifecycle.release_sse_slot()
+        lifecycle.release_sse_lease()
         await _cancel_and_drain_tasks(chat_setup_tasks)
         await lifecycle.release_lock_if_unhanded()
         raise

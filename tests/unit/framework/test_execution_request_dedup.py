@@ -2598,7 +2598,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", gather_attachments_mock)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "fire_and_forget", _run_fire_and_forget)
     # was_created=False makes the losing-race retry rebuild history from the
@@ -2713,7 +2713,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "fire_and_forget", _run_fire_and_forget)
     # The losing-race retry resolves onto the existing conversation and rebuilds
@@ -3160,7 +3160,7 @@ async def test_day_at_a_glance_stream_hands_off_without_title_or_memory(monkeypa
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", Mock(return_value={"stream": True}))
 
     consume_detached_mock = AsyncMock(return_value=None)
@@ -3214,7 +3214,7 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
         return {"stream": True}
 
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
     monkeypatch.setattr(det_mod, "PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS", 0.001)
@@ -3276,7 +3276,7 @@ async def test_chat_stream_prompt_config_timeout_emits_error_without_orphan_pers
 
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _prompt_config_timeout)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error_mock)
     monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
@@ -3337,7 +3337,7 @@ async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(mo
         return {"stream": True}
 
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     scheduled: list[tuple[str, Any]] = []
 
@@ -3382,7 +3382,7 @@ async def test_chat_stream_emits_preparation_progress_before_run_started(monkeyp
         captured["kwargs"] = kwargs
         return {"stream": True}
 
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
     scheduled: list[tuple[str, Any]] = []
 
@@ -3466,7 +3466,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", _pending_prime_artifacts)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve_conversation)
     monkeypatch.setattr(exec_mod, "_ensure_runtime_call_id_available", AsyncMock(side_effect=RuntimeError("busy")))
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(det_mod, "create_sse_response", Mock(return_value={"stream": True}))
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", AsyncMock(return_value=None))
     monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
@@ -3493,7 +3493,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
     from app.endpoints import execution as exec_mod
 
     finish_run_mock = AsyncMock(return_value=None)
-    release_sse_slot_mock = Mock()
+    sse_lease = Mock()
     guardrail_started = asyncio.Event()
     scheduled: list[Any] = []
     try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(
@@ -3515,9 +3515,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
     monkeypatch.setattr(exec_mod, "prepare_prompt_guardrails", _blocked_guardrail_preparation)
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
-    monkeypatch.setattr(exec_mod, "release_sse_slot", release_sse_slot_mock)
-    monkeypatch.setattr("framework.utils.sse.release_sse_slot", release_sse_slot_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
 
     response = await exec_mod.chat_with_agent(
@@ -3581,7 +3579,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
         in release_lock_mock.await_args_list
     )
     assert root_call_id not in det_mod._DETACHED_RUN_IDLE_WATCHDOGS
-    release_sse_slot_mock.assert_called_once()
+    sse_lease.release.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -4048,7 +4046,7 @@ async def test_chat_streaming_hands_dedup_lock_to_detached_consumer(monkeypatch)
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
 
     async def _fake_try_acquire_sse_slot(**_kwargs):
-        return True
+        return Mock()
 
     sse_response = object()
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
@@ -4070,7 +4068,7 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
     from app.endpoints import execution as exec_mod
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    acquire_sse_mock = AsyncMock(return_value=False)
+    acquire_sse_mock = AsyncMock(return_value=None)
     persist_user_message_mock = AsyncMock(return_value=(0, None))
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", acquire_sse_mock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)

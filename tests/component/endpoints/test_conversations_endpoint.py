@@ -2977,6 +2977,7 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
 @pytest.mark.asyncio
 async def test_stream_conversation_updates_uses_detached_sse_response():
     response = object()
+    lease = Mock()
     create_sse_response_mock = Mock(return_value=response)
     stream_events_mock = Mock()
     snapshot = {
@@ -2998,7 +2999,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
+        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
         patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
     ):
@@ -3024,6 +3025,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     )
     create_sse_response_mock.assert_called_once()
     assert create_sse_response_mock.call_args.kwargs["cancel_on_disconnect"] is False
+    assert create_sse_response_mock.call_args.kwargs["sse_lease"] is lease
 
 
 @pytest.mark.asyncio
@@ -3060,11 +3062,12 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
     per-user distributed caps are enforced — not silently degraded to
     global-only acquisition."""
     captured: dict[str, str] = {}
+    lease = Mock()
 
-    async def _acquire(*, tenant_id: str, user_id: str) -> bool:
+    async def _acquire(*, tenant_id: str, user_id: str):
         captured["tenant_id"] = tenant_id
         captured["user_id"] = user_id
-        return True
+        return lease
 
     snapshot = {"is_active": False, "cursor": {"max_seq": 0}}
 
@@ -3105,7 +3108,7 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=False)),
+        patch.object(conversations, "try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversations.stream_conversation_updates(

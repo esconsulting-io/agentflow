@@ -30,7 +30,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 
 @router.post("/{id}/conversations/{conversation_id}/compress")
@@ -245,15 +245,20 @@ async def compress_conversation_history(
             conversation_id=conversation_id,
             agent_id=id,
         )
-        async with sse_slot_or_503(
+        sse_lease = await acquire_sse_slot_or_503(
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
             acquire=try_acquire_sse_slot,
-            release=release_sse_slot,
-        ) as sse_lease:
-            response = create_sse_response(compress_stream(ownership), cancel_on_disconnect=False)
-            sse_lease.handed_off = True
-            return response
+        )
+        try:
+            return create_sse_response(
+                compress_stream(ownership),
+                cancel_on_disconnect=False,
+                sse_lease=sse_lease,
+            )
+        except BaseException:
+            sse_lease.release()
+            raise
     except asyncio.CancelledError as exc:
         if ownership is not None:
             await fail_manual_compression_job_best_effort(ownership, exc)

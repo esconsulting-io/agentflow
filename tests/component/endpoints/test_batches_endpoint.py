@@ -158,11 +158,12 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
     completed["status"] = "completed"
     completed["completed_at"] = datetime(2026, 4, 25, 0, 2, tzinfo=UTC)
     get_status = AsyncMock(side_effect=[processing, processing, completed])
-    acquire_slot = AsyncMock(return_value=True)
+    lease = Mock()
+    acquire_slot = AsyncMock(return_value=lease)
 
     def _create_sse_response(event_generator, **kwargs):
         assert kwargs["cancel_on_disconnect"] is False
-        assert kwargs["release_sse_slot_on_close"] is True
+        assert kwargs["sse_lease"] is lease
         return event_generator
 
     with (
@@ -211,21 +212,20 @@ async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot(
 
 @pytest.mark.asyncio
 async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails():
-    release_slot = Mock()
+    lease = Mock()
 
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("response setup failed")
 
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
-        patch.object(batches, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
-        patch.object(batches, "release_sse_slot", new=release_slot),
+        patch.object(batches, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(batches, "create_sse_response", new=_raise_create_sse_response),
         pytest.raises(RuntimeError, match="response setup failed"),
     ):
         await batches.stream_batch_status("batch-1", current_user=_user())
 
-    release_slot.assert_called_once_with()
+    lease.release.assert_called_once_with()
 
 
 @pytest.mark.asyncio

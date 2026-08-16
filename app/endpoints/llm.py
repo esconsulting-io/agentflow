@@ -91,7 +91,7 @@ from framework.services.tenant_llm_service import (
     resolve_reflection_model_from_policy,
 )
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -490,12 +490,12 @@ async def llm_chat(
     # Streaming path
     prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-    async with sse_slot_or_503(
+    sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
-        release=release_sse_slot,
-    ) as sse_lease:
+    )
+    try:
         # Create the provider stream before returning the SSE generator so setup
         # failures are logged with attribution context and mapped to HTTP 500.
         try:
@@ -611,11 +611,13 @@ async def llm_chat(
         # ``create_sse_response`` owns lazy consumption of this AsyncIterator
         # and releases the SSE slot when the StreamingResponse closes.
         event_stream: AsyncIterator[Event] = normalized_stream()
-        resp = create_sse_response(event_stream, release_sse_slot_on_close=True)
-        sse_lease.handed_off = True
+        resp = create_sse_response(event_stream, sse_lease=sse_lease)
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
+    except BaseException:
+        sse_lease.release()
+        raise
 
 
 # =========================

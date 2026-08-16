@@ -794,6 +794,7 @@ async def run_sub_agent_directly(
                     existing_response=existing_response,
                     stream=request.stream,
                     lock_lease=lifecycle.lock_lease,
+                    sse_lease=lifecycle.take_sse_lease(),
                 )
                 lifecycle.hand_off()
                 return response
@@ -888,6 +889,7 @@ async def run_sub_agent_directly(
                 existing_response=existing_response,
                 stream=request.stream,
                 lock_lease=lifecycle.lock_lease,
+                sse_lease=lifecycle.take_sse_lease(),
             )
             lifecycle.hand_off()
             return response
@@ -1006,7 +1008,7 @@ async def run_sub_agent_directly(
         await lifecycle.fail(status="cancelled", error_info=None)
         raise
     except (PromptConfigReadTimeout, RequestLockUnavailable):
-        lifecycle.release_sse_slot()
+        lifecycle.release_sse_lease()
         raise
     except HTTPException as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
