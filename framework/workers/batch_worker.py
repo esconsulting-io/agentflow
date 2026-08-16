@@ -11,7 +11,7 @@ Or deployed as an ECS task with TENANT environment override.
 
 import argparse
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable, Coroutine
 import json
 import os
 import time
@@ -44,10 +44,13 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.workers.base import PollingWorker, TenantWorker
+from framework.workers.batch_capacity import (
+    BatchJobBackgroundCapacity,
+    get_batch_job_background_capacity,
+)
 
 logger = get_logger()
 _metrics = MetricsClient.get()
-DEFAULT_MAX_BACKGROUND_TASKS = 20
 DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS = 60.0
 CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 10.0
@@ -58,18 +61,6 @@ _ARTIFACT_GOAL_OPERATIONS = frozenset(
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     }
 )
-
-
-def _positive_int_env(name: str, default: int) -> int:
-    value = os.environ.get(name)
-    if value is None:
-        return default
-    try:
-        parsed = int(value)
-    except ValueError:
-        logger.warning(f"Ignoring invalid integer value for {name}: {value!r}")
-        return default
-    return max(1, parsed)
 
 
 def _positive_float_env(name: str, default: float) -> float:
@@ -120,13 +111,17 @@ class BatchJobWorker(PollingWorker):
 
     poll_interval: float = DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
 
-    def __init__(self, tenant: str | None = None) -> None:
+    def __init__(
+        self,
+        tenant: str | None = None,
+        *,
+        background_capacity: BatchJobBackgroundCapacity | None = None,
+    ) -> None:
         super().__init__(tenant)
         self.poll_interval = batch_worker_poll_interval_seconds()
         self._async_job_tasks: dict[str, asyncio.Task] = {}
-        self._max_background_tasks = _positive_int_env(
-            "BATCH_WORKER_MAX_BACKGROUND_TASKS", DEFAULT_MAX_BACKGROUND_TASKS
-        )
+        self._background_capacity = background_capacity or get_batch_job_background_capacity()
+        self._capacity_deferred_during_poll = False
         self._goal_reconcile_interval_seconds = _positive_float_env(
             "GOAL_CONTINUATION_RECONCILE_INTERVAL_SECONDS",
             DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS,
@@ -142,9 +137,6 @@ class BatchJobWorker(PollingWorker):
                     "Async job task failed with unhandled exception",
                     extra={"job_id": jid, "error": str(task.exception())},
                 )
-
-    def _has_background_capacity(self) -> bool:
-        return sum(1 for task in self._async_job_tasks.values() if not task.done()) < self._max_background_tasks
 
     async def _mark_dispatch_failed(self, job_id: str, error: str) -> None:
         try:
@@ -174,9 +166,14 @@ class BatchJobWorker(PollingWorker):
                     tags=[f"tenant:{self.tenant}", "stage:final_mark_failed"],
                 )
 
-    async def _run_background_job(self, job_id: str, operation: str, coro: Awaitable[Any]) -> None:
+    async def _run_background_job(
+        self,
+        job_id: str,
+        operation: str,
+        awaitable_factory: Callable[[], Awaitable[Any]],
+    ) -> None:
         try:
-            await coro
+            await awaitable_factory()
         except asyncio.CancelledError:
             raise
         # Only operational dispatch failures are terminalized here. Programming
@@ -190,8 +187,42 @@ class BatchJobWorker(PollingWorker):
             )
             await self._mark_dispatch_failed(job_id, str(exc))
 
+    def _dispatch_background_job(
+        self,
+        *,
+        job_id: str,
+        operation: str,
+        task_name: str,
+        awaitable_factory: Callable[[], Awaitable[Any]],
+    ) -> bool:
+        existing_task = self._async_job_tasks.get(job_id)
+        if existing_task is not None and not existing_task.done():
+            return False
+
+        lease = self._background_capacity.try_acquire(tenant=self.tenant, operation=operation)
+        if lease is None:
+            self._capacity_deferred_during_poll = True
+            return False
+
+        runner: Coroutine[Any, Any, None] | None = None
+        try:
+            runner = self._run_background_job(job_id, operation, awaitable_factory)
+            task = asyncio.create_task(
+                runner,
+                name=task_name,
+            )
+            task.add_done_callback(lambda _task, capacity_lease=lease: capacity_lease.release())
+        except BaseException:
+            if runner is not None:
+                runner.close()
+            lease.release()
+            raise
+        self._async_job_tasks[job_id] = task
+        return True
+
     async def shutdown_background_tasks(self, timeout_seconds: float = 5.0) -> None:
         """Cancel in-flight async jobs owned by this worker during process shutdown."""
+        self._background_capacity.finish_tenant_poll(tenant=self.tenant, keep_waiting=False)
         self._reap_finished_tasks()
         active_tasks = [task for task in self._async_job_tasks.values() if not task.done()]
         if not active_tasks:
@@ -216,6 +247,7 @@ class BatchJobWorker(PollingWorker):
         """Check for and process pending batch jobs."""
         tags = [f"tenant:{self.tenant}"]
         _metrics.increment("worker.batch.poll", tags=tags)
+        self._capacity_deferred_during_poll = False
         try:
             self._reap_finished_tasks()
 
@@ -276,6 +308,11 @@ class BatchJobWorker(PollingWorker):
 
         except Exception as e:
             logger.error(f"Error polling for batch jobs: {e}", exc_info=True)
+        finally:
+            self._background_capacity.finish_tenant_poll(
+                tenant=self.tenant,
+                keep_waiting=self._capacity_deferred_during_poll,
+            )
 
     async def _process_job(self, job: dict[str, Any]) -> None:
         """
@@ -300,41 +337,22 @@ class BatchJobWorker(PollingWorker):
         try:
             request_payload = _request_payload_from_job(job, metadata if isinstance(metadata, dict) else None)
             if operation == "kb_ingest":
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
-                    logger.info(
-                        "Deferring KB ingest job because background task capacity is full",
-                        extra={
-                            "job_id": job_id,
-                            "tenant": self.tenant,
-                            "active_tasks": len(self._async_job_tasks),
-                            "max_tasks": self._max_background_tasks,
-                        },
-                    )
-                    return
                 from framework.batch.processor import process_kb_ingest_job
 
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        "kb_ingest",
-                        process_kb_ingest_job(
-                            job_id=job_id,
-                            request_payload=request_payload if isinstance(request_payload, dict) else {},
-                            tenant_id=self.tenant,
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation="kb_ingest",
+                    task_name=f"kb_ingest_{job_id}",
+                    awaitable_factory=lambda: process_kb_ingest_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
                     ),
-                    name=f"kb_ingest_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
+                if dispatched:
+                    logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation == "kb_create":
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
-                    return
-                if not isinstance(request_payload, dict) or not isinstance(request_payload.get("operation_id"), str):
+                if not isinstance(request_payload.get("operation_id"), str):
                     raise ValueError("KB creation job is missing operation_id")
                 from framework.knowledge.creation import creation_operations_enabled, process_kb_creation_job
 
@@ -344,150 +362,84 @@ class BatchJobWorker(PollingWorker):
                         extra={"job_id": job_id, "tenant": self.tenant},
                     )
                     return
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        "kb_create",
-                        process_kb_creation_job(
-                            job_id=job_id,
-                            operation_id=request_payload["operation_id"],
-                            tenant_id=self.tenant,
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation="kb_create",
+                    task_name=f"kb_create_{job_id}",
+                    awaitable_factory=lambda: process_kb_creation_job(
+                        job_id=job_id,
+                        operation_id=request_payload["operation_id"],
+                        tenant_id=self.tenant,
                     ),
-                    name=f"kb_create_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
+                if dispatched:
+                    logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation == "kb_refresh":
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
-                    logger.info(
-                        "Deferring KB refresh job because background task capacity is full",
-                        extra={
-                            "job_id": job_id,
-                            "tenant": self.tenant,
-                            "active_tasks": len(self._async_job_tasks),
-                            "max_tasks": self._max_background_tasks,
-                        },
-                    )
-                    return
-
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        "kb_refresh",
-                        process_kb_refresh_job(
-                            job_id=job_id,
-                            request_payload=request_payload if isinstance(request_payload, dict) else {},
-                            tenant_id=self.tenant,
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation="kb_refresh",
+                    task_name=f"kb_refresh_{job_id}",
+                    awaitable_factory=lambda: process_kb_refresh_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
                     ),
-                    name=f"kb_refresh_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
+                if dispatched:
+                    logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation == "system_kb_reindex":
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
-                    logger.info(
-                        "Deferring system KB reindex because background task capacity is full",
-                        extra={
-                            "job_id": job_id,
-                            "tenant": self.tenant,
-                            "active_tasks": len(self._async_job_tasks),
-                            "max_tasks": self._max_background_tasks,
-                        },
-                    )
-                    return
-
                 from framework.knowledge.system_kb_reindex_job import process_system_kb_reindex_job
 
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        "system_kb_reindex",
-                        process_system_kb_reindex_job(
-                            job_id=job_id,
-                            request_payload=request_payload if isinstance(request_payload, dict) else {},
-                            tenant_id=self.tenant,
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation="system_kb_reindex",
+                    task_name=f"system_kb_reindex_{job_id}",
+                    awaitable_factory=lambda: process_system_kb_reindex_job(
+                        job_id=job_id,
+                        request_payload=request_payload,
+                        tenant_id=self.tenant,
                     ),
-                    name=f"system_kb_reindex_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
+                if dispatched:
+                    logger.info("Dispatched system KB reindex job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation in ASYNC_JOB_OPERATIONS:
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
-                    logger.info(
-                        "Deferring async job because background task capacity is full",
-                        extra={
-                            "job_id": job_id,
-                            "operation": operation,
-                            "tenant": self.tenant,
-                            "active_tasks": len(self._async_job_tasks),
-                            "max_tasks": self._max_background_tasks,
-                        },
-                    )
-                    return
-                async_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
+                async_request_payload = dict(request_payload)
                 async_request_payload["operation"] = operation
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        operation,
-                        process_async_job(
-                            job_id=job_id,
-                            request_payload=async_request_payload,
-                            tenant_id=self.tenant,
-                            user_id=job.get("created_by_user_id"),
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation=operation,
+                    task_name=f"async_job_{job_id}",
+                    awaitable_factory=lambda: process_async_job(
+                        job_id=job_id,
+                        request_payload=async_request_payload,
+                        tenant_id=self.tenant,
+                        user_id=job.get("created_by_user_id"),
                     ),
-                    name=f"async_job_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info(
-                    "Dispatched async job as background task",
-                    extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
-                )
-            elif operation in _ARTIFACT_GOAL_OPERATIONS:
-                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
-                    return
-                if not self._has_background_capacity():
+                if dispatched:
                     logger.info(
-                        "Deferring artifact goal job because background task capacity is full",
-                        extra={
-                            "job_id": job_id,
-                            "operation": operation,
-                            "tenant": self.tenant,
-                            "active_tasks": len(self._async_job_tasks),
-                            "max_tasks": self._max_background_tasks,
-                        },
+                        "Dispatched async job as background task",
+                        extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                     )
-                    return
-                artifact_goal_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
+            elif operation in _ARTIFACT_GOAL_OPERATIONS:
+                artifact_goal_request_payload = dict(request_payload)
                 artifact_goal_request_payload["operation"] = operation
-                task = asyncio.create_task(
-                    self._run_background_job(
-                        job_id,
-                        operation,
-                        process_artifact_goal_follow_up_job(
-                            job_id=job_id,
-                            request_payload=artifact_goal_request_payload,
-                            tenant_id=self.tenant,
-                            user_id=job.get("created_by_user_id"),
-                        ),
+                dispatched = self._dispatch_background_job(
+                    job_id=job_id,
+                    operation=operation,
+                    task_name=f"artifact_goal_job_{job_id}",
+                    awaitable_factory=lambda: process_artifact_goal_follow_up_job(
+                        job_id=job_id,
+                        request_payload=artifact_goal_request_payload,
+                        tenant_id=self.tenant,
+                        user_id=job.get("created_by_user_id"),
                     ),
-                    name=f"artifact_goal_job_{job_id}",
                 )
-                self._async_job_tasks[job_id] = task
-                logger.info(
-                    "Dispatched artifact goal job as background task",
-                    extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
-                )
+                if dispatched:
+                    logger.info(
+                        "Dispatched artifact goal job as background task",
+                        extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                    )
             elif isinstance(request_payload, dict) and is_provider_batch_request(request_payload):
                 await process_provider_batch_submission(
                     job_id=job_id,

@@ -185,6 +185,7 @@ so attempted changes fail with a clear message.
 | `TENANT_NAMES` | Multi-tenant | workers, migrations | Comma or whitespace separated tenant DB names. |
 | `PREWARM_TENANTS` | Recommended | API | Comma or whitespace separated tenants to bootstrap at startup. |
 | `TENANT_DATABASES_EXCLUDE` | Optional | workers, migrations | Comma or whitespace separated non-tenant database names to skip during PostgreSQL discovery. |
+| `BATCH_WORKER_MAX_BACKGROUND_TASKS` | Optional | workers | Process-wide maximum for long-lived asynchronously dispatched batch operations across all tenant workers. Defaults to `20`. PostgreSQL claims remain authoritative; local capacity only defers admission. |
 | `DEV_AUTH_BYPASS` | Local only | API | Must never be true in production. |
 | `AUTH0_USER_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for user JWTs (`issuer\|audience[;audience]`). Load-bearing for `/api/v1` routes. |
 | `AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES` | Production | API | Trusted issuer/audience CSV for machine-to-machine JWTs. Load-bearing for internal service calls. |
@@ -192,6 +193,23 @@ so attempted changes fail with a clear message.
 | `AUTH0_M2M_DELEGATION_REQUIRED_SCOPE` | M2M delegation | API | Additional scope required when a verified M2M token carries signed namespaced `actor_user_id`, `actor_issuer`, and `actor_provider` claims. Defaults to `agentflow:delegate`. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+
+### Batch background capacity
+
+`BATCH_WORKER_MAX_BACKGROUND_TASKS` retains its existing default of `20`, but the limit is process-wide across all
+tenant `BatchJobWorker` instances. It covers long-lived operations dispatched into asyncio tasks, including async
+tool/sub-agent, knowledge-base lifecycle, and artifact-goal work. Provider submitted-job polling is independent and
+unchanged. PostgreSQL claims remain the durable ownership fence; the in-process lease only decides whether local
+execution may start now.
+
+Capacity admission is non-blocking. A job that cannot start remains queued in PostgreSQL and is reconsidered by the
+normal poll loop. Under contention, tenant names receive FIFO turns, so a tenant can start one job before rejoining
+behind other waiting tenants. Rollback requires no data migration: restore the earlier worker image and review the
+setting because that image interprets the same variable as a per-tenant limit.
+
+DogStatsD reports `worker.batch.background.capacity`, `active`, `waiting_tenants`, `deferred`, `admitted`, `wait_ms`,
+`lease_hold_ms`, and `active_by_tenant`. Tenant and operation tags are bounded domain dimensions; job IDs are never
+used as metric tags.
 
 ### Managed tenant database capacity rollout
 

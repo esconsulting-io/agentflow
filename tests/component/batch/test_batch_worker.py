@@ -12,6 +12,7 @@ from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_U
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION
+from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import (
     CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
@@ -275,7 +276,7 @@ async def test_batch_worker_marks_registry_unavailable_dispatch_failure():
         ) as mark_processing_mock,
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
     ):
-        await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable())
+        await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable)
 
     mark_failed_mock.assert_awaited_once_with(ownership, "registry offline")
     mark_processing_mock.assert_awaited_once_with("job_async_123")
@@ -543,7 +544,8 @@ async def test_batch_worker_dispatches_artifact_goal_jobs_to_artifact_goal_proce
 
 @pytest.mark.asyncio
 async def test_batch_worker_marks_async_dispatch_failure_terminal():
-    worker = BatchJobWorker(tenant="tenant_a")
+    capacity = BatchJobBackgroundCapacity(1)
+    worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
     job = {
         "id": "job_async_123",
         "created_by_user_id": "auth0|user_123",
@@ -574,14 +576,15 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
 
     mark_failed.assert_awaited_once_with(ownership, "agent lookup failed")
     mark_processing.assert_awaited_once_with("job_async_123")
+    assert capacity.active_count == 0
 
 
 @pytest.mark.asyncio
-async def test_batch_worker_defers_async_job_when_background_capacity_is_full(monkeypatch):
-    monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", "1")
-    worker = BatchJobWorker(tenant="tenant_a")
-    existing_task = asyncio.create_task(asyncio.sleep(5))
-    worker._async_job_tasks["already_running"] = existing_task
+async def test_batch_worker_defers_async_job_when_process_capacity_is_full():
+    capacity = BatchJobBackgroundCapacity(1)
+    worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
+    existing_lease = capacity.try_acquire(tenant="tenant_b", operation="tool_async")
+    assert existing_lease is not None
     job = {
         "id": "job_async_123",
         "created_by_user_id": "auth0|user_123",
@@ -589,37 +592,43 @@ async def test_batch_worker_defers_async_job_when_background_capacity_is_full(mo
         "metadata": {"operation": "tool_async"},
     }
 
-    try:
-        with patch(
-            "framework.workers.batch_worker.process_async_job",
-            new=AsyncMock(return_value=None),
-        ) as process_async_mock:
-            await worker._process_job(job)
+    with patch(
+        "framework.workers.batch_worker.process_async_job",
+        new=AsyncMock(return_value=None),
+    ) as process_async_mock:
+        await worker._process_job(job)
 
-        process_async_mock.assert_not_awaited()
-    finally:
-        existing_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await existing_task
+    process_async_mock.assert_not_awaited()
+    assert capacity.waiting_tenants() == ("tenant_a",)
+    existing_lease.release()
 
 
 @pytest.mark.asyncio
 async def test_batch_worker_shutdown_cancels_background_tasks():
-    worker = BatchJobWorker(tenant="tenant_a")
+    capacity = BatchJobBackgroundCapacity(1)
+    worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
     started = asyncio.Event()
 
-    async def _never_finishes():
+    async def _never_finishes(**_kwargs):
         started.set()
         await asyncio.Event().wait()
 
-    task = asyncio.create_task(_never_finishes())
-    await started.wait()
-    worker._async_job_tasks["job_async_123"] = task
+    job = {
+        "id": "job_async_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"tool_name": "search_web"},
+        "metadata": {"operation": "tool_async"},
+    }
+    with patch("framework.workers.batch_worker.process_async_job", new=_never_finishes):
+        await worker._process_job(job)
+        await started.wait()
+        task = worker._async_job_tasks["job_async_123"]
 
-    await worker.shutdown_background_tasks(timeout_seconds=1)
+        await worker.shutdown_background_tasks(timeout_seconds=1)
 
     assert task.cancelled()
     assert worker._async_job_tasks == {}
+    assert capacity.active_count == 0
 
 
 @pytest.mark.asyncio

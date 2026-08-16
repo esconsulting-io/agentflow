@@ -321,6 +321,7 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
     sleep_calls = 0
     polled_tenants: list[str] = []
     stopped_tenants: list[str] = []
+    capacity_owner_ids: set[int] = set()
     all_shutdowns_started = asyncio.Event()
 
     async def fake_sleep(_seconds: float) -> None:
@@ -330,8 +331,9 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
             raise asyncio.CancelledError
 
     class FakeWorker:
-        def __init__(self, *, tenant: str) -> None:
+        def __init__(self, *, tenant: str, background_capacity: object) -> None:
             self.tenant = tenant
+            capacity_owner_ids.add(id(background_capacity))
 
         async def poll(self) -> None:
             polled_tenants.append(self.tenant)
@@ -352,3 +354,4 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
 
     assert polled_tenants == ["tenant-a", "tenant-b"]
     assert sorted(stopped_tenants) == ["tenant-a", "tenant-b"]
+    assert len(capacity_owner_ids) == 1
