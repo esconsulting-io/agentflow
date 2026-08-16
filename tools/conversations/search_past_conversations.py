@@ -42,7 +42,7 @@ ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUE
         "past turns. Use start_datetime/end_datetime for time-scoped requests; resolve "
         "relative dates against the current datetime and pass ISO 8601 values with timezone. "
         "An empty/whitespace query is rejected with a ToolError — call "
-        "`recall_memory` with an empty query if you want all stored archival memory. "
+        "`recall_memory` with an empty query if you want the default view-all memory result. "
         "Each message line is prefixed with [seq:N | Role] so you can pass the "
         "[next_seq: N] marker from `read_conversation` to drill in further."
     ),

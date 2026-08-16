@@ -338,6 +338,24 @@ async def test_handle_stale_id_error_clears_metrics_and_persists_for_root():
 
 
 @pytest.mark.asyncio
+async def test_prompt_change_clears_native_continuation_before_next_model_call():
+    ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_old_prompt")
+    ctx.add_custom_metric("last_response_provider", "openai")
+    manager = ResponseChainManager(context=ctx, provider="openai")
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        new=AsyncMock(),
+    ) as mock_clear:
+        await manager.invalidate_for_prompt_change()
+
+    mock_clear.assert_awaited_once_with("conv_1")
+    assert manager.prepare_metadata() == {}
+    assert ctx.custom_metrics["response_chain_fallback_reason"] == "prompt_changed"
+
+
+@pytest.mark.asyncio
 async def test_stale_id_clear_wins_over_inflight_record_persist():
     """A ``record()`` persist is scheduled fire-and-forget; ``handle_stale_id_error``
     clears directly. The clear must serialize behind the in-flight persist so a

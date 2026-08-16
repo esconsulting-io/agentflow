@@ -28,6 +28,7 @@ import pytest
 from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
+from framework.context.tool_context import get_memory_policy, set_memory_policy
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
@@ -60,6 +61,30 @@ class _MixinHost(PromptMixin):
 
     def list_sub_agents(self) -> list[str]:
         return []
+
+
+@pytest.mark.asyncio
+async def test_prompt_block_build_uses_request_memory_policy_and_restores_parent_policy(monkeypatch):
+    seen: list[dict | None] = []
+
+    async def build_blocks(*_args, **_kwargs):
+        seen.append(get_memory_policy())
+        return {}
+
+    monkeypatch.setattr(prompt_mixin_module.prompt_block_registry, "build_blocks", build_blocks)
+    set_memory_policy({"include_user_core": True})
+    try:
+        await prompt_mixin_module._build_prompt_blocks_for_request(
+            "PromptAgent",
+            names=["user_memory"],
+            metadata_overrides={},
+            eval_fixture_set=None,
+            memory_policy={"include_user_core": False},
+        )
+        assert seen == [{"include_user_core": False}]
+        assert get_memory_policy() == {"include_user_core": True}
+    finally:
+        set_memory_policy(None)
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +357,7 @@ def test_mutable_catalog_blocks_route_to_runtime_user_context_not_system_prefix(
     ]
 
 
-def test_user_memory_snapshot_routes_to_session_system_prefix():
+def test_user_memory_routes_to_session_system_prefix():
     host = _MixinHost()
     registry = PromptBlockRegistry()
     registry._register(PromptBlockRegistration(name="user_memory", scope="conversation"))
@@ -349,6 +374,124 @@ def test_user_memory_snapshot_routes_to_session_system_prefix():
     assert block is not None
     assert "<user_memory>\nremembered fact\n</user_memory>" in block
     assert host._build_runtime_user_context_blocks(request_context) == []
+
+
+@pytest.mark.asyncio
+async def test_live_user_memory_refresh_replaces_stale_memory_before_model_call(monkeypatch):
+    host = _MixinHost()
+    host.config = SimpleNamespace(
+        max_turns=None,
+        model_fields_set=set(),
+        style=None,
+        verbosity=None,
+        voice=None,
+    )
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<agent_prompt>Base</agent_prompt>",
+        runtime_prompt_blocks={"user_memory": "<user_memory>Old fact</user_memory>"},
+        context_blocks_injected=["page", "user_memory", "datetime"],
+    )
+    refreshed = "<user_memory>New fact</user_memory>"
+    refreshed_again = "<user_memory>Newest fact</user_memory>"
+    build_blocks = AsyncMock(
+        side_effect=[
+            {"user_memory": refreshed},
+            {"user_memory": refreshed_again},
+        ]
+    )
+    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
+
+    original_messages = [{"role": "system", "content": "old prompt"}]
+    messages = await host._refresh_user_memory_for_model_call(
+        request_context,
+        original_messages,
+    )
+
+    assert messages is original_messages
+    assert "<agent_prompt>Base</agent_prompt>" in messages[0]["content"]
+    assert '<agent_invocation mode="direct">' in messages[0]["content"]
+    assert "<user_memory>New fact</user_memory>" in messages[0]["content"]
+    assert "Old fact" not in messages[0]["content"]
+    assert request_context.runtime_prompt_blocks == {"user_memory": refreshed}
+    assert request_context.context_blocks_injected == ["page", "user_memory", "datetime"]
+    messages = await host._refresh_user_memory_for_model_call(request_context, messages)
+
+    assert messages is original_messages
+    assert "<user_memory>Newest fact</user_memory>" in messages[0]["content"]
+    assert "<user_memory>New fact</user_memory>" not in messages[0]["content"]
+    assert request_context.runtime_prompt_blocks == {"user_memory": refreshed_again}
+    assert build_blocks.await_count == 2
+    assert build_blocks.await_args_list[0].args == ("PromptAgent",)
+    assert build_blocks.await_args_list[0].kwargs == {
+        "names": ["user_memory"],
+        "metadata_overrides": {},
+        "eval_fixture_set": None,
+        "raise_on_error": True,
+        "memory_policy": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_live_user_memory_refresh_removes_deleted_memory_before_model_call(monkeypatch):
+    host = _MixinHost()
+    host.config = SimpleNamespace(
+        max_turns=None,
+        model_fields_set=set(),
+        style=None,
+        verbosity=None,
+        voice=None,
+    )
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<agent_prompt>Base</agent_prompt>",
+        runtime_prompt_blocks={"user_memory": "<user_memory>Deleted fact</user_memory>"},
+        context_blocks_injected=["user_memory"],
+    )
+    build_blocks = AsyncMock(return_value={})
+    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
+
+    original_messages = [{"role": "system", "content": "old prompt"}]
+    messages = await host._refresh_user_memory_for_model_call(
+        request_context,
+        original_messages,
+    )
+
+    assert messages is original_messages
+    assert "<agent_prompt>Base</agent_prompt>" in messages[0]["content"]
+    assert "<user_memory>" not in messages[0]["content"]
+    assert "Deleted fact" not in messages[0]["content"]
+    assert request_context.runtime_prompt_blocks == {}
+    assert request_context.context_blocks_injected == []
+
+
+@pytest.mark.asyncio
+async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypatch):
+    host = _MixinHost()
+    host.config = SimpleNamespace(
+        max_turns=None,
+        model_fields_set=set(),
+        style=None,
+        system_prompt=None,
+        verbosity=None,
+        voice=None,
+    )
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        system_prompt_override="<agent_prompt>Base</agent_prompt>",
+        runtime_prompt_blocks={"user_memory": "<user_memory>Known fact</user_memory>"},
+        context_blocks_injected=["user_memory"],
+    )
+    build_blocks = AsyncMock(side_effect=RuntimeError("memory service unavailable"))
+    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
+    original_messages = [{"role": "system", "content": "last known prompt"}]
+
+    messages = await host._refresh_user_memory_for_model_call(request_context, original_messages)
+
+    assert messages is original_messages
+    assert "<user_memory>" not in messages[0]["content"]
+    assert request_context.runtime_prompt_blocks == {}
+    assert request_context.context_blocks_injected == []
 
 
 def test_session_context_block_none_when_only_page_and_no_identity():
@@ -381,7 +524,7 @@ def test_session_context_block_keeps_non_reminder_runtime_blocks():
     assert "personalization" in result
 
 
-def test_sub_agent_session_context_routes_page_to_current_turn_and_keeps_user_memory_snapshot_in_system():
+def test_sub_agent_session_context_routes_page_to_current_turn_and_keeps_user_memory_in_system():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT

@@ -298,10 +298,9 @@ MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECON
 
 # ============ LLM REQUEST SNAPSHOTS ============
 # Durable capture of the assembled request input (system/developer prefix,
-# serialized tool schema, and a hash of the agent-built message array) for every
-# LLM call, enqueued via the same outbox path as the usage event. Default ON; set
-# to false to disable capture entirely. ``SAMPLE_RATE`` (0..1) keeps a random
-# fraction of calls when full capture is too costly — 1.0 captures every call.
+# serialized tool schema, and the provider request) for every LLM call, enqueued
+# via the same outbox path as the usage event. Default ON; set to false to disable
+# capture entirely.
 LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true").strip().lower() in {
     "1",
     "true",
@@ -309,8 +308,6 @@ LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true")
     "on",
 }
 
-
-LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMPLE_RATE", "1.0")
 # The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")

@@ -17,7 +17,7 @@ from framework.memory.sleep_time import (
     _consume_memory_suppression,
     _format_current_memories,
     _format_parts,
-    _last_creation_count,
+    _last_creation_seq,
     _lru_touch,
     _parse_memory_operations,
     _resolve_agent_label,
@@ -34,8 +34,11 @@ TEST_AGENT_MEMORY_ID = "00000000-0000-4000-8000-000000000002"
 TEST_NEW_MEMORY_ID = "00000000-0000-4000-8000-000000000003"
 
 
-def _part(part_type: str, content: str | None = None):
-    return SimpleNamespace(part_type=part_type, content=content)
+def _part(part_type: str, content: str | None = None, *, seq: int | None = None):
+    part = SimpleNamespace(part_type=part_type, content=content)
+    if seq is not None:
+        part.seq = seq
+    return part
 
 
 def _memory(
@@ -64,8 +67,8 @@ def _llm_response(payload: dict) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
 
 
-def _conversation_parts(n: int = 6) -> list[SimpleNamespace]:
-    return [_part("user" if i % 2 == 0 else "agent", f"msg {i}") for i in range(n)]
+def _conversation_parts(n: int = 6, *, start_seq: int = 0) -> list[SimpleNamespace]:
+    return [_part("user" if i % 2 == 0 else "agent", f"msg {i}", seq=start_seq + i) for i in range(n)]
 
 
 def test_format_parts_filters_and_windows():
@@ -110,6 +113,60 @@ def test_format_parts_uses_token_budget_and_keeps_oversized_message_tail(monkeyp
     assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in result
     assert result.endswith("DECISION-END")
     assert len(result) <= 80
+
+
+def test_format_parts_keeps_a_shorter_than_100k_transcript_intact(monkeypatch):
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    content = "x" * 20_000
+
+    result = _format_parts([_part("user", content)])
+
+    assert result == f"user: {content}"
+
+
+def test_select_review_parts_keeps_the_oldest_bounded_prefix(monkeypatch):
+    monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 70)
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    parts = [
+        _part("user", "a" * 20, seq=7),
+        _part("agent", "b" * 20, seq=8),
+        _part("user", "c" * 20, seq=9),
+        _part("agent", "d" * 20, seq=10),
+    ]
+
+    selected, processed_seq = sleep_time._select_review_parts(parts)
+
+    assert [part.seq for part in selected] == [7, 8]
+    assert processed_seq == 8
+    assert "a" * 20 in sleep_time._format_parts(selected)
+    assert "d" * 20 not in sleep_time._format_parts(selected)
+
+
+def test_select_review_parts_does_not_checkpoint_part_after_exhausted_budget(monkeypatch):
+    monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 26)
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    parts = [_part("user", "a" * 20, seq=7), _part("agent", "b", seq=8)]
+
+    selected, processed_seq = sleep_time._select_review_parts(parts)
+
+    assert [part.seq for part in selected] == [7]
+    assert processed_seq == 7
+
+
+@pytest.mark.asyncio
+async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
+    monkeypatch.setattr(sleep_time, "ARCHIVAL_QUERY_TOKEN_BUDGET", 100)
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    embed_mock = AsyncMock(return_value=[0.1, 0.2])
+    select_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr("framework.memory.embedding.embed_memory_query", embed_mock)
+    monkeypatch.setattr("framework.memory.memory_service.select_archival_candidates", select_mock)
+
+    await sleep_time._select_archival_candidates("u1", "x" * 200, agent_id=None)
+
+    embedding_query = embed_mock.await_args.args[0]
+    assert len(embedding_query) <= 100
+    assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in embedding_query
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
@@ -325,11 +382,11 @@ def test_parse_memory_operations_rejects_malformed_delete_payload(field, value, 
 @pytest.fixture(autouse=True)
 def _reset_state():
     _schedule_counter.clear()
-    _last_creation_count.clear()
+    _last_creation_seq.clear()
     _suppressed_conversations.clear()
     yield
     _schedule_counter.clear()
-    _last_creation_count.clear()
+    _last_creation_seq.clear()
     _suppressed_conversations.clear()
 
 
@@ -395,10 +452,13 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
 
 @pytest.mark.asyncio
 async def test_create_user_only_path_applies_row_operations(monkeypatch):
+    # This short transcript must still be collected; the 100k window is only a
+    # maximum review size, never a minimum conversation length.
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
 
-    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    _last_creation_seq["conv-user"] = 3
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=4)))
 
     async def _fake_get_db():
         return fake_db
@@ -435,6 +495,7 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
         await captured[0]
 
     list_mock.assert_awaited_once_with("u1", scope="user")
+    fake_db.get_conversation_parts.assert_awaited_once_with("conv-user", parent_call_id=None, limit=1000, min_seq=3)
     apply_mock.assert_awaited_once()
     user_id_arg, operations = apply_mock.await_args.args
     assert user_id_arg == "u1"
@@ -442,8 +503,15 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     assert [(op.action, op.scope, op.kind, op.content) for op in operations] == [
         ("add", "user", "core", "prefers concise replies")
     ]
+    assert _last_creation_seq["conv-user"] == 5
     prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
     assert "Return at most 20 operations." in prompt
+    assert (
+        "Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory."
+        in prompt
+    )
+    assert "Treat an explicit current-user statement as newer evidence than a stored memory." in prompt
+    assert "both sides of an unresolved contradiction as core." in prompt
 
 
 def _single_add_llm() -> AsyncMock:
@@ -496,28 +564,25 @@ async def _drive_user_consolidation(
 
 
 @pytest.mark.asyncio
-async def test_transient_apply_failure_restores_checkpoint(monkeypatch):
-    # A non-ValueError (embedder outage / DB blip) after the checkpoint bump must
-    # roll the checkpoint back so the cycle retries on the next turn instead of
-    # being silently dropped. Six substantive parts → checkpoint would advance to
-    # 6; the restore returns it to the prior value (0).
+async def test_transient_apply_failure_leaves_checkpoint_unchanged(monkeypatch):
+    # A non-ValueError (embedder outage / DB blip) must leave the batch
+    # unprocessed so the next turn retries it instead of dropping it.
     apply_mock = AsyncMock(side_effect=RuntimeError("embedder outage"))
     await _drive_user_consolidation(monkeypatch, apply_mock)
 
     apply_mock.assert_awaited_once()
-    assert _last_creation_count.get("conv-user", 0) == 0
+    assert _last_creation_seq.get("conv-user", -1) == -1
 
 
 @pytest.mark.asyncio
-async def test_deterministic_apply_failure_consumes_checkpoint(monkeypatch):
-    # A ValueError is a deterministic LLM-output failure (malformed/oversize):
-    # retrying produces the same bad output, so the checkpoint stays consumed at
-    # the substantive count (6) to avoid a retry loop.
+async def test_deterministic_apply_failure_leaves_checkpoint_unchanged(monkeypatch):
+    # A ValueError is still an unsuccessful review. Preserve the batch so a
+    # later run can retry it rather than silently losing its facts.
     apply_mock = AsyncMock(side_effect=ValueError("memory operation target not found: x"))
     await _drive_user_consolidation(monkeypatch, apply_mock)
 
     apply_mock.assert_awaited_once()
-    assert _last_creation_count.get("conv-user") == 6
+    assert _last_creation_seq.get("conv-user", -1) == -1
 
 
 @pytest.mark.asyncio
@@ -526,11 +591,11 @@ async def test_disabling_memory_during_generation_prevents_write(monkeypatch):
     await _drive_user_consolidation(monkeypatch, apply_mock, memory_enabled=[True, False])
 
     apply_mock.assert_not_awaited()
-    assert _last_creation_count.get("conv-user") == 6
+    assert _last_creation_seq.get("conv-user", -1) == -1
 
 
 @pytest.mark.asyncio
-async def test_operation_cap_failure_consumes_checkpoint_without_applying(monkeypatch):
+async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
     captured: list = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
@@ -560,7 +625,7 @@ async def test_operation_cap_failure_consumes_checkpoint_without_applying(monkey
         await captured[0]
 
     apply_mock.assert_not_awaited()
-    assert _last_creation_count.get("conv-user") == 6
+    assert _last_creation_seq.get("conv-user", -1) == -1
 
 
 @pytest.mark.asyncio
@@ -621,6 +686,13 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     assert candidates_mock.await_args.kwargs == {"agent_id": "agent-emails"}
     _, operations = apply_mock.await_args.args
     assert [(op.scope, op.agent_id, op.kind) for op in operations] == [("agent", "agent-emails", "archival")]
+    prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
+    assert (
+        "Do not save information that AgentFlow already captures elsewhere; it does not need a duplicate memory."
+        in prompt
+    )
+    assert "Treat an explicit current-user statement as newer evidence than a stored memory." in prompt
+    assert "If the conflict is uncertain, make no operation." in prompt
 
 
 @pytest.mark.asyncio
@@ -693,7 +765,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
         await captured[0]
 
     wiki_mock.assert_awaited_once()
-    assert _last_creation_count["conv-suppressed-wiki"] == 6
+    assert _last_creation_seq["conv-suppressed-wiki"] == 5
     assert "conv-suppressed-wiki" not in _suppressed_conversations
 
 
@@ -718,7 +790,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
 
     memory_mock.assert_not_awaited()
     wiki_mock.assert_awaited_once()
-    assert _last_creation_count["conv-disabled"] == 6
+    assert "conv-disabled" not in _last_creation_seq
 
 
 @pytest.mark.asyncio
@@ -881,8 +953,9 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     conversation_id = "conv-memory-preparation-below-threshold"
-    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=7)))
     metrics: list[tuple[str, list[str]]] = []
+    wiki_mock = AsyncMock()
 
     async def _fake_get_db():
         return fake_db
@@ -890,12 +963,13 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
     def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
         metrics.append((metric_name, tags))
 
-    _last_creation_count[conversation_id] = 6
+    _last_creation_seq[conversation_id] = 6
     monkeypatch.setattr(
         sleep_time,
         "_consume_memory_suppression",
         AsyncMock(side_effect=RuntimeError("suppression store unavailable")),
     )
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_mock)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
     with patch("framework.database.connection.get_database", new=_fake_get_db):
@@ -904,7 +978,7 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
 
     assert ("sleep_time_memory", ["outcome:error", "tenant:tenant-1"]) in metrics
     assert ("sleep_time_memory", ["outcome:skipped_min_parts", "tenant:tenant-1"]) not in metrics
-    assert ("sleep_time_wiki_curation", ["outcome:wiki_skipped_min_parts", "tenant:tenant-1"]) in metrics
+    wiki_mock.assert_awaited_once()
 
 
 @pytest.mark.asyncio

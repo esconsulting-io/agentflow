@@ -6,6 +6,7 @@ no real API calls.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import import_module
 from types import SimpleNamespace
@@ -96,6 +97,54 @@ async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
             {"kb_id": "kb-2", "status": "failed"},
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_sleep_time_recovery_requeues_only_rows_returned_by_stale_scan(monkeypatch):
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS
+
+    rows = [
+        {"id": "conversation-1", "owner_user_id": "user-1", "agent_id": "agent-1"},
+        {"id": "conversation-2", "owner_user_id": "user-2", "agent_id": None},
+    ]
+    executed: list[tuple[str, dict[str, Any] | None]] = []
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return rows
+
+    class _Session:
+        async def execute(self, statement, params=None):  # noqa: ANN001
+            executed.append((str(statement), params))
+            return _Result()
+
+    @asynccontextmanager
+    async def fake_get_async_session():
+        yield _Session()
+
+    scheduled: list[tuple[str, str, str, str | None]] = []
+
+    def fake_schedule(conversation_id, user_id, tenant_id, agent_id):  # noqa: ANN001
+        scheduled.append((conversation_id, user_id, tenant_id, agent_id))
+
+    monkeypatch.setattr(handlers, "get_async_session", fake_get_async_session)
+    monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", fake_schedule)
+
+    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {})
+
+    assert result == {"scheduled": 2}
+    assert scheduled == [
+        ("conversation-1", "user-1", _TENANT_ID, "agent-1"),
+        ("conversation-2", "user-2", _TENANT_ID, None),
+    ]
+    statement, params = executed[0]
+    assert "is_active = true" in statement
+    assert "owner_user_id IS NOT NULL" in statement
+    assert "LIMIT 100" in statement
+    assert params == {"delay": CREATION_DELAY_SECONDS}
 
 
 @pytest.mark.asyncio

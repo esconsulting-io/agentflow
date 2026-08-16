@@ -38,6 +38,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
+    {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
 )
@@ -450,11 +451,41 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
     }
 
 
+async def handle_sleep_time_memory_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
+    """Requeue settled conversations after a worker or process interruption."""
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation
+
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(
+                "SELECT id, owner_user_id, agent_id "
+                "FROM conversations "
+                "WHERE is_active = true "
+                "AND owner_user_id IS NOT NULL "
+                "AND updated_at <= now() - (:delay * interval '1 second') "
+                "ORDER BY updated_at ASC "
+                "LIMIT 100"
+            ),
+            {"delay": CREATION_DELAY_SECONDS},
+        )
+        conversations = result.mappings().all()
+
+    for row in conversations:
+        schedule_memory_creation(
+            str(row["id"]),
+            str(row["owner_user_id"]),
+            tenant_id,
+            str(row["agent_id"]) if row["agent_id"] is not None else None,
+        )
+    return {"scheduled": len(conversations)}
+
+
 def register_all_handlers() -> None:
     extension_jobs = _extension_scheduled_jobs()
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
+    register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)
     for job in extension_jobs:

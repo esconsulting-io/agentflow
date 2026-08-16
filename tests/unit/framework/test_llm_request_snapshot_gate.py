@@ -1,9 +1,7 @@
-"""Unit tests for the debug-capture gate on ``record_llm_request_snapshot``.
+"""Unit tests for durable ``record_llm_request_snapshot`` capture.
 
-Detailed request snapshots are opt-in: the recorder captures only when the
-request-scoped ``request_debug_capture`` flag is set (by the chat/direct-run
-handlers for ``debug=true`` or Agent Lab turns). Off-turn/background calls run
-without it and must capture nothing.
+Every provider call is captured, including calls without a debug flag and
+delegated calls whose root-history reconstruction is intentionally unavailable.
 """
 
 from __future__ import annotations
@@ -14,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.observability.request_debug import request_debug_capture
 from framework.services import llm_request_snapshot_service as snapshot_service
 
 
@@ -52,36 +49,20 @@ async def _record(*, context: SimpleNamespace | None = None) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_snapshot_not_captured_without_debug_flag(_recording_enqueue):
-    # Default contextvar is False -> recorder no-ops before any enqueue.
-    assert request_debug_capture.get() is False
-    assert await _record() is False
-    assert _recording_enqueue == []
-
-
-@pytest.mark.asyncio
-async def test_snapshot_captured_when_debug_flag_set(_recording_enqueue):
-    token = request_debug_capture.set(True)
-    try:
-        assert await _record() is True
-    finally:
-        request_debug_capture.reset(token)
+async def test_snapshot_captured_without_debug_flag(_recording_enqueue):
+    assert await _record() is True
     assert len(_recording_enqueue) == 1
-    handler, payload = _recording_enqueue[0]
-    assert payload["usage_event_key"] == "uek_1"
-    assert payload["call_id"] == "call_1"
 
 
 @pytest.mark.asyncio
-async def test_scoped_sub_agent_capture_is_skipped_until_scope_is_persisted(_recording_enqueue):
-    token = request_debug_capture.set(True)
-    try:
-        context = SimpleNamespace(call_id="call_child", parent_call_id="call_parent", conversation_id="conv_1")
-        assert await _record(context=context) is False
-    finally:
-        request_debug_capture.reset(token)
+async def test_scoped_sub_agent_capture_preserves_provider_request_contract(_recording_enqueue):
+    context = SimpleNamespace(call_id="call_child", parent_call_id="call_parent", conversation_id="conv_1")
+    assert await _record(context=context) is True
 
-    assert _recording_enqueue == []
+    assert len(_recording_enqueue) == 1
+    payload = _recording_enqueue[0][1]
+    assert payload["params"]["history_reconstruction"] == "scoped_unavailable"
+    assert payload["rebuild_hash_matched_at_capture"] is None
 
 
 @pytest.mark.asyncio

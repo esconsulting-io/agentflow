@@ -93,14 +93,6 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
-from framework.prompts.user_memory_snapshot import (
-    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
-    memory_policy_scope_key,
-    refreshed_user_memory_snapshot_metadata,
-    rendered_user_memory_snapshot_metadata,
-)
 from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
@@ -137,7 +129,6 @@ _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 
 _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
     TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "tasks_overview",
-    USER_MEMORY_SNAPSHOT_METADATA_KEY: "user_memory",
 }
 
 
@@ -160,22 +151,6 @@ _PREPARATION_PROGRESS_STATUSES = {
     "prompt_configs": "Loading prompt configuration...",
     "prompt_blocks": "Building context...",
 }
-
-
-def _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata: dict[str, Any]) -> bool:
-    snapshot = conversation_metadata.get(USER_MEMORY_SNAPSHOT_METADATA_KEY)
-    if not isinstance(snapshot, str) or not snapshot or snapshot != snapshot.strip():
-        return False
-    if conversation_metadata.get(USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY) != memory_policy_scope_key():
-        return False
-    anchor_updated_at = conversation_metadata.get(USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY)
-    if not isinstance(anchor_updated_at, str) or not anchor_updated_at:
-        return False
-    try:
-        datetime.fromisoformat(anchor_updated_at)
-    except ValueError:
-        return False
-    return True
 
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
@@ -438,26 +413,6 @@ def _conversation_start_prompt_snapshot_metadata(
         and tasks_snapshot == tasks_snapshot.strip()
     ):
         metadata[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY] = tasks_snapshot
-
-    memory_snapshot = context_blocks_snapshot.get(
-        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[USER_MEMORY_SNAPSHOT_METADATA_KEY]
-    )
-    rendered_memory_metadata = rendered_user_memory_snapshot_metadata()
-    if _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata):
-        # This turn rendered memory deltas against the pinned snapshot: advance
-        # the pin so those facts live in the snapshot and stop re-rendering as
-        # deltas (and re-persisting into replay input) on every later turn.
-        refreshed_memory_metadata = refreshed_user_memory_snapshot_metadata()
-        if refreshed_memory_metadata:
-            metadata.update(refreshed_memory_metadata)
-    elif (
-        isinstance(memory_snapshot, str)
-        and memory_snapshot
-        and memory_snapshot == memory_snapshot.strip()
-        and rendered_memory_metadata
-    ):
-        metadata[USER_MEMORY_SNAPSHOT_METADATA_KEY] = memory_snapshot
-        metadata.update(rendered_memory_metadata)
 
     return metadata
 

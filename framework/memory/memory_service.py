@@ -5,7 +5,13 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMutationData
+from framework.database.base import (
+    MemoryData,
+    MemoryDedupProbeData,
+    MemoryMutationData,
+    memory_prompt_line,
+    memory_prompt_line_length,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
@@ -23,7 +29,6 @@ MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
 MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
-CORE_MEMORY_PROMPT_MAX_CHARS = 12000
 MAX_MEMORY_OPERATIONS = 20
 
 # Write-time archival dedup floor. An archival ``add`` whose embedding is at
@@ -410,22 +415,21 @@ def format_memory_contents_with_rows(
     """Render memory rows as a compact prompt list, returning the rows included.
 
     The included rows are the ones whose complete content appears in the
-    rendered text. A partially rendered first row is a preview only and is not
-    safe to use as a snapshot anchor.
+    rendered text. Rows are never partially rendered: an oversized row is
+    omitted so the caller can disclose it explicitly.
     """
     lines: list[str] = []
     included: list[MemoryData] = []
     used_chars = 0
     for memory in memories:
         content = memory.content.strip()
-        line = content if content.startswith("- ") else f"- {content}"
+        line = memory_prompt_line(content)
         if max_chars is not None:
             separator_chars = 1 if lines else 0
-            if used_chars + separator_chars + len(line) > max_chars:
-                if not lines and max_chars > 0:
-                    lines.append(line[:max_chars].rstrip())
-                break
-            used_chars += separator_chars + len(line)
+            line_length = memory_prompt_line_length(content)
+            if used_chars + separator_chars + line_length > max_chars:
+                continue
+            used_chars += separator_chars + line_length
         lines.append(line)
         included.append(memory)
     return "\n".join(lines), included
@@ -648,7 +652,7 @@ async def recall_archival_matches(
     # the returned matches already carry a trusted shape — return them directly.
     return await db.recall_archival_memories(
         user_id,
-        query,
+        search_text,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,

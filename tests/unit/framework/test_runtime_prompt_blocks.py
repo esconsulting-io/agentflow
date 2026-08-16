@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 
 import pytest
 
 from app.endpoints import chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
-from framework.context.tool_context import ensure_request_cache
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -28,11 +26,6 @@ from framework.prompts.runtime_blocks import (
     route_registered_prompt_blocks,
 )
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
-from framework.prompts.user_memory_snapshot import (
-    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_METADATA_KEY,
-    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
-)
 
 pytestmark = pytest.mark.unit
 
@@ -695,12 +688,8 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
 
 
 @pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_writes_memory_and_tasks(monkeypatch):
+async def test_persist_conversation_start_prompt_snapshots_writes_tasks_only(monkeypatch):
     captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
-    }
 
     async def fake_update_conversation(conversation_id, **kwargs):
         captured["conversation_id"] = conversation_id
@@ -721,27 +710,19 @@ async def test_persist_conversation_start_prompt_snapshots_writes_memory_and_tas
         metadata=metadata,
     )
 
-    snapshot_anchor_updated_at = metadata[USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY]
-    datetime.fromisoformat(snapshot_anchor_updated_at)
     assert captured == {
         "conversation_id": "conv-1",
         "metadata": {
             TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>",
-            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Memory</user_memory>",
-            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: snapshot_anchor_updated_at,
         },
         "return_updated": False,
     }
+    assert metadata == captured["metadata"]
 
 
 @pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_does_not_replace_existing_memory(monkeypatch):
+async def test_persist_conversation_start_prompt_snapshots_does_not_replace_existing_tasks(monkeypatch):
     captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
-    }
 
     async def fake_update_conversation(conversation_id, **kwargs):
         captured["conversation_id"] = conversation_id
@@ -751,9 +732,7 @@ async def test_persist_conversation_start_prompt_snapshots_does_not_replace_exis
 
     metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
         conversation_metadata={
-            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>",
-            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
-            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
+            TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Stored</tasks_overview>",
         },
         context_blocks_snapshot={
             "tasks_overview": "<tasks_overview>Tasks</tasks_overview>",
@@ -766,80 +745,8 @@ async def test_persist_conversation_start_prompt_snapshots_does_not_replace_exis
         metadata=metadata,
     )
 
-    assert captured["metadata"] == {
-        TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>",
-    }
-
-
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_advances_pin_after_delta_render(monkeypatch):
-    captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_refreshed_metadata"] = {
-        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored + delta</user_memory>",
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
-
-    async def fake_update_conversation(conversation_id, **kwargs):
-        captured["conversation_id"] = conversation_id
-        captured.update(kwargs)
-
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
-
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={
-            USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>",
-            USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
-            USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-01T00:00:00+00:00",
-        },
-        context_blocks_snapshot={
-            "user_memory": "<user_memory>Stored</user_memory>",
-        },
-    )
-
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata=metadata,
-    )
-
-    assert captured["metadata"] == {
-        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored + delta</user_memory>",
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "-:-:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
-
-
-@pytest.mark.asyncio
-async def test_persist_conversation_start_prompt_snapshots_repairs_incomplete_existing_memory(monkeypatch):
-    captured: dict[str, object] = {}
-    ensure_request_cache()["user_memory_snapshot_metadata"] = {
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
-
-    async def fake_update_conversation(conversation_id, **kwargs):
-        captured["conversation_id"] = conversation_id
-        captured.update(kwargs)
-
-    monkeypatch.setattr(chat_preparation.ConversationService, "update_conversation", fake_update_conversation)
-
-    metadata = chat_preparation._conversation_start_prompt_snapshot_metadata(
-        conversation_metadata={USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Stored</user_memory>"},
-        context_blocks_snapshot={
-            "user_memory": "<user_memory>Fresh</user_memory>",
-        },
-    )
-
-    await chat_preparation._persist_conversation_start_prompt_snapshots(
-        conversation_id="conv-1",
-        metadata=metadata,
-    )
-
-    assert captured["metadata"] == {
-        USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Fresh</user_memory>",
-        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: "u1:agent-x:uc=1:ac=1",
-        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: "2026-01-02T00:00:00+00:00",
-    }
+    assert metadata == {}
+    assert captured == {}
 
 
 @pytest.mark.asyncio
@@ -854,7 +761,7 @@ async def test_persist_conversation_start_prompt_snapshots_records_failure_metri
 
     await chat_preparation._persist_conversation_start_prompt_snapshots(
         conversation_id="conv-1",
-        metadata={USER_MEMORY_SNAPSHOT_METADATA_KEY: "<user_memory>Memory</user_memory>"},
+        metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "<tasks_overview>Tasks</tasks_overview>"},
     )
 
     assert increments == ["conversation_start_prompt_snapshot_persist_failed"]
@@ -865,7 +772,7 @@ def test_conversation_start_prompt_snapshot_metadata_rejects_malformed_snapshots
         conversation_metadata={},
         context_blocks_snapshot={
             "tasks_overview": " <tasks_overview>Tasks</tasks_overview>",
-            "user_memory": " ",
+            "user_memory": "<user_memory>Memory</user_memory>",
         },
     )
 

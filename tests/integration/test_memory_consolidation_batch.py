@@ -38,6 +38,10 @@ def _vector(position: int) -> list[float]:
     return vector
 
 
+def _full_core_contents() -> list[str]:
+    return [f"{index}" + "x" * 3997 for index in range(4)]
+
+
 @pytest.fixture
 async def memory_case() -> AsyncIterator[MemoryTestCase]:
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
@@ -159,6 +163,147 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     assert embedding_is_null[clear_id] is True
     assert embedding_is_null[redirect_id] is False
     assert embedding_is_null[results[4].id] is False
+
+
+async def test_core_budget_rejects_service_create_without_partial_write(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    content = "new" + "x" * 3995
+    await _seed(
+        database,
+        user_id,
+        [MemoryMutationData(action="add", kind="core", content=value) for value in _full_core_contents()],
+    )
+
+    with (
+        patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
+        pytest.raises(ValueError, match="user core memory budget"),
+    ):
+        await memory_service.create_memory(user_id, content, "core")
+
+    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert len(rows) == 4
+
+
+async def test_core_budget_rejects_a_batch_without_partial_write(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    content = "new" + "x" * 3995
+    await _seed(
+        database,
+        user_id,
+        [MemoryMutationData(action="add", kind="core", content=value) for value in _full_core_contents()],
+    )
+
+    with pytest.raises(ValueError, match="user core memory budget"):
+        await database.apply_memory_operations(
+            user_id,
+            [MemoryMutationData(action="add", kind="core", content=content)],
+        )
+
+    rows = await database.list_memories(user_id, scope="user", kind="core")
+    assert len(rows) == 4
+
+
+async def test_core_budget_rejects_an_update_without_partial_write(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    content = "new" + "x" * 3995
+    seeded = await _seed(
+        database,
+        user_id,
+        [MemoryMutationData(action="add", kind="core", content=value) for value in _full_core_contents()]
+        + [MemoryMutationData(action="add", kind="core", content="x")],
+    )
+    target = next(row for row in seeded if row.content == "x")
+
+    with pytest.raises(ValueError, match="user core memory budget"):
+        await database.update_memory(user_id, target.id, content=content)
+
+    unchanged = await database.get_memory(user_id, target.id)
+    assert unchanged is not None
+    assert unchanged.content == "x"
+
+
+async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
+    memory_case: MemoryTestCase,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    content = "User prefers concise replies."
+
+    first = await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-1")
+    second = await memory_service.create_memory(user_id, content, "core", source_conversation_id="conv-2")
+
+    assert second.id == first.id
+    assert second.updated_at >= first.updated_at
+    assert second.source_conversation_id == "conv-2"
+
+    [batch_result] = await database.apply_memory_operations(
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="core",
+                content=content,
+                source_conversation_id="conv-3",
+            )
+        ],
+    )
+    assert batch_result.id == first.id
+    assert batch_result.source_conversation_id == "conv-3"
+    assert await database.count_memories(user_id, scope="user", kind="core") == 1
+
+    agent_result = await memory_service.create_memory(
+        user_id,
+        content,
+        "core",
+        scope="agent",
+        agent_id="agent-x",
+    )
+    assert agent_result.id != first.id
+
+
+async def test_identical_core_adds_in_one_batch_share_a_row(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    content = "User prefers concise replies."
+
+    results = await database.apply_memory_operations(
+        user_id,
+        [
+            MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-1"),
+            MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-2"),
+        ],
+    )
+
+    assert len(results) == 2
+    assert results[0].id == results[1].id
+    assert results[1].source_conversation_id == "conv-2"
+    assert await database.count_memories(user_id, scope="user", kind="core") == 1
+
+
+async def test_explicit_core_correction_updates_the_canonical_row(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    [existing] = await _seed(
+        database,
+        user_id,
+        [MemoryMutationData(action="add", kind="core", content="I live in Boston.")],
+    )
+
+    [updated] = await database.apply_memory_operations(
+        user_id,
+        [
+            MemoryMutationData(
+                action="update",
+                id=existing.id,
+                scope="user",
+                kind="core",
+                content="I live in New York.",
+                source_conversation_id="conversation-correction",
+            )
+        ],
+    )
+
+    assert updated.id == existing.id
+    assert updated.content == "I live in New York."
+    assert updated.source_conversation_id == "conversation-correction"
+    assert await database.count_memories(user_id, scope="user", kind="core") == 1
 
 
 async def test_duplicate_targets_fail_before_any_database_query(memory_case: MemoryTestCase) -> None:

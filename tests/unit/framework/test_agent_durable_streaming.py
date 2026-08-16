@@ -612,6 +612,44 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
 
 
 @pytest.mark.asyncio
+async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT)
+    original_messages = [{"role": "system", "content": "old prompt"}]
+    refreshed_messages = [{"role": "system", "content": "current prompt"}]
+    refresh = AsyncMock(return_value=refreshed_messages)
+    captured: dict[str, object] = {}
+
+    async def fake_chat(**kwargs):
+        captured["system_messages"] = kwargs["system_messages"]
+        yield None, _terminal_payload(final_response="done")
+
+    monkeypatch.setattr(agent, "_refresh_user_memory_for_model_call", refresh)
+    monkeypatch.setattr(agent, "chat", fake_chat)
+
+    async for _event, _result in agent._process_chat_turn(
+        context,
+        request_context=request_context,
+        system_messages=original_messages,
+        durable_stream=False,
+    ):
+        pass
+
+    assert captured["system_messages"] is refreshed_messages
+    refresh.assert_awaited_once_with(
+        request_context=request_context,
+        system_messages=original_messages,
+        response_chain=None,
+    )
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishes(monkeypatch):
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(

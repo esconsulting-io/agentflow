@@ -35,8 +35,8 @@ logger = get_logger()
 # Only replay-safe, user-turn-local context belongs in the persisted subset.
 # Mutable catalog/controller state such as wiki counts and active goals is
 # reloaded fresh instead of being baked into historical turn input. Task counts
-# and core memory are conversation-start snapshots and remain in the
-# session/system context instead.
+# remain conversation-start snapshots; core memory is rendered live in the
+# session/system context and is never persisted into historical turn input.
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
 RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
     *PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,

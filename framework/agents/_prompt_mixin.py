@@ -1,12 +1,15 @@
 # pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 """System prompt building, personalization, reminders, and datetime injection."""
 
+from __future__ import annotations
+
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from html import escape
 import json
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import wrap_user_content_with_sent_at_anchor
@@ -66,6 +69,9 @@ from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
 
+if TYPE_CHECKING:
+    from framework.agents.response_chain import ResponseChainManager
+
 _SNAPSHOT_MISSING = object()
 _TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER = (
     "available_artifacts",
@@ -75,7 +81,7 @@ _TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER = (
 _TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS = frozenset(_TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER)
 # available_knowledge_bases is intentionally excluded: its read policy can
 # differ by user/admin, so it belongs after the tenant-shared breakpoint.
-_MUTABLE_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory", "user_memory_delta"})
+_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory"})
 
 
 def _direct_only_static_block_ids() -> frozenset[str]:
@@ -103,15 +109,26 @@ async def _build_prompt_blocks_for_request(
     names: list[str] | None,
     metadata_overrides: dict[str, dict[str, Any]],
     eval_fixture_set: str | None,
+    raise_on_error: bool = False,
+    memory_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
+    from framework.context.tool_context import get_memory_policy, set_memory_policy
     from framework.evals.context import fixture_prompt_catalog_scope
 
     with fixture_prompt_catalog_scope(eval_fixture_set):
-        return await prompt_block_registry.build_blocks(
-            agent_name,
-            names=names,
-            metadata_overrides=metadata_overrides,
-        )
+        previous_policy = get_memory_policy()
+        if memory_policy is not None:
+            set_memory_policy(dict(memory_policy))
+        try:
+            return await prompt_block_registry.build_blocks(
+                agent_name,
+                names=names,
+                metadata_overrides=metadata_overrides,
+                raise_on_error=raise_on_error,
+            )
+        finally:
+            if memory_policy is not None:
+                set_memory_policy(previous_policy)
 
 
 def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
@@ -431,6 +448,97 @@ class PromptMixin:
 
         return [message]
 
+    def _should_refresh_user_memory(self, request_context: RuntimeContext) -> bool:
+        """Return whether this invocation should include the live user-memory block."""
+        if not request_context.memory_enabled:
+            return False
+
+        override = request_context.prompt_block_overrides.get("user_memory")
+        if isinstance(override, dict) and override.get("enabled") is False:
+            return False
+
+        prompt_config = self._get_runtime_prompt_configuration(request_context)
+        if not isinstance(prompt_config, dict):
+            return True
+
+        db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+            request_context.db_prompt_block_rows,
+            self.name,
+            owner_agent_id=self._db_agent_id,
+            include_disabled=True,
+            include_all_dynamic_overrides=False,
+        )
+        selected_names = configured_dynamic_block_names(
+            self.name,
+            prompt_config,
+            role=self.role,
+            prompt_block_overrides=request_context.prompt_block_overrides,
+            db_prompt_blocks=cast(list[Mapping[str, Any]], db_prompt_blocks),
+        )
+        return selected_names is None or "user_memory" in selected_names
+
+    async def _refresh_user_memory_for_model_call(
+        self,
+        request_context: RuntimeContext | None,
+        system_messages: list[dict[str, Any]] | None,
+        response_chain: ResponseChainManager | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """Refresh live core memory immediately before a model invocation.
+
+        The initial request preparation and the active tool loop can be
+        separated by a memory mutation. Re-render only this no-cache block and
+        rebuild the system message when its content changed, leaving historical
+        prompts untouched.
+        """
+        if request_context is None or system_messages is None or not self._should_refresh_user_memory(request_context):
+            return system_messages
+
+        rendered: dict[str, str] | None
+        try:
+            rendered = await _build_prompt_blocks_for_request(
+                self.name,
+                names=["user_memory"],
+                metadata_overrides=request_context.prompt_block_overrides,
+                eval_fixture_set=request_context.eval_fixture_set,
+                raise_on_error=True,
+                memory_policy=request_context.memory_policy,
+            )
+        except Exception as exc:  # noqa: BLE001 - optional memory fails closed without breaking the model call
+            logger.warning(
+                f"Live user memory refresh failed for agent '{self.name}'; omitting memory for this model call: {exc}",
+                event="prompt.user_memory_refresh_failed",
+            )
+            rendered = None
+
+        refreshed = rendered.get("user_memory") if rendered is not None else None
+        current = request_context.runtime_prompt_blocks.get("user_memory")
+        if rendered is not None and refreshed == current:
+            return system_messages
+
+        if response_chain is not None:
+            await response_chain.invalidate_for_prompt_change()
+
+        runtime_blocks = dict(request_context.runtime_prompt_blocks)
+        if refreshed:
+            runtime_blocks["user_memory"] = refreshed
+        else:
+            runtime_blocks.pop("user_memory", None)
+        request_context.replace_runtime_prompt_blocks(runtime_blocks)
+
+        if refreshed:
+            injected = list(request_context.context_blocks_injected)
+            if "user_memory" not in injected:
+                injected.append("user_memory")
+        else:
+            injected = [name for name in request_context.context_blocks_injected if name != "user_memory"]
+        request_context.set_context_blocks_injected(injected)
+        refreshed_system_messages = self._build_system_messages(request_context=request_context)
+        # ``system_messages`` is also held by the run state across tool-loop
+        # iterations. Update that list in place so a refresh cannot be lost on
+        # the next model call when the memory content is unchanged.
+        system_messages[:] = refreshed_system_messages
+        return system_messages
+
     def _build_agent_response_preferences_block(self, request_context: RuntimeContext | None) -> str | None:
         """Render the agent's own response defaults.
 
@@ -596,6 +704,7 @@ class PromptMixin:
                     names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
                     eval_fixture_set=ctx.eval_fixture_set,
+                    memory_policy=ctx.memory_policy,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
                     try:
@@ -795,7 +904,7 @@ class PromptMixin:
             # sorted registry order upstream, while caller-supplied order is
             # part of the runtime prompt contract.
             if block.strip():
-                if key in _MUTABLE_USER_MEMORY_BLOCK_KEYS:
+                if key in _USER_MEMORY_BLOCK_KEYS:
                     memory_parts.append(block)
                 else:
                     user_session_parts.append(block)

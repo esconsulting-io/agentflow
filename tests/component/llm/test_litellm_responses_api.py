@@ -1879,7 +1879,10 @@ class TestCreateResponse:
                 response=SimpleNamespace(id="resp_chain", output=[]),
             )
 
-        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -1910,6 +1913,9 @@ class TestCreateResponse:
                     "content": "follow-up",
                 }
             ]
+            provider_request = snapshot.await_args.kwargs["params"]["provider_request"]
+            assert provider_request["previous_response_id"] == "resp_prev"
+            assert provider_request["input"] == call_kwargs["input"]
 
     @pytest.mark.asyncio
     async def test_previous_response_id_ignored_for_non_native_provider(self):

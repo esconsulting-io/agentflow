@@ -6,7 +6,7 @@ captures, for every root-level LLM call, the system/developer prefix as sent, th
 serialized tool schema, and a hash of the agent-built message array before
 provider-specific transport decorations, then enqueues them through the same
 outbox path the usage event uses (``framework.services.outbox_service``) so
-persistence is durable and idempotent; normal calls skip this debug-only work.
+persistence is durable and idempotent.
 
 Storage is content-addressed (``llm_request_blobs``): the SHA-256 of the
 redacted, canonically-serialized content keys gzip-compressed bytes, so the
@@ -31,16 +31,14 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
-import random
 from typing import Any, Literal
 
 import sqlalchemy as sa
 
-from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, LLM_REQUEST_SNAPSHOT_SAMPLE_RATE
+from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
-from framework.observability.request_debug import request_debug_capture
 from framework.security.redaction import redact_value
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
@@ -54,7 +52,7 @@ _REDACT_MAX_DEPTH = 64
 _REDACT_MAX_ITEMS = 100_000
 _REDACT_MAX_STRING = 1_000_000
 
-# The capture-time rebuild is awaited before the (debug-gated) provider call, so
+# The capture-time rebuild is awaited before the provider call, so
 # bound it: a slow rebuild degrades the fidelity verdict to "unknown" rather than
 # stalling the request. Normally a cache hit, well under this ceiling.
 _CAPTURE_REBUILD_TIMEOUT_S = 5.0
@@ -158,8 +156,7 @@ async def record_llm_request_snapshot(
     compresses the prefix + tool blobs; and enqueues a single outbox event that
     upserts the blobs and writes the snapshot row. Shares ``usage_event_key`` /
     ``call_id`` with the usage event so the two join. Returns ``False`` when
-    capture is disabled, sampled out, has no tenant to write under, or the call
-    is delegated and cannot be reconstructed from root history.
+    capture is disabled or there is no tenant to write under.
 
     Runs the canonical ``HistoryRebuilder`` here — at capture — and stores the
     boolean verdict (``rebuild_hash_matched_at_capture``) in the enqueued payload.
@@ -171,39 +168,23 @@ async def record_llm_request_snapshot(
     the provider request rather than deferring it: the boundary rebuild must
     observe the conversation before this turn commits its output parts, and only
     a synchronous read guarantees that ordering. Capture is gated on the
-    request-scoped debug flag, so this synchronous work is confined to debug /
-    Agent Lab requests; every normal turn returns at the gate below. Root-level
-    rebuild is cache-served for the turn that just assembled the request, so the
-    extra rebuild is cheap. Delegated calls are skipped because their scoped
-    history contract is not persisted by this root-history snapshot schema.
+    request. Root-level rebuild is cache-served for the turn that just assembled
+    the request, so the extra rebuild is cheap. Delegated calls still persist the
+    exact provider request, but omit the root-history fidelity claim because
+    their scoped history is different.
 
     Telemetry must never break an LLM call, so all capture work is wrapped and
     failures are logged and swallowed — mirroring ``record_llm_usage_event``.
     """
     if not LLM_REQUEST_SNAPSHOT_ENABLED:
         return False
-    # Capture only when the originating request opted into debug (or is an Agent
-    # Lab child lane); the handler sets this request-scoped flag and it is
-    # inherited by the detached run + sub-agent tasks. Off-turn/background calls
-    # run without it set and default False, so they snapshot nothing.
-    if not request_debug_capture.get():
-        return False
     if not tenant_id:
         return False
     if not usage_event_key:
         raise ValueError("record_llm_request_snapshot requires a non-empty usage_event_key")
-    if LLM_REQUEST_SNAPSHOT_SAMPLE_RATE < 1.0 and random.random() >= LLM_REQUEST_SNAPSHOT_SAMPLE_RATE:
-        return False
-
-    # A delegated request is assembled from sub-agent-scoped history, while the
-    # snapshot row can only be reconstructed from root history. Do not persist a
-    # row whose reconstructed_messages would be wrong; add an explicit scoped
-    # replay contract before supporting delegated snapshots.
-    if getattr(context, "parent_call_id", None) is not None:
-        return False
-
     call_id = getattr(context, "call_id", None)
     conversation_id = getattr(context, "conversation_id", None)
+    delegated = getattr(context, "parent_call_id", None) is not None
 
     try:
         system_prefix = _system_prefix_messages(messages)
@@ -211,9 +192,16 @@ async def record_llm_request_snapshot(
         messages_bytes = _canonical_bytes(messages)
         messages_hash = _sha256(messages_bytes)
 
-        rebuild_hash_matched_at_capture = await _rebuild_matched_at_capture(
-            conversation_id=conversation_id, system_prefix=system_prefix, messages_hash=messages_hash
+        rebuild_hash_matched_at_capture = (
+            None
+            if delegated
+            else await _rebuild_matched_at_capture(
+                conversation_id=conversation_id, system_prefix=system_prefix, messages_hash=messages_hash
+            )
         )
+        snapshot_params = dict(params)
+        if delegated:
+            snapshot_params["history_reconstruction"] = "scoped_unavailable"
 
         payload: dict[str, Any] = {
             "usage_event_key": usage_event_key,
@@ -222,7 +210,7 @@ async def record_llm_request_snapshot(
             "system_hash": _sha256(system_bytes).hex(),
             "messages_hash": messages_hash.hex(),
             "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
-            "params": _redact_snapshot_value(params),
+            "params": _redact_snapshot_value(snapshot_params),
             "system_blob_b64": _compress_b64(system_bytes),
             "system_byte_size": len(system_bytes),
         }
@@ -286,6 +274,7 @@ class RequestSnapshot:
     reconstructed_messages_hash: str
     rebuild_hash_matched_at_capture: bool | None
     fidelity: SnapshotFidelity
+    provider_request: Any | None = None
 
 
 async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes, bytes]:
@@ -377,10 +366,15 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
         system = json.loads(system_blob)
         tools = json.loads(tools_blob) if tools_blob is not None else None
 
+        params = row["params"]
+        if not isinstance(params, dict):
+            raise TypeError(f"LLM request snapshot params must be an object, got {type(params).__name__}")
+        provider_request = params.get("provider_request")
         conversation_id = row["conversation_id"]
-        if conversation_id and conversation_id not in histories:
+        scoped_history_unavailable = params.get("history_reconstruction") == "scoped_unavailable"
+        if conversation_id and not scoped_history_unavailable and conversation_id not in histories:
             histories[conversation_id] = strip_seq_keys(await rebuild(conversation_id))
-        history = histories.get(conversation_id, []) if conversation_id else []
+        history = histories.get(conversation_id, []) if conversation_id and not scoped_history_unavailable else []
         reconstructed: list[dict[str, Any]] = [*system, *history]
         reconstructed_hash = _reconstructed_hash(system, history)
         stored_messages_hash = bytes(row["messages_hash"])
@@ -391,7 +385,8 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
             call_id=row["call_id"],
             conversation_id=conversation_id,
             created_at=row["created_at"],
-            params=row["params"],
+            params=params,
+            provider_request=provider_request,
             system_hash=system_hash.hex(),
             tools_hash=tools_hash.hex() if tools_hash is not None else None,
             system=system,

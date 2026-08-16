@@ -789,6 +789,24 @@ class MemoryData(BaseModel):
     deleted_at: datetime | None = None
 
 
+CORE_MEMORY_PROMPT_MAX_CHARS = 20_000
+
+
+def memory_prompt_line(content: str) -> str:
+    return content if content.startswith("- ") else f"- {content}"
+
+
+def memory_prompt_line_length(content: str) -> int:
+    line = memory_prompt_line(content.strip())
+    return len(line) + line.count("</")
+
+
+def memory_prompt_length(contents: Sequence[str]) -> int:
+    if not contents:
+        return 0
+    return sum(memory_prompt_line_length(content) for content in contents) + len(contents) - 1
+
+
 class MemoryMutationData(BaseModel):
     """Validated memory write operation for database batch application."""
 

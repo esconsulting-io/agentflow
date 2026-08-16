@@ -26,7 +26,6 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
-from framework.observability.request_debug import request_debug_capture
 from framework.services.llm_request_snapshot_service import (
     _canonical_bytes,
     _compress_b64,
@@ -49,21 +48,6 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
     pytest.mark.usefixtures("processing_tenant"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _debug_capture_enabled():
-    """These tests exercise the write path, so opt into debug capture.
-
-    The recorder gates on the request-scoped ``request_debug_capture`` flag (set
-    by the chat/direct-run handlers). Off-handler callers such as these tests
-    must opt in explicitly or the recorder no-ops.
-    """
-    token = request_debug_capture.set(True)
-    try:
-        yield
-    finally:
-        request_debug_capture.reset(token)
 
 
 @pytest.fixture(autouse=True)

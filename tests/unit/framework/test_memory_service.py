@@ -363,10 +363,22 @@ async def test_format_memory_contents_respects_prompt_budget():
     assert rendered == "- 12345"
 
 
-async def test_format_memory_contents_truncates_first_oversized_row_for_prompt_budget():
-    rendered = memory_service.format_memory_contents([_make_memory("x" * 100)], max_chars=8)
+async def test_format_memory_contents_includes_rows_that_exactly_fit_budget():
+    rendered = memory_service.format_memory_contents(
+        [_make_memory("12345"), _make_memory("67890")],
+        max_chars=15,
+    )
 
-    assert rendered == "- xxxxxx"
+    assert rendered == "- 12345\n- 67890"
+
+
+async def test_format_memory_contents_omits_oversized_row_without_partial_content():
+    rendered = memory_service.format_memory_contents(
+        [_make_memory("x" * 100), _make_memory("ok", memory_id=TEST_OTHER_MEMORY_ID)],
+        max_chars=8,
+    )
+
+    assert rendered == "- ok"
 
 
 async def test_apply_memory_operations_add_update_delete():
@@ -666,6 +678,8 @@ async def test_recall_archival_empty_query_skips_embedding():
         await memory_service.recall_archival("u1", "   ", limit=5)
 
     mock_embed.assert_not_awaited()
+    args, _ = mock_db.recall_archival_memories.await_args
+    assert args[1] == ""
     _, kwargs = mock_db.recall_archival_memories.await_args
     assert kwargs["query_embedding"] is None
 

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
+from framework.llm.model_registry import set_model_catalog_ready
 
 
 @pytest.mark.parametrize("environment", ["dev", "development", "test", "testing", "local"])
@@ -164,9 +165,12 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
 @pytest.mark.asyncio
 async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monkeypatch):
     app, initialize_worker_tenants, _worker_loops = _configure_lifespan_test(monkeypatch, worker_mode="worker")
-    async with lifespan_module.lifespan(app):
-        assert app.state.worker_mode == "worker"
-        initialize_worker_tenants.assert_awaited_once_with()
+    try:
+        async with lifespan_module.lifespan(app):
+            assert app.state.worker_mode == "worker"
+            initialize_worker_tenants.assert_awaited_once_with()
+    finally:
+        set_model_catalog_ready(True)
 
 
 @pytest.mark.asyncio

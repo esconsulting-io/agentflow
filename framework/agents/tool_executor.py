@@ -1054,7 +1054,10 @@ def _sub_agent_scoped_history_known_empty(
     """Return True only when in-memory root history proves this sub-agent has no prior segment."""
     prior_messages = context.conversation_history[:assistant_tool_turn_index]
     if not prior_messages:
-        return True
+        # An active context can be hydrated without its earlier root history.
+        # Only a present first user message proves this is a first contact;
+        # an empty slice must still consult persisted conversation parts.
+        return False
 
     prior_seqs = [message_seq(message) for message in prior_messages]
 

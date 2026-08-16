@@ -5068,6 +5068,7 @@ class LiteLLMService:
             model_name=target_model,
             required_params=required_litellm_params,
         )
+        snapshot_provider_request = dict(litellm_params)
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -5108,9 +5109,8 @@ class LiteLLMService:
             },
         )
 
-        # Capture the agent-built request before provider output can advance the
-        # conversation. The recorder is debug-gated and skips delegated calls
-        # whose scoped replay contract is not persisted.
+        # Capture the provider request before provider output can advance the
+        # conversation. The snapshot is durable for root and delegated calls.
         await record_llm_request_snapshot(
             tenant_id=tenant_id,
             context=context,
@@ -5129,6 +5129,7 @@ class LiteLLMService:
                 "tool_choice": litellm_params.get("tool_choice"),
                 "service_tier": effective_service_tier,
                 "response_format": litellm_params.get("response_format"),
+                "provider_request": snapshot_provider_request,
             },
         )
 
@@ -6816,6 +6817,7 @@ class LiteLLMService:
             model_name=target_model,
             candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},
         )
+        snapshot_provider_request = dict(params)
 
         params["drop_params"] = True
 
@@ -6823,9 +6825,8 @@ class LiteLLMService:
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = params.get("reasoning_effort")
 
-        # Capture the agent-built request before provider output can advance the
-        # conversation. The recorder is debug-gated and skips delegated calls
-        # whose scoped replay contract is not persisted.
+        # Capture the provider request before provider output can advance the
+        # conversation. The snapshot is durable for root and delegated calls.
         await record_llm_request_snapshot(
             tenant_id=tenant_id,
             context=context,
@@ -6844,6 +6845,7 @@ class LiteLLMService:
                 "service_tier": effective_service_tier,
                 "response_format": response_format,
                 "uses_previous_response_id": bool(previous_response_id),
+                "provider_request": snapshot_provider_request,
             },
         )
 

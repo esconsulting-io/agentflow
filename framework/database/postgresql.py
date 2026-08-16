@@ -49,6 +49,7 @@ from framework.database.base import (
     CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_TENANT_GRANTEE_ID,
+    CORE_MEMORY_PROMPT_MAX_CHARS,
     HNSW_EF_SEARCH,
     HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
@@ -77,6 +78,7 @@ from framework.database.base import (
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
+    memory_prompt_length,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -4407,6 +4409,82 @@ class PostgreSQLDatabase(
             {"owner_user_id": owner_user_id, "payload": json.dumps(payload)},
         )
 
+    @staticmethod
+    async def _lock_core_memory_budget(session: AsyncSession, owner_user_id: str) -> None:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+            {"lock_key": f"memory-core-budget:{owner_user_id}"},
+        )
+
+    @staticmethod
+    async def _validate_core_memory_scope_budget(
+        session: AsyncSession,
+        owner_user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        max_chars: int,
+        replacing_memory_id: str | None = None,
+        replacement_content: str | None = None,
+    ) -> None:
+        agent_filter = Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id
+        result = await session.execute(
+            select(Memory.id, Memory.content).where(
+                Memory.owner_user_id == owner_user_id,
+                Memory.scope == scope,
+                agent_filter,
+                Memory.kind == "core",
+                Memory.deleted_at.is_(None),
+            )
+        )
+        contents = [content for memory_id, content in result.all() if str(memory_id) != replacing_memory_id]
+        if replacement_content is not None:
+            contents.append(replacement_content)
+        if memory_prompt_length(contents) > max_chars:
+            raise ValueError(
+                f"{scope} core memory budget of {max_chars} characters would be exceeded; "
+                "delete or move an existing core memory to archival before adding this memory"
+            )
+
+    @staticmethod
+    async def _find_core_memory_duplicates(
+        session: AsyncSession,
+        owner_user_id: str,
+        candidates: Sequence[tuple[str, str | None, str]],
+        *,
+        excluded_ids: frozenset[str] = frozenset(),
+    ) -> dict[tuple[str, str | None, str], Memory]:
+        if not candidates:
+            return {}
+        predicates = [
+            and_(
+                Memory.scope == scope,
+                Memory.agent_id.is_(None) if agent_id is None else Memory.agent_id == agent_id,
+                Memory.content == content,
+            )
+            for scope, agent_id, content in candidates
+        ]
+        stmt = (
+            select(Memory)
+            .prefix_with("/* memory_core_duplicate_preload */")
+            .where(
+                Memory.owner_user_id == owner_user_id,
+                Memory.kind == "core",
+                Memory.deleted_at.is_(None),
+                or_(*predicates),
+            )
+            .order_by(Memory.id)
+            .with_for_update()
+        )
+        if excluded_ids:
+            stmt = stmt.where(Memory.id.not_in([uuid.UUID(memory_id) for memory_id in excluded_ids]))
+        result = await session.execute(stmt)
+        duplicates: dict[tuple[str, str | None, str], Memory] = {}
+        for row in result.scalars().all():
+            key = (row.scope, row.agent_id, row.content)
+            duplicates.setdefault(key, row)
+        return duplicates
+
     async def create_memory(
         self,
         owner_user_id: str,
@@ -4422,7 +4500,26 @@ class PostgreSQLDatabase(
         """Create a memory row, storing ``content_embedding`` for archival rows."""
         try:
             async with self.async_session_factory() as session:
+                if kind == "core":
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 now = utc_now_naive()
+                if kind == "core":
+                    key = (scope, agent_id, content)
+                    duplicate = (await self._find_core_memory_duplicates(session, owner_user_id, [key])).get(key)
+                    if duplicate is not None:
+                        duplicate.updated_at = now
+                        if source_conversation_id is not None:
+                            duplicate.source_conversation_id = source_conversation_id
+                        await session.commit()
+                        return self._memory_to_data(duplicate)
+                    await self._validate_core_memory_scope_budget(
+                        session,
+                        owner_user_id,
+                        scope=scope,
+                        agent_id=agent_id,
+                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                        replacement_content=content,
+                    )
                 row = Memory(
                     owner_user_id=owner_user_id,
                     scope=scope,
@@ -4459,6 +4556,7 @@ class PostgreSQLDatabase(
         """Update an active memory by id, rewriting its ``content_embedding``."""
         try:
             async with self.async_session_factory() as session:
+                await self._lock_core_memory_budget(session, owner_user_id)
                 memory_uuid = uuid.UUID(memory_id)
                 stmt = (
                     select(Memory)
@@ -4473,6 +4571,20 @@ class PostgreSQLDatabase(
                 row = result.scalar_one_or_none()
                 if not row:
                     return None
+
+                row_kind = typing_cast(str, row.kind)
+                if row_kind == "core" or kind == "core":
+                    final_kind = kind if kind is not None else row_kind
+                    if final_kind == "core":
+                        await self._validate_core_memory_scope_budget(
+                            session,
+                            owner_user_id,
+                            scope=row.scope,
+                            agent_id=row.agent_id,
+                            max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                            replacing_memory_id=str(row.id),
+                            replacement_content=content if content is not None else row.content,
+                        )
 
                 if content is not None:
                     row.content = content
@@ -4519,6 +4631,7 @@ class PostgreSQLDatabase(
                     case((Memory.kind == "core", 0), else_=1),
                     case((Memory.scope == "user", 0), else_=1),
                     desc(Memory.updated_at),
+                    desc(Memory.id),
                 )
                 if offset:
                     stmt = stmt.offset(offset)
@@ -4596,11 +4709,16 @@ class PostgreSQLDatabase(
         """Apply memory row mutations in one transaction."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                if any(
+                    operation.kind == "core" or operation.action in {"update", "delete"} for operation in operations
+                ):
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 target_ids = [
                     uuid.UUID(operation.id)
                     for operation in operations
                     if operation.action in {"update", "delete"} and operation.id is not None
                 ]
+                touched_ids = {str(target_id) for target_id in target_ids}
                 existing_by_id: dict[str, Memory] = {}
                 if target_ids:
                     stmt = (
@@ -4635,8 +4753,20 @@ class PostgreSQLDatabase(
                         if hard_missing:
                             raise ValueError(f"memory operation target not found: {', '.join(sorted(hard_missing))}")
 
+                core_adds = [
+                    (operation.scope, operation.agent_id, operation.content)
+                    for operation in operations
+                    if operation.action == "add" and operation.kind == "core" and operation.content is not None
+                ]
+                core_duplicates = await self._find_core_memory_duplicates(
+                    session,
+                    owner_user_id,
+                    core_adds,
+                    excluded_ids=frozenset(touched_ids),
+                )
                 now = utc_now_naive()
                 result_rows: list[Memory] = []
+                new_core_rows: dict[tuple[str, str | None, str], Memory] = {}
                 # (row, final-state embedding) to write once ids exist after flush.
                 # Adds only enqueue when they carry a vector (archival); updates
                 # always enqueue so the stored vector tracks the new state
@@ -4646,6 +4776,15 @@ class PostgreSQLDatabase(
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
                             raise ValueError("add memory operation requires kind and content")
+                        if operation.kind == "core":
+                            key = (operation.scope, operation.agent_id, operation.content)
+                            duplicate = core_duplicates.get(key) or new_core_rows.get(key)
+                            if duplicate is not None:
+                                duplicate.updated_at = now
+                                if operation.source_conversation_id is not None:
+                                    duplicate.source_conversation_id = operation.source_conversation_id
+                                result_rows.append(duplicate)
+                                continue
                         row = Memory(
                             owner_user_id=owner_user_id,
                             scope=operation.scope,
@@ -4659,6 +4798,8 @@ class PostgreSQLDatabase(
                         )
                         session.add(row)
                         result_rows.append(row)
+                        if operation.kind == "core":
+                            new_core_rows[(operation.scope, operation.agent_id, operation.content)] = row
                         if operation.content_embedding is not None:
                             embedding_writes.append((row, operation.content_embedding))
                     elif operation.action == "update":
@@ -4709,6 +4850,31 @@ class PostgreSQLDatabase(
                         raise ValueError(f"unknown memory operation action {operation.action!r}")
 
                 await session.flush()
+                core_scope_keys: set[tuple[str, str | None]] = set()
+                for operation in operations:
+                    if operation.action == "add":
+                        if operation.kind == "core":
+                            core_scope_keys.add((operation.scope, operation.agent_id))
+                        continue
+                    assert operation.id is not None
+                    existing = existing_by_id.get(operation.id)
+                    if existing is not None:
+                        existing_kind = typing_cast(str, existing.kind)
+                        if existing_kind == "core" or operation.kind == "core":
+                            core_scope_keys.add((existing.scope, existing.agent_id))
+                    elif operation.kind == "core":
+                        # This is only the dedup-redirect insert path; the
+                        # operation carries the row scope because no row
+                        # remains to read it from.
+                        core_scope_keys.add((operation.scope, operation.agent_id))
+                for scope, agent_id in core_scope_keys:
+                    await self._validate_core_memory_scope_budget(
+                        session,
+                        owner_user_id,
+                        scope=scope,
+                        agent_id=agent_id,
+                        max_chars=CORE_MEMORY_PROMPT_MAX_CHARS,
+                    )
                 await self._write_memory_embeddings(
                     session,
                     owner_user_id,

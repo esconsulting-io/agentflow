@@ -2659,6 +2659,12 @@ class Agent(PromptMixin, Executable):
                 if terminal_checkpoint and raise_on_failure:
                     raise
 
+        system_messages = await self._refresh_user_memory_for_model_call(
+            request_context=request_context,
+            system_messages=system_messages,
+            response_chain=response_chain,
+        )
+
         try:
             async for event, payload in self.chat(
                 messages=context.conversation_history,
@@ -3435,7 +3441,8 @@ class Agent(PromptMixin, Executable):
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
-            # System messages and tools are stable across turns; cache once.
+            # Build the baseline system messages once. The live user-memory
+            # suffix is refreshed immediately before each model call.
             system_messages_result: dict[str, Any] = {}
             with trace_recorder.capture(
                 "build_system_messages",
