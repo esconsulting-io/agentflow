@@ -78,7 +78,9 @@ from framework.knowledge.sources.url import UrlKnowledgeSource
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, DocumentChunkBatch, PGVectorDB
+from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
+from framework.models.core_models import RetryStrategy
 from framework.observability.llmobs import annotate_llmobs_span, resolve_ml_app, start_llmobs_span
 from framework.observability.metrics import MetricsClient
 from framework.observability.tracing import start_span
@@ -761,15 +763,15 @@ class KnowledgeBase:
 
                 await self.embedder.initialize()  # type: ignore[attr-defined]
 
-                # Run all embedding calls concurrently (small number of tasks,
-                # each embedder call has its own internal rate-limit semaphore).
-                embed_jobs: dict[str, Any] = {"content": self.embedder.embed_documents(contents)}
+                # Assemble chunk contents plus every non-empty optional field
+                # value into ONE embed_documents call so tenant budget/RPM
+                # capacity is reserved once per logical request (mirroring the
+                # chat path); the embedder batches internally.
+                texts_to_embed = list(contents)
+                optional_field_positions: dict[str, list[tuple[int, int]]] = {}
 
-                title_embeddings = None
-                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
-
-                async def _embed_optional_values(values: list[Any]) -> list[list[float] | None]:
-                    indexed_values: list[tuple[int, str]] = []
+                def _queue_optional_values(field_key: str, values: list[Any]) -> None:
+                    positions: list[tuple[int, int]] = []
                     for value_index, value in enumerate(values):
                         if isinstance(value, str):
                             text = value.strip()
@@ -778,14 +780,9 @@ class KnowledgeBase:
                         else:
                             text = str(value).strip()
                         if text:
-                            indexed_values.append((value_index, text))
-                    optional_embeddings: list[list[float] | None] = [None] * len(values)
-                    if not indexed_values:
-                        return optional_embeddings
-                    embedded = await self.embedder.embed_documents([text for _, text in indexed_values])
-                    for (value_index, _), embedding in zip(indexed_values, embedded, strict=True):
-                        optional_embeddings[value_index] = embedding
-                    return optional_embeddings
+                            positions.append((value_index, len(texts_to_embed)))
+                            texts_to_embed.append(text)
+                    optional_field_positions[field_key] = positions
 
                 if self.multi_vector_fields:
                     requested_fields = set(self.multi_vector_fields)
@@ -794,21 +791,43 @@ class KnowledgeBase:
                             d.metadata.get("document_title") or d.metadata.get("section_title") or ""
                             for d in final_docs
                         ]
-                        embed_jobs["title"] = _embed_optional_values(titles)
+                        _queue_optional_values("title", titles)
 
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
-                        values = [d.metadata.get(field, "") for d in final_docs]
-                        embed_jobs[field] = _embed_optional_values(values)
+                        _queue_optional_values(field, [d.metadata.get(field, "") for d in final_docs])
 
-                job_keys = list(embed_jobs.keys())
-                job_results = await asyncio.gather(*embed_jobs.values())
-                embed_result_map = dict(zip(job_keys, job_results, strict=False))
+                # Retry transient errors with backoff so a single blip doesn't
+                # terminalize the whole build (same shape as the enrichment
+                # processor). RetryManager's default list retries only typed
+                # transient errors; auth errors and framework budget errors
+                # (RuntimeError subclasses) propagate immediately.
+                retry_config = RetryManager.configure_retry(
+                    strategy=RetryStrategy.EXPONENTIAL,
+                    max_retries=3,
+                )
+                all_embeddings = await RetryManager.execute_with_retry(
+                    self.embedder.embed_documents,
+                    retry_config,
+                    texts_to_embed,
+                )
+                if len(all_embeddings) != len(texts_to_embed):
+                    raise RuntimeError(
+                        f"Embedding provider returned {len(all_embeddings)} vectors for {len(texts_to_embed)} texts"
+                    )
 
-                embeddings = embed_result_map.pop("content")
-                title_embeddings = embed_result_map.pop("title", None)
-                additional_field_embeddings = embed_result_map
+                embeddings = all_embeddings[: len(contents)]
+                title_embeddings: list[list[float] | None] | None = None
+                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
+                for field_key, positions in optional_field_positions.items():
+                    field_embeddings: list[list[float] | None] = [None] * len(final_docs)
+                    for value_index, text_index in positions:
+                        field_embeddings[value_index] = all_embeddings[text_index]
+                    if field_key == "title":
+                        title_embeddings = field_embeddings
+                    else:
+                        additional_field_embeddings[field_key] = field_embeddings
 
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
