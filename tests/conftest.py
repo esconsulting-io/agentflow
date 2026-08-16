@@ -110,9 +110,6 @@ def _stub_module(name: str, **attrs) -> types.ModuleType:
 
 
 sys.modules.setdefault("bs4", _stub_module("bs4", BeautifulSoup=object))
-sys.modules.setdefault(
-    "framework.knowledge.sources.url", _stub_module("framework.knowledge.sources.url", UrlKnowledgeSource=object)
-)
 # Only stub docx if not actually available
 try:
     import docx as _docx_check  # noqa: F401

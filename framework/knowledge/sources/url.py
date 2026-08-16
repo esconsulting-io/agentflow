@@ -109,17 +109,18 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                         logger.warning(f"No text content found at URL {url}. Skipping.")
                         continue
 
-                    # Prepare metadata for chunking
+                    # Prepare metadata for chunking. Pass the extracted page
+                    # metadata through except per-fetch bookkeeping, which
+                    # stays in the fetch layer (same contract as website.py).
                     chunking_metadata = {
                         "source_file": url,
                         "source_type": "html",
                         "url": url,
-                        **url_metadata,  # Include URL-specific metadata
+                        **{k: v for k, v in url_metadata.items() if k not in {"status_code", "html_extraction"}},
                     }
 
                     # Merge user-supplied metadata
-                    if self.kb_metadata:
-                        chunking_metadata.update(self.kb_metadata)
+                    chunking_metadata.update(self.kb_metadata)
 
                     urls_to_process.append(
                         {
@@ -148,10 +149,13 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
                 source_file = url_data["url"]
                 self._record_source_document(source_file, url_data["content"])
 
-                # Split content into enhanced chunks
+                # Split content into enhanced chunks. file_path=None: URLs are
+                # not files, and running the file metadata extractor on one
+                # yields junk (file_size 0, empty keywords clobbering the
+                # page's keywords meta tag) — same contract as website.py.
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     url_data["content"],
-                    source_file,
+                    None,
                     {**url_data["metadata"], "source_file": source_file},
                     enable_llm_enrichment=False,
                 )

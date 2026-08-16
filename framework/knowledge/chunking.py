@@ -231,7 +231,7 @@ class BaseChunker(ABC):  # noqa: B024
     async def chunk_text_with_metadata(
         self,
         text: str,
-        file_path: str = None,
+        file_path: str | None = None,
         metadata: dict[str, Any] | None = None,
         enable_llm_enrichment: bool = False,
     ) -> list[EnhancedDocument]:

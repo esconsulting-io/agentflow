@@ -1,4 +1,3 @@
-# pyright: reportOptionalMemberAccess=false
 import asyncio
 from collections.abc import AsyncGenerator
 import ipaddress
@@ -35,9 +34,9 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         url: str,
+        chunking_config: ChunkingConfig,
         max_depth: int = 3,
         max_pages: int = 20,
-        chunking_config: ChunkingConfig | None = None,
         # Rate limiting
         delay_between_requests: float = 1.0,
         # Content filtering
@@ -62,7 +61,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Crawling state
         self.visited_urls: set[str] = set()
         self.urls_to_visit: list[tuple[str, int]] = []  # (url, depth)
-        self.crawled_pages: dict[str, dict] = {}  # url -> metadata
         self.crawl_errors: list[dict[str, str | int]] = []
 
         # Extract netlocs for same-origin crawl restriction. Keep this
@@ -115,9 +113,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         if depth > self.max_depth:
             return False
 
-        if len(self.crawled_pages) >= self.max_pages:
-            return False
-
         try:
             parsed = parse_http_url(url)
         except UnsafeUrlError:
@@ -139,15 +134,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
         # Check include patterns (if specified)
         return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
-
-    def _extract_main_content(self, soup: BeautifulSoup, _url: str) -> tuple[str, dict[str, float | int]]:
-        """Extract page text and parser-quality measurements."""
-        extraction = extract_html_text(soup)
-        return extraction.text, {
-            "candidate_block_count": extraction.candidate_block_count,
-            "duplicate_block_count": extraction.duplicate_block_count,
-            "duplicate_block_ratio": extraction.duplicate_block_ratio,
-        }
 
     def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
         """Extract normalized same-page links from already-fetched HTML."""
@@ -231,15 +217,16 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             if meta_description:
                 metadata["description"] = meta_description.get("content", "")
 
-            # Extract main content
-            main_content, extraction_metrics = self._extract_main_content(soup, response_url)
-
-            # Add success indicator
+            extraction = extract_html_text(soup)
             metadata["success"] = True
-            metadata["html_extraction"] = extraction_metrics
+            metadata["html_extraction"] = {
+                "candidate_block_count": extraction.candidate_block_count,
+                "duplicate_block_count": extraction.duplicate_block_count,
+                "duplicate_block_ratio": extraction.duplicate_block_ratio,
+            }
             metadata["_crawl_links"] = crawl_links
 
-            return main_content, metadata
+            return extraction.text, metadata
 
         except UnsafeUrlError as e:
             if raise_unsafe:
@@ -283,16 +270,17 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 is_seed_url = current_depth == 0 and current_url == self.start_url
                 content, metadata = await self._fetch_page_content(session, current_url, raise_unsafe=is_seed_url)
                 metadata["depth"] = current_depth
-                fetched_url = str(metadata.get("url") or current_url)
+                fetched_url = metadata["url"]
                 if fetched_url != current_url:
                     self.visited_urls.add(fetched_url)
 
-                if metadata.get("success") is False or metadata.get("error"):
+                fetch_failed = metadata.get("success") is False or bool(metadata.get("error"))
+                if fetch_failed:
                     self.crawl_errors.append(
                         {
-                            "url": str(fetched_url),
-                            "status_code": int(metadata.get("status_code") or 0),
-                            "error": str(metadata.get("error") or "fetch failed"),
+                            "url": fetched_url,
+                            "status_code": metadata["status_code"],
+                            "error": metadata["error"],
                         }
                     )
 
@@ -304,7 +292,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 # Link discovery is independent from document usability. A
                 # failed seed fetch remains terminal, but later fetched HTML
                 # may still lead the partial crawl to usable pages.
-                can_queue_links = not (is_seed_url and (metadata.get("success") is False or metadata.get("error")))
+                can_queue_links = not (is_seed_url and fetch_failed)
                 if can_queue_links and len(results) < self.max_pages and current_depth < self.max_depth:
                     for clean_url in crawl_links:
                         if self._should_crawl_url(clean_url, current_depth + 1):
@@ -367,25 +355,21 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             url = page_data["url"]
             content = page_data["content"]
             metadata = page_data["metadata"]
-            # Prepare metadata for chunking (now includes enriched metadata)
+            # Prepare metadata for chunking. Enrichment merged its fields into
+            # `metadata`, so pass everything through except per-fetch bookkeeping,
+            # which stays in the crawl layer. `content_length` flows through: KB
+            # document listings read it from chunk metadata for document size.
             chunking_metadata = {
                 "source_file": url,
                 "source_type": "website",
                 "url": url,
                 "website_start_url": self.start_url,
                 "crawl_depth": metadata.get("depth", 0),
-                **metadata,  # Include all extracted metadata (now including enriched fields)
+                **{k: v for k, v in metadata.items() if k not in {"success", "status_code", "html_extraction"}},
             }
 
-            # Ensure URL is preserved in the final metadata
-            # This will be accessible in the final document metadata
-
             # Merge user-supplied metadata
-            try:
-                if self.kb_metadata:
-                    chunking_metadata.update(self.kb_metadata)
-            except Exception:  # noqa: BLE001 — metadata merge; non-critical
-                pass
+            chunking_metadata.update(self.kb_metadata)
 
             # The loader owns the normalized extraction. Publish it before
             # chunking, and keep its identity authoritative over enrichment or
@@ -406,7 +390,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
 
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility
-                document_id = enhanced_doc.metadata.get("url") or enhanced_doc.metadata.get("source_file") or url
+                document_id = enhanced_doc.metadata.get("url") or url
 
                 yield Document(
                     id=enhanced_doc.id,

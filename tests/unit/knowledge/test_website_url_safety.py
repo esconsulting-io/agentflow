@@ -5,6 +5,7 @@ import pytest
 from yarl import URL
 
 from framework.knowledge.chunking import get_document_type_config
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
@@ -54,16 +55,15 @@ def test_should_crawl_url_allows_common_www_redirect_scope() -> None:
 
 
 def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
-    content, _metrics = _source()._extract_main_content(
+    extraction = extract_html_text(
         BeautifulSoup(
             "<html><head><title>Contact</title></head>"
             "<body><main><p>Contact our customer success team today.</p></main></body></html>",
             "html.parser",
-        ),
-        "https://example.test",
+        )
     )
 
-    assert content == "# Contact\n\nContact our customer success team today."
+    assert extraction.text == "# Contact\n\nContact our customer success team today."
 
 
 @pytest.mark.asyncio
