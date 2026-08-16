@@ -8,7 +8,7 @@ Handles, in this order:
    and the ``knowledge_bases`` row in one transaction so a partial state
    never persists.
 3. S3: deletes per-KB objects (unverified when there's no tenant context).
-4. Local filesystem: ``cleanup_kb_data`` for any on-disk vector data.
+4. Local filesystem: ``cleanup_kb_data`` removes the KB's staged upload directory.
 5. Prompt block cache: invalidates the tenant's cached blocks (no-op when
    there's no tenant context).
 

@@ -57,8 +57,6 @@ DOCUMENT_TYPE_MAPPING = {
     ".pptx": "powerpoint",
     ".xlsx": "excel",
     ".xls": "excel",
-    ".rtf": "text",
-    ".odt": "text",
 }
 
 

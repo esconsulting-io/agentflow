@@ -19,7 +19,7 @@ from framework.knowledge.exceptions import IndexingError
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.file_utils import safe_extract_zip, save_temp_file
+from framework.utils.file_utils import SUPPORTED_FILE_TYPES, safe_extract_zip, save_temp_file
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -129,7 +129,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 self._temp_dirs.append(temp_dir)
                 temp_root = Path(temp_dir).resolve()
 
-                for file_path in safe_extract_zip(path, temp_dir):
+                for file_path in safe_extract_zip(path, temp_dir, allowed_extensions=SUPPORTED_FILE_TYPES):
                     if file_path.name.startswith(".") or "__MACOSX" in file_path.parts:
                         continue
                     archive_member = file_path.relative_to(temp_root).as_posix()
