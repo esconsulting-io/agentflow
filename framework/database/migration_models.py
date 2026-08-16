@@ -2521,6 +2521,12 @@ class BatchJob(Base):
     heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     failed_attempts = Column(Integer, nullable=False, server_default=sa.text("0"))
     abandonment_reason = Column(Text, nullable=True)
+    provider_poll_token = Column(sa.Uuid(), nullable=True)
+    provider_poll_generation = Column(sa.BigInteger(), nullable=False, server_default=sa.text("0"))
+    provider_poll_started_at = Column(DateTime(timezone=True), nullable=True)
+    provider_poll_owner_id = Column(Text, nullable=True)
+    provider_poll_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    provider_poll_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("idx_batch_jobs_status", "status"),
@@ -2532,6 +2538,19 @@ class BatchJob(Base):
         ),
         CheckConstraint("failed_attempts >= 0", name="ck_batch_jobs_failed_attempts_non_negative"),
         CheckConstraint("claim_generation >= 0", name="ck_batch_jobs_claim_generation_non_negative"),
+        CheckConstraint(
+            "provider_poll_generation >= 0",
+            name="ck_batch_jobs_provider_poll_generation_non_negative",
+        ),
+        CheckConstraint(
+            "(provider_poll_token IS NULL AND provider_poll_started_at IS NULL "
+            "AND provider_poll_owner_id IS NULL AND provider_poll_lease_expires_at IS NULL "
+            "AND provider_poll_heartbeat_at IS NULL) OR "
+            "(provider_poll_token IS NOT NULL AND provider_poll_started_at IS NOT NULL "
+            "AND provider_poll_owner_id IS NOT NULL AND provider_poll_owner_id <> '' "
+            "AND provider_poll_lease_expires_at IS NOT NULL AND provider_poll_heartbeat_at IS NOT NULL)",
+            name="ck_batch_jobs_provider_poll_claim_complete",
+        ),
         CheckConstraint(
             "(status = 'processing' AND claim_token IS NOT NULL AND claim_started_at IS NOT NULL "
             "AND claim_owner_id IS NOT NULL AND claim_owner_id <> '' "
@@ -2547,6 +2566,13 @@ class BatchJob(Base):
             sa.text("(metadata->>'idempotency_key')"),
             unique=True,
             postgresql_where=sa.text("metadata->>'idempotency_key' IS NOT NULL"),
+        ),
+        Index(
+            "idx_batch_jobs_provider_poll_available",
+            sa.text("(metadata->>'tenant_id')"),
+            "provider_poll_lease_expires_at",
+            "created_at",
+            postgresql_where=sa.text("status = 'submitted' AND metadata ? 'provider_batch'"),
         ),
         Index(
             "idx_batch_jobs_tenant_status_created_at",

@@ -50,6 +50,8 @@ SELF_MANAGED_JOB_MARKER = "request_task"
 FAIL_ON_STALE_RECOVERY_POLICY = "fail"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
 STALE_RECOVERY_BATCH_SIZE = 100
+PROVIDER_POLL_LEASE_SECONDS = 60
+PROVIDER_POLL_HEARTBEAT_INTERVAL_SECONDS = 20.0
 _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "sub_agent_async": "sub-agent",
     "tool_async": "tool",
@@ -110,6 +112,25 @@ class BatchJobOwnership:
     generation: int
     owner_id: str
     lease_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class ProviderPollOwnership:
+    """Authority for exactly one external-provider polling attempt."""
+
+    job_id: str
+    token: UUID
+    generation: int
+    owner_id: str
+    lease_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class SubmittedProviderJobClaim:
+    """One submitted provider job plus its durable polling authority."""
+
+    job: dict[str, Any]
+    ownership: ProviderPollOwnership
 
 
 class BatchJobClaimLost(RuntimeError):
@@ -174,10 +195,62 @@ async def run_with_processing_lease(
         await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
 
 
+async def run_with_provider_poll_lease(
+    awaitable: Any,
+    ownership: ProviderPollOwnership,
+    *,
+    interval_seconds: float = PROVIDER_POLL_HEARTBEAT_INTERVAL_SECONDS,
+) -> Any:
+    """Run one provider poll while renewing its claim; cancel it on claim loss."""
+    if interval_seconds <= 0:
+        raise ValueError("Provider poll lease heartbeat interval must be positive")
+
+    async def heartbeat() -> None:
+        current = ownership
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                refreshed = await refresh_provider_poll_lease(current)
+            except Exception as exc:
+                if datetime.now(timezone.utc) >= current.lease_expires_at:
+                    raise BatchJobClaimLost(
+                        f"Provider poll lease could not be verified for batch job {ownership.job_id}"
+                    ) from exc
+                logger.warning(
+                    "Provider poll lease refresh failed before persisted expiry",
+                    event="batch_job_provider_poll_lease_refresh_failed",
+                    data={"job_id": ownership.job_id, "error_type": type(exc).__name__},
+                )
+                continue
+            if refreshed is None:
+                raise BatchJobClaimLost(f"Provider poll claim lost for batch job {ownership.job_id}")
+            current = refreshed
+
+    work_task = asyncio.ensure_future(awaitable)
+    heartbeat_task = asyncio.create_task(heartbeat())
+    try:
+        done, _ = await asyncio.wait({work_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
+        if work_task in done:
+            return await work_task
+        await heartbeat_task
+        return await work_task
+    finally:
+        for task in (work_task, heartbeat_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
+
+
 def _ownership_params(ownership: BatchJobOwnership) -> dict[str, Any]:
     if not isinstance(ownership, BatchJobOwnership):
         raise TypeError("A BatchJobOwnership returned by mark_processing is required")
     return {"job_id": ownership.job_id, "claim_token": ownership.token}
+
+
+def _provider_poll_ownership_params(ownership: ProviderPollOwnership) -> dict[str, Any]:
+    if not isinstance(ownership, ProviderPollOwnership):
+        raise TypeError("A ProviderPollOwnership returned by claim_submitted_provider_jobs is required")
+    return {"job_id": ownership.job_id, "provider_poll_token": ownership.token}
 
 
 def _ownership_from_row(row: Any) -> BatchJobOwnership:
@@ -188,6 +261,16 @@ def _ownership_from_row(row: Any) -> BatchJobOwnership:
         generation=int(mapping["claim_generation"]),
         owner_id=str(mapping["claim_owner_id"]),
         lease_expires_at=mapping["lease_expires_at"],
+    )
+
+
+def _provider_poll_ownership_from_mapping(mapping: Any) -> ProviderPollOwnership:
+    return ProviderPollOwnership(
+        job_id=str(mapping["id"]),
+        token=UUID(str(mapping["provider_poll_token"])),
+        generation=int(mapping["provider_poll_generation"]),
+        owner_id=str(mapping["provider_poll_owner_id"]),
+        lease_expires_at=mapping["provider_poll_lease_expires_at"],
     )
 
 
@@ -207,7 +290,24 @@ def _owned_mutation_applied(result: Any, ownership: BatchJobOwnership, mutation:
     return applied
 
 
+def _provider_poll_mutation_applied(result: Any, ownership: ProviderPollOwnership, mutation: str) -> bool:
+    applied = (result.rowcount or 0) > 0
+    if not applied:
+        logger.warning(
+            "Rejected provider poll mutation after ownership was lost",
+            event="batch_job_provider_poll_claim_lost",
+            data={
+                "job_id": ownership.job_id,
+                "provider_poll_generation": ownership.generation,
+                "provider_poll_owner_id": ownership.owner_id,
+                "mutation": mutation,
+            },
+        )
+    return applied
+
+
 PROCESS_CLAIM_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid4()}"
+PROVIDER_POLL_OWNER_ID = f"{socket.gethostname()}:{os.getpid()}:provider-poll:{uuid4()}"
 
 
 @dataclass(frozen=True)
@@ -1073,71 +1173,282 @@ async def mark_provider_batch_submitted(
         return _owned_mutation_applied(result, ownership, "provider_handoff")
 
 
-async def update_provider_batch_metadata(job_id: str, provider_metadata: dict[str, Any]) -> bool:
-    """Merge fresh provider-batch metadata while the job is submitted."""
-    db = await get_database()
+def _provider_metadata_payload(provider_metadata: dict[str, Any]) -> str:
     payload = dict(provider_metadata)
     payload["last_polled_at"] = datetime.now(timezone.utc).isoformat()
+    return json.dumps(payload)
+
+
+async def refresh_provider_poll_lease(ownership: ProviderPollOwnership) -> ProviderPollOwnership | None:
+    """Renew only a live provider-poll attempt identified by ``ownership``."""
+    db = await get_database()
+    heartbeat_at = datetime.now(timezone.utc)
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET provider_poll_heartbeat_at = CAST(:heartbeat_at AS timestamptz),
+                    provider_poll_lease_expires_at = CAST(:heartbeat_at AS timestamptz)
+                        + CAST(:lease_seconds AS integer) * INTERVAL '1 second'
+                WHERE id = :job_id
+                  AND status = 'submitted'
+                  AND provider_poll_token = :provider_poll_token
+                  AND provider_poll_lease_expires_at > NOW()
+                RETURNING provider_poll_lease_expires_at
+                """
+            ),
+            {
+                **_provider_poll_ownership_params(ownership),
+                "heartbeat_at": heartbeat_at,
+                "lease_seconds": PROVIDER_POLL_LEASE_SECONDS,
+            },
+        )
+        lease_expires_at = result.scalar_one_or_none()
+        await session.commit()
+        return replace(ownership, lease_expires_at=lease_expires_at) if lease_expires_at is not None else None
+
+
+async def verify_provider_poll_ownership(ownership: ProviderPollOwnership) -> bool:
+    """Check that a provider-poll claim is still live before an idempotent external write."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return bool(
+            await session.scalar(
+                sa.text(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM batch_jobs
+                        WHERE id = :job_id
+                          AND status = 'submitted'
+                          AND provider_poll_token = :provider_poll_token
+                          AND provider_poll_lease_expires_at > NOW()
+                    )
+                    """
+                ),
+                _provider_poll_ownership_params(ownership),
+            )
+        )
+
+
+async def release_provider_poll_lease(
+    ownership: ProviderPollOwnership,
+    provider_metadata: dict[str, Any] | None = None,
+) -> bool:
+    """Release a live provider-poll claim and optionally merge its latest metadata."""
+    db = await get_database()
+    metadata_payload = _provider_metadata_payload(provider_metadata or {})
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
                 """
                 UPDATE batch_jobs
                 SET metadata = jsonb_set(
-                    COALESCE(metadata, '{}'::jsonb),
-                    '{provider_batch}',
-                    COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
-                    true
-                )
+                        COALESCE(metadata, '{}'::jsonb),
+                        '{provider_batch}',
+                        COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
+                        true
+                    ),
+                    provider_poll_token = NULL,
+                    provider_poll_started_at = NULL,
+                    provider_poll_owner_id = NULL,
+                    provider_poll_lease_expires_at = NULL,
+                    provider_poll_heartbeat_at = NULL
                 WHERE id = :job_id
                   AND status = 'submitted'
+                  AND provider_poll_token = :provider_poll_token
+                  AND provider_poll_lease_expires_at > NOW()
                 """
             ),
-            {"job_id": job_id, "provider_metadata": json.dumps(payload)},
+            {**_provider_poll_ownership_params(ownership), "provider_metadata": metadata_payload},
         )
         await session.commit()
-        return (result.rowcount or 0) > 0
+        return _provider_poll_mutation_applied(result, ownership, "release")
 
 
-async def mark_provider_batch_completed(job_id: str) -> bool:
-    """Mark an externally submitted provider batch as completed."""
+async def _lock_provider_poll_ownership(session: Any, ownership: ProviderPollOwnership) -> None:
+    owned = await session.execute(
+        sa.text(
+            """
+            SELECT id
+            FROM batch_jobs
+            WHERE id = :job_id
+              AND status = 'submitted'
+              AND provider_poll_token = :provider_poll_token
+              AND provider_poll_lease_expires_at > NOW()
+            FOR UPDATE
+            """
+        ),
+        _provider_poll_ownership_params(ownership),
+    )
+    if owned.first() is None:
+        raise BatchJobClaimLost(
+            f"Provider poll claim generation {ownership.generation} was lost for batch job {ownership.job_id!r}"
+        )
+
+
+async def complete_provider_batch_poll(
+    ownership: ProviderPollOwnership,
+    provider_metadata: dict[str, Any],
+    results: list[dict[str, Any]],
+) -> bool:
+    """Atomically publish terminal provider results and complete the owned job."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'completed',
-                    completed_at = :now
-                WHERE id = :job_id
-                  AND status = 'submitted'
-                """
-            ),
-            {"job_id": job_id, "now": datetime.now(timezone.utc)},
-        )
-        await session.commit()
-        return (result.rowcount or 0) > 0
+        try:
+            await _lock_provider_poll_ownership(session, ownership)
+            if results:
+                await _write_results_in_session(session, ownership.job_id, results)
+            result = await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET status = 'completed',
+                        completed_at = :now,
+                        metadata = jsonb_set(
+                            COALESCE(metadata, '{}'::jsonb),
+                            '{provider_batch}',
+                            COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
+                            true
+                        ),
+                        provider_poll_token = NULL,
+                        provider_poll_started_at = NULL,
+                        provider_poll_owner_id = NULL,
+                        provider_poll_lease_expires_at = NULL,
+                        provider_poll_heartbeat_at = NULL
+                    WHERE id = :job_id
+                      AND status = 'submitted'
+                      AND provider_poll_token = :provider_poll_token
+                    """
+                ),
+                {
+                    **_provider_poll_ownership_params(ownership),
+                    "now": datetime.now(timezone.utc),
+                    "provider_metadata": _provider_metadata_payload(provider_metadata),
+                },
+            )
+            await session.commit()
+            return _provider_poll_mutation_applied(result, ownership, "complete")
+        except Exception:
+            await session.rollback()
+            raise
 
 
-async def mark_provider_batch_failed(job_id: str, error: str) -> bool:
-    """Mark an externally submitted provider batch as failed."""
+async def fail_provider_batch_poll(
+    ownership: ProviderPollOwnership,
+    error: str,
+    provider_metadata: dict[str, Any] | None = None,
+    results: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Atomically publish any provider results and fail the owned job."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'failed',
-                    error = :error,
-                    completed_at = :now
-                WHERE id = :job_id
-                  AND status = 'submitted'
-                """
-            ),
-            {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
-        )
-        await session.commit()
-        return (result.rowcount or 0) > 0
+        try:
+            await _lock_provider_poll_ownership(session, ownership)
+            if results:
+                await _write_results_in_session(session, ownership.job_id, results)
+            result = await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET status = 'failed',
+                        error = :error,
+                        completed_at = :now,
+                        metadata = jsonb_set(
+                            COALESCE(metadata, '{}'::jsonb),
+                            '{provider_batch}',
+                            COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
+                            true
+                        ),
+                        provider_poll_token = NULL,
+                        provider_poll_started_at = NULL,
+                        provider_poll_owner_id = NULL,
+                        provider_poll_lease_expires_at = NULL,
+                        provider_poll_heartbeat_at = NULL
+                    WHERE id = :job_id
+                      AND status = 'submitted'
+                      AND provider_poll_token = :provider_poll_token
+                    """
+                ),
+                {
+                    **_provider_poll_ownership_params(ownership),
+                    "error": error,
+                    "now": datetime.now(timezone.utc),
+                    "provider_metadata": _provider_metadata_payload(provider_metadata or {}),
+                },
+            )
+            await session.commit()
+            return _provider_poll_mutation_applied(result, ownership, "fail")
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def cancel_provider_batch_poll(
+    ownership: ProviderPollOwnership,
+    error: str,
+    provider_metadata: dict[str, Any],
+) -> bool:
+    """Atomically cancel the owned provider job and all unfinished items."""
+    db = await get_database()
+    now = datetime.now(timezone.utc)
+    async with db.async_session_factory() as session:
+        try:
+            await _lock_provider_poll_ownership(session, ownership)
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_job_items
+                    SET status = 'cancelled',
+                        error = :error,
+                        processed_at = :now
+                    WHERE job_id = :job_id
+                      AND status IN ('pending', 'processing')
+                    """
+                ),
+                {"job_id": ownership.job_id, "error": error, "now": now},
+            )
+            result = await session.execute(
+                sa.text(
+                    """
+                    UPDATE batch_jobs
+                    SET status = 'cancelled',
+                        error = :error,
+                        completed_at = :now,
+                        processed_items = (
+                            SELECT COUNT(*) FROM batch_job_items
+                            WHERE job_id = :job_id AND status <> 'pending'
+                        ),
+                        abandonment_reason = 'cancelled',
+                        metadata = jsonb_set(
+                            COALESCE(metadata, '{}'::jsonb),
+                            '{provider_batch}',
+                            COALESCE(metadata->'provider_batch', '{}'::jsonb) || CAST(:provider_metadata AS jsonb),
+                            true
+                        ),
+                        provider_poll_token = NULL,
+                        provider_poll_started_at = NULL,
+                        provider_poll_owner_id = NULL,
+                        provider_poll_lease_expires_at = NULL,
+                        provider_poll_heartbeat_at = NULL
+                    WHERE id = :job_id
+                      AND status = 'submitted'
+                      AND provider_poll_token = :provider_poll_token
+                    """
+                ),
+                {
+                    **_provider_poll_ownership_params(ownership),
+                    "error": error,
+                    "now": now,
+                    "provider_metadata": _provider_metadata_payload(provider_metadata),
+                },
+            )
+            await session.commit()
+            return _provider_poll_mutation_applied(result, ownership, "cancel")
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
@@ -1158,6 +1469,11 @@ async def mark_cancelled(job_id: str, reason: str | None = None) -> bool:
                         claim_started_at = NULL,
                         lease_expires_at = NULL,
                         heartbeat_at = NULL,
+                        provider_poll_token = NULL,
+                        provider_poll_started_at = NULL,
+                        provider_poll_owner_id = NULL,
+                        provider_poll_lease_expires_at = NULL,
+                        provider_poll_heartbeat_at = NULL,
                         abandonment_reason = 'cancelled'
                     WHERE id = :job_id
                       AND status IN ('queued', 'processing', 'submitted')
@@ -1352,32 +1668,6 @@ async def save_results(ownership: BatchJobOwnership, results: list[dict[str, Any
                     f"Batch job {ownership.job_id!r} no longer belongs to claim generation {ownership.generation}"
                 )
             await _write_results_in_session(session, ownership.job_id, results)
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-
-
-async def save_submitted_results(job_id: str, results: list[dict[str, Any]]) -> None:
-    """Persist provider-owned results while the job remains submitted."""
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        try:
-            submitted = await session.execute(
-                sa.text(
-                    """
-                    SELECT id
-                    FROM batch_jobs
-                    WHERE id = :job_id
-                      AND status = 'submitted'
-                    FOR UPDATE
-                    """
-                ),
-                {"job_id": job_id},
-            )
-            if submitted.first() is None:
-                raise BatchJobClaimLost(f"Batch job {job_id!r} is no longer submitted to the provider")
-            await _write_results_in_session(session, job_id, results)
             await session.commit()
         except Exception:
             await session.rollback()
@@ -1600,17 +1890,24 @@ async def get_batch_queue_depth(tenant_id: str | None = None) -> dict[str, Any]:
         }
 
 
-async def get_submitted_provider_jobs(
+async def claim_submitted_provider_jobs(
     tenant_id: str | None = None,
     limit: int = 10,
-    include_request_payload: bool = True,
-) -> list[dict[str, Any]]:
-    """Fetch provider-batch jobs accepted by an external provider and awaiting polling."""
+) -> list[SubmittedProviderJobClaim]:
+    """Atomically distribute available submitted provider jobs across polling workers."""
+    if limit <= 0:
+        raise ValueError("Provider poll claim limit must be positive")
     clauses = ["status = 'submitted'", "metadata ? 'provider_batch'"]
-    params: dict[str, Any] = {"limit": limit}
+    params: dict[str, Any] = {
+        "limit": limit,
+        "now": datetime.now(timezone.utc),
+        "provider_poll_owner_id": PROVIDER_POLL_OWNER_ID,
+        "lease_seconds": PROVIDER_POLL_LEASE_SECONDS,
+    }
     if tenant_id is not None:
         clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
         params["tenant_id"] = tenant_id
+    clauses.append("(provider_poll_token IS NULL OR provider_poll_lease_expires_at <= :now)")
     where_clause = " AND ".join(clauses)
 
     db = await get_database()
@@ -1618,28 +1915,52 @@ async def get_submitted_provider_jobs(
         result = await session.execute(
             sa.text(
                 f"""
-                SELECT id, created_by_user_id, status,
-                       total_items, processed_items, created_at,
-                       started_at, claim_started_at, heartbeat_at,
-                       lease_expires_at, completed_at, error, metadata
-                FROM batch_jobs
-                WHERE {where_clause}
-                ORDER BY COALESCE((metadata->'provider_batch'->>'last_polled_at')::timestamptz, started_at, created_at)
-                LIMIT :limit
+                WITH candidates AS (
+                    SELECT id
+                    FROM batch_jobs
+                    WHERE {where_clause}
+                    ORDER BY COALESCE(
+                        (metadata->'provider_batch'->>'last_polled_at')::timestamptz,
+                        started_at,
+                        created_at
+                    ), id
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT :limit
+                )
+                UPDATE batch_jobs AS job
+                SET provider_poll_token = gen_random_uuid(),
+                    provider_poll_generation = provider_poll_generation + 1,
+                    provider_poll_started_at = :now,
+                    provider_poll_owner_id = :provider_poll_owner_id,
+                    provider_poll_lease_expires_at = :now
+                        + CAST(:lease_seconds AS integer) * INTERVAL '1 second',
+                    provider_poll_heartbeat_at = :now
+                FROM candidates
+                WHERE job.id = candidates.id
+                RETURNING job.id, job.created_by_user_id, job.status,
+                          job.total_items, job.processed_items, job.created_at,
+                          job.started_at, job.claim_started_at, job.heartbeat_at,
+                          job.lease_expires_at, job.completed_at, job.error, job.metadata,
+                          job.provider_poll_token, job.provider_poll_generation,
+                          job.provider_poll_owner_id, job.provider_poll_lease_expires_at
                 """
             ),
             params,
         )
+        rows = result.mappings().all()
+        await session.commit()
 
-        jobs: list[dict[str, Any]] = []
-        for row in result.fetchall():
-            job = dict(row._mapping)
-            if include_request_payload:
-                job = await _attach_request_payload(session, job)
-            else:
-                job["metadata"] = parse_metadata_dict(job.get("metadata")) or {}
-            jobs.append(job)
-        return jobs
+    claims: list[SubmittedProviderJobClaim] = []
+    for row in rows:
+        job = dict(row)
+        job["metadata"] = parse_metadata_dict(job.get("metadata")) or {}
+        claims.append(
+            SubmittedProviderJobClaim(
+                job=job,
+                ownership=_provider_poll_ownership_from_mapping(row),
+            )
+        )
+    return claims
 
 
 async def list_jobs(
@@ -2380,6 +2701,8 @@ __all__ = [
     "BatchJobAlreadyExists",
     "BatchJobClaimLost",
     "BatchJobOwnership",
+    "ProviderPollOwnership",
+    "SubmittedProviderJobClaim",
     "RetryProcessingOutcome",
     "JobMetadata",
     "async_job_id",
@@ -2402,19 +2725,21 @@ __all__ = [
     "get_batch_queue_depth",
     "get_failed_items",
     "get_pending_items",
-    "get_submitted_provider_jobs",
+    "claim_submitted_provider_jobs",
     "increment_child_message_wake_count",
     "mark_async_job_terminal_in_session",
     "mark_processing",
     "mark_completed",
     "mark_failed",
-    "mark_provider_batch_completed",
-    "mark_provider_batch_failed",
     "mark_provider_batch_submitted",
     "mark_cancelled",
+    "complete_provider_batch_poll",
+    "fail_provider_batch_poll",
+    "cancel_provider_batch_poll",
+    "release_provider_poll_lease",
     "run_with_processing_lease",
+    "run_with_provider_poll_lease",
     "save_results",
-    "save_submitted_results",
     "reset_failed_job_to_queued",
     "reset_failed_job_to_queued_in_session",
     "get_status",
@@ -2425,6 +2750,7 @@ __all__ = [
     "recover_stale_async_jobs",
     "recover_stale_batch_jobs",
     "refresh_processing_lease",
+    "refresh_provider_poll_lease",
+    "verify_provider_poll_ownership",
     "defer_processing_job",
-    "update_provider_batch_metadata",
 ]

@@ -148,6 +148,21 @@ restore stale-worker writes. If rollout fails after migration, keep writers
 stopped and deploy a forward fix; restoring both the pre-migration database
 backup and the matching older image is the only full rollback.
 
+### Revision 0183 provider-poll-fencing deployment
+
+Revision `0183_provider_batch_poll_fencing` also requires `strict-maintenance`.
+The migration is additive and preserves every submitted provider job, but a
+worker from an older image does not recognize provider-poll leases and must not
+overlap a worker from the new image. Stop every batch worker before applying the
+migration, then promote the new API and worker task definitions together.
+
+Do not roll an individual worker back to an older image while revision `0183`
+is applied. A full database downgrade is supported only while all writers are
+stopped and no submitted provider job owns a poll lease; the migration refuses
+to downgrade until that drain condition is true. Pending submitted jobs remain
+intact and can be claimed after either the forward rollout or a coordinated
+downgrade.
+
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:

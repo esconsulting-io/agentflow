@@ -24,8 +24,9 @@ from framework.artifacts.follow_up import (
 )
 from framework.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
+    SubmittedProviderJobClaim,
+    claim_submitted_provider_jobs,
     get_pending_jobs,
-    get_submitted_provider_jobs,
     mark_failed,
     mark_processing,
     recover_stale_async_jobs,
@@ -259,15 +260,15 @@ class BatchJobWorker(PollingWorker):
                     extra={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
                 )
 
-            submitted_jobs = await get_submitted_provider_jobs(tenant_id=self.tenant, include_request_payload=False)
-            for job in submitted_jobs:
+            submitted_claims = await claim_submitted_provider_jobs(tenant_id=self.tenant)
+            for claim in submitted_claims:
                 try:
-                    await self._poll_provider_job(job)
+                    await self._poll_provider_job(claim)
                 except Exception as exc:
                     logger.error(
                         f"Submitted provider batch job failed in worker polling: {exc}",
                         exc_info=True,
-                        extra={"job_id": job.get("id"), "tenant": self.tenant, "error": str(exc)},
+                        extra={"job_id": claim.ownership.job_id, "tenant": self.tenant, "error": str(exc)},
                     )
                     _metrics.increment(
                         "worker.batch.provider_jobs_poll_failed",
@@ -467,18 +468,20 @@ class BatchJobWorker(PollingWorker):
             _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:error"])
             await self._mark_dispatch_failed(job_id, str(exc))
 
-    async def _poll_provider_job(self, job: dict[str, Any]) -> None:
-        job_id = job.get("id")
-        if not job_id:
-            logger.error("Submitted provider batch job missing id, skipping")
-            return
-        metadata = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
+    async def _poll_provider_job(self, claim: SubmittedProviderJobClaim) -> None:
+        job = claim.job
+        raw_metadata = job.get("metadata")
+        metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
         request_payload = _request_payload_from_job(job, metadata)
+        raw_owner_user_id = job.get("created_by_user_id")
+        owner_user_id = raw_owner_user_id if isinstance(raw_owner_user_id, str) and raw_owner_user_id else None
         await poll_submitted_provider_batch_job(
-            job_id=job_id,
+            ownership=claim.ownership,
             request_payload=request_payload,
             metadata=metadata,
             tenant_id=self.tenant,
+            owner_user_id=owner_user_id,
+            job_created_at=job.get("created_at"),
         )
 
 

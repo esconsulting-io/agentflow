@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -31,9 +32,13 @@ from framework.batch.background_follow_up import (
 from framework.batch.job_store import (
     BatchJobClaimLost,
     BatchJobOwnership,
+    ProviderPollOwnership,
     RetryProcessingOutcome,
+    cancel_provider_batch_poll,
+    complete_provider_batch_poll,
     count_item_statuses,
     defer_processing_job,
+    fail_provider_batch_poll,
     get_pending_items,
     get_status,
     is_terminal_async_job_status,
@@ -42,14 +47,13 @@ from framework.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
-    mark_provider_batch_completed,
-    mark_provider_batch_failed,
     mark_provider_batch_submitted,
     refresh_processing_lease,
+    release_provider_poll_lease,
     retry_processing_job,
+    run_with_provider_poll_lease,
     save_results,
-    save_submitted_results,
-    update_provider_batch_metadata,
+    verify_provider_poll_ownership,
 )
 from framework.batch.models import CompletionRequest
 from framework.batch.provider_batches import (
@@ -445,6 +449,8 @@ async def _record_provider_batch_usage_event(
     tenant_id: str | None,
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
+    owner_user_id: str | None = None,
+    job_created_at: datetime | None = None,
 ) -> None:
     if not tenant_id:
         return None
@@ -497,12 +503,6 @@ async def _record_provider_batch_usage_event(
         provider_total_cost_usd, provider_cost_source = provider_cost
         _apply_provider_reported_total_cost(breakdown, provider_total_cost_usd, provider_cost_source)
 
-    owner_user_id: str | None = None
-    with contextlib.suppress(Exception):
-        job = await get_status(job_id)
-        raw_owner = job.get("created_by_user_id") if job else None
-        owner_user_id = raw_owner if isinstance(raw_owner, str) and raw_owner else None
-
     usage_principal = (
         build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
     )
@@ -539,6 +539,7 @@ async def _record_provider_batch_usage_event(
                 "item_count": provider_metadata.get("item_count"),
                 "usage_source": usage_source,
             },
+            event_created_at=job_created_at,
         )
         if not usage_recorded:
             raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
@@ -1087,16 +1088,52 @@ async def process_provider_batch_submission(
 
 
 async def poll_submitted_provider_batch_job(
-    job_id: str,
+    ownership: ProviderPollOwnership,
     request_payload: dict[str, Any],
     metadata: dict[str, Any],
     tenant_id: str | None,
+    owner_user_id: str | None,
+    job_created_at: datetime | None = None,
 ) -> None:
-    """Poll a provider-owned batch job and hydrate item results when terminal."""
+    """Poll one claimed provider job while renewing and fencing its ownership."""
+    lease_closed = False
+    try:
+        lease_closed = await run_with_provider_poll_lease(
+            _poll_owned_provider_batch_job(
+                ownership=ownership,
+                request_payload=request_payload,
+                metadata=metadata,
+                tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
+                job_created_at=job_created_at,
+            ),
+            ownership,
+        )
+    except BatchJobClaimLost:
+        logger.info(
+            "Stopping provider batch polling because its claim was lost",
+            extra={"job_id": ownership.job_id, "tenant_id": tenant_id},
+        )
+    finally:
+        if not lease_closed:
+            with contextlib.suppress(Exception):
+                await release_provider_poll_lease(ownership)
+
+
+async def _poll_owned_provider_batch_job(
+    *,
+    ownership: ProviderPollOwnership,
+    request_payload: dict[str, Any],
+    metadata: dict[str, Any],
+    tenant_id: str | None,
+    owner_user_id: str | None,
+    job_created_at: datetime | None,
+) -> bool:
+    """Run one provider poll attempt; return whether it closed or released the lease."""
+    job_id = ownership.job_id
     provider_metadata = metadata.get("provider_batch") if isinstance(metadata.get("provider_batch"), dict) else {}
     if not provider_metadata:
-        await mark_provider_batch_failed(job_id, "Provider batch metadata is missing")
-        return
+        return await fail_provider_batch_poll(ownership, "Provider batch metadata is missing")
 
     request: CompletionRequest | None = None
     try:
@@ -1106,58 +1143,75 @@ async def poll_submitted_provider_batch_job(
             provider_metadata=provider_metadata,
             tenant_id=tenant_id,
         )
-        if poll_result.provider_metadata:
-            await update_provider_batch_metadata(job_id, poll_result.provider_metadata)
         if isinstance(poll_result, ProviderBatchPending):
-            return
+            return await release_provider_poll_lease(ownership, poll_result.provider_metadata)
         if isinstance(poll_result, ProviderBatchCompleted):
             merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
             expected_count = _provider_batch_item_count(merged_metadata)
             _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
+            if not await verify_provider_poll_ownership(ownership):
+                raise BatchJobClaimLost(f"Provider poll claim lost before accounting for batch job {job_id}")
             await _record_provider_batch_usage_event(
                 job_id=job_id,
                 request=request,
                 tenant_id=tenant_id,
+                owner_user_id=owner_user_id,
                 provider_metadata=merged_metadata,
                 item_results=poll_result.item_results,
+                job_created_at=job_created_at,
             )
-            if poll_result.item_results:
-                await save_submitted_results(job_id, poll_result.item_results)
-            completed = await mark_provider_batch_completed(job_id)
+            completed = await complete_provider_batch_poll(
+                ownership,
+                poll_result.provider_metadata,
+                poll_result.item_results,
+            )
             if completed:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
-            return
+            return completed
         if isinstance(poll_result, ProviderBatchCancelled):
-            cancelled = await mark_cancelled(job_id, poll_result.error)
+            cancelled = await cancel_provider_batch_poll(
+                ownership,
+                poll_result.error,
+                poll_result.provider_metadata,
+            )
             if cancelled:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="cancelled", tenant_id=tenant_id)
-            return
+            return cancelled
         if isinstance(poll_result, ProviderBatchFailed):
-            if poll_result.item_results:
-                await save_submitted_results(job_id, poll_result.item_results)
-            failed = await mark_provider_batch_failed(job_id, poll_result.error)
+            failed = await fail_provider_batch_poll(
+                ownership,
+                poll_result.error,
+                poll_result.provider_metadata,
+                poll_result.item_results,
+            )
             if failed:
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
-            return
+            return failed
         assert_never(poll_result)
+    except BatchJobClaimLost:
+        raise
+    except asyncio.CancelledError:
+        raise
     except ProviderBatchError as exc:
         logger.error(
             f"Provider batch polling failed for job {job_id}: {exc}",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        failed = await mark_provider_batch_failed(job_id, str(exc))
+        failed = await fail_provider_batch_poll(ownership, str(exc))
         if failed and request is not None:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        return failed
     except Exception as exc:
         logger.error(
             f"Provider batch polling failed unexpectedly for job {job_id}: {exc}",
             exc_info=True,
             extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
         )
-        failed = await mark_provider_batch_failed(job_id, str(exc))
+        failed = await fail_provider_batch_poll(ownership, str(exc))
         if failed and request is not None:
             await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+        return failed
 
 
 def _provider_batch_item_count(provider_metadata: dict[str, Any]) -> int | None:

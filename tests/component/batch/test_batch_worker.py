@@ -7,6 +7,7 @@ import pytest
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+from framework.batch.job_store import SubmittedProviderJobClaim
 from framework.batch.provider_batches import ProviderBatchError
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
@@ -21,7 +22,7 @@ from framework.workers.batch_worker import (
     _build_arg_parser,
     batch_worker_poll_interval_seconds,
 )
-from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
 
 def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
@@ -61,9 +62,9 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
             new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
         ) as reconcile_mock,
         patch(
-            "framework.workers.batch_worker.get_submitted_provider_jobs",
+            "framework.workers.batch_worker.claim_submitted_provider_jobs",
             new=AsyncMock(return_value=[]),
-        ) as get_submitted_provider_jobs_mock,
+        ) as claim_submitted_provider_jobs_mock,
         patch(
             "framework.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
@@ -74,7 +75,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
     recover_batch_mock.assert_awaited_once_with(tenant_id="tenant_a")
     recover_async_mock.assert_awaited_once_with(tenant_id="tenant_a")
     reconcile_mock.assert_awaited_once_with()
-    get_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
+    claim_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a")
     get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
 
 
@@ -97,7 +98,7 @@ async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation()
             "framework.workers.batch_worker.reconcile_stale_goal_continuations",
             new=AsyncMock(side_effect=_reconcile),
         ),
-        patch("framework.workers.batch_worker.get_submitted_provider_jobs", new=AsyncMock(return_value=[])),
+        patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
         patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[{"id": "job_1"}])),
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
@@ -118,7 +119,7 @@ async def test_batch_worker_respects_goal_reconciliation_interval_without_pendin
             "framework.workers.batch_worker.reconcile_stale_goal_continuations",
             new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
         ) as reconcile_mock,
-        patch("framework.workers.batch_worker.get_submitted_provider_jobs", new=AsyncMock(return_value=[])),
+        patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
         patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[])),
         patch("framework.workers.batch_worker.time.monotonic", side_effect=[100.0, 100.0, 110.0]),
     ):
@@ -132,7 +133,13 @@ async def test_batch_worker_respects_goal_reconciliation_interval_without_pendin
 @pytest.mark.asyncio
 async def test_batch_worker_continues_after_provider_poll_failure():
     worker = BatchJobWorker(tenant="tenant_a")
-    submitted_jobs = [{"id": "submitted_1"}, {"id": "submitted_2"}]
+    submitted_claims = [
+        SubmittedProviderJobClaim(
+            job={"id": job_id},
+            ownership=make_provider_poll_ownership(job_id),
+        )
+        for job_id in ("submitted_1", "submitted_2")
+    ]
 
     with (
         patch(
@@ -148,8 +155,8 @@ async def test_batch_worker_continues_after_provider_poll_failure():
             new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
         ),
         patch(
-            "framework.workers.batch_worker.get_submitted_provider_jobs",
-            new=AsyncMock(return_value=submitted_jobs),
+            "framework.workers.batch_worker.claim_submitted_provider_jobs",
+            new=AsyncMock(return_value=submitted_claims),
         ),
         patch.object(
             worker,

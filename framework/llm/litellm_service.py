@@ -2623,6 +2623,7 @@ async def record_llm_usage_event(
     error_type: str | None = None,
     metadata: dict[str, Any] | None = None,
     budget_reservations: _BudgetReservationBundle | None = None,
+    event_created_at: datetime | None = None,
 ) -> bool:
     if not tenant_id:
         return False
@@ -2636,7 +2637,7 @@ async def record_llm_usage_event(
     canonical_model = get_canonical_model_id(model) or model
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
-        created_at=datetime.now(timezone.utc),
+        created_at=event_created_at or datetime.now(timezone.utc),
         tenant_name=tenant_id,
         user_id=resolve_usage_user_id(context),
         principal_type=get_usage_principal_type(),
