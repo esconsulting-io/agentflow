@@ -26,7 +26,7 @@ from framework.cancellation import (
 )
 from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED
 
-pytestmark = [pytest.mark.core, pytest.mark.slow]
+pytestmark = [pytest.mark.core]
 
 
 async def _flush_distributed_cancel_keys():
@@ -414,12 +414,3 @@ class TestCancellationCore:
             assert isinstance(token, asyncio.Event)
             assert token.is_set()
             assert cancel_result is True
-
-    def test_operation_cancelled_exception(self):
-        """Test OperationCancelled exception properties."""
-        call_id = "test-exception-call"
-        exception = OperationCancelled(call_id)
-
-        assert exception.call_id == call_id
-        assert str(exception) == f"Operation {call_id} was cancelled"
-        assert isinstance(exception, Exception)

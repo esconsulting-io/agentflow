@@ -16,8 +16,6 @@ race ordering: fallback persist first (row absent → UPDATE misses), then the
 lagging pre-tool inline-apply. Exactly ONE ``agent_text`` row must survive.
 """
 
-import os
-
 import pytest
 
 from framework.agents._models import ChatTurnResult
@@ -34,22 +32,17 @@ from framework.services.outbox_service import get_registered_handlers
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.slow,
     pytest.mark.sub_agents,
 ]
 
 
 @pytest.fixture(autouse=True)
-async def _fresh_db_instance():
+async def _fresh_db_instance(requires_database):
     await close_database()
     yield
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
-    reason="DATABASE_URL or TENANT not set",
-)
 async def test_sub_agent_forced_final_fallback_outbox_not_yet_applied_writes_one_row(monkeypatch):
     answer = "Pulled the account list; three deals are at risk."
 
