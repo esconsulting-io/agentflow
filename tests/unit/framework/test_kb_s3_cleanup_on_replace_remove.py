@@ -220,6 +220,82 @@ async def test_replace_files_restores_previous_source_state_when_rebuild_raises(
 
 
 @pytest.mark.asyncio
+async def test_remove_files_restores_previous_source_state_when_rebuild_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mirror of the ``replace_files`` rollback: a failed shrink rebuild must
+    not leave in-memory state claiming the files are gone while the vector DB
+    still has them (and must not persist that claim)."""
+    from unittest.mock import AsyncMock
+
+    vector_db = _FakeVectorDB(
+        documents=[
+            {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+        ]
+    )
+    kb = _make_kb(monkeypatch, vector_db, _FakeS3Service())
+    kb._db_backed = True
+    save_mock = AsyncMock()
+    monkeypatch.setattr(kb, "save_to_database", save_mock)
+    original_paths = list(kb.source_paths)
+    original_source = object()
+    kb._source = original_source
+    kb._source_loaded = True
+
+    async def _fail_rebuild(*, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is True
+        raise RuntimeError("shrink rebuild failed")
+
+    monkeypatch.setattr(kb, "build_or_load", _fail_rebuild)
+
+    with pytest.raises(RuntimeError, match="shrink rebuild failed"):
+        await kb.remove_files(["/uploads/drop_one.pdf"])
+
+    assert kb.source_paths == original_paths
+    assert kb._source is original_source
+    assert kb._source_loaded is True
+    assert vector_db.deleted_document_ids == []
+    save_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_remove_files_refuses_to_wipe_remaining_documents_when_rebuild_scans_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shrink rebuild that indexes nothing while source paths remain means the
+    local scan found no source bytes (vanished upload staging, S3-key source
+    paths). Proceeding would orphan-clean every remaining document and its S3
+    source object — it must fail loudly and roll back instead."""
+    from unittest.mock import AsyncMock
+
+    original_documents = [
+        {"document_id": "keep", "source_file": "/uploads/keep.pdf", "s3_key": "knowledge_bases/kb-123/keep.pdf"},
+        {
+            "document_id": "drop_one",
+            "source_file": "/uploads/drop_one.pdf",
+            "s3_key": "knowledge_bases/kb-123/drop_one.pdf",
+        },
+    ]
+    vector_db = _FakeVectorDB(documents=original_documents)
+    s3 = _FakeS3Service()
+    kb = _make_kb(monkeypatch, vector_db, s3)
+    kb._db_backed = True
+    save_mock = AsyncMock()
+    monkeypatch.setattr(kb, "save_to_database", save_mock)
+    original_paths = list(kb.source_paths)
+    monkeypatch.setattr(kb, "build_or_load", AsyncMock(return_value=set()))
+
+    with pytest.raises(ValueError, match="produced no searchable documents"):
+        await kb.remove_files(["/uploads/drop_one.pdf"])
+
+    assert kb.source_paths == original_paths
+    assert vector_db.deleted_document_ids == []
+    assert await vector_db.list_documents() == original_documents
+    assert s3.delete_calls == []
+    save_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_replace_files_drops_orphan_chunks_and_s3_objects(monkeypatch: pytest.MonkeyPatch) -> None:
     vector_db = _FakeVectorDB(
         documents=[

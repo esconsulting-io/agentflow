@@ -419,6 +419,7 @@ async def test_resolve_remove_targets_round_trip_actually_removes_doc(monkeypatc
     kb._vector_db = vector_db
     kb.source_paths = ["/uploads/keep.pdf", "/uploads/drop.pdf"]
     kb._source = None
+    kb._source_loaded = False
     kb._db_backed = False  # round-trip test focuses on resolver+vector path; persist is exercised separately.
 
     async def _fake_build_or_load(*, force_rebuild: bool = False) -> set[str]:  # noqa: ARG001

@@ -365,3 +365,15 @@ def test_metadata_filters_reject_unknown_operator():
 def test_metadata_filters_bound_list_length():
     with pytest.raises(ValueError, match="lists cannot exceed"):
         SearchParams(metadata_filters={"$or": [{"category": "finance"}] * 101})
+
+
+@pytest.mark.asyncio
+async def test_process_file_incrementally_raises_without_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing tenant context is a caller-contract violation, not a domain
+    outcome — it must raise instead of returning a status dict callers may
+    forget to inspect."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: None)
+
+    with pytest.raises(RuntimeError, match="Tenant context required"):
+        await kb.process_file_incrementally("knowledge_bases/kb/file.pdf")

@@ -1367,6 +1367,18 @@ class PGVectorDB(HybridSearchMixin):
                 logger.warning(f"PG document_count failed: {e}")
                 return 0
 
+    async def distinct_source_files(self) -> set[str]:
+        """Return distinct ``source_file`` identities indexed for this KB."""
+        if not self.kb_id:
+            return set()
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT DISTINCT source_file FROM {self.table_name} WHERE kb_id = $1",
+                self.kb_id,
+            )
+        return {row["source_file"] for row in rows if row["source_file"]}
+
     async def cache_fingerprints(self) -> set[str]:
         """Return distinct KB cache fingerprints stored on indexed chunks."""
         if not self.kb_id:

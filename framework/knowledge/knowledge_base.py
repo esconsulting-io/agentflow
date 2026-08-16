@@ -95,6 +95,19 @@ _shared_embedders: dict[tuple[str, str, int | None], LiteLLMEmbedder] = {}
 Document = BaseDocument
 
 
+def _source_path_is_represented(path: str, indexed_source_files: set[str]) -> bool:
+    """True when a configured source path has at least one indexed document.
+
+    Zip archives index members under ``{zip}!/{member}`` (see
+    ``FileKnowledgeSource._extract_zip_files``), so a member match also
+    represents the archive path itself.
+    """
+    if path.lower().endswith(".zip"):
+        member_prefix = f"{path}!/"
+        return any(source_file == path or source_file.startswith(member_prefix) for source_file in indexed_source_files)
+    return path in indexed_source_files
+
+
 def _document_id_for_source_identity(source_identity: str) -> str:
     if not isinstance(source_identity, str) or not source_identity:
         raise ValueError("source_identity must be a non-empty string")
@@ -296,6 +309,11 @@ class KnowledgeBase:
         # ``_initialized``.
         self._source_loaded = False
         self._force_rebuild_after_failure = False
+        # Configured paths the last completed build produced no chunks for
+        # (empty extraction, vanished staging file). Excluded from the cache
+        # completeness expectation so one such path cannot force a rebuild on
+        # every subsequent ``build_or_load``.
+        self._chunkless_source_paths: set[str] = set()
         self._last_rebuild_deleted_chunks = 0
         self._last_build_chunk_count: int | None = None
         self._init_lock = asyncio.Lock()
@@ -426,33 +444,62 @@ class KnowledgeBase:
             return False
 
         get_fingerprints = getattr(self.vector_db, "cache_fingerprints", None)
-        if not callable(get_fingerprints):
+        if callable(get_fingerprints):
+            get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
+            fingerprints = await get_fingerprints_fn()
+            expected = build_kb_cache_fingerprint(self)
+            if fingerprints != {expected}:
+                # Legacy chunks predate fingerprint tracking. Stamp them in
+                # place rather than re-embedding what we'd produce
+                # identically — a real config change would have left a
+                # different fingerprint, not no fingerprint at all.
+                backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
+                if fingerprints == {MISSING_CACHE_FINGERPRINT} and callable(backfill_attr):
+                    backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
+                    stamped = await backfill_fn(expected)
+                    logger.info(
+                        f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
+                        data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
+                    )
+                else:
+                    logger.info(
+                        f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
+                        data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+                    )
+                    return False
+
+        return await self._cache_covers_source_paths()
+
+    async def _cache_covers_source_paths(self) -> bool:
+        """Require every configured file source to be represented in the index.
+
+        A ``replace_files``/``remove_files`` rebuild that failed mid-write and
+        was abandoned commits some documents and drops others while every
+        surviving chunk still carries the current config fingerprint — the
+        fingerprint check alone cannot see the hole. Website/url crawl sets
+        legitimately vary, so only file-backed KBs carry the expectation.
+        Paths recorded chunkless by the last completed build (empty
+        extraction, vanished staging file) are excluded — a rebuild cannot
+        produce documents for them, so demanding them would rebuild forever.
+        """
+        if self.source_type in {"website", "url"} or not self.source_paths:
             return True
-
-        get_fingerprints_fn = cast(Callable[[], Awaitable[set[str]]], get_fingerprints)
-        fingerprints = await get_fingerprints_fn()
-        expected = build_kb_cache_fingerprint(self)
-        if fingerprints == {expected}:
+        get_source_files = getattr(self.vector_db, "distinct_source_files", None)
+        if not callable(get_source_files):
             return True
-
-        # Legacy chunks predate fingerprint tracking. Stamp them in place
-        # rather than re-embedding what we'd produce identically — a real
-        # config change would have left a different fingerprint, not no
-        # fingerprint at all.
-        if fingerprints == {MISSING_CACHE_FINGERPRINT}:
-            backfill_attr = getattr(self.vector_db, "backfill_cache_fingerprint", None)
-            if callable(backfill_attr):
-                backfill_fn = cast(Callable[[str], Awaitable[int]], backfill_attr)
-                stamped = await backfill_fn(expected)
-                logger.info(
-                    f"KB '{self.name}' backfilled cache fingerprint on legacy chunks",
-                    data={"kb_id": self.id, "fingerprint": expected, "rows_updated": stamped},
-                )
-                return True
-
+        get_source_files_fn = cast(Callable[[], Awaitable[set[str]]], get_source_files)
+        indexed_source_files = await get_source_files_fn()
+        missing = [
+            path
+            for path in self.source_paths
+            if path not in self._chunkless_source_paths and not _source_path_is_represented(path, indexed_source_files)
+        ]
+        if not missing:
+            return True
         logger.info(
-            f"KB '{self.name}' cache fingerprint mismatch; rebuilding index",
-            data={"kb_id": self.id, "stored_fingerprints": sorted(fingerprints), "expected": expected},
+            f"KB '{self.name}' index is missing documents for configured sources; rebuilding",
+            event="kb_cache_incomplete",
+            data={"kb_id": self.id, "missing_source_paths": missing},
         )
         return False
 
@@ -899,6 +946,14 @@ class KnowledgeBase:
                                 f"Failed to persist enrichment completion timestamp for KB '{self._id}': {e}"
                             )
 
+            built_source_files = {
+                source_file
+                for doc in docs_to_embed
+                if isinstance(doc.metadata, dict) and (source_file := doc.metadata.get("source_file"))
+            }
+            self._chunkless_source_paths = {
+                path for path in self.source_paths if not _source_path_is_represented(path, built_source_files)
+            }
             self._force_rebuild_after_failure = False
             return indexed_document_ids
         except Exception:
@@ -919,34 +974,40 @@ class KnowledgeBase:
             await self.add_content(path=path, skip_if_exists=True)
 
     async def replace_files(self, replacement_paths: list[str]) -> None:
-        pre_existing = await self._snapshot_existing_documents()
-        previous_source_paths = list(self.source_paths)
-        previous_source = self._source
-        previous_source_loaded = self._source_loaded
-        self.source_paths = list(replacement_paths or [])
-        self._source = self._create_source()
-        try:
-            indexed = await self.build_or_load(force_rebuild=True)
-            if self.source_paths and not indexed:
-                raise ValueError("replacement source produced no searchable documents")
-        except Exception:
-            self.source_paths = previous_source_paths
-            self._source = previous_source
-            self._source_loaded = previous_source_loaded
-            raise
-        await self._cleanup_orphans_against_indexed(pre_existing, indexed)
-        if self._db_backed:
-            await self.save_to_database()
+        await self._rebuild_with_source_paths(list(replacement_paths or []))
 
     async def remove_files(self, remove_paths: list[str]) -> None:
         if not remove_paths:
             return
         remove_set = set(remove_paths)
-        new_paths = [p for p in self.source_paths if p not in remove_set]
+        await self._rebuild_with_source_paths([p for p in self.source_paths if p not in remove_set])
+
+    async def _rebuild_with_source_paths(self, new_source_paths: list[str]) -> None:
+        """Force-rebuild against ``new_source_paths``, then drop orphans and persist.
+
+        A failed rebuild restores the previous in-memory source state and
+        re-raises, so neither the vector DB cleanup nor ``save_to_database``
+        can run against a claim the index does not back. A rebuild that
+        indexes nothing while source paths remain is treated the same way:
+        the local scan found no source bytes (vanished upload staging,
+        S3-key source paths), and letting it proceed would orphan-clean
+        every remaining document and its S3 source object.
+        """
         pre_existing = await self._snapshot_existing_documents()
-        self.source_paths = new_paths
+        previous_source_paths = list(self.source_paths)
+        previous_source = self._source
+        previous_source_loaded = self._source_loaded
+        self.source_paths = new_source_paths
         self._source = self._create_source() if self.source_paths else None
-        indexed = await self.build_or_load(force_rebuild=True)
+        try:
+            indexed = await self.build_or_load(force_rebuild=True)
+            if self.source_paths and not indexed:
+                raise ValueError("source rebuild produced no searchable documents")
+        except Exception:
+            self.source_paths = previous_source_paths
+            self._source = previous_source
+            self._source_loaded = previous_source_loaded
+            raise
         await self._cleanup_orphans_against_indexed(pre_existing, indexed)
         if self._db_backed:
             await self.save_to_database()
@@ -1031,7 +1092,7 @@ class KnowledgeBase:
         # API verified: boto3 S3 client v1.26+
         tenant = get_current_tenant()
         if not tenant:
-            return {"status": "error", "message": "Tenant context not available for S3 access"}
+            raise RuntimeError(f"Tenant context required to process S3 file '{s3_key}' for KB '{self.id}'")
         s3_service = get_s3_service(tenant)
 
         document_id = _document_id_for_source_identity(s3_key)

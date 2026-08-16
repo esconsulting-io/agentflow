@@ -22,7 +22,11 @@ import pytest
 
 from framework.knowledge import base
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import (
+    KnowledgeBase,
+    _document_id_for_source_identity,
+    _source_path_is_represented,
+)
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
 
 
@@ -121,6 +125,13 @@ async def test_metadata_extractor_runs_llm_when_summary_missing(monkeypatch: pyt
 
 def _kb() -> KnowledgeBase:
     return KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
+
+
+def test_cache_completeness_only_treats_zip_paths_as_archive_prefixes() -> None:
+    indexed = {"reports!/quarterly.txt", "archive.zip!/quarterly.txt"}
+
+    assert not _source_path_is_represented("reports!", indexed)
+    assert _source_path_is_represented("archive.zip", indexed)
 
 
 @pytest.mark.asyncio
@@ -1065,6 +1076,132 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
         metadata={"kb_id": kb.id, "original_filename": "source.txt"},
         content_type="text/plain",
     )
+
+
+# ---------------------------------------------------------------------------
+# ``_is_cache_valid`` completeness: every configured source must be indexed
+# ---------------------------------------------------------------------------
+
+
+class _StatefulVectorDB:
+    """Per-document chunk store exposing the cache-validity seams."""
+
+    def __init__(self) -> None:
+        self.documents: dict[str, list] = {}
+
+    async def load(self, _path: str) -> None:
+        return None
+
+    async def add_document_chunks(self, *, document_id, chunks, embeddings, **_kwargs):  # noqa: ARG002
+        self.documents[document_id] = list(chunks)
+
+    async def document_count(self) -> int:
+        return sum(len(chunks) for chunks in self.documents.values())
+
+    async def cache_fingerprints(self) -> set[str]:
+        return {
+            chunk.metadata.get("kb_cache_fingerprint") or "__missing_kb_cache_fingerprint__"
+            for chunks in self.documents.values()
+            for chunk in chunks
+        }
+
+    async def distinct_source_files(self) -> set[str]:
+        return {
+            chunk.metadata["source_file"]
+            for chunks in self.documents.values()
+            for chunk in chunks
+            if chunk.metadata.get("source_file")
+        }
+
+
+def _completeness_kb(
+    monkeypatch: pytest.MonkeyPatch, vector_db: _StatefulVectorDB, source_paths: list[str]
+) -> KnowledgeBase:
+    """DB-backed file KB using the real ``FileKnowledgeSource`` build seam."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=source_paths, tenant="tenant-a")
+    kb._db_backed = True
+    fake_embedder = MagicMock()
+    fake_embedder.model = "fake-embedder"
+    fake_embedder.dimensions = 4
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(side_effect=lambda contents: [[0.1]] * len(contents))
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: vector_db)
+    monkeypatch.setattr(
+        kb, "_upload_local_source_object", AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
+    )
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+    return kb
+
+
+@pytest.mark.asyncio
+async def test_is_cache_valid_detects_missing_document_and_rebuild_repairs_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """An abandoned partial rebuild leaves a document missing while every
+    surviving chunk still matches the current config fingerprint — the cache
+    must read as invalid and the next ``build_or_load`` must re-index it."""
+    path_a = tmp_path / "alpha.txt"
+    path_b = tmp_path / "beta.txt"
+    path_a.write_text("alpha body long enough to chunk")
+    path_b.write_text("beta body long enough to chunk")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(path_a), str(path_b)])
+
+    doc_a = _document_id_for_source_identity(str(path_a))
+    doc_b = _document_id_for_source_identity(str(path_b))
+    assert await kb.build_or_load(force_rebuild=True) == {doc_a, doc_b}
+    assert await kb._is_cache_valid() is True
+
+    del vector_db.documents[doc_a]
+
+    assert await kb._is_cache_valid() is False
+
+    reindexed = await kb.build_or_load()
+    assert doc_a in reindexed
+    assert doc_a in vector_db.documents
+    assert await kb._is_cache_valid() is True
+
+
+@pytest.mark.asyncio
+async def test_empty_source_file_does_not_cause_rebuild_loop(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A configured file whose extraction yields no chunks is recorded as
+    chunkless by the completed build and excluded from the completeness
+    expectation — the cache stays valid instead of rebuilding on every load."""
+    content_path = tmp_path / "content.txt"
+    empty_path = tmp_path / "empty.txt"
+    content_path.write_text("real body long enough to chunk")
+    empty_path.write_text("")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+
+    assert await kb.build_or_load(force_rebuild=True) == {_document_id_for_source_identity(str(content_path))}
+    assert kb._chunkless_source_paths == {str(empty_path)}
+    assert await kb._is_cache_valid() is True
+
+    embed_calls_after_build = kb.embedder.embed_documents.await_count
+    assert await kb.build_or_load() == set()
+    assert kb.embedder.embed_documents.await_count == embed_calls_after_build
+
+
+@pytest.mark.asyncio
+async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The chunkless record is per-instance: a fresh instance cannot tell a
+    legitimately-empty file from a missing document, pays one repair rebuild,
+    and then accepts the cache — the loop must stop after that build."""
+    content_path = tmp_path / "content.txt"
+    empty_path = tmp_path / "empty.txt"
+    content_path.write_text("real body long enough to chunk")
+    empty_path.write_text("")
+    vector_db = _StatefulVectorDB()
+    kb = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+    await kb.build_or_load(force_rebuild=True)
+
+    fresh = _completeness_kb(monkeypatch, vector_db, [str(content_path), str(empty_path)])
+    assert await fresh._is_cache_valid() is False
+    assert await fresh.build_or_load() == {_document_id_for_source_identity(str(content_path))}
+    assert await fresh._is_cache_valid() is True
 
 
 @pytest.mark.asyncio
