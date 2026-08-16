@@ -638,14 +638,9 @@ class KnowledgeBase:
     def contextual_processor(self) -> ContxtProcessor | None:
         """Get the contextual processor, creating if needed."""
         if self._contextual_processor is None and self.contextual_model:
-            try:
-                config = ContextualConfig(
-                    model=self.contextual_model,
-                    batch_size=self.contextual_batch_size,
-                )
-                self._contextual_processor = ContxtProcessor(config)
-            except Exception as e:  # noqa: BLE001 — optional LLM-dependent feature
-                logger.warning(f"Failed to initialize contextual processor: {e}")
+            self._contextual_processor = ContxtProcessor(
+                ContextualConfig(model=self.contextual_model, batch_size=self.contextual_batch_size)
+            )
         return self._contextual_processor
 
     @property

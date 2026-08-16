@@ -132,7 +132,7 @@ async def execute_operation(
     )
 
     normalized: list[dict[str, Any]] = []
-    for idx, (item, result) in enumerate(zip(config.items, results, strict=False)):
+    for idx, (item, result) in enumerate(zip(config.items, results, strict=True)):
         normalized_result = {
             "index": idx,
             "id": item.id or idx,

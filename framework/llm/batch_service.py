@@ -158,11 +158,7 @@ class BatchLLMService:
                 results.append({"success": False, "result": None, "error": build_errors[index]})
                 continue
 
-            llm_result = llm_results_by_index.get(index)
-            if llm_result is None:
-                results.append({"success": False, "result": None, "error": "Missing LLM result"})
-                continue
-
+            llm_result = llm_results_by_index[index]
             if not llm_result.get("success"):
                 results.append({"success": False, "result": None, "error": llm_result.get("error", "Unknown error")})
                 continue

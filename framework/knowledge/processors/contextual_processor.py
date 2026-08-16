@@ -1,4 +1,3 @@
-# pyright: reportReturnType=false
 """
 Contextual Processor - Implementation of Anthropic's Contextual Retrieval
 
@@ -26,11 +25,16 @@ logger = get_logger()
 class ContextualConfig:
     """Configuration for contextual processing."""
 
-    model: str | None = None  # Must be provided
+    model: str
     max_context_tokens: int = 8000
-    max_retries: int = 3
-    batch_size: int = 10
+    batch_size: int = 10  # Max concurrent per-chunk context calls
     temperature: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.max_context_tokens < 1:
+            raise ValueError("max_context_tokens must be positive")
+        if self.batch_size < 1:
+            raise ValueError("batch_size must be positive")
 
 
 class ContxtProcessor:
@@ -52,9 +56,9 @@ class ContxtProcessor:
         The company's revenue grew by 3% over the previous quarter."
     """
 
-    def __init__(self, config: ContextualConfig | None = None):
+    def __init__(self, config: ContextualConfig):
         """Initialize the contextual processor."""
-        self.config = config or ContextualConfig()
+        self.config = config
         self._llm_service: LiteLLMService | None = None
 
     @property
@@ -102,7 +106,7 @@ class ContxtProcessor:
         Returns the original text if short enough.
         """
         max_chars = self.config.max_context_tokens * 4
-        if not isinstance(document_content, str) or len(document_content) <= max_chars:
+        if len(document_content) <= max_chars:
             return document_content
 
         try:
@@ -117,13 +121,11 @@ class ContxtProcessor:
                 stream=False,
                 tenant_id=get_tenant_id(),
             )
-            if hasattr(summary_resp, "choices") and summary_resp.choices:
-                summary = summary_resp.choices[0].message.content.strip()
-                logger.debug(
-                    f"Summarized document ({len(document_content)} chars → "
-                    f"{len(summary)} chars) for contextual retrieval"
-                )
-                return summary
+            summary = summary_resp.choices[0].message.content.strip()
+            logger.debug(
+                f"Summarized document ({len(document_content)} chars → {len(summary)} chars) for contextual retrieval"
+            )
+            return summary
         except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
             logger.warning(f"Document summarization failed, using truncated content: {e}")
 
@@ -135,32 +137,42 @@ class ContxtProcessor:
         document_text: str,
         chunks: list[Document],
         document_id: str | None = None,
-        max_concurrent: int = 10,
     ) -> list[Document]:
-        """Process all chunks concurrently with controlled parallelism."""
+        """Process all chunks concurrently, ``config.batch_size`` calls at a time.
+
+        Per-chunk failures degrade gracefully to the original chunk. If every
+        chunk fails, the document got zero context while contextual retrieval
+        was explicitly configured, so the build must fail instead.
+        """
         if not chunks:
             return chunks
 
-        semaphore = asyncio.Semaphore(max_concurrent)
+        semaphore = asyncio.Semaphore(self.config.batch_size)
+        failures: list[str] = []
 
         async def process_with_semaphore(chunk: Document) -> Document:
             async with semaphore:
                 try:
                     return await self._generate_context_for_chunk(document_text, chunk)
-                except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully
+                except Exception as e:  # noqa: BLE001 — LLM service call; degrade gracefully on partial failure
+                    failures.append(str(e))
                     logger.warning(
                         "Context generation failed for chunk",
                         data={
-                            "chunk_index": getattr(chunk, "chunk_index", "?"),
+                            "chunk_index": chunk.chunk_index,
                             "document_id": document_id,
                             "error": str(e),
                         },
                     )
                     return chunk
 
-        results = await asyncio.gather(*[process_with_semaphore(c) for c in chunks], return_exceptions=True)
+        results = await asyncio.gather(*[process_with_semaphore(c) for c in chunks])
 
-        return [chunks[i] if isinstance(r, Exception) else r for i, r in enumerate(results)]
+        if len(failures) == len(chunks):
+            raise RuntimeError(
+                f"Context generation failed for all {len(chunks)} chunk(s) of document '{document_id}': {failures[0]}"
+            )
+        return results
 
     def _build_context_prompt(self, document_content: str, chunk_content: str) -> str:
         """Build the context generation prompt for a chunk."""
@@ -192,21 +204,25 @@ document for search retrieval. Be specific and concise."""
             tenant_id=get_tenant_id(),
         )
 
-        if hasattr(response, "choices") and response.choices:
-            context = response.choices[0].message.content.strip()
-        else:
-            context = str(response).strip()
+        choices = getattr(response, "choices", None)
+        if not choices:
+            raise RuntimeError("Context LLM response contained no choices")
+        content = getattr(getattr(choices[0], "message", None), "content", None)
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError("Context LLM response contained empty content")
+        context = content.strip()
 
-        return Document(
-            id=chunk.id,
-            content=f"{context}\n\n{chunk.content}",
-            metadata={
-                **chunk.metadata,
-                "original_content": chunk.content,
-                "context": context,
-                "is_contextualized": True,
-                "processing_model": self.config.model,
-            },
+        return chunk.model_copy(
+            update={
+                "content": f"{context}\n\n{chunk.content}",
+                "metadata": {
+                    **chunk.metadata,
+                    "original_content": chunk.content,
+                    "context": context,
+                    "is_contextualized": True,
+                    "processing_model": self.config.model,
+                },
+            }
         )
 
     async def process_single_chunk(

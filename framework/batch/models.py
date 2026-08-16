@@ -259,7 +259,6 @@ class CompletionRequest(BaseModel):
                         self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
                     ),
                     "max_tokens": min(self.max_tokens or DEFAULT_AGENT_MAX_TOKENS, 4096),
-                    "include_context": bool(self.include_context),
                 }
             )
             if not system_prompt:
