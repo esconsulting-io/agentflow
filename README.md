@@ -158,9 +158,10 @@ live under `/api/v1/agent/{id}/context/*`.
   migration, auth, and streaming failures.
 - [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
 - [`scripts/eval/`](scripts/eval/) — Python eval pipeline (run → judge → upload).
-- Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals).
+- Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals) — owns
+  datasets, schedules, and queued batches. This repository retains the Python eval executor under `scripts/eval/`;
+  configured runners claim dashboard jobs rather than scheduling a separate fixed suite in AgentFlow CI.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
 - [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), image publication
-  (`publish-image.yml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
-  (`daily-pr-digest.yml`), and Code Reviewer PR review
+  (`publish-image.yml`), daily PR digest (`daily-pr-digest.yml`), and Code Reviewer PR review
   (`code-reviewer.yml`; see [`docs/code-reviewer.md`](docs/code-reviewer.md)).
