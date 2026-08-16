@@ -195,7 +195,12 @@ async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None
 
     results = await source._crawl_website()
 
-    assert calls == ["https://example.test", "https://example.test/pricing"]
+    assert calls == [
+        "https://example.test/robots.txt",
+        "https://www.example.test/robots.txt",
+        "https://example.test",
+        "https://example.test/pricing",
+    ]
     assert set(results) == {"https://example.test", "https://example.test/pricing"}
     assert all("_crawl_links" not in metadata for _, metadata in results.values())
 

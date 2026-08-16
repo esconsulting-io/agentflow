@@ -681,6 +681,10 @@ async def preview_website_knowledge_base(
         max_pages=max_preview_pages,
         chunking_config=chunking_config,
         delay_between_requests=preview_crawl_delay,
+        # Interactive previews clamp the whole effective delay — robots.txt
+        # Crawl-delay included — to the preview pacing cap. Disallow rules
+        # still apply unchanged; real crawls keep MAX_CRAWL_DELAY_SECONDS.
+        max_robots_crawl_delay=_MAX_PREVIEW_CRAWL_DELAY_SECONDS,
         exclude_patterns=exclude_list,
         include_patterns=include_list,
         kb_metadata=default_metadata,

@@ -731,6 +731,9 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
     assert source_kwargs["url"] == "https://docs.example.test"
     assert source_kwargs["max_depth"] == 2
     assert source_kwargs["max_pages"] == 5
+    # Interactive previews bound the robots.txt Crawl-delay contribution to the
+    # preview pacing cap; real crawls keep the crawler's 10s max.
+    assert source_kwargs["max_robots_crawl_delay"] == 1.0
     assert source_kwargs["include_patterns"] == ["docs", "pricing"]
     assert source_kwargs["exclude_patterns"] == ["archive"]
     assert body["suggestions"]["llm_enrichment_recommended"] is True

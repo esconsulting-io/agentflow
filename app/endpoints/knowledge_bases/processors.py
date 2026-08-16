@@ -22,6 +22,7 @@ from framework.knowledge.creation_runtime import (
     register_kb_in_registry,
 )
 from framework.knowledge.icon_contract import validate_kb_icon
+from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
 from framework.services import ServiceRegistry
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
@@ -31,7 +32,7 @@ MIN_KB_CRAWL_DEPTH = 0
 MAX_KB_CRAWL_DEPTH = 10
 MAX_KB_CRAWL_PAGES = 100
 MIN_KB_CRAWL_DELAY_SECONDS = 0.0
-MAX_KB_CRAWL_DELAY_SECONDS = 10.0
+MAX_KB_CRAWL_DELAY_SECONDS = MAX_CRAWL_DELAY_SECONDS
 
 
 def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, crawl_delay: float) -> None:
