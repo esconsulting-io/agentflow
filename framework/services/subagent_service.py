@@ -177,22 +177,31 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
-async def validate_guardrail_ids(db: Any, guardrail_ids: list[str]) -> list[str]:
-    """Resolve an exact create-time guardrail selection to catalog UUIDs.
+async def validate_guardrail_ids(
+    db: Any,
+    guardrail_ids: list[str],
+    *,
+    agent_id: str | None = None,
+) -> list[str]:
+    """Resolve guardrail selections to catalog UUIDs.
 
-    Each entry is a guardrail slug that must resolve to a
-    real catalog guardrail that is ``available_in_catalog`` — an unknown or hidden
-    slug is rejected loudly, mirroring the ``PUT /agents/{id}/guardrails/{gid}``
-    409-on-unavailable contract (this reuses ``get_db_guardrail`` and the same
-    availability field rather than forking the rule). An empty list assigns none.
+    Hidden catalog rows may be retained only when the agent already has an
+    instance, which preserves agent-owned assignments after a global admin
+    disables a catalog guardrail. An empty list assigns none.
     """
+    if len(guardrail_ids) != len(set(guardrail_ids)):
+        raise ValueError("Guardrail ids cannot contain duplicate values")
+    if not guardrail_ids:
+        return []
+    catalog = {row["slug"]: row for row in await db.list_active_db_guardrails()}
+    assigned = set(await db.get_guardrails(agent_id)) if agent_id is not None else set()
     resolved: list[str] = []
     for slug in guardrail_ids:
-        row = await db.get_db_guardrail(slug=slug)
+        row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not bool(row["available_in_catalog"]):
-            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to an agent")
+        if not bool(row["available_in_catalog"]) and (agent_id is None or slug not in assigned):
+            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
 
@@ -555,6 +564,7 @@ class SubAgentService:
             "kb_ids",
             "skill_ids",
             "artifact_ids",
+            "guardrail_ids",
             "tool_approval_overrides",
         }:
             raise PermissionError("Cannot edit system agent configuration")
@@ -591,6 +601,15 @@ class SubAgentService:
             new_artifact_ids = await validate_artifact_ids(
                 db,
                 updates.pop("artifact_ids"),
+                agent_id=agent_id,
+            )
+
+        guardrail_update_requested = "guardrail_ids" in updates
+        new_guardrail_ids: list[str] = []
+        if guardrail_update_requested:
+            new_guardrail_ids = await validate_guardrail_ids(
+                db,
+                updates.pop("guardrail_ids"),
                 agent_id=agent_id,
             )
 
@@ -668,6 +687,7 @@ class SubAgentService:
                 kb_ids=new_kb_ids if kb_update_requested else None,
                 skill_ids=new_skill_ids if skill_update_requested else None,
                 artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                guardrail_ids=new_guardrail_ids if guardrail_update_requested else None,
                 tool_approval_overrides=tool_approval_overrides,
                 preserve_existing_tool_sources=preserve_existing_tool_sources,
             )

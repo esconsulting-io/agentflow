@@ -307,6 +307,15 @@ class TestRemovedFieldsRejected:
         ):
             AgentConfigUpdate(tool_ids=[str(uuid.uuid4()) for _ in range(AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS + 1)])
 
+    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    def test_agent_updates_accept_exact_guardrail_slug_selections(self, request_type):
+        request = request_type(guardrail_ids=["pii_detection", "adherence_detection"])
+
+        assert request.guardrail_ids == ["pii_detection", "adherence_detection"]
+
+        with pytest.raises(ValidationError, match="guardrail_ids.*duplicate"):
+            request_type(guardrail_ids=["pii_detection", "pii_detection"])
+
     def test_max_reflection_attempts_rejects_out_of_range_values(self):
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 

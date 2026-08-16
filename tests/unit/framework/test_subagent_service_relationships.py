@@ -14,6 +14,7 @@ from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REFLECTION_LLM_MOD
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
+import framework.services.subagent_service as subagent_service
 from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 
 pytestmark = pytest.mark.unit
@@ -341,6 +342,7 @@ class _FakeDB:
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
         self.seeded_guardrails: list[tuple[str, str]] = []
+        self.guardrail_assignment_selections: list[tuple[str, list[str]]] = []
         self.prompt_snapshots: list[dict[str, Any]] = []
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
@@ -395,6 +397,7 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ):
@@ -411,6 +414,7 @@ class _FakeDB:
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
+            guardrail_ids=guardrail_ids,
             tool_approval_overrides=tool_approval_overrides,
             preserve_existing_tool_sources=preserve_existing_tool_sources,
         )
@@ -435,10 +439,13 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        guardrail_ids: list[str] | None = None,
         artifact_assignment_source: str = "user",
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
     ):
+        if guardrail_ids is not None:
+            self.guardrail_assignment_selections.append((agent_id, list(guardrail_ids)))
         if tool_ids is not None:
             await self.replace_agent_tool_assignments(agent_id, tool_ids)
         resources = (
@@ -536,6 +543,14 @@ class _FakeDB:
             raise RuntimeError("simulated guardrail seeding failure")
         if is_active:
             self.seeded_guardrails.append((agent_id, guardrail_id))
+
+    async def validate_guardrail_assignments_in_session(
+        self,
+        _session,
+        _agent_id: str,
+        _guardrail_ids: list[str],
+    ) -> None:
+        return None
 
 
 def _agent(agent_id: str, name: str) -> AgentConfig:
@@ -1060,6 +1075,60 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
     assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
     assert fake_database.assigned_artifacts == [("user_child", new_artifact_id)]
     assert fake_database.unassigned_artifacts == [("user_child", old_artifact_id)]
+
+
+@pytest.mark.asyncio
+async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
+    db = AsyncMock()
+    db.list_active_db_guardrails.return_value = [
+        {"slug": "pii_detection", "id": "uuid-pii", "available_in_catalog": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+    ]
+    db.get_guardrails.return_value = ["roost_open_safety"]
+
+    resolved = await subagent_service.validate_guardrail_ids(
+        db,
+        ["pii_detection", "roost_open_safety"],
+        agent_id="agent-1",
+    )
+
+    assert resolved == ["uuid-pii", "uuid-roost"]
+    db.list_active_db_guardrails.assert_awaited_once()
+    db.get_guardrails.assert_awaited_once_with("agent-1")
+
+
+@pytest.mark.asyncio
+async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
+    db = AsyncMock()
+    db.list_active_db_guardrails.return_value = [
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available_in_catalog": False},
+    ]
+    db.get_guardrails.return_value = []
+
+    with pytest.raises(ValueError, match="unavailable in the catalog"):
+        await subagent_service.validate_guardrail_ids(
+            db,
+            ["roost_open_safety"],
+            agent_id="agent-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_sub_agent_persists_exact_guardrail_selection(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        subagent_service,
+        "validate_guardrail_ids",
+        AsyncMock(return_value=["guardrail-uuid"]),
+    )
+
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {"guardrail_ids": ["pii_detection"]},
+    )
+
+    assert fake_database.guardrail_assignment_selections == [
+        ("user_child", ["guardrail-uuid"]),
+    ]
 
 
 async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):

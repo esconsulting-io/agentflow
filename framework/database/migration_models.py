@@ -2110,18 +2110,34 @@ class AgentArtifacts(Base):
 class AgentGuardrails(Base):
     """Agent guardrail assignments (many-to-many).
 
-    Mirrors ``AgentArtifacts``. The junction owns assignment only; effective
-    evaluator configuration lives on the guardrail catalog row.
+    The row is also the per-agent guardrail instance. Assignment snapshots the
+    catalog values here; runtime and agent editing never resolve live catalog
+    configuration.
     """
 
     __tablename__ = "agent_guardrails"
 
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     guardrail_id = Column(
-        postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="CASCADE"), primary_key=True
+        postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="RESTRICT"), primary_key=True
     )
+    instance_id = Column(postgresql.UUID(as_uuid=True), nullable=False, unique=True)
+    guardrail_slug = Column(String(64), nullable=False)
+    label = Column(Text, nullable=False)
+    description = Column(Text, nullable=False)
+    stage = Column(String(16), nullable=False)
+    execution_mode = Column(String(16), nullable=False)
+    evaluator_type = Column(String(16), nullable=False)
+    policy = Column(Text, nullable=True)
+    model = Column(String(128), nullable=True)
+    allowed_models = Column(postgresql.JSONB, nullable=False)
+    config = Column(postgresql.JSONB, nullable=False)
+    replacement_message = Column(Text, nullable=False)
+    cadence = Column(String(32), nullable=False)
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
+    created_by_user_id = Column(String(255), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
@@ -2129,6 +2145,27 @@ class AgentGuardrails(Base):
         CheckConstraint(
             "assignment_source IN ('system_default', 'user')",
             name="check_agent_guardrails_assignment_source",
+        ),
+        CheckConstraint("stage IN ('prompt', 'response')", name="check_agent_guardrails_stage"),
+        CheckConstraint(
+            "execution_mode IN ('blocking', 'background')",
+            name="check_agent_guardrails_execution_mode",
+        ),
+        CheckConstraint(
+            "evaluator_type IN ('llm', 'deterministic')",
+            name="check_agent_guardrails_evaluator_type",
+        ),
+        CheckConstraint(
+            "cadence IN ('every_turn', 'first_message')",
+            name="check_agent_guardrails_cadence",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(allowed_models) = 'array'",
+            name="check_agent_guardrails_allowed_models_array",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(config) = 'object'",
+            name="check_agent_guardrails_config_object",
         ),
         Index("idx_agent_guardrails_agent", "agent_id"),
         Index("idx_agent_guardrails_guardrail", "guardrail_id"),

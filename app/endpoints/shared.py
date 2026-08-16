@@ -1793,6 +1793,7 @@ class AgentConfigResponse(BaseModel):
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     mention_type_keys: list[str] | None = None
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
@@ -1825,6 +1826,7 @@ class AgentConfigUpdate(BaseModel):
     kb_ids: list[str] | SkipJsonSchema[None] = None
     skill_ids: list[str] | SkipJsonSchema[None] = None
     artifact_ids: list[str] | SkipJsonSchema[None] = None
+    guardrail_ids: list[str] | SkipJsonSchema[None] = None
     tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = None
     mention_type_keys: list[str] | None = None
 
@@ -1870,6 +1872,11 @@ class AgentConfigUpdate(BaseModel):
             AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS if info.field_name == "tool_ids" else REQUEST_ID_LIST_MAX_ITEMS
         )
         return validate_resource_uuid_ids(value, info.field_name, max_items=max_items)
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return _validate_optional_id_list(value, info.field_name)
 
     @field_validator("voice")
     @classmethod

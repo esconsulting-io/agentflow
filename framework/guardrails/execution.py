@@ -83,15 +83,17 @@ def _runtime_from_row(
 ) -> GuardrailRuntime:
     slug = row.get("slug")
     if not isinstance(slug, str) or slug not in definitions:
-        raise ValueError(f"Unknown guardrail catalog row: {slug!r}")
+        raise ValueError(f"Unknown guardrail instance: {slug!r}")
     definition = definitions[slug]
-    for field_name, expected in (
-        ("stage", definition.stage),
-        ("execution_mode", definition.execution_mode),
-        ("evaluator_type", definition.evaluator_type),
-    ):
-        if row.get(field_name) != expected:
-            raise ValueError(f"Guardrail {slug!r} has invalid {field_name}")
+    stage = row.get("stage")
+    if stage not in ("prompt", "response"):
+        raise ValueError(f"Guardrail {slug!r} has invalid stage")
+    execution_mode = row.get("execution_mode")
+    if execution_mode not in ("blocking", "background"):
+        raise ValueError(f"Guardrail {slug!r} has invalid execution_mode")
+    evaluator_type = row.get("evaluator_type")
+    if evaluator_type not in ("llm", "deterministic"):
+        raise ValueError(f"Guardrail {slug!r} has invalid evaluator_type")
     cadence = row.get("cadence")
     if cadence not in GUARDRAIL_CADENCES:
         raise ValueError(f"Guardrail {slug!r} has invalid cadence")
@@ -107,15 +109,15 @@ def _runtime_from_row(
     config = validate_guardrail_config(definition, row.get("config"))
     return GuardrailRuntime(
         slug=slug,
-        stage=definition.stage,
-        execution_mode=definition.execution_mode,
-        evaluator_type=definition.evaluator_type,
+        stage=cast(GuardrailStage, stage),
+        execution_mode=cast(GuardrailExecutionMode, execution_mode),
+        evaluator_type=cast(GuardrailEvaluatorType, evaluator_type),
         cadence=cast(GuardrailCadence, cadence),
         policy=policy,
         model=model,
         config=config,
         replacement_message=replacement_message,
-        deterministic_evaluator=definition.deterministic_evaluator,
+        deterministic_evaluator=definition.deterministic_evaluator if evaluator_type == "deterministic" else None,
         user_prompt_only=definition.user_prompt_only,
     )
 

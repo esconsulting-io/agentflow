@@ -95,8 +95,9 @@ class GuardrailDefinition:
     """One code-declared guardrail and its shipped defaults.
 
     Tenant bootstrap seeds each built-in whose ``assigned_by_default`` is true
-    into ``agent_guardrails`` for every active agent. Catalog availability
-    controls new assignment; the junction controls runtime participation.
+    into an agent-owned ``agent_guardrails`` snapshot for every active agent.
+    Catalog availability controls new assignment; the instance's active flag
+    controls runtime participation.
     """
 
     slug: str

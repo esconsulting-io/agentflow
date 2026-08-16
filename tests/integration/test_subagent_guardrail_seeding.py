@@ -15,6 +15,7 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
+from framework.services import subagent_service
 from framework.services.subagent_service import SubAgentService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
@@ -91,19 +92,22 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
         assert opt_out.assignment_source == "user"
 
         pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
-        assert await db.unassign_guardrail(subset_agent.id, pii["id"]) is True
-        assert await db.unassign_guardrail(subset_agent.id, pii["id"]) is False
+        assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is True
+        assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is False
         detached = await resolve_guardrail_execution_plan(subset_agent.id, is_first_message=True)
         assert PII_GUARDRAIL_ID not in _prompt_slugs(detached)
 
 
 @pytest.mark.asyncio
-async def test_invalid_or_hidden_selection_never_persists_an_agent() -> None:
+async def test_invalid_or_hidden_selection_never_persists_an_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with disposable_guardrail_tenant("selection") as (_tenant, db):
         parent_id = await _first_active_agent_id(db)
         cases = [
             ("unknown", ["not_a_guardrail"], "not found"),
             ("hidden", [ROOST_OPEN_SAFETY_GUARDRAIL_ID], "unavailable in the catalog"),
+            ("duplicate", [PII_GUARDRAIL_ID, PII_GUARDRAIL_ID], "duplicate"),
         ]
         await db.set_db_guardrail_available_in_catalog(
             ROOST_OPEN_SAFETY_GUARDRAIL_ID,
@@ -133,6 +137,34 @@ async def test_invalid_or_hidden_selection_never_persists_an_agent() -> None:
                     )
                 ).scalar_one()
             assert count == 0
+
+        hidden = await db.get_db_guardrail(slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+        assert hidden is not None
+
+        async def _return_hidden_selection(*_args: object, **_kwargs: object) -> list[str]:
+            return [str(hidden["id"])]
+
+        monkeypatch.setattr(subagent_service, "validate_guardrail_ids", _return_hidden_selection)
+        raced_name = f"Guardrail Invalid Race {uuid.uuid4().hex}"
+        with pytest.raises(ValueError, match="unavailable in the catalog"):
+            await SubAgentService.create_sub_agent(
+                parent_agent_id=parent_id,
+                user_id="guardrail-disposable-test",
+                name=raced_name,
+                description="must roll back after a validation race",
+                tool_ids=[],
+                kb_ids=[],
+                skill_ids=[],
+                artifact_ids=[],
+                guardrail_ids=[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
+            )
+        async with db.async_session_factory() as session:
+            assert (
+                await session.execute(
+                    text("SELECT count(*) FROM agents WHERE name = :name"),
+                    {"name": raced_name},
+                )
+            ).scalar_one() == 0
 
 
 @pytest.mark.asyncio

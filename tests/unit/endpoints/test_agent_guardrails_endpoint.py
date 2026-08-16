@@ -36,9 +36,22 @@ def _catalog_setting(
         "stage": stage,
         "execution_mode": execution_mode,
         "evaluator_type": evaluator_type,
+        "instance_id": None,
+        "policy": "Evaluate this content." if evaluator_type == "llm" else None,
+        "replacement_message": f"Blocked by {slug}.",
+        "model": "openai/gpt-5.4-mini" if evaluator_type == "llm" else None,
+        "config": {},
+        "config_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+        "allowed_models": ["openai/gpt-5.4-mini"] if evaluator_type == "llm" else [],
         "cadence": cadence,
         "enabled": enabled,
         "available_in_catalog": available_in_catalog,
+        "is_custom": False,
     }
 
 
@@ -80,16 +93,46 @@ class _FakeDB:
     async def get_db_guardrail(self, *, slug: str) -> dict | None:
         return self._rows_by_slug.get(slug)
 
-    async def list_assigned_agent_guardrail_slugs(self, agent_id: str) -> list[str]:  # noqa: ARG002
-        return [row["slug"] for row in self._assigned]
+    async def list_agent_guardrail_instances(self, agent_id: str) -> list[dict]:  # noqa: ARG002
+        instances = []
+        for assignment in self._assigned:
+            setting = next(item for item in _CATALOG if item["id"] == assignment["slug"])
+            instances.append(
+                {
+                    **setting,
+                    "guardrail_id": _default_rows()[setting["id"]]["id"],
+                    "guardrail_slug": setting["id"],
+                    "instance_id": f"instance-{setting['id']}",
+                    "policy": assignment.get("policy", setting["policy"]),
+                    "replacement_message": assignment.get("replacement_message", setting["replacement_message"]),
+                    "model": assignment.get("model", setting["model"]),
+                    "config": assignment.get("config", setting["config"]),
+                    "cadence": assignment.get("cadence", setting["cadence"]),
+                }
+            )
+        return instances
 
-    async def assign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
+    async def get_agent_guardrail_instance(self, agent_id: str, slug: str) -> dict | None:  # noqa: ARG002
+        for instance in await self.list_agent_guardrail_instances(agent_id):
+            if instance["guardrail_slug"] == slug:
+                return instance
+        return None
+
+    async def assign_guardrail(
+        self,
+        agent_id: str,
+        guardrail_id: str,
+        *,
+        assigned_by: str | None = None,
+    ) -> bool:
+        assert assigned_by == _ADMIN_USER.user_id
         self.assigned_calls.append((agent_id, guardrail_id))
-        return True
+        row = next(row for row in _default_rows().values() if row["id"] == guardrail_id)
+        return row["available_in_catalog"] or any(assignment["slug"] == row["slug"] for assignment in self._assigned)
 
-    async def unassign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
-        self.unassigned_calls.append((agent_id, guardrail_id))
-        return self._unassign_result
+    async def unassign_guardrail(self, agent_id: str, guardrail_slug: str) -> bool:
+        self.unassigned_calls.append((agent_id, guardrail_slug))
+        return self._unassign_result and any(item["slug"] == guardrail_slug for item in self._assigned)
 
 
 def _default_rows() -> dict[str, dict]:
@@ -136,7 +179,16 @@ def _patch(monkeypatch: pytest.MonkeyPatch, db: _FakeDB, *, admin_error: HTTPExc
 
 @pytest.mark.asyncio
 async def test_get_agent_guardrails_marks_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = _FakeDB(assigned=[{"slug": "pii_detection", "cadence": "every_turn"}])
+    db = _FakeDB(
+        assigned=[
+            {
+                "slug": "pii_detection",
+                "cadence": "every_turn",
+                "policy": "Agent-owned policy",
+                "replacement_message": "Agent-owned replacement",
+            }
+        ]
+    )
     _patch(monkeypatch, db)
 
     response = await guardrails_endpoint.get_agent_guardrails(id="agent-1", current_user=_ADMIN_USER)
@@ -146,11 +198,34 @@ async def test_get_agent_guardrails_marks_assigned(monkeypatch: pytest.MonkeyPat
     assert by_id["adherence_detection"].assigned is False
     assert by_id["roost_open_safety"].assigned is False
     assert by_id["pii_detection"].cadence == "every_turn"
+    assert by_id["pii_detection"].policy == "Agent-owned policy"
+    assert by_id["pii_detection"].replacement_message == "Agent-owned replacement"
+    assert by_id["pii_detection"].instance_id == "instance-pii_detection"
     assert by_id["roost_open_safety"].available_in_catalog is False
     assert by_id["maximum_response_length"].stage == "response"
     assert by_id["maximum_response_length"].execution_mode == "blocking"
     assert by_id["maximum_response_length"].evaluator_type == "deterministic"
     assert by_id["email_html_compatibility"].assigned is False
+
+
+@pytest.mark.asyncio
+async def test_get_agent_guardrails_keeps_assigned_instance_when_catalog_row_is_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeDB(assigned=[{"slug": "pii_detection", "policy": "Agent-owned policy"}])
+    _patch(monkeypatch, db)
+
+    async def _hidden_catalog():
+        return [setting for setting in _CATALOG if setting["id"] != "pii_detection"]
+
+    monkeypatch.setattr(guardrails_endpoint, "get_guardrail_settings", _hidden_catalog)
+
+    response = await guardrails_endpoint.get_agent_guardrails(id="agent-1", current_user=_ADMIN_USER)
+
+    instance = next(item for item in response if item.id == "pii_detection")
+    assert instance.assigned is True
+    assert instance.available_in_catalog is False
+    assert instance.policy == "Agent-owned policy"
 
 
 @pytest.mark.asyncio
@@ -167,22 +242,6 @@ async def test_assign_guardrail_writes_junction_with_catalog_uuid(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_assign_guardrail_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = _FakeDB()
-    _patch(monkeypatch, db)
-
-    await guardrails_endpoint.assign_guardrail_to_agent(
-        id="agent-1", guardrail_id="pii_detection", current_user=_ADMIN_USER
-    )
-    await guardrails_endpoint.assign_guardrail_to_agent(
-        id="agent-1", guardrail_id="pii_detection", current_user=_ADMIN_USER
-    )
-
-    # Upsert semantics: two assigns are accepted and converge on one binding.
-    assert db.assigned_calls == [("agent-db-id", "uuid-pii"), ("agent-db-id", "uuid-pii")]
-
-
-@pytest.mark.asyncio
 async def test_assign_unavailable_guardrail_not_yet_assigned_409(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeDB()
     _patch(monkeypatch, db)
@@ -193,7 +252,6 @@ async def test_assign_unavailable_guardrail_not_yet_assigned_409(monkeypatch: py
         )
 
     assert exc.value.status_code == 409
-    assert db.assigned_calls == []
 
 
 @pytest.mark.asyncio
@@ -242,14 +300,28 @@ async def test_assign_rejects_non_admin(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.asyncio
 async def test_detach_guardrail_removes_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = _FakeDB()
+    db = _FakeDB(assigned=[{"slug": "pii_detection"}])
     _patch(monkeypatch, db)
 
     response = await guardrails_endpoint.detach_guardrail_from_agent(
         id="agent-1", guardrail_id="pii_detection", current_user=_ADMIN_USER
     )
 
-    assert db.unassigned_calls == [("agent-db-id", "uuid-pii")]
+    assert db.unassigned_calls == [("agent-db-id", "pii_detection")]
+    assert response.message == "Guardrail 'pii_detection' detached from agent 'agent-1'"
+
+
+@pytest.mark.asyncio
+async def test_detach_guardrail_uses_instance_when_catalog_row_is_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB(assigned=[{"slug": "pii_detection"}])
+    db._rows_by_slug.pop("pii_detection")
+    _patch(monkeypatch, db)
+
+    response = await guardrails_endpoint.detach_guardrail_from_agent(
+        id="agent-1", guardrail_id="pii_detection", current_user=_ADMIN_USER
+    )
+
+    assert db.unassigned_calls == [("agent-db-id", "pii_detection")]
     assert response.message == "Guardrail 'pii_detection' detached from agent 'agent-1'"
 
 
@@ -268,14 +340,139 @@ async def test_detach_guardrail_404_when_not_assigned(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
-async def test_detach_unknown_guardrail_404(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_update_agent_guardrail_edits_the_instance(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeDB()
     _patch(monkeypatch, db)
 
+    async def _set_instance(agent_id: str, guardrail_id: str, **kwargs: object) -> dict:
+        assert agent_id == "agent-db-id"
+        assert guardrail_id == "pii_detection"
+        assert kwargs["policy"] == "Agent policy"
+        return {
+            **_CATALOG[1],
+            "instance_id": "instance-pii_detection",
+            "policy": "Agent policy",
+            "assigned": True,
+        }
+
+    monkeypatch.setattr(guardrails_endpoint, "set_agent_guardrail_setting", _set_instance)
+
+    response = await guardrails_endpoint.update_agent_guardrail(
+        guardrails_endpoint.AgentGuardrailUpdateRequest(
+            policy="Agent policy",
+            replacement_message="Agent replacement",
+            model="openai/gpt-5.4-mini",
+            config={},
+            cadence="every_turn",
+        ),
+        id="agent-1",
+        guardrail_id="pii_detection",
+        current_user=_ADMIN_USER,
+    )
+
+    assert response.instance_id == "instance-pii_detection"
+    assert response.policy == "Agent policy"
+    assert response.assigned is True
+
+
+@pytest.mark.asyncio
+async def test_update_agent_guardrail_404_when_guardrail_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    _patch(monkeypatch, db)
+
+    async def _set_instance(*_args: object, **_kwargs: object) -> dict:
+        raise LookupError("Guardrail 'does_not_exist' not found")
+
+    monkeypatch.setattr(guardrails_endpoint, "set_agent_guardrail_setting", _set_instance)
+
     with pytest.raises(HTTPException) as exc:
-        await guardrails_endpoint.detach_guardrail_from_agent(
-            id="agent-1", guardrail_id="does_not_exist", current_user=_ADMIN_USER
+        await guardrails_endpoint.update_agent_guardrail(
+            guardrails_endpoint.AgentGuardrailUpdateRequest(
+                policy="Agent policy",
+                replacement_message="Agent replacement",
+                model="openai/gpt-5.4-mini",
+                config={},
+                cadence="every_turn",
+            ),
+            id="agent-1",
+            guardrail_id="does_not_exist",
+            current_user=_ADMIN_USER,
         )
 
     assert exc.value.status_code == 404
-    assert db.unassigned_calls == []
+
+
+@pytest.mark.asyncio
+async def test_update_agent_guardrail_404_when_instance_is_not_assigned(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    _patch(monkeypatch, db)
+
+    async def _set_instance(*_args: object, **_kwargs: object) -> dict:
+        raise LookupError("Guardrail 'pii_detection' is not assigned to agent 'agent-db-id'")
+
+    monkeypatch.setattr(guardrails_endpoint, "set_agent_guardrail_setting", _set_instance)
+
+    with pytest.raises(HTTPException) as exc:
+        await guardrails_endpoint.update_agent_guardrail(
+            guardrails_endpoint.AgentGuardrailUpdateRequest(
+                policy="Agent policy",
+                replacement_message="Agent replacement",
+                model="openai/gpt-5.4-mini",
+                config={},
+                cadence="every_turn",
+            ),
+            id="agent-1",
+            guardrail_id="pii_detection",
+            current_user=_ADMIN_USER,
+        )
+
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_update_agent_guardrail_maps_validation_failure_to_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    _patch(monkeypatch, db)
+
+    async def _set_instance(*_args: object, **_kwargs: object) -> dict:
+        raise ValueError("replacement_message is required")
+
+    monkeypatch.setattr(guardrails_endpoint, "set_agent_guardrail_setting", _set_instance)
+
+    with pytest.raises(HTTPException) as exc:
+        await guardrails_endpoint.update_agent_guardrail(
+            guardrails_endpoint.AgentGuardrailUpdateRequest(
+                policy="Agent policy",
+                replacement_message="Agent replacement",
+                model="openai/gpt-5.4-mini",
+                config={},
+                cadence="every_turn",
+            ),
+            id="agent-1",
+            guardrail_id="pii_detection",
+            current_user=_ADMIN_USER,
+        )
+
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_update_agent_guardrail_requires_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    _patch(monkeypatch, db, admin_error=HTTPException(status_code=403, detail="nope"))
+
+    with pytest.raises(HTTPException) as exc:
+        await guardrails_endpoint.update_agent_guardrail(
+            guardrails_endpoint.AgentGuardrailUpdateRequest(
+                policy="Agent policy",
+                replacement_message="Agent replacement",
+                model="openai/gpt-5.4-mini",
+                config={},
+                cadence="every_turn",
+            ),
+            id="agent-1",
+            guardrail_id="pii_detection",
+            current_user=_ADMIN_USER,
+        )
+
+    assert exc.value.status_code == 403

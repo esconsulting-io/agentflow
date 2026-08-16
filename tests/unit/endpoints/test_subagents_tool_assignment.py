@@ -337,6 +337,7 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
             get_knowledge_bases_by_agent_ids=fail_kb_lookup,
             get_skills_by_agent_ids=empty_assignments,
             get_artifacts_by_agent_ids=empty_assignments,
+            get_guardrails_by_agent_ids=empty_assignments,
         )
 
     async def fake_relationships(**_kwargs):

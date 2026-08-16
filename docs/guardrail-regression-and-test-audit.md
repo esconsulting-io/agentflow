@@ -88,6 +88,52 @@ The prior guardrail-focused suite had 19 files, 5,129 lines, and 140 test functi
 - The PII policy substring test.
 - The parameterized PII “runtime” test whose mocked model response was constructed from the expected answer; it could pass for any policy text, including an empty or inverted policy.
 
+## Agent-owned guardrail instance boundary
+
+The agent-assignment change adds a separate regression boundary: assigning a
+catalog guardrail creates an agent-owned snapshot, and runtime enforcement must
+read that snapshot rather than reconstructing it from the current catalog.
+Catalog availability still controls new assignment, but it must not remove or
+rewrite an existing active instance.
+
+The smallest complete production flow is:
+
+`assign -> persisted snapshot -> edit instance -> global catalog write -> runtime read -> detach/reactivate`
+
+The current guardrail tests protect that flow at the owning boundaries:
+
+| Failure | Owning proof | Regression assertion |
+|---|---|---|
+| A catalog edit rewrites an assigned agent | Disposable PostgreSQL integration | Two agents assigned before a catalog edit retain independent snapshots; runtime sees agent-specific values and the prior catalog values. |
+| Reassigning an edited guardrail resets it | PostgreSQL assignment lifecycle | Detach and reactivate the same binding, then read runtime state; the edited policy, replacement, and cadence remain unchanged. |
+| Hiding a catalog row disables an assigned instance | PostgreSQL catalog write -> runtime plan | The active assigned slug remains in the runtime plan after `available_in_catalog=false`. |
+| Agent creation persists the wrong selection | PostgreSQL create/seed/rollback flow | Selected, empty, duplicate, unknown, hidden, and seeding-failure cases are verified against real agent and junction rows. |
+| UI assignment emits a row before persistence is known | Vue parent assignment flow | A successful assignment refreshes and emits the returned snapshot; a refresh failure emits no catalog row and surfaces the error. |
+| UI re-saves an unblurred draft during an in-flight save | Vue detail-panel save queue | A draft edit alone does not replay a PATCH; only a second explicit persist request queues the latest draft. |
+| A stale instance update crosses the detail-panel boundary | Vue diagram host | A returned instance updates only the matching `instance_id`; a detached row may fall back to its catalog ID because detachment clears the instance ID. |
+| Invalid deterministic config reaches persistence | Guardrail detail component | A value below the schema minimum cannot emit `persist`; the valid boundary can. |
+
+The audit deliberately removes low-signal protection instead of preserving test
+volume. The endpoint suite no longer tests that calling the same mocked assign
+method twice records two calls, or repeats the same inactive-detach status path
+for an unknown slug. The SPA guardrail section no longer inspects component
+source strings, freezes the identity-column label, or asserts a caption in
+isolation. Those tests could pass while the assignment, persistence, or runtime
+handoff was broken.
+
+For this feature, fakes remain appropriate only for endpoint-owned status and
+authorization mapping. They do not prove snapshot semantics. Snapshot
+ownership, reactivation behavior, catalog isolation, and runtime enforcement
+must stay in disposable PostgreSQL tests; UI tests must prove the user action,
+post-write refresh, error state, and draft validation. A test that only asserts
+a mock call, component existence, or copy is not counted as regression
+coverage.
+
+The coverage audit also found and fixed a real frontend defect: the detail panel
+was emitting `persist` for an invalid deterministic configuration. The panel
+now stops the save at its validation boundary, and the regression test asserts
+both the invalid rejection and the valid minimum boundary.
+
 ## Required test standard
 
 A new guardrail test must identify a production owner and a downstream consumer. Prefer one of:

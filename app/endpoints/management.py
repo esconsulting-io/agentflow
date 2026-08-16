@@ -83,6 +83,7 @@ from framework.services.knowledge_base_assignments import validate_knowledge_bas
 from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     validate_artifact_ids,
+    validate_guardrail_ids,
     validate_skill_ids,
     validate_tool_approval_overrides,
     validate_tool_ids,
@@ -395,6 +396,7 @@ def _build_agent_config_response(
     kb_ids: list[str],
     skill_ids: list[str],
     artifact_ids: list[str],
+    guardrail_ids: list[str],
     tool_assignments: ActiveAgentToolAssignments,
 ) -> AgentConfigResponse:
     """Build an AgentConfigResponse from an agent and its resource junctions."""
@@ -427,6 +429,7 @@ def _build_agent_config_response(
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         mention_type_keys=mention_type_keys,
         tool_count=tool_assignments.tool_count,
         sub_agent_count=len(agent.list_sub_agents()),
@@ -436,14 +439,21 @@ def _build_agent_config_response(
 async def _load_agent_resource_assignments(
     db: Any,
     agent_id: str,
-) -> tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]:
-    kb_ids, skill_ids, artifact_ids, tool_snapshots = await asyncio.gather(
+) -> tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]:
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_snapshots = await asyncio.gather(
         db.get_knowledge_bases(agent_id),
         db.get_skills(agent_id),
         db.get_artifacts(agent_id),
+        db.get_guardrails(agent_id),
         get_active_agent_tool_assignments(db, [agent_id]),
     )
-    return kb_ids, skill_ids, artifact_ids, require_active_agent_tool_assignments(tool_snapshots, agent_id)
+    return (
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        require_active_agent_tool_assignments(tool_snapshots, agent_id),
+    )
 
 
 class _MissingOverride:
@@ -1086,11 +1096,19 @@ async def _apply_agent_config_updates(
     # through the exclude_none dump.
     if "reflection_criteria" in config_update.model_fields_set and not config_update.reflection_criteria:
         updates["reflection_criteria"] = None
-    resource_fields = config_update.model_fields_set & {"tool_ids", "kb_ids", "skill_ids", "artifact_ids"}
+    resource_fields = config_update.model_fields_set & {
+        "tool_ids",
+        "kb_ids",
+        "skill_ids",
+        "artifact_ids",
+        "guardrail_ids",
+    }
+    tool_resource_fields = resource_fields - {"guardrail_ids"}
     raw_tool_ids = updates.pop("tool_ids", None)
     raw_kb_ids = updates.pop("kb_ids", None)
     raw_skill_ids = updates.pop("skill_ids", None)
     raw_artifact_ids = updates.pop("artifact_ids", None)
+    raw_guardrail_ids = updates.pop("guardrail_ids", None)
     raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
 
     try:
@@ -1111,6 +1129,11 @@ async def _apply_agent_config_updates(
         new_artifact_ids = (
             await validate_artifact_ids(db, raw_artifact_ids, agent_id=agent_id)
             if "artifact_ids" in resource_fields
+            else None
+        )
+        new_guardrail_ids = (
+            await validate_guardrail_ids(db, raw_guardrail_ids, agent_id=agent_id)
+            if "guardrail_ids" in resource_fields
             else None
         )
     except (InvalidToolAssignmentsError, ValueError) as exc:
@@ -1153,7 +1176,7 @@ async def _apply_agent_config_updates(
         # advisory lock, so a resource attach committed concurrently is observed
         # here instead of being clobbered by a stale desired list.
         try:
-            if resource_fields:
+            if tool_resource_fields:
                 resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
                     session,
                     agent_id,
@@ -1175,6 +1198,7 @@ async def _apply_agent_config_updates(
                 kb_ids=new_kb_ids,
                 skill_ids=new_skill_ids,
                 artifact_ids=new_artifact_ids,
+                guardrail_ids=new_guardrail_ids,
                 tool_approval_overrides=tool_approval_overrides,
                 preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
@@ -1184,17 +1208,21 @@ async def _apply_agent_config_updates(
             raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
         await session.commit()
 
-    await _invalidate_runtime_caches(agent_id, tools=bool(resource_fields))
+    await _invalidate_runtime_caches(agent_id, tools=bool(tool_resource_fields))
 
     agent = await get_agent_by_id(agent_id)
     resolved_agent_id = _resolve_agent_db_id(agent, agent_id)
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_agent_resource_assignments(db, resolved_agent_id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_agent_resource_assignments(
+        db,
+        resolved_agent_id,
+    )
 
     return _build_agent_config_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 
@@ -1421,12 +1449,15 @@ async def get_agent_config(
     db = await get_database()
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_agent_resource_assignments(db, agent_id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_agent_resource_assignments(
+        db, agent_id
+    )
     return _build_agent_config_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 

@@ -308,6 +308,10 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     artifact_ids: list[str] | SkipJsonSchema[None] = Field(
         default=None, description="List of artifact type IDs to assign"
     )
+    guardrail_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Exact guardrail slugs to assign",
+    )
     name: str | SkipJsonSchema[None] = None
     label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = Field(
         default=None,
@@ -338,6 +342,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
         # ``reflection_model`` is exempt: null is a real value (switch to
         # inherit the tenant/global judge), not "leave unchanged".
         # ``reflection_criteria`` is exempt too: null clears the rubric addendum.
+        assignment_fields |= {"guardrail_ids"}
         invalid_fields = sorted(
             field_name
             for field_name in self.model_fields_set
@@ -350,6 +355,14 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
                 f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
             )
         return self
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        validated = cast(list[str] | None, validate_optional_id_list(value, "guardrail_ids"))
+        if validated is not None and len(validated) != len(set(validated)):
+            raise ValueError("'guardrail_ids' cannot contain duplicate values")
+        return validated
 
     @field_validator("name")
     @classmethod
@@ -419,6 +432,7 @@ class SubAgentResponse(BaseModel):
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     created_at: str
     updated_at: str
 
@@ -450,6 +464,7 @@ class SubAgentConfigResponse(BaseModel):
     kb_ids: list[str]
     skill_ids: list[str]
     artifact_ids: list[str]
+    guardrail_ids: list[str]
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
     parent_ids: list[str]
@@ -460,6 +475,7 @@ async def _build_sub_agent_response(
     kb_ids: list[str],
     skill_ids: list[str],
     artifact_ids: list[str],
+    guardrail_ids: list[str],
     tool_assignments: ActiveAgentToolAssignments,
     *,
     tenant_override: str | None | _Sentinel = _UNSET,
@@ -512,6 +528,7 @@ async def _build_sub_agent_response(
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         created_at=_agent_timestamp(agent.created_at, "created_at"),
         updated_at=_agent_timestamp(agent.updated_at, "updated_at"),
     )
@@ -520,25 +537,39 @@ async def _build_sub_agent_response(
 async def _load_sub_agent_assignments(
     db: Any,
     agent_id: str,
-) -> tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]:
-    kb_ids, skill_ids, artifact_ids, tool_snapshots = await asyncio.gather(
+) -> tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]:
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_snapshots = await asyncio.gather(
         db.get_knowledge_bases(agent_id),
         db.get_skills(agent_id),
         db.get_artifacts(agent_id),
+        db.get_guardrails(agent_id),
         get_active_agent_tool_assignments(db, [agent_id]),
     )
-    return kb_ids, skill_ids, artifact_ids, require_active_agent_tool_assignments(tool_snapshots, agent_id)
+    return (
+        kb_ids,
+        skill_ids,
+        artifact_ids,
+        guardrail_ids,
+        require_active_agent_tool_assignments(tool_snapshots, agent_id),
+    )
 
 
 async def _load_list_sub_agent_assignments(
     db: Any,
     agent_ids: list[str],
-) -> dict[str, tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]]:
+) -> dict[str, tuple[list[str], list[str], list[str], list[str], ActiveAgentToolAssignments]]:
     """Load each resource type once and omit children no longer active."""
-    kb_ids_by_agent_id, skill_ids_by_agent_id, artifact_ids_by_agent_id, tool_snapshots = await asyncio.gather(
+    (
+        kb_ids_by_agent_id,
+        skill_ids_by_agent_id,
+        artifact_ids_by_agent_id,
+        guardrail_ids_by_agent_id,
+        tool_snapshots,
+    ) = await asyncio.gather(
         db.get_knowledge_bases_by_agent_ids(agent_ids),
         db.get_skills_by_agent_ids(agent_ids),
         db.get_artifacts_by_agent_ids(agent_ids),
+        db.get_guardrails_by_agent_ids(agent_ids),
         get_active_agent_tool_assignments(db, agent_ids),
     )
     return {
@@ -546,6 +577,7 @@ async def _load_list_sub_agent_assignments(
             kb_ids_by_agent_id[agent_id],
             skill_ids_by_agent_id[agent_id],
             artifact_ids_by_agent_id[agent_id],
+            guardrail_ids_by_agent_id[agent_id],
             tool_snapshots[agent_id],
         )
         for agent_id in agent_ids
@@ -644,13 +676,14 @@ async def list_sub_agents(
         if assignments is None:
             logger.warning(f"Skipping sub-agent '{agent.id}' that became inactive while listing relationships")
             continue
-        kb_ids, skill_ids, artifact_ids, tool_assignments = assignments
+        kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignments
         result.append(
             await _build_sub_agent_response(
                 agent,
                 kb_ids,
                 skill_ids,
                 artifact_ids,
+                guardrail_ids,
                 tool_assignments,
                 tenant_override=overrides.get(agent.name),
                 enabled=enabled,
@@ -725,12 +758,13 @@ async def create_sub_agent(
     await _invalidate_subagent_runtime_caches(id, created.id, *(request.parent_ids or []))
 
     db = await get_database()
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, created.id)
     return await _build_sub_agent_response(
         created,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 
@@ -748,12 +782,13 @@ async def get_sub_agent(
     db = await get_database()
     agent = await _require_related_sub_agent(id, subagent_id)
 
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
     )
 
@@ -784,12 +819,13 @@ async def update_sub_agent_enabled(
 
     await _invalidate_subagent_runtime_caches(id, subagent_id)
 
-    kb_ids, skill_ids, artifact_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = await _load_sub_agent_assignments(db, agent.id)
     return await _build_sub_agent_response(
         agent,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
         enabled=request.enabled,
     )
@@ -825,7 +861,7 @@ async def get_sub_agent_config(
         _load_sub_agent_assignments(db, subagent_id),
         SubAgentService.list_parent_agent_ids(subagent_id),
     )
-    kb_ids, skill_ids, artifact_ids, tool_assignments = assignment_ids
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
 
     sub_config = agent
     child_sub_agents = await SubAgentService.list_sub_agents(subagent_id)
@@ -851,6 +887,7 @@ async def get_sub_agent_config(
         kb_ids=kb_ids,
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
+        guardrail_ids=guardrail_ids,
         tool_count=tool_assignments.tool_count,
         sub_agent_count=len(child_sub_agents),
         parent_ids=parent_ids,
@@ -911,12 +948,13 @@ async def update_sub_agent(
     )
     if relationship_enabled is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sub-agent relationship not found")
-    kb_ids, skill_ids, artifact_ids, tool_assignments = assignment_ids
+    kb_ids, skill_ids, artifact_ids, guardrail_ids, tool_assignments = assignment_ids
     return await _build_sub_agent_response(
         updated,
         kb_ids,
         skill_ids,
         artifact_ids,
+        guardrail_ids,
         tool_assignments,
         enabled=relationship_enabled,
     )

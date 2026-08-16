@@ -523,6 +523,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         get_knowledge_bases=AsyncMock(return_value=[kb_id]),
         get_skills=AsyncMock(return_value=[skill_id]),
         get_artifacts=AsyncMock(return_value=[artifact_id]),
+        get_guardrails=AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
@@ -623,6 +624,7 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
         "kb_ids": [kb_id],
         "skill_ids": [skill_id],
         "artifact_ids": [artifact_id],
+        "guardrail_ids": None,
         "tool_approval_overrides": None,
         "preserve_existing_tool_sources": False,
     }

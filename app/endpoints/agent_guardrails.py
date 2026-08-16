@@ -1,31 +1,40 @@
 """Per-agent guardrail assignment endpoints.
 
-Exposes the ``agent_guardrails`` junction between the ``guardrails`` catalog and
-an agent: the catalog guardrails available for assignment, which are currently
-assigned, and admin-gated attach/detach. Layout parallels the per-agent skill
-routes in ``app/endpoints/skills.py`` (admin guard, catalog-availability check,
-junction write). Runtime plan resolution reads the active junction rows on every
-conversation turn, so assignment changes need no cache invalidation.
+Exposes the ``agent_guardrails`` assignment instances: catalog guardrails
+available for assignment, the agent-owned snapshots currently assigned, and
+admin-gated attach/detach/edit. Assignment copies the catalog configuration
+once; runtime plan resolution reads the active instance rows on every
+conversation turn, so later catalog edits do not rewrite an agent.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+import asyncio
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
-from framework.services.tenant_config_service import get_guardrail_settings
+from framework.guardrails.constants import (
+    GUARDRAIL_POLICY_MAX_LENGTH,
+    GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
+)
+from framework.guardrails.definition import GuardrailCadence
+from framework.services.tenant_config_service import (
+    _agent_guardrail_setting_payload,
+    get_guardrail_settings,
+    set_agent_guardrail_setting,
+)
 
 router = APIRouter(tags=["guardrails"])
 
 
 class AgentGuardrail(BaseModel):
-    """One catalog guardrail as seen from a single agent's assignment view."""
+    """One guardrail catalog option or agent-owned guardrail instance."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -35,10 +44,28 @@ class AgentGuardrail(BaseModel):
     stage: Literal["prompt", "response"]
     execution_mode: Literal["blocking", "background"]
     evaluator_type: Literal["llm", "deterministic"]
+    instance_id: str | None
+    policy: str | None
+    replacement_message: str
+    model: str | None
+    config: dict[str, Any]
+    config_schema: dict[str, Any]
+    allowed_models: list[str]
     cadence: Literal["every_turn", "first_message"]
     enabled: bool
     available_in_catalog: bool
     assigned: bool
+    is_custom: bool
+
+
+class AgentGuardrailUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy: str | None = Field(..., max_length=GUARDRAIL_POLICY_MAX_LENGTH)
+    replacement_message: str = Field(..., max_length=GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH)
+    model: str | None = Field(..., min_length=1, max_length=128)
+    config: dict[str, Any]
+    cadence: GuardrailCadence
 
 
 async def _require_guardrail_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -54,39 +81,75 @@ async def _resolve_guardrail_row_or_404(db, guardrail_id: str) -> dict:
     return row
 
 
+def _agent_guardrail_response(
+    setting: dict[str, object] | None,
+    instance: dict[str, object] | None,
+) -> AgentGuardrail:
+    if setting is None:
+        if instance is None:
+            raise ValueError("Guardrail response requires a catalog setting or instance")
+        payload = _agent_guardrail_setting_payload(instance, available_in_catalog=False)
+        payload["enabled"] = bool(instance.get("enabled", True))
+        return AgentGuardrail.model_validate(payload)
+    payload = {
+        key: setting[key]
+        for key in (
+            "id",
+            "label",
+            "description",
+            "stage",
+            "execution_mode",
+            "evaluator_type",
+            "policy",
+            "replacement_message",
+            "model",
+            "config",
+            "config_schema",
+            "cadence",
+            "enabled",
+            "available_in_catalog",
+            "allowed_models",
+            "is_custom",
+        )
+    }
+    if instance is None:
+        payload.update(instance_id=None, assigned=False)
+    else:
+        payload.update(
+            _agent_guardrail_setting_payload(
+                instance,
+                available_in_catalog=bool(setting["available_in_catalog"]),
+            ),
+            instance_id=str(instance["instance_id"]),
+        )
+    return AgentGuardrail.model_validate(payload)
+
+
 @router.get("/agents/{id}/guardrails", summary="List Agent Guardrails")
 async def get_agent_guardrails(
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[AgentGuardrail]:
-    """The full guardrail catalog annotated with this agent's assignment state.
+    """The catalog plus any assigned instances that are no longer catalog-visible.
 
-    Returns every active catalog guardrail (mirroring the tenant settings list)
-    with an ``assigned`` flag set from the agent's active ``agent_guardrails``
-    rows, so the SPA can render available-vs-selected from a single call.
+    Catalog rows are overlaid with the agent-owned snapshot when assigned, so
+    the SPA can render available-vs-selected and edit the effective instance
+    from a single call.
     """
     agent = await get_agent_by_id(id)
     db = await get_database()
     agent_db_id = _resolve_agent_db_id(agent, id)
-    assigned_slugs = set(await db.list_assigned_agent_guardrail_slugs(agent_db_id))
-    catalog = await get_guardrail_settings()
-    return [
-        AgentGuardrail.model_validate(
-            {
-                "id": setting["id"],
-                "label": setting["label"],
-                "description": setting["description"],
-                "stage": setting["stage"],
-                "execution_mode": setting["execution_mode"],
-                "evaluator_type": setting["evaluator_type"],
-                "cadence": setting["cadence"],
-                "enabled": setting["enabled"],
-                "available_in_catalog": setting["available_in_catalog"],
-                "assigned": setting["id"] in assigned_slugs,
-            }
-        )
-        for setting in catalog
-    ]
+    instance_rows, catalog = await asyncio.gather(
+        db.list_agent_guardrail_instances(agent_db_id),
+        get_guardrail_settings(),
+    )
+    instances = {row["guardrail_slug"]: row for row in instance_rows}
+    catalog_slugs = {setting["id"] for setting in catalog}
+    response = [_agent_guardrail_response(setting, instances.get(setting["id"])) for setting in catalog]
+    response.extend(
+        _agent_guardrail_response(None, instance) for slug, instance in instances.items() if slug not in catalog_slugs
+    )
+    return response
 
 
 @router.put(
@@ -104,16 +167,12 @@ async def assign_guardrail_to_agent(
     db = await get_database()
     guardrail = await _resolve_guardrail_row_or_404(db, guardrail_id)
     agent_db_id = _resolve_agent_db_id(agent, id)
-    # Idempotent upsert: re-applying an already-active binding must succeed even
-    # if the guardrail later became unavailable. Only block NEWLY assigning a
-    # hidden guardrail — an existing active binding short-circuits the 409.
-    already_active = guardrail["slug"] in set(await db.list_assigned_agent_guardrail_slugs(agent_db_id))
-    if not already_active and not bool(guardrail["available_in_catalog"]):
+    assigned = await db.assign_guardrail(agent_db_id, guardrail["id"], assigned_by=current_user.user_id)
+    if not assigned:
         raise HTTPException(
             status_code=409,
             detail=f"Guardrail '{guardrail_id}' is unavailable in the catalog and cannot be assigned to an agent",
         )
-    await db.assign_guardrail(agent_db_id, guardrail["id"])
     return MessageResponse(message=f"Guardrail '{guardrail_id}' assigned to agent '{id}'")
 
 
@@ -130,9 +189,40 @@ async def detach_guardrail_from_agent(
     await _require_guardrail_admin(current_user)
     agent = await get_agent_by_id(id)
     db = await get_database()
-    guardrail = await _resolve_guardrail_row_or_404(db, guardrail_id)
     agent_db_id = _resolve_agent_db_id(agent, id)
-    removed = await db.unassign_guardrail(agent_db_id, guardrail["id"])
+    removed = await db.unassign_guardrail(agent_db_id, guardrail_id)
     if not removed:
         raise HTTPException(status_code=404, detail=f"Guardrail '{guardrail_id}' not assigned to agent '{id}'")
     return MessageResponse(message=f"Guardrail '{guardrail_id}' detached from agent '{id}'")
+
+
+@router.patch(
+    "/agents/{id}/guardrails/{guardrail_id}",
+    summary="Update an Agent Guardrail Instance",
+    response_model=AgentGuardrail,
+)
+async def update_agent_guardrail(
+    request: AgentGuardrailUpdateRequest,
+    id: str = Path(..., description="The agent ID"),
+    guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID (slug)"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> AgentGuardrail:
+    await _require_guardrail_admin(current_user)
+    agent = await get_agent_by_id(id)
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    try:
+        setting = await set_agent_guardrail_setting(
+            agent_db_id,
+            guardrail_id,
+            policy=request.policy,
+            replacement_message=request.replacement_message,
+            model=request.model,
+            config=request.config,
+            cadence=request.cadence,
+            updated_by=current_user.user_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return AgentGuardrail.model_validate({**setting, "assigned": True})

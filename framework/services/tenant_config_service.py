@@ -73,7 +73,7 @@ def _validate_agent_display_name_key(value: object) -> str:
 
 def _validate_guardrail_id(value: object) -> str:
     if not isinstance(value, str) or value not in _guardrail_definitions_by_slug():
-        raise ValueError(f"Unsupported guardrail id: {value!r}")
+        raise LookupError(f"Guardrail '{value}' not found")
     return value
 
 
@@ -151,6 +151,49 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "available_in_catalog": bool(row["available_in_catalog"]),
         "allowed_models": sorted(allowed_models),
         "is_custom": bool(row["is_custom"]),
+    }
+
+
+def _agent_guardrail_setting_payload(
+    row: dict[str, object],
+    *,
+    available_in_catalog: bool,
+) -> dict[str, object]:
+    """Build the agent-facing payload from an owned guardrail instance row."""
+    slug = row.get("guardrail_slug")
+    if not isinstance(slug, str):
+        raise ValueError("Guardrail instance slug must be a string")
+    definition = _guardrail_definitions_by_slug().get(slug)
+    if definition is None:
+        raise ValueError(f"Unknown guardrail instance: {slug!r}")
+    allowed_models = row.get("allowed_models")
+    if not isinstance(allowed_models, list) or not all(isinstance(model, str) for model in allowed_models):
+        raise ValueError(f"Guardrail instance {slug!r} allowed_models must be a string array")
+    config = validate_guardrail_config(definition, row.get("config"))
+    return {
+        "id": slug,
+        "instance_id": str(row["instance_id"]),
+        "label": row["label"],
+        "description": row["description"],
+        "stage": row["stage"],
+        "execution_mode": row["execution_mode"],
+        "evaluator_type": row["evaluator_type"],
+        "policy": row["policy"],
+        "replacement_message": row["replacement_message"],
+        "model": row["model"],
+        "config": config,
+        "config_schema": definition.config_schema,
+        "cadence": _validate_guardrail_cadence(row["cadence"]),
+        "available_in_catalog": available_in_catalog,
+        "allowed_models": sorted(allowed_models),
+        "assigned": True,
+        "is_custom": (
+            row["policy"] != definition.default_policy
+            or row["model"] != definition.default_model
+            or row["replacement_message"] != definition.default_replacement_message
+            or config != definition.default_config
+            or row["cadence"] != definition.cadence
+        ),
     }
 
 
@@ -694,6 +737,83 @@ async def set_guardrail_setting(
         data={"guardrail_id": key, "is_custom": is_custom, "updated_by": updated_by},
     )
     return _guardrail_setting_payload(payload_row)
+
+
+async def set_agent_guardrail_setting(
+    agent_id: str,
+    guardrail_id: str,
+    *,
+    policy: str | None,
+    replacement_message: str,
+    model: str | None,
+    config: dict[str, object],
+    cadence: GuardrailCadence,
+    updated_by: str,
+) -> dict[str, object]:
+    """Edit one agent-owned guardrail instance without touching its catalog row."""
+    key = _validate_guardrail_id(guardrail_id)
+    definition = _guardrail_definitions_by_slug()[key]
+    db = await get_database()
+    current = await db.get_agent_guardrail_instance(agent_id, key)
+    if current is None:
+        raise LookupError(f"Guardrail '{key}' is not assigned to agent '{agent_id}'")
+
+    allowed_models = current.get("allowed_models")
+    if not isinstance(allowed_models, list) or not all(isinstance(item, str) for item in allowed_models):
+        raise ValueError(f"Guardrail instance {key!r} allowed_models must be a string array")
+    evaluator_type = current.get("evaluator_type")
+    if evaluator_type not in ("llm", "deterministic"):
+        raise ValueError(f"Guardrail instance {key!r} has invalid evaluator_type")
+    if evaluator_type == "llm":
+        cleaned_policy = _validate_guardrail_policy(policy)
+        cleaned_model = _validate_guardrail_model(model, tuple(allowed_models))
+    else:
+        if policy is not None or model is not None:
+            raise ValueError("Deterministic guardrails do not accept policy or model")
+        cleaned_policy = None
+        cleaned_model = None
+    cleaned_config = validate_guardrail_config(definition, config)
+    cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
+    cleaned_cadence = _validate_guardrail_cadence(cadence)
+
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    if evaluator_type == "llm" and (current["model"] != cleaned_model or current["policy"] != cleaned_policy):
+        assert cleaned_model is not None and cleaned_policy is not None
+        await probe_guardrail_model(
+            guardrail_id=key,
+            model=cleaned_model,
+            tenant=tenant,
+            policy=cleaned_policy,
+        )
+
+    updated = await db.update_agent_guardrail_instance(
+        agent_id,
+        key,
+        policy=cleaned_policy,
+        model=cleaned_model,
+        config=cleaned_config,
+        replacement_message=cleaned_replacement_message,
+        cadence=cleaned_cadence,
+        updated_by=updated_by,
+    )
+    if updated is None:
+        raise LookupError(f"Guardrail '{key}' is not assigned to agent '{agent_id}'")
+    logger.info(
+        f"Agent guardrail instance updated: agent_id={agent_id} guardrail_id={key} by={updated_by}",
+        event="agent_config.guardrails.instance_updated",
+        data={"agent_id": agent_id, "guardrail_id": key, "updated_by": updated_by},
+    )
+    catalog = await db.get_db_guardrail(slug=key)
+    if catalog is None:
+        raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+    payload = _agent_guardrail_setting_payload(
+        updated,
+        available_in_catalog=bool(catalog["available_in_catalog"]),
+    )
+    payload["enabled"] = bool(catalog["enabled"])
+    return payload
 
 
 async def set_guardrail_available_in_catalog(

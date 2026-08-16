@@ -675,7 +675,7 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     tenant edits preserved) and seeded into ``agent_guardrails`` for every active
     agent. Prompt guardrails run for a conversation regardless of its root agent,
     so binding to all agents is the faithful behavior-preserving default. The
-    junction is dormant in this PR.
+    Each binding is an agent-owned snapshot used by runtime enforcement.
     """
     _assert_tenant_scoped_database(db)
 
