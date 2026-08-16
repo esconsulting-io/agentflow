@@ -49,6 +49,13 @@ class KnowledgeBaseSearchMetadataResponse(BaseModel):
     advanced_features: dict[str, Any] | None = None
     errors: list[KnowledgeBaseSearchErrorResponse] | None = None
     kb_timings: list[KnowledgeBaseSearchTimingResponse] | None = None
+    truncated: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the evidence budget cut qualified results. Emitted by multi-KB fusion; "
+            "single-KB surfaces legitimately omit it (None)."
+        ),
+    )
 
 
 class KnowledgeBaseSearchDocumentResponse(BaseModel):

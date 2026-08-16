@@ -32,14 +32,6 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
-def _evidence_budget_metadata(*, qualified_result_count: int, limit: int) -> dict[str, int | bool]:
-    """Describe whether the evidence budget omitted qualified candidates."""
-    return {
-        "qualified_result_count": qualified_result_count,
-        "truncated": qualified_result_count > limit,
-    }
-
-
 def _get_kb_search_timeout() -> float:
     """Get KB search timeout from YAML config (with fallback)."""
     return get_performance_constant("kb_search_timeout", 120)
@@ -99,7 +91,7 @@ async def search_knowledge_bases_by_ids(
                 similarity_threshold=params.similarity_threshold,
                 multi_kb=True,
                 knowledge_bases_searched=[],
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
@@ -156,7 +148,7 @@ async def search_multiple_kbs(
                 multi_kb=True,
                 processing_time_ms=0,
                 knowledge_bases_searched=[],
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
@@ -289,7 +281,7 @@ async def search_multiple_kbs(
                 knowledge_bases_searched=kb_names_searched,
                 errors=per_kb_errors,
                 kb_timings=per_kb_timings,
-                **_evidence_budget_metadata(qualified_result_count=0, limit=result_limit),
+                truncated=False,
             ),
         }
 
@@ -297,7 +289,6 @@ async def search_multiple_kbs(
     # not commensurate across heterogeneous KBs. Each KB's list is already in
     # its final order; RRF preserves that order for a single KB.
     fused_documents = fuse_cross_kb_results(fusion_input)
-    qualified_result_count = len(fused_documents)
 
     # Limit results
     final_documents = fused_documents[:result_limit]
@@ -351,10 +342,7 @@ async def search_multiple_kbs(
             knowledge_bases_searched=kb_names_searched,
             errors=per_kb_errors if per_kb_errors else None,
             kb_timings=per_kb_timings,
-            **_evidence_budget_metadata(
-                qualified_result_count=qualified_result_count,
-                limit=result_limit,
-            ),
+            truncated=len(fused_documents) > result_limit,
         ),
     }
 

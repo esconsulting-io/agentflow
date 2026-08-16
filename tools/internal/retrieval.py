@@ -277,7 +277,6 @@ async def retrieval(
                     multi_kb=True,
                     processing_time_ms=round((time.time() - start_time) * 1000, 2),
                     knowledge_bases_searched=[],
-                    qualified_result_count=0,
                     truncated=False,
                     explanation=(
                         f"No knowledge bases available{' matching filter' if knowledge_bases else ''}; "

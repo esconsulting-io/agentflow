@@ -202,7 +202,7 @@ async def test_single_kb_through_multi_search_preserves_post_mmr_order() -> None
 
 
 @pytest.mark.asyncio
-async def test_result_limit_reports_qualified_count_and_truncation() -> None:
+async def test_result_limit_reports_truncation() -> None:
     documents = [
         _doc(doc_id="guide", chunk_index=index, content=f"section {index}", score=1.0 - index / 10)
         for index in range(6)
@@ -216,7 +216,7 @@ async def test_result_limit_reports_qualified_count_and_truncation() -> None:
 
     assert len(out["results"]) == 5
     assert out["total_results"] == 5
-    assert out["search_metadata"]["qualified_result_count"] == 6
+    # 6 qualified candidates against a limit of 5: the budget cut the tail.
     assert out["search_metadata"]["truncated"] is True
 
 
@@ -231,7 +231,6 @@ async def test_result_limit_does_not_force_fill_or_mark_single_match_truncated()
     )
 
     assert len(out["results"]) == 1
-    assert out["search_metadata"]["qualified_result_count"] == 1
     assert out["search_metadata"]["truncated"] is False
 
 
