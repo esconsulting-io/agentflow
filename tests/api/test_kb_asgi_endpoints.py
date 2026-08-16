@@ -4,6 +4,7 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import io
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1332,8 +1333,11 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
         def to_dict(self) -> dict[str, Any]:
             return {"name": self.name, "source_type": "file"}
 
-    async def _fake_process_and_index_kb(_kb, _saved_files, _vector_db_type, _tenant_name):
-        return {"files_uploaded": len(_saved_files), "status": "ready"}
+    indexed_kbs: list[Any] = []
+
+    async def _fake_process_and_index_kb(kb):
+        indexed_kbs.append(kb)
+        return {"doc-keep.txt"}
 
     async def _noop_async(*_args, **_kwargs):
         return None
@@ -1370,9 +1374,11 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
         assert response.status_code == 201, response.text
         payload = response.json()
         assert payload["id"] == "33333333-3333-3333-3333-333333333333"
-        assert payload["files_uploaded"] == 1
-        assert payload["status"] == "ready"
+        assert payload["status"] == "completed"
+        # Zip filtering happens before save/index: only the supported entry
+        # reaches disk, and the created KB is handed to the index build.
         assert saved_filenames == ["keep.txt"]
+        assert [kb.id for kb in indexed_kbs] == ["33333333-3333-3333-3333-333333333333"]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -1424,9 +1430,9 @@ async def test_create_from_files_initializes_the_committed_kb(
 
     class S3Service:
         @staticmethod
-        async def upload_kb_file(*, kb_id: str, local_file_path: str, original_filename: str) -> tuple[str, str]:
+        async def upload_kb_file(*, kb_id: str, local_file_path: str) -> str:
             assert local_file_path == str(saved_file)
-            return f"knowledge_bases/{kb_id}/{original_filename}", "etag"
+            return f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
 
     class Embedder:
         @staticmethod
@@ -1445,21 +1451,24 @@ async def test_create_from_files_initializes_the_committed_kb(
     async def _save_uploaded_files(_files: list[Any], _name: str) -> list[str]:
         return [str(saved_file)]
 
+    indexed_sets: list[set[str]] = []
+
     async def _build_or_load(kb: KnowledgeBase, *, force_rebuild: bool = False) -> set[str]:
         assert force_rebuild is False
         if not kb._db_backed:
             raise RuntimeError(f"KnowledgeBase '{kb.id}' must be persisted before source documents can be indexed")
+        indexed_sets.append({"source-document"})
         return {"source-document"}
 
     async def _noop_async(*_args: object, **_kwargs: object) -> None:
         return None
 
-    from framework.knowledge import creation_runtime, knowledge_base
+    from framework.knowledge import knowledge_base
 
     session = Session()
     monkeypatch.setattr(knowledge_base, "get_database", AsyncMock(return_value=Database(session)))
     monkeypatch.setattr(knowledge_base, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: S3Service())
+    monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: S3Service())
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _kb: Embedder()))
     monkeypatch.setattr(KnowledgeBase, "build_or_load", _build_or_load)
     monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
@@ -1480,7 +1489,11 @@ async def test_create_from_files_initializes_the_committed_kb(
             )
 
         assert response.status_code == 201, response.text
-        assert response.json()["status"] == "completed"
+        payload = response.json()
+        assert payload["status"] == "completed"
+        # The committed KB must actually be indexed: build_or_load ran exactly
+        # once (against the persisted row — the fake raises otherwise).
+        assert indexed_sets == [{"source-document"}]
         assert session.commit_count == 1
     finally:
         app.dependency_overrides.pop(get_current_user, None)

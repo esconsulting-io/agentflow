@@ -104,7 +104,8 @@ async def main() -> None:
             created = create.json()
             kb_id = created["id"]
             uuid.UUID(kb_id)
-            assert created["files_uploaded"] == len(INITIAL_DOCUMENTS)
+            # Post fail-loudly, a 201 with status "completed" means every file
+            # was indexed — extraction failures fail the whole request.
             assert created["status"] == "completed"
 
             detail = await client.get(f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}")

@@ -363,10 +363,9 @@ class KnowledgeBase:
         if not self._db_backed:
             return None
 
-        s3_key, _etag = await get_s3_service(self._storage_tenant()).upload_kb_file(
+        s3_key = await get_s3_service(self._storage_tenant()).upload_kb_file(
             kb_id=self.id,
             local_file_path=str(file_path),
-            original_filename=file_path.name,
         )
         try:
             return validate_kb_source_object_key(s3_key, kb_id=self.id)
@@ -648,7 +647,7 @@ class KnowledgeBase:
         """Get the unique ID of the knowledge base."""
         return self._id
 
-    async def initialize(self, *, load_source: bool = True) -> None:
+    async def initialize(self, *, load_source: bool = True) -> set[str]:
         """
         Initialize the knowledge base (load embeddings, build vector DB).
         This method builds or loads the vector database from source files.
@@ -657,7 +656,12 @@ class KnowledgeBase:
             load_source: When True (default), source documents are loaded into
                 the vector DB via ``build_or_load()``. Pass False when the
                 caller will immediately invoke ``build_or_load(force_rebuild=True)``
-                itself, to avoid double-crawling website sources.
+            itself, to avoid double-crawling website sources.
+
+        Returns:
+            The document IDs indexed by this call. An empty set means the
+            existing index was reused or initialization only opened the
+            database connection.
         """
         async with self._init_lock:
             # Re-entry: connection already opened, but the new caller wants
@@ -668,17 +672,19 @@ class KnowledgeBase:
             # call must still load sources here.
             if self._initialized:
                 if load_source and self.source_paths and not self._source_loaded:
-                    await self.build_or_load()
+                    indexed_documents = await self.build_or_load()
                     self._source_loaded = True
-                return
+                    return indexed_documents
+                return set()
 
             await self.embedder.initialize()  # type: ignore[attr-defined]
 
             if not self._db_backed:
                 await self.save_to_database()
 
+            indexed_documents: set[str] = set()
             if load_source and self.source_paths:
-                await self.build_or_load()
+                indexed_documents = await self.build_or_load()
                 self._source_loaded = True
             elif self._db_backed and self.vector_db_type == "pgvector":
                 # For database-backed PGVector KBs with no source paths (files in S3),
@@ -688,6 +694,7 @@ class KnowledgeBase:
             self._search_orchestrator = SearchOrchestrator(self)
 
             self._initialized = True
+            return indexed_documents
 
     async def close(self) -> None:
         """Release resources created by this KB instance."""

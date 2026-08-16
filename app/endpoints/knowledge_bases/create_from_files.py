@@ -528,9 +528,9 @@ async def create_kb_from_files(
             tenant=current_user.tenant_name,
         )
 
-        # Process and index KB (S3 upload + chunking + enrichment + embedding + vector storage)
+        # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)
         # Enrichment happens during chunking if enabled (cached, async)
-        result = await process_and_index_kb(kb, saved_files, vector_db_type, current_user.tenant_name)
+        await process_and_index_kb(kb)
 
         # Register in runtime registry and assign to MainAgent
         await register_kb_in_registry(kb)
@@ -557,8 +557,7 @@ async def create_kb_from_files(
             "message": f"Knowledge base '{name}' created successfully",
             "id": kb.id,
             "name": name,
-            "files_uploaded": result["files_uploaded"],
-            "status": result["status"],
+            "status": "completed",
             "configuration": kb.to_dict(),
             "source_type": source_type,
         }

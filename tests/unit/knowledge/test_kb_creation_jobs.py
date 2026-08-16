@@ -81,7 +81,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
     monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
-    monkeypatch.setattr(creation_runtime, "process_and_index_kb", AsyncMock(return_value={"files_uploaded": 1}))
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(return_value={"doc-1"}))
 
     async def advance(_operation_id, _tenant_id, _lease_token, stage):
         stages.append(stage)
@@ -99,8 +99,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     assert stages == ["validating", "publishing"]
     creation.publish_operation.assert_awaited_once()
     creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
-    assert creation_runtime.process_and_index_kb.await_args.kwargs["force_rebuild"] is True
-    assert creation_runtime.process_and_index_kb.await_args.kwargs["persist_metadata"] is False
+    creation_runtime.rebuild_provisional_kb.assert_awaited_once_with(kb)
     job_store.mark_completed.assert_awaited_once_with(ownership)
     assert source.exists()
 
@@ -130,12 +129,15 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
             path.write_bytes(source_bytes)
             return str(path)
 
-    async def process_and_index(_kb, source_paths, *_args, **_kwargs):
-        assert source_paths == [str(downloaded_paths[0])]
+    def create_kb_instance(**kwargs):
+        assert kwargs["source_paths"] == [str(downloaded_paths[0])]
+        return kb
+
+    async def rebuild_provisional_kb(_kb):
         assert downloaded_paths[0].exists()
         if processing_fails:
             raise RuntimeError("indexing failed")
-        return {"files_uploaded": 1}
+        return {"doc-1"}
 
     get_operation_results = [{"status": "queued"}]
     if processing_fails:
@@ -154,8 +156,8 @@ async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path,
     monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
-    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
-    monkeypatch.setattr(creation_runtime, "process_and_index_kb", process_and_index)
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", create_kb_instance)
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", rebuild_provisional_kb)
     monkeypatch.setattr(creation, "advance_worker_stage", AsyncMock())
     monkeypatch.setattr(creation, "publish_operation", AsyncMock())
     monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
@@ -217,7 +219,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
     monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
     monkeypatch.setattr(creation_runtime, "create_kb_instance", _create)
-    monkeypatch.setattr(creation_runtime, "process_and_index_kb", AsyncMock(return_value={"files_uploaded": 1}))
+    monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(return_value={"doc-1"}))
     monkeypatch.setattr(creation, "advance_worker_stage", AsyncMock())
     monkeypatch.setattr(creation, "publish_operation", AsyncMock())
     monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
@@ -424,7 +426,7 @@ async def test_prelease_conflict_with_active_worker_does_not_mutate_attempt(monk
     job_store.mark_failed.assert_awaited_once()
 
 
-async def test_force_rebuild_bypasses_provisional_chunk_cache(monkeypatch) -> None:
+async def test_rebuild_provisional_kb_bypasses_chunk_cache_without_persisting() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
         id="kb-1",
@@ -432,22 +434,16 @@ async def test_force_rebuild_bypasses_provisional_chunk_cache(monkeypatch) -> No
         initialize=AsyncMock(),
         build_or_load=AsyncMock(return_value={"document-1"}),
     )
-    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
 
-    await creation_runtime.process_and_index_kb(
-        kb,
-        ["/tmp/source.txt"],
-        "pgvector",
-        "tenant-1",
-        force_rebuild=True,
-    )
+    indexed = await creation_runtime.rebuild_provisional_kb(kb)
 
     kb.initialize.assert_awaited_once_with(load_source=False)
     kb.build_or_load.assert_awaited_once_with(force_rebuild=True)
+    kb.save_to_database.assert_not_awaited()
+    assert indexed == {"document-1"}
 
 
-async def test_force_rebuild_rejects_an_empty_rebuilt_index(monkeypatch) -> None:
+async def test_rebuild_provisional_kb_rejects_an_empty_rebuilt_index() -> None:
     kb = SimpleNamespace(
         name="Recovered KB",
         id="kb-1",
@@ -455,42 +451,33 @@ async def test_force_rebuild_rejects_an_empty_rebuilt_index(monkeypatch) -> None
         initialize=AsyncMock(),
         build_or_load=AsyncMock(return_value=set()),
     )
-    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
 
     with pytest.raises(ValueError, match="empty_source"):
-        await creation_runtime.process_and_index_kb(
-            kb,
-            ["/tmp/source.txt"],
-            "pgvector",
-            "tenant-1",
-            force_rebuild=True,
-        )
+        await creation_runtime.rebuild_provisional_kb(kb)
 
 
-async def test_provisional_indexing_does_not_persist_metadata_twice(monkeypatch) -> None:
+async def test_process_and_index_kb_persists_then_reports_indexed_documents() -> None:
+    """``process_and_index_kb`` saves first, then returns exactly what ``initialize`` indexed."""
+    calls: list[str] = []
+
+    async def _save_to_database() -> None:
+        calls.append("save_to_database")
+
+    async def _initialize() -> set[str]:
+        calls.append("initialize")
+        return {"doc-parsed.txt"}
+
     kb = SimpleNamespace(
-        name="Provisional KB",
+        name="Partial Index KB",
         id="kb-1",
-        save_to_database=AsyncMock(),
-        initialize=AsyncMock(),
-        build_or_load=AsyncMock(return_value={"document-1"}),
-    )
-    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
-
-    await creation_runtime.process_and_index_kb(
-        kb,
-        ["/tmp/source.txt"],
-        "pgvector",
-        "tenant-1",
-        force_rebuild=True,
-        persist_metadata=False,
+        save_to_database=_save_to_database,
+        initialize=_initialize,
     )
 
-    kb.save_to_database.assert_not_awaited()
-    kb.initialize.assert_awaited_once_with(load_source=False)
-    kb.build_or_load.assert_awaited_once_with(force_rebuild=True)
+    indexed = await creation_runtime.process_and_index_kb(kb)
+
+    assert calls == ["save_to_database", "initialize"]
+    assert indexed == {"doc-parsed.txt"}
 
 
 async def test_strict_runtime_registration_propagates_failures(monkeypatch) -> None:

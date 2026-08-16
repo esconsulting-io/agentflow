@@ -72,17 +72,11 @@ class _FakeS3Service:
             raise FileNotFoundError(f"missing fake S3 object: {s3_key}")
         return self._contents[s3_key]
 
-    async def upload_kb_file(
-        self,
-        *,
-        kb_id: str,
-        local_file_path: str,
-        original_filename: str,
-    ) -> tuple[str, str]:
-        s3_key = f"knowledge_bases/{kb_id}/{original_filename}"
+    async def upload_kb_file(self, *, kb_id: str, local_file_path: str) -> str:
+        s3_key = f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
         self._contents[s3_key] = Path(local_file_path).read_bytes()
         self.uploads.append(s3_key)
-        return s3_key, "test-etag"
+        return s3_key
 
 
 @pytest.fixture
@@ -342,7 +336,6 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     )
     kb._embedder = _DeterministicEmbedder()
     fake_s3 = _FakeS3Service({})
-    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: fake_s3)
     monkeypatch.setattr(knowledge_base, "get_s3_service", lambda _tenant: fake_s3)
 
@@ -350,7 +343,7 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
     db = await get_database()
     agent_id = f"mixed-file-agent-{uuid.uuid4().hex[:8]}"
     try:
-        result = await creation_runtime.process_and_index_kb(kb, source_paths, "pgvector", "syncly")
+        indexed_documents = await creation_runtime.process_and_index_kb(kb)
         async with db.async_session_factory() as session:
             session.add(Agent(id=agent_id, name=agent_id, description="mixed-file creation regression"))
             session.add(
@@ -372,7 +365,8 @@ async def test_mixed_file_creation_persists_every_uploaded_source(
             ).all()
 
         persisted_extensions = {Path(row.source_file).suffix for row in rows}
-        assert result["files_uploaded"] == 5
+        assert len(indexed_documents) == 5
+        assert len(fake_s3.uploads) == len(set(fake_s3.uploads)) == 5
         # One document per source; large sources legitimately persist multiple chunk rows.
         assert len({row.document_id for row in rows}) == 5
         assert persisted_extensions == {".pdf", ".docx", ".xlsx", ".pptx", ".txt"}

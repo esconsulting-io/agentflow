@@ -142,9 +142,7 @@ async def upload_kb_documents(
     s3_service = get_s3_service(current_user.tenant_name)
     s3_keys: list[str] = []
     for file_path in saved_files:
-        s3_key, _etag = await s3_service.upload_kb_file(
-            kb_id=kb.id, local_file_path=file_path, original_filename=PathLib(file_path).name
-        )
+        s3_key = await s3_service.upload_kb_file(kb_id=kb.id, local_file_path=file_path)
         s3_keys.append(s3_key)
 
     job_id = f"kb_ingest_{_uuid.uuid4().hex[:12]}"

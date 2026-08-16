@@ -436,13 +436,13 @@ async def test_create_from_files_releases_archive_resources_after_save(
     def _create_kb_instance(**_kwargs) -> _FakeKb:
         return _FakeKb()
 
-    async def _process_and_index_kb(*_args, **_kwargs) -> dict[str, object]:
+    async def _process_and_index_kb(*_args, **_kwargs) -> set[str]:
         archive_file = captured["archive_file"]
         extract_dir = captured["extract_dir"]
         assert archive_file.closed
         assert isinstance(extract_dir, Path)
         assert not extract_dir.exists()
-        return {"files_uploaded": 1, "status": "completed"}
+        return {"doc-notes.txt"}
 
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
@@ -507,7 +507,7 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
     async def _save_uploaded_files(*_args, **_kwargs) -> list[str]:
         return [str(tmp_path / "source.txt")]
 
-    async def _fail_after_persistence(*_args, **_kwargs) -> dict[str, object]:
+    async def _fail_after_persistence(*_args, **_kwargs) -> set[str]:
         raise RuntimeError("embedding provider unavailable")
 
     cleanup = AsyncMock(return_value=SimpleNamespace(verified=True), side_effect=cleanup_error)

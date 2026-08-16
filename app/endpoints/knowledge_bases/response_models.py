@@ -188,7 +188,6 @@ class KnowledgeBaseCreateResponse(BaseModel):
     message: str = Field(..., description="Human-readable creation result")
     id: str = Field(..., description="Knowledge base ID")
     name: str = Field(..., description="Knowledge base name")
-    files_uploaded: int = Field(..., description="Number of files uploaded to backing storage")
     status: str = Field(..., description="Creation status")
     configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
     source_type: str = Field(..., description="Detected source type")

@@ -1628,7 +1628,6 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         from framework.knowledge.creation_runtime import (
             create_kb_instance,
             generate_and_persist_kb_description,
-            process_and_index_kb,
             rebuild_provisional_kb,
         )
 
@@ -1645,23 +1644,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         await _mark_provisional_present(operation.id, operation.target_kb_id)
 
         source_type = str(settings.get("source_type") or operation.source_type)
-        if source_type == "website":
-            await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
-        else:
-            await _run_with_lease_heartbeat(
-                process_and_index_kb(
-                    kb,
-                    source_paths,
-                    str(settings.get("vector_db_type") or "pgvector"),
-                    tenant_id,
-                    force_rebuild=True,
-                    persist_metadata=False,
-                ),
-                operation_id,
-                tenant_id,
-                lease_token,
-                ownership,
-            )
+        await _run_with_lease_heartbeat(rebuild_provisional_kb(kb), operation_id, tenant_id, lease_token, ownership)
         await advance_worker_stage(operation_id, tenant_id, lease_token, "validating")
         await advance_worker_stage(operation_id, tenant_id, lease_token, "publishing")
         await publish_operation(operation_id, tenant_id, lease_token)

@@ -535,26 +535,18 @@ class S3Service:
             "metadata": response.get("Metadata", {}),
         }
 
-    async def upload_kb_file(
-        self, kb_id: str, local_file_path: str, original_filename: str | None = None
-    ) -> tuple[str, str]:
-        """Upload KB file. Returns (s3_key, etag)."""
+    async def upload_kb_file(self, kb_id: str, local_file_path: str) -> str:
+        """Upload a KB source file under knowledge_bases/{kb_id}/ and return its s3_key."""
         from pathlib import Path
 
-        filename = original_filename or Path(local_file_path).name
-        s3_key = await self.upload_file(
+        filename = Path(local_file_path).name
+        return await self.upload_file(
             local_file_path,
             "knowledge_bases",
             kb_id,
             filename,
             metadata={"kb_id": kb_id, "original_filename": filename},
         )
-        try:
-            etag = (await self.get_file_metadata(s3_key)).get("etag", "")
-        except (ConnectionError, TimeoutError, OSError):
-            logger.warning(f"Could not get etag for KB file '{s3_key}'", exc_info=True)
-            etag = ""
-        return (s3_key, etag)
 
     async def list_kb_files(self, kb_id: str) -> list[dict[str, Any]]:
         """List all files for a knowledge base."""
