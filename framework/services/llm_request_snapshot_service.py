@@ -101,6 +101,21 @@ def _system_prefix_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
     return prefix
 
 
+def _has_non_prefix_system_message(messages: list[dict[str, Any]]) -> bool:
+    """Return whether a system/developer message appears after conversation content."""
+    prefix_roles = {MessageRole.SYSTEM.value, "developer"}
+    saw_conversation_content = False
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if normalize_role(message.get("role")) in prefix_roles:
+            if saw_conversation_content:
+                return True
+        else:
+            saw_conversation_content = True
+    return False
+
+
 def _reconstructed_hash(system: list[dict[str, Any]], history: list[dict[str, Any]]) -> bytes:
     """Hash of the ``[system prefix, rebuilt history]`` reconstruction.
 
@@ -169,9 +184,11 @@ async def record_llm_request_snapshot(
     observe the conversation before this turn commits its output parts, and only
     a synchronous read guarantees that ordering. Capture is gated on the
     request. Root-level rebuild is cache-served for the turn that just assembled
-    the request, so the extra rebuild is cheap. Delegated calls still persist the
-    exact provider request, but omit the root-history fidelity claim because
-    their scoped history is different.
+    the request, so the extra rebuild is cheap. Delegated calls and provider-managed
+    Responses continuations still persist the exact provider request, but do not
+    make a root-history fidelity claim: delegated history is scoped elsewhere,
+    while a continuation sends only the new delta and lets the provider own the
+    prior history.
 
     Telemetry must never break an LLM call, so all capture work is wrapped and
     failures are logged and swallowed — mirroring ``record_llm_usage_event``.
@@ -192,16 +209,16 @@ async def record_llm_request_snapshot(
         messages_bytes = _canonical_bytes(messages)
         messages_hash = _sha256(messages_bytes)
 
+        provider_managed_continuation = params.get("uses_previous_response_id") is True
+        local_rebuild_incomparable = _has_non_prefix_system_message(messages)
         rebuild_hash_matched_at_capture = (
             None
-            if delegated
+            if delegated or provider_managed_continuation or local_rebuild_incomparable
             else await _rebuild_matched_at_capture(
                 conversation_id=conversation_id, system_prefix=system_prefix, messages_hash=messages_hash
             )
         )
-        snapshot_params = dict(params)
-        if delegated:
-            snapshot_params["history_reconstruction"] = "scoped_unavailable"
+        history_scope: HistoryScope = "delegated" if delegated else "conversation"
 
         payload: dict[str, Any] = {
             "usage_event_key": usage_event_key,
@@ -210,7 +227,8 @@ async def record_llm_request_snapshot(
             "system_hash": _sha256(system_bytes).hex(),
             "messages_hash": messages_hash.hex(),
             "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
-            "params": _redact_snapshot_value(snapshot_params),
+            "history_scope": history_scope,
+            "params": _redact_snapshot_value(params),
             "system_blob_b64": _compress_b64(system_bytes),
             "system_byte_size": len(system_bytes),
         }
@@ -251,9 +269,12 @@ async def record_llm_request_snapshot(
 #                           history: real drift caught at the moment the two were
 #                           defined to agree.
 #   unknown                - no capture-time proof exists, so the snapshot cannot
-#                           make a fidelity claim. This includes legacy rows and
-#                           capture-time rebuild failures/timeouts.
+#                           make a fidelity claim. This includes legacy rows,
+#                           delegated calls, provider-managed continuations,
+#                           turn-local system messages, and capture-time rebuild
+#                           failures/timeouts.
 SnapshotFidelity = Literal["verified_at_capture", "conversation_advanced", "mismatch_at_capture", "unknown"]
+HistoryScope = Literal["conversation", "delegated"]
 
 
 @dataclass(frozen=True)
@@ -275,6 +296,7 @@ class RequestSnapshot:
     rebuild_hash_matched_at_capture: bool | None
     fidelity: SnapshotFidelity
     provider_request: Any | None = None
+    history_scope: HistoryScope = "conversation"
 
 
 async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes, bytes]:
@@ -295,23 +317,23 @@ async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes,
     return {bytes(row["hash"]): gzip.decompress(bytes(row["content"])) for row in result.mappings().all()}
 
 
-async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestSnapshot]:
-    """Batch form of ``get_request_snapshot``: the most-recent snapshot per call_id.
-
-    Loads every requested call's latest snapshot row, deduplicates and fetches
-    their content-addressed blobs, and rebuilds each distinct conversation's
-    history once — a bounded number of queries regardless of how many calls a
-    conversation holds, instead of the per-call round-trips a loop over
-    ``get_request_snapshot`` would issue. Per-call semantics match
-    ``get_request_snapshot``: calls with no stored snapshot (or with a missing
-    blob) are absent from the returned map, and each snapshot carries the
-    fidelity state derived from its stored capture-time verdict plus a
-    live re-check (see ``_snapshot_fidelity``). Read-only; runs under the
-    caller's tenant context.
-    """
-    unique_call_ids = {call_id for call_id in call_ids if call_id}
-    if not unique_call_ids:
+async def _get_request_snapshots(
+    identifiers: Collection[str], *, lookup_column: Literal["call_id", "usage_event_key"]
+) -> dict[str, RequestSnapshot]:
+    unique_identifiers = {identifier for identifier in identifiers if identifier}
+    if not unique_identifiers:
         return {}
+
+    if lookup_column == "call_id":
+        select_modifier = "DISTINCT ON (s.call_id)"
+        predicate = "s.call_id = ANY(:identifiers)"
+        order_by = "ORDER BY s.call_id, s.created_at DESC"
+    elif lookup_column == "usage_event_key":
+        select_modifier = ""
+        predicate = "s.usage_event_key = ANY(:identifiers)"
+        order_by = "ORDER BY s.created_at DESC"
+    else:
+        raise ValueError(f"Unsupported request snapshot lookup column: {lookup_column}")
 
     from framework.agents.history_rebuilder import rebuild
     from framework.agents.message_seq import strip_seq_keys
@@ -322,18 +344,18 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
             (
                 await session.execute(
                     sa.text(
-                        """
-                    SELECT DISTINCT ON (s.call_id)
+                        f"""
+                    SELECT {select_modifier}
                            s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
                            s.messages_hash, s.rebuild_hash_matched_at_capture,
-                           s.params, s.created_at, u.conversation_id
+                           s.history_scope, s.params, s.created_at, u.conversation_id
                     FROM llm_request_snapshots s
                     LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
-                    WHERE s.call_id = ANY(:call_ids)
-                    ORDER BY s.call_id, s.created_at DESC
+                    WHERE {predicate}
+                    {order_by}
                     """
                     ),
-                    {"call_ids": list(unique_call_ids)},
+                    {"identifiers": list(unique_identifiers)},
                 )
             )
             .mappings()
@@ -370,8 +392,9 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
         if not isinstance(params, dict):
             raise TypeError(f"LLM request snapshot params must be an object, got {type(params).__name__}")
         provider_request = params.get("provider_request")
+        history_scope = _history_scope(row["history_scope"], params)
         conversation_id = row["conversation_id"]
-        scoped_history_unavailable = params.get("history_reconstruction") == "scoped_unavailable"
+        scoped_history_unavailable = history_scope == "delegated"
         if conversation_id and not scoped_history_unavailable and conversation_id not in histories:
             histories[conversation_id] = strip_seq_keys(await rebuild(conversation_id))
         history = histories.get(conversation_id, []) if conversation_id and not scoped_history_unavailable else []
@@ -380,7 +403,7 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
         stored_messages_hash = bytes(row["messages_hash"])
         matched_at_capture = row["rebuild_hash_matched_at_capture"]
 
-        snapshots[row["call_id"]] = RequestSnapshot(
+        snapshots[row[lookup_column]] = RequestSnapshot(
             usage_event_key=row["usage_event_key"],
             call_id=row["call_id"],
             conversation_id=conversation_id,
@@ -399,8 +422,34 @@ async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestS
                 matched_at_capture=matched_at_capture,
                 matches_now=reconstructed_hash == stored_messages_hash,
             ),
+            history_scope=history_scope,
         )
     return snapshots
+
+
+async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestSnapshot]:
+    """Load the most-recent snapshot for each requested call ID."""
+    return await _get_request_snapshots(call_ids, lookup_column="call_id")
+
+
+async def get_request_snapshots_by_usage_event_keys(
+    usage_event_keys: Collection[str],
+) -> dict[str, RequestSnapshot]:
+    """Load the snapshot belonging to each usage event key.
+
+    Unlike the call-ID lookup, this preserves every provider request when one
+    agent invocation emits multiple usage events with the same ``call_id``.
+    """
+    return await _get_request_snapshots(usage_event_keys, lookup_column="usage_event_key")
+
+
+def _history_scope(value: Any, params: dict[str, Any]) -> HistoryScope:
+    """Resolve explicit scope, retaining compatibility with queued legacy rows."""
+    if value is None:
+        return "delegated" if params.get("history_reconstruction") == "scoped_unavailable" else "conversation"
+    if value not in {"conversation", "delegated"}:
+        raise ValueError(f"LLM request snapshot history_scope has invalid value {value!r}")
+    return value
 
 
 def _snapshot_fidelity(*, matched_at_capture: bool | None, matches_now: bool) -> SnapshotFidelity:
@@ -449,5 +498,6 @@ __all__ = [
     "RequestSnapshot",
     "get_request_snapshot",
     "get_request_snapshots",
+    "get_request_snapshots_by_usage_event_keys",
     "record_llm_request_snapshot",
 ]

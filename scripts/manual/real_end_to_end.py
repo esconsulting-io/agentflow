@@ -33,6 +33,7 @@ from dataclasses import dataclass
 import os
 import sys
 import time
+from uuid import uuid4
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -47,8 +48,10 @@ from framework.decorators.tool import tool
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import EventType
 from framework.services import ServiceRegistry
+from framework.services.conversation_service import ConversationService
 
 load_dotenv()
+REAL_MODEL = os.getenv("AGENTFLOW_REAL_TEST_MODEL", "openai/gpt-5.4")
 
 print("🚀 REAL End-to-End Integration Tests")
 print("=" * 80)
@@ -77,6 +80,33 @@ class RealTestResult:
     details: str | None = None
 
 
+def _event_metrics(events: list[object]) -> tuple[int, int]:
+    for event in reversed(events):
+        content = getattr(event, "content", None)
+        if isinstance(content, dict) and "llm_calls" in content:
+            api_calls = int(content["llm_calls"])
+            if api_calls <= 0:
+                break
+            return api_calls, int(content.get("total_tokens", 0))
+    raise RuntimeError("No positive llm_calls metric found in agent events")
+
+
+async def _trace_usage(client: httpx.AsyncClient, base_url: str, conversation_id: str) -> tuple[int, int]:
+    response = await client.get(f"{base_url}/api/v1/conversations/{conversation_id}/trace")
+    if response.status_code != 200:
+        raise RuntimeError(f"Conversation trace failed: {response.status_code} - {response.text}")
+    trace = response.json()
+    calls = trace.get("calls")
+    if not isinstance(calls, list) or not calls:
+        raise RuntimeError("Conversation trace contains no LLM usage calls")
+    total_tokens = sum(
+        int(call["usage"].get("input_tokens", 0)) + int(call["usage"].get("output_tokens", 0))
+        for call in calls
+        if isinstance(call, dict) and isinstance(call.get("usage"), dict)
+    )
+    return len(calls), total_tokens
+
+
 class RealEndToEndTester:
     """Comprehensive real end-to-end testing with zero tolerance for mocks."""
 
@@ -87,6 +117,13 @@ class RealEndToEndTester:
         self.total_tokens = 0
         self.total_server_requests = 0
 
+    async def _create_conversation(self, title: str) -> str:
+        conversation = await ConversationService.create_conversation(
+            owner_user_id="real-end-to-end",
+            title=title,
+        )
+        return conversation.id
+
     def ensure_no_mocks_present(self):
         """Validate that NO mock services are registered."""
         print("\n🔍 Validating NO mock services are present...")
@@ -94,18 +131,10 @@ class RealEndToEndTester:
         try:
             llm_service = ServiceRegistry.get("llm_service")
 
-            # Check for any mock service types
-            from tests.utils.test_utils import MockLLMService as MockLLMService2
-
-            from tests.utils.mock_services import MockLLMService
-
-            if isinstance(llm_service, (MockLLMService, MockLLMService2)):
-                raise RuntimeError("CRITICAL: Mock LLM service detected! Real testing compromised!")
-
             if not isinstance(llm_service, LiteLLMService):
                 raise RuntimeError(f"CRITICAL: Expected LiteLLMService, got {type(llm_service)}")
 
-            if not hasattr(llm_service, "default_model") or not llm_service.default_model.startswith("openai/"):
+            if not llm_service.default_model.startswith("openai/"):
                 raise RuntimeError("CRITICAL: LiteLLM service not properly configured for OpenAI")
 
             print("   ✅ No mock services detected")
@@ -162,7 +191,7 @@ class RealEndToEndTester:
             messages = [{"role": "user", "content": "Respond with exactly: DIRECT_API_SUCCESS"}]
 
             response = await llm_service.create_chat_completion(
-                messages=messages, model="gpt-4o-mini", temperature=0.1, stream=False
+                messages=messages, model=REAL_MODEL, temperature=0.1, stream=False
             )
 
             # Validate real response
@@ -171,8 +200,6 @@ class RealEndToEndTester:
                 raise RuntimeError(f"Unexpected API response: {content}")
 
             tokens = response.usage.total_tokens if response.usage else 0
-            self.total_api_calls += 1
-            self.total_tokens += tokens
 
             duration = time.time() - start_time
 
@@ -209,8 +236,6 @@ class RealEndToEndTester:
         try:
             print("\n🤖 Testing real agent conversation...")
 
-            # Track initial state
-
             # Create agent that will use real LLM service
             agent = Agent(
                 name="RealTestAgent",
@@ -223,10 +248,11 @@ class RealEndToEndTester:
 
             # Run real conversation
             events = []
+            conversation_id = await self._create_conversation("Real end-to-end conversation")
             async for event in agent.run(
                 input="Please respond with exactly: REAL_AGENT_SUCCESS",
-                conversation_id="real-e2e-test",
-                message_id="real-msg-001",
+                conversation_id=conversation_id,
+                message_id=f"real-msg-{uuid4().hex}",
             ):
                 events.append(event)
 
@@ -243,31 +269,13 @@ class RealEndToEndTester:
             if len(final_content.strip()) < 10:
                 raise RuntimeError(f"Agent response too short: {final_content}")
 
-            # Check if real API calls were made by looking for token usage in events
-            api_calls_detected = False
-            total_tokens = 0
-
-            for event in events:
-                if hasattr(event, "content") and isinstance(event.content, dict):
-                    # Check for token usage indicators
-                    content = event.content
-                    if (
-                        content.get("total_tokens", 0) > 0
-                        or content.get("input_tokens", 0) > 0
-                        or content.get("output_tokens", 0) > 0
-                        or content.get("llm_calls", 0) > 0
-                    ):
-                        api_calls_detected = True
-                        total_tokens += content.get("total_tokens", 0)
-
-            if not api_calls_detected:
-                raise RuntimeError("No API calls detected - likely using mocks!")
+            api_calls, total_tokens = _event_metrics(events)
 
             duration = time.time() - start_time
 
             print(f"   ✅ Real agent conversation in {duration:.1f}s")
             print(f"   ✅ Events received: {len(events)}")
-            print(f"   ✅ API calls detected: {api_calls_detected}")
+            print(f"   ✅ API calls: {api_calls}")
             print(f"   ✅ Total tokens used: {total_tokens}")
             print(f"   ✅ Response length: {len(final_content)} chars")
 
@@ -275,7 +283,7 @@ class RealEndToEndTester:
                 name="Real Agent Conversation",
                 passed=True,
                 duration=duration,
-                api_calls=api_calls_detected,
+                api_calls=api_calls,
                 tokens_used=total_tokens,
                 server_requests=0,
                 details=f"Events: {len(events)}, Response: {final_content[:50]}...",
@@ -326,89 +334,41 @@ class RealEndToEndTester:
 
             # Test tool calling
             events = []
+            conversation_id = await self._create_conversation("Real end-to-end tool conversation")
             async for event in agent.run(
                 input="Please use the real_calculator to add 25 and 17",
-                conversation_id="real-tool-test",
-                message_id="real-tool-msg",
+                conversation_id=conversation_id,
+                message_id=f"real-tool-msg-{uuid4().hex}",
             ):
                 events.append(event)
 
-            # Validate tool was called and produced correct result
-            tool_called = False
-            correct_result = False
+            tool_parts = await ConversationService.get_conversation_parts(
+                conversation_id,
+                part_types={"tool_response"},
+            )
+            tool_result_text = "\n".join(
+                str(part.output_data) for part in tool_parts if part.tool_name == "real_calculator"
+            )
+            if not tool_result_text:
+                raise RuntimeError("Tool was not called - function calling failed")
+            if "Real calculation:" not in tool_result_text or "42.0" not in tool_result_text:
+                raise RuntimeError("Tool did not produce the expected result (42)")
 
-            for event in events:
-                event_str = str(event.content)
-                if "real_calculator" in event_str.lower():
-                    tool_called = True
-                if "42" in event_str:  # 25 + 17 = 42
-                    correct_result = True
-
-            if not tool_called:
-                # Check if tool was actually called by examining events
-                tool_called = False
-                final_content = ""
-
-                for event in events:
-                    # Build final content
-                    if event.type in [EventType.DELTA, EventType.END]:
-                        final_content += str(event.content)
-
-                    # Check for tool execution indicators
-                    if hasattr(event, "content") and isinstance(event.content, dict):
-                        content = event.content
-                        if (
-                            content.get("tool_name")
-                            or "calculator" in str(content).lower()
-                            or content.get("llm_calls", 0) > 0
-                        ):
-                            tool_called = True
-                            break
-
-                if not tool_called and any(char.isdigit() for char in final_content) and len(final_content.strip()) > 5:
-                    # More lenient check - if we got a meaningful mathematical response, tool likely worked
-                    tool_called = True
-
-                if not tool_called:
-                    raise RuntimeError("Tool was not called - function calling failed")
-
-            if not correct_result:
-                raise RuntimeError("Tool did not produce correct result (42)")
-
-            # Check if real API calls were made by looking for token usage in events
-            api_calls_detected = False
-            total_tokens = 0
-
-            for event in events:
-                if hasattr(event, "content") and isinstance(event.content, dict):
-                    # Check for token usage indicators
-                    content = event.content
-                    if (
-                        content.get("total_tokens", 0) > 0
-                        or content.get("input_tokens", 0) > 0
-                        or content.get("output_tokens", 0) > 0
-                        or content.get("llm_calls", 0) > 0
-                    ):
-                        api_calls_detected = True
-                        total_tokens += content.get("total_tokens", 0)
-                        break  # Found API calls, no need to continue searching
-
-            if not api_calls_detected:
-                raise RuntimeError("No API calls detected during tool execution!")
+            api_calls, total_tokens = _event_metrics(events)
 
             duration = time.time() - start_time
 
             print(f"   ✅ Real tool execution in {duration:.1f}s")
             print("   ✅ Tool called: real_calculator")
             print("   ✅ Correct result: 42")
-            print(f"   ✅ API calls detected: {api_calls_detected}")
+            print(f"   ✅ API calls: {api_calls}")
             print(f"   ✅ Total tokens used: {total_tokens}")
 
             return RealTestResult(
                 name="Real Tool Execution",
                 passed=True,
                 duration=duration,
-                api_calls=1 if api_calls_detected else 0,
+                api_calls=api_calls,
                 tokens_used=total_tokens,
                 server_requests=0,
                 details="Tool: real_calculator, Result: 42",
@@ -437,7 +397,7 @@ class RealEndToEndTester:
 
             async with httpx.AsyncClient(timeout=30.0) as client:
                 # Test 1: Agent list
-                response = await client.get(f"{self.base_url}/agents")
+                response = await client.get(f"{self.base_url}/api/v1/agents")
                 if response.status_code != 200:
                     raise RuntimeError(f"Agent list failed: {response.status_code}")
                 requests_made += 1
@@ -459,15 +419,27 @@ class RealEndToEndTester:
 
                 print(f"   ✅ MainAgent found: {main_agent['name']}")
 
+                conversation_response = await client.post(
+                    f"{self.base_url}/api/v1/conversations",
+                    json={"agent_id": main_agent["id"]},
+                )
+                if conversation_response.status_code != 200:
+                    raise RuntimeError(
+                        f"Conversation creation failed: {conversation_response.status_code} - "
+                        f"{conversation_response.text}"
+                    )
+                conversation_id = conversation_response.json()["conversation"]["id"]
+                requests_made += 1
+
                 chat_data = {
                     "message": "Please respond with a brief greeting",
                     "stream": False,
                     "verbose": False,
-                    "conversation_id": "real-http-test",
-                    "message_id": "real-http-msg",
+                    "conversation_id": conversation_id,
+                    "message_id": f"real-http-msg-{uuid4().hex}",
                 }
 
-                response = await client.post(f"{self.base_url}/agent/{main_agent['id']}/chat", json=chat_data)
+                response = await client.post(f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat", json=chat_data)
 
                 if response.status_code != 200:
                     raise RuntimeError(f"Agent chat failed: {response.status_code} - {response.text}")
@@ -475,30 +447,17 @@ class RealEndToEndTester:
 
                 chat_result = response.json()
 
-                # Check for events structure (new API format)
-                if "events" in chat_result:
-                    events = chat_result["events"]
-                    if not events:
-                        raise RuntimeError("No events in chat response")
-
-                    # Check if any event has meaningful content
-                    has_content = False
-                    for event in events:
-                        if event.get("type") == "end" and event.get("content", {}).get("result"):
-                            has_content = True
-                            break
-
-                    if not has_content:
-                        raise RuntimeError("No meaningful content in events")
-                else:
-                    # Legacy format check
-                    if not chat_result.get("success"):
-                        raise RuntimeError(f"Chat not successful: {chat_result}")
+                events = chat_result.get("events")
+                if not isinstance(events, list) or not events:
+                    raise RuntimeError("No events in chat response")
+                if not any(event.get("type") == "end" and event.get("content", {}).get("result") for event in events):
+                    raise RuntimeError("No meaningful content in events")
+                api_calls, tokens_used = await _trace_usage(client, self.base_url, conversation_id)
+                requests_made += 1
 
                 print("   ✅ HTTP chat successful")
                 print(f"   ✅ Response type: {type(chat_result)}")
 
-            self.total_server_requests += requests_made
             duration = time.time() - start_time
 
             return RealTestResult(
@@ -536,10 +495,12 @@ class RealEndToEndTester:
             # Validate real services
             self.ensure_no_mocks_present()
 
-            initial_api_calls = self.total_api_calls
-
             async with httpx.AsyncClient(timeout=60.0) as client:
-                agents_response = await client.get(f"{self.base_url}/agents")
+                requests_made = 0
+                agents_response = await client.get(f"{self.base_url}/api/v1/agents")
+                if agents_response.status_code != 200:
+                    raise RuntimeError(f"Agent list failed: {agents_response.status_code}")
+                requests_made += 1
                 agents = agents_response.json()
 
                 main_agent = None
@@ -551,63 +512,53 @@ class RealEndToEndTester:
                 if not main_agent:
                     raise RuntimeError("MainAgent not found in agent list")
 
+                conversation_response = await client.post(
+                    f"{self.base_url}/api/v1/conversations",
+                    json={"agent_id": main_agent["id"]},
+                )
+                if conversation_response.status_code != 200:
+                    raise RuntimeError(
+                        f"Conversation creation failed: {conversation_response.status_code} - "
+                        f"{conversation_response.text}"
+                    )
+                conversation_id = conversation_response.json()["conversation"]["id"]
+                requests_made += 1
+
                 workflow_data = {
                     "message": "List all available tools and then help me with a simple calculation",
                     "stream": False,
                     "verbose": True,
-                    "conversation_id": "real-workflow-test",
-                    "message_id": "real-workflow-msg",
+                    "conversation_id": conversation_id,
+                    "message_id": f"real-workflow-msg-{uuid4().hex}",
                 }
 
                 response = await client.post(
-                    f"{self.base_url}/agent/{main_agent['id']}/chat",
+                    f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat",
                     json=workflow_data,
                 )
 
                 if response.status_code != 200:
                     raise RuntimeError(f"Workflow failed: {response.status_code} - {response.text}")
+                requests_made += 1
 
                 result = response.json()
 
-                # Check for events structure (new API format)
-                if "events" in result:
-                    events = result["events"]
-                    if not events:
-                        raise RuntimeError("No events in workflow response")
-
-                    # Check if workflow completed successfully
-                    has_end_event = False
-                    for event in events:
-                        if event.get("type") == "end":
-                            content = event.get("content", {})
-                            if content.get("success") is True or content.get("result"):
-                                has_end_event = True
-                                break
-
-                    if not has_end_event:
-                        raise RuntimeError("No successful completion event found")
-                else:
-                    # Legacy format check
-                    if not result.get("success"):
-                        raise RuntimeError(f"Workflow not successful: {result}")
+                events = result.get("events")
+                if not isinstance(events, list) or not events:
+                    raise RuntimeError("No events in workflow response")
+                if not any(
+                    event.get("type") == "end"
+                    and (event.get("content", {}).get("success") is True or event.get("content", {}).get("result"))
+                    for event in events
+                ):
+                    raise RuntimeError("No successful completion event found")
+                api_calls, tokens_used = await _trace_usage(client, self.base_url, conversation_id)
+                requests_made += 1
 
                 # Validate workflow included meaningful response
                 if len(events) < 2:
                     raise RuntimeError(f"Too few events in workflow: {len(events)}")
 
-                tool_usage_detected = False
-                for event in events:
-                    if isinstance(event, dict) and "tool" in str(event).lower():
-                        tool_usage_detected = True
-                        break
-
-                if not tool_usage_detected:
-                    print("   ⚠️  Tool usage not clearly detected (may still be successful)")
-                else:
-                    print("   ✅ Tool usage detected in workflow")
-
-            self.total_server_requests += 1
-            api_calls = max(1, self.total_api_calls - initial_api_calls)  # At least one call expected
             duration = time.time() - start_time
 
             print(f"   ✅ Complete workflow in {duration:.1f}s")
@@ -619,9 +570,9 @@ class RealEndToEndTester:
                 passed=True,
                 duration=duration,
                 api_calls=api_calls,
-                tokens_used=0,
-                server_requests=1,
-                details=f"Events: {len(events)}, Tools: {'detected' if tool_usage_detected else 'unclear'}",
+                tokens_used=tokens_used,
+                server_requests=requests_made,
+                details=f"Events: {len(events)}, Persisted trace calls: {api_calls}",
             )
 
         except (ConnectionError, TimeoutError) as e:
@@ -658,6 +609,9 @@ class RealEndToEndTester:
         for test_func in tests:
             result = await test_func()
             self.results.append(result)
+            self.total_api_calls += result.api_calls
+            self.total_tokens += result.tokens_used
+            self.total_server_requests += result.server_requests
 
             if result.passed:
                 print(f"✅ {result.name} PASSED")

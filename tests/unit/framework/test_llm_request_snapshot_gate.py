@@ -37,14 +37,19 @@ _MESSAGES = [
 ]
 
 
-async def _record(*, context: SimpleNamespace | None = None) -> bool:
+async def _record(
+    *,
+    context: SimpleNamespace | None = None,
+    params: dict | None = None,
+    messages: list[dict] | None = None,
+) -> bool:
     return await snapshot_service.record_llm_request_snapshot(
         tenant_id="tenant_a",
         context=context or SimpleNamespace(call_id="call_1"),
         usage_event_key="uek_1",
-        messages=_MESSAGES,
+        messages=messages or _MESSAGES,
         tools=None,
-        params={"model": "m"},
+        params=params or {"model": "m"},
     )
 
 
@@ -52,17 +57,59 @@ async def _record(*, context: SimpleNamespace | None = None) -> bool:
 async def test_snapshot_captured_without_debug_flag(_recording_enqueue):
     assert await _record() is True
     assert len(_recording_enqueue) == 1
+    assert _recording_enqueue[0][1]["history_scope"] == "conversation"
 
 
 @pytest.mark.asyncio
-async def test_scoped_sub_agent_capture_preserves_provider_request_contract(_recording_enqueue):
+async def test_scoped_sub_agent_capture_records_explicit_history_scope(_recording_enqueue):
     context = SimpleNamespace(call_id="call_child", parent_call_id="call_parent", conversation_id="conv_1")
     assert await _record(context=context) is True
 
     assert len(_recording_enqueue) == 1
     payload = _recording_enqueue[0][1]
-    assert payload["params"]["history_reconstruction"] == "scoped_unavailable"
+    assert payload["history_scope"] == "delegated"
+    assert "history_reconstruction" not in payload["params"]
     assert payload["rebuild_hash_matched_at_capture"] is None
+
+
+@pytest.mark.asyncio
+async def test_responses_continuation_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
+    async def _unexpected_rebuild(**_kwargs):
+        raise AssertionError("provider-managed continuation must not compare a delta to rebuilt history")
+
+    monkeypatch.setattr(snapshot_service, "_rebuild_matched_at_capture", _unexpected_rebuild)
+
+    assert await _record(
+        context=SimpleNamespace(call_id="call_responses_continuation", conversation_id="conv_1"),
+        params={
+            "api": "responses",
+            "uses_previous_response_id": True,
+            "provider_request": {"previous_response_id": "resp_1", "input": [{"role": "user"}]},
+        },
+    )
+
+    payload = _recording_enqueue[0][1]
+    assert payload["rebuild_hash_matched_at_capture"] is None
+    assert payload["params"]["provider_request"]["previous_response_id"] == "resp_1"
+
+
+@pytest.mark.asyncio
+async def test_turn_local_system_message_does_not_claim_root_history_fidelity(_recording_enqueue, monkeypatch):
+    async def _unexpected_rebuild(**_kwargs):
+        raise AssertionError("turn-local system messages are not present in rebuilt history")
+
+    monkeypatch.setattr(snapshot_service, "_rebuild_matched_at_capture", _unexpected_rebuild)
+
+    assert await _record(
+        context=SimpleNamespace(call_id="call_turn_local_context", conversation_id="conv_1"),
+        messages=[
+            {"role": "system", "content": "Stable prompt."},
+            {"role": "user", "content": "Current turn."},
+            {"role": "developer", "content": "Turn-local request context."},
+        ],
+    )
+
+    assert _recording_enqueue[0][1]["rebuild_hash_matched_at_capture"] is None
 
 
 @pytest.mark.asyncio

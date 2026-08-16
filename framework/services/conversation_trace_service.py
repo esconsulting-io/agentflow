@@ -22,7 +22,10 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.services.conversation_service import ConversationService
-from framework.services.llm_request_snapshot_service import get_request_snapshots
+from framework.services.llm_request_snapshot_service import (
+    get_request_snapshots,
+    get_request_snapshots_by_usage_event_keys,
+)
 
 # The trace view renders, per LLM call, its phase timings and the execution
 # parts it produced (tool + sub-agent request/response and agent text/reasoning).
@@ -192,12 +195,29 @@ async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
         if owner_call_id is not None:
             child_parts_by_call_id[owner_call_id].append(_part_payload(part))
 
-    snapshots_by_call_id = await get_request_snapshots(call_ids)
+    usage_event_keys = {
+        event["usage_event_key"]
+        for event in usage_events
+        if isinstance(event.get("usage_event_key"), str) and event["usage_event_key"]
+    }
+    snapshots_by_usage_event_key = await get_request_snapshots_by_usage_event_keys(usage_event_keys)
+    legacy_call_ids = {
+        event["call_id"]
+        for event in usage_events
+        if not (isinstance(event.get("usage_event_key"), str) and event["usage_event_key"])
+        and isinstance(event.get("call_id"), str)
+        and event["call_id"]
+    }
+    snapshots_by_legacy_call_id = await get_request_snapshots(legacy_call_ids)
 
     calls: list[dict[str, Any]] = []
     for usage_event in usage_events:
         call_id = usage_event.get("call_id")
-        snapshot = snapshots_by_call_id.get(call_id) if isinstance(call_id, str) else None
+        usage_event_key = usage_event.get("usage_event_key")
+        if isinstance(usage_event_key, str) and usage_event_key:
+            snapshot = snapshots_by_usage_event_key.get(usage_event_key)
+        else:
+            snapshot = snapshots_by_legacy_call_id.get(call_id) if isinstance(call_id, str) else None
         snapshot_payload = None
         if snapshot is not None and snapshot.conversation_id == conversation_id:
             snapshot_payload = _json_value(asdict(snapshot))

@@ -970,6 +970,10 @@ def _select_review_parts(parts: list[Any]) -> tuple[list[Any], int | None]:
             break
         line_tokens = _count_transcript_tokens(line)
         if line_tokens > available_tokens:
+            if not has_line:
+                # The formatter can preserve the head and tail of one
+                # oversized line; include it so the watermark advances.
+                selected.append(part)
             break
         selected.append(part)
         remaining_tokens = available_tokens - line_tokens

@@ -377,7 +377,8 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
     The writer (``framework.services.llm_request_snapshot_service``) enqueues one
     event per LLM call carrying hex hashes, the gzip+base64 prefix/tool blobs,
-    and the request ``params``. Required fields raise ``KeyError`` on absence
+    the explicit history scope, and the request ``params``. Required fields raise
+    ``KeyError`` on absence
     (no silent defaults for data we need); the snapshot row is idempotent via
     ``ON CONFLICT (usage_event_key) DO NOTHING`` so a handler retry collapses to
     a no-op. ``tools_hash`` is NULL-able — calls without tools omit it.
@@ -389,6 +390,9 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
     params = _outbox_json_object(payload.get("params"), "params")
     created_at = _outbox_aware_datetime(payload.get("created_at"), "created_at")
     tools_hash_hex = payload.get("tools_hash")
+    history_scope = payload.get("history_scope")
+    if history_scope is not None and history_scope not in {"conversation", "delegated"}:
+        raise ValueError(f"record_llm_request_snapshot history_scope has invalid value {history_scope!r}")
 
     async def _apply(active_session: Any) -> None:
         await _upsert_request_blob(
@@ -421,6 +425,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "rebuild_hash_matched_at_capture": _outbox_bool(
                 payload.get("rebuild_hash_matched_at_capture"), "rebuild_hash_matched_at_capture"
             ),
+            "history_scope": history_scope,
             "params": json.dumps(params),
         }
         # The capture-time HistoryRebuilder verdict is computed at capture (where
@@ -434,6 +439,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
             "tools_hash",
             "messages_hash",
             "rebuild_hash_matched_at_capture",
+            "history_scope",
             "params",
         ]
         if created_at is not None:

@@ -42,6 +42,19 @@ If two PRs race and produce a new double-head, create a merge revision:
 
     alembic merge -m "merge heads" <rev1> <rev2>
 
+The old `0182_llm_monthly_spend` revision is retained as a no-op compatibility
+marker. That revision ID was reused for `0182_move_about_user_into_current_user`
+after the monthly-spend table became unused. Tenants that already applied the
+old revision can run the normal `alembic upgrade head`; do not edit
+`alembic_version` by hand. Fresh databases do not create the retired table.
+
+For a production tenant showing the old marker, first deploy an image containing
+this compatibility revision, then run the normal tenant migration task with that
+tenant selected (`TENANT=<name> scripts/migrate_all_databases.sh`). Verify that
+the task reaches `0185_merge_provider_poll_and_snapshot_heads` before promoting
+the application. If the marker is any other unknown revision, stop and inspect
+the database history rather than stamping or updating `alembic_version` manually.
+
 ## Reviewing a migration
 
 Before merging a migration PR:

@@ -460,7 +460,7 @@ async def rebuild(
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
-        min_seq=cached_max_seq if cached_history is not None else min_seq,
+        min_seq=cached_max_seq if cached_history else min_seq,
     )
     if cached_history is not None and _delta_window_splits_compare_group(all_parts):
         # One compare group has to be resolved by a single pass over every

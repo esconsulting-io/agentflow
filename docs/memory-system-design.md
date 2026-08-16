@@ -80,8 +80,9 @@ not inherit a stale conversation-pinned memory block.
 `framework/services/llm_request_snapshot_service.py` now captures every enabled
 model call, including delegated calls. It stores the exact redacted provider
 request in the snapshot params, plus the system/developer and tool blobs. Root
-calls retain the capture-time history-fidelity check; delegated calls mark root
-history reconstruction unavailable rather than claiming a false match.
+calls retain the capture-time history-fidelity check; delegated calls persist an
+explicit `history_scope: delegated` field so the read path knows that root
+history reconstruction is unavailable rather than claiming a false match.
 
 Therefore the v1 decision is: do not create a `memory_mutation` event stream.
 The durable model-call record contains the redacted provider request (or an
@@ -394,8 +395,10 @@ so a 100k window cannot mark an older omitted prefix as complete. Transient
 failures restore the checkpoint so a later scheduled run can retry. A bounded
 follow-up schedules another review when more parts remain, and the recurring
 `sleep_time_memory_recovery` job requeues settled conversations after a process
-interruption. Edits to already-processed parts remain outside the watermark
-model and are intentionally not treated as new evidence.
+interruption. If the first unprocessed substantive part alone exceeds the review
+window, it is included once and head/tail truncated so the watermark can advance
+instead of retrying the same part forever. Edits to already-processed parts remain
+outside the watermark model and are intentionally not treated as new evidence.
 
 The transcript window and the archival-retrieval query have separate limits. The
 full review window is not sent directly to the embedding provider: the

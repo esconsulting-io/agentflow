@@ -303,6 +303,30 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rebuild_does_not_skip_seq_zero_after_empty_cache_snapshot(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    history_rebuilder._history_cache.set_local(
+        "tenant-a:conv-1",
+        {
+            "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
+            "history": [],
+            "structural_version": 1,
+            "max_seq": 0,
+        },
+    )
+
+    get_parts = AsyncMock(return_value=[_part(0, "user", "first turn")])
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=get_parts,
+    ):
+        history = await history_rebuilder.rebuild("conv-1")
+
+    assert [message["content"] for message in history] == ["first turn"]
+    assert get_parts.await_args.kwargs["min_seq"] is None
+
+
+@pytest.mark.asyncio
 async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
     monkeypatch.setattr(
         history_rebuilder,

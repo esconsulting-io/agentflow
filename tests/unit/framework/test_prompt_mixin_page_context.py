@@ -33,7 +33,7 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.block_registry import PromptBlockEmpty, PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
@@ -433,6 +433,32 @@ async def test_live_user_memory_refresh_replaces_stale_memory_before_model_call(
 
 
 @pytest.mark.asyncio
+async def test_live_user_memory_refresh_ignores_non_targeted_disabled_override(monkeypatch):
+    host = _MixinHost()
+    host.config = SimpleNamespace(
+        max_turns=None,
+        model_fields_set=set(),
+        style=None,
+        verbosity=None,
+        voice=None,
+    )
+    request_context = RuntimeContext(
+        agent_invocation_mode=AgentInvocationMode.DIRECT,
+        prompt_block_overrides={"user_memory": {"agents": ["OtherAgent"], "enabled": False}},
+    )
+    build_blocks = AsyncMock(return_value={"user_memory": "<user_memory>Current fact</user_memory>"})
+    monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
+
+    messages = await host._refresh_user_memory_for_model_call(
+        request_context,
+        [{"role": "system", "content": "old prompt"}],
+    )
+
+    build_blocks.assert_awaited_once()
+    assert "<user_memory>Current fact</user_memory>" in messages[0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_live_user_memory_refresh_removes_deleted_memory_before_model_call(monkeypatch):
     host = _MixinHost()
     host.config = SimpleNamespace(
@@ -466,7 +492,12 @@ async def test_live_user_memory_refresh_removes_deleted_memory_before_model_call
 
 
 @pytest.mark.asyncio
-async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypatch):
+@pytest.mark.parametrize(
+    "refresh_error",
+    [RuntimeError("memory service unavailable"), PromptBlockEmpty()],
+    ids=["unexpected-error", "empty-block"],
+)
+async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypatch, refresh_error):
     host = _MixinHost()
     host.config = SimpleNamespace(
         max_turns=None,
@@ -482,7 +513,7 @@ async def test_live_user_memory_refresh_omits_memory_when_refresh_fails(monkeypa
         runtime_prompt_blocks={"user_memory": "<user_memory>Known fact</user_memory>"},
         context_blocks_injected=["user_memory"],
     )
-    build_blocks = AsyncMock(side_effect=RuntimeError("memory service unavailable"))
+    build_blocks = AsyncMock(side_effect=refresh_error)
     monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
     original_messages = [{"role": "system", "content": "last known prompt"}]
 

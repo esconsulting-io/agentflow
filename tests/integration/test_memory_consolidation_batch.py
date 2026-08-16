@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -81,6 +81,27 @@ async def _seed(
     operations: list[MemoryMutationData],
 ) -> list[MemoryData]:
     return await database.apply_memory_operations(user_id, operations)
+
+
+async def test_expired_archival_is_excluded_from_active_list_and_count(
+    memory_case: MemoryTestCase,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="This archival fact expired before the live test started.",
+                valid_until=datetime.now() - timedelta(minutes=1),
+            )
+        ],
+    )
+
+    assert await database.list_memories(user_id, kind="archival") == []
+    assert await database.count_memories(user_id, kind="archival") == 0
 
 
 async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_queries(
@@ -193,6 +214,90 @@ async def test_concurrent_archival_creates_coalesce_in_one_row(
         "Acme renewal closes September 30.",
         "The Acme renewal closes September 30.",
     }
+
+
+@pytest.mark.parametrize("mutation", ["update", "batch_update", "delete"])
+async def test_archival_mutation_waits_for_inflight_dedup_probe(
+    memory_case: MemoryTestCase,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    vector = _vector(0)
+    existing = await database.create_memory(
+        user_id,
+        "user",
+        None,
+        "archival",
+        "original fact",
+        content_embedding=vector,
+        archival_dedup_threshold=0.92,
+    )
+
+    probe_reached = asyncio.Event()
+    release_probe = asyncio.Event()
+    original_probe = database._find_nearest_archival_batch_in_session
+
+    async def paused_probe(session, owner_user_id, probes):
+        result = await original_probe(session, owner_user_id, probes)
+        probe_reached.set()
+        await release_probe.wait()
+        return result
+
+    monkeypatch.setattr(database, "_find_nearest_archival_batch_in_session", paused_probe)
+    dedup_add = asyncio.create_task(
+        database.create_memory(
+            user_id,
+            "user",
+            None,
+            "archival",
+            "replacement fact",
+            content_embedding=vector,
+            archival_dedup_threshold=0.92,
+        )
+    )
+    await asyncio.wait_for(probe_reached.wait(), timeout=5)
+
+    async def run_mutation():
+        if mutation == "update":
+            return await database.update_memory(
+                user_id,
+                existing.id,
+                content="explicit update",
+                content_embedding=vector,
+            )
+        if mutation == "batch_update":
+            [result] = await database.apply_memory_operations(
+                user_id,
+                [
+                    MemoryMutationData(
+                        action="update",
+                        id=existing.id,
+                        scope="user",
+                        content="explicit update",
+                        content_embedding=vector,
+                    )
+                ],
+                archival_dedup_threshold=0.92,
+            )
+            return result
+        return await database.delete_memory(user_id, existing.id)
+
+    mutation_task = asyncio.create_task(run_mutation())
+    await asyncio.sleep(0)
+
+    release_probe.set()
+    mutation_result = await asyncio.wait_for(mutation_task, timeout=5)
+    await asyncio.wait_for(dedup_add, timeout=5)
+
+    active = await database.list_memories(user_id)
+    if mutation == "delete":
+        assert mutation_result is True
+        assert active == []
+    else:
+        assert mutation_result is not None
+        assert mutation_result.id == existing.id
+        assert [row.content for row in active] == ["explicit update"]
 
 
 async def test_concurrent_archival_batches_coalesce_in_one_row(

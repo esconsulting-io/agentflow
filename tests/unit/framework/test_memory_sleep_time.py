@@ -153,6 +153,21 @@ def test_select_review_parts_does_not_checkpoint_part_after_exhausted_budget(mon
     assert processed_seq == 7
 
 
+def test_select_review_parts_checkpoints_an_oversized_first_part(monkeypatch):
+    monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 80)
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    long_message = "context-" * 40 + "DECISION-END"
+    parts = [_part("user", long_message, seq=7), _part("agent", "after", seq=8)]
+
+    selected, processed_seq = sleep_time._select_review_parts(parts)
+
+    assert [part.seq for part in selected] == [7]
+    assert processed_seq == 7
+    rendered = sleep_time._format_parts(selected)
+    assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in rendered
+    assert rendered.endswith("DECISION-END")
+
+
 @pytest.mark.asyncio
 async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     monkeypatch.setattr(sleep_time, "ARCHIVAL_QUERY_TOKEN_BUDGET", 100)

@@ -33,6 +33,7 @@ from framework.services.llm_request_snapshot_service import (
     _system_prefix_messages,
     get_request_snapshot,
     get_request_snapshots,
+    get_request_snapshots_by_usage_event_keys,
     record_llm_request_snapshot,
 )
 from framework.services.outbox_handlers import (
@@ -77,6 +78,8 @@ def _payload(
     usage_event_key="usage_snap_1",
     call_id="call_snap_1",
     rebuild_hash_matched_at_capture=None,
+    history_scope="conversation",
+    params=None,
 ) -> dict:
     """Build a handler payload exactly as ``record_llm_request_snapshot`` would."""
     system_bytes = _canonical_bytes(_system_prefix_messages(messages))
@@ -87,7 +90,8 @@ def _payload(
         "system_hash": _sha256(system_bytes).hex(),
         "messages_hash": _sha256(messages_bytes).hex(),
         "rebuild_hash_matched_at_capture": rebuild_hash_matched_at_capture,
-        "params": {"model": "openai/gpt-5.4", "temperature": 1.0},
+        "history_scope": history_scope,
+        "params": params if params is not None else {"model": "openai/gpt-5.4", "temperature": 1.0},
         "system_blob_b64": _compress_b64(system_bytes),
         "system_byte_size": len(system_bytes),
     }
@@ -105,7 +109,7 @@ async def _fetch_snapshots() -> list[dict]:
         result = await session.execute(
             sa.text(
                 "SELECT usage_event_key, call_id, system_hash, tools_hash, messages_hash, "
-                "rebuild_hash_matched_at_capture, params, created_at "
+                "rebuild_hash_matched_at_capture, history_scope, params, created_at "
                 "FROM llm_request_snapshots ORDER BY created_at ASC"
             )
         )
@@ -163,6 +167,7 @@ class TestRecordLlmRequestSnapshotHandler:
         assert row["tools_hash"] is not None
         assert row["params"] == {"model": "openai/gpt-5.4", "temperature": 1.0}
         assert row["rebuild_hash_matched_at_capture"] is True
+        assert row["history_scope"] == "conversation"
         # Prefix + tools blobs both landed.
         assert await _count_blobs() == 2
 
@@ -210,6 +215,14 @@ class TestRecordLlmRequestSnapshotHandler:
         assert await _fetch_snapshots() == []
 
     @pytest.mark.asyncio
+    async def test_invalid_history_scope_raises(self):
+        with pytest.raises(ValueError, match="history_scope has invalid value"):
+            await _record_llm_request_snapshot(
+                _payload(messages=[{"role": "system", "content": "x"}], history_scope="other")
+            )
+        assert await _fetch_snapshots() == []
+
+    @pytest.mark.asyncio
     async def test_missing_blob_size_fields_raise_key_error(self):
         payload = _payload(
             messages=[{"role": "system", "content": "x"}],
@@ -254,6 +267,95 @@ class TestRecordLlmRequestSnapshotHandler:
                 break
         assert pending == 0
         assert len(await _fetch_snapshots()) == 1
+
+    @pytest.mark.asyncio
+    async def test_delegated_scope_is_persisted_and_read_without_legacy_marker(self):
+        await _insert_usage_event(
+            usage_event_key="usage_delegated_scope",
+            call_id="call_delegated_scope",
+            conversation_id="conv_delegated_scope",
+        )
+        await record_llm_request_snapshot(
+            tenant_id=os.getenv("TENANT", "syncly"),
+            context=SimpleNamespace(
+                call_id="call_delegated_scope",
+                parent_call_id="call_parent",
+                conversation_id="conv_delegated_scope",
+            ),
+            usage_event_key="usage_delegated_scope",
+            messages=[
+                {"role": "system", "content": "Child system."},
+                {"role": "user", "content": "Delegated task."},
+            ],
+            tools=None,
+            params={"model": "openai/gpt-5.4"},
+        )
+        await _drain_until_clear()
+
+        snapshot = await get_request_snapshot("call_delegated_scope")
+        assert snapshot is not None
+        assert snapshot.history_scope == "delegated"
+        assert "history_reconstruction" not in snapshot.params
+        assert snapshot.reconstructed_messages == [{"role": "system", "content": "Child system."}]
+        assert snapshot.fidelity == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_responses_continuation_snapshot_is_unknown_not_false_mismatch(self):
+        await _insert_usage_event(
+            usage_event_key="usage_responses_continuation",
+            call_id="call_responses_continuation",
+            conversation_id="conv_responses_continuation",
+        )
+        await record_llm_request_snapshot(
+            tenant_id=os.getenv("TENANT", "syncly"),
+            context=SimpleNamespace(
+                call_id="call_responses_continuation",
+                conversation_id="conv_responses_continuation",
+            ),
+            usage_event_key="usage_responses_continuation",
+            messages=[
+                {"role": "system", "content": "Conversation prefix."},
+                {"role": "user", "content": "Only the new turn."},
+            ],
+            tools=None,
+            params={
+                "api": "responses",
+                "uses_previous_response_id": True,
+                "provider_request": {
+                    "previous_response_id": "resp_previous",
+                    "input": [{"role": "user", "content": "Only the new turn."}],
+                },
+            },
+        )
+        await _drain_until_clear()
+
+        snapshot = await get_request_snapshot("call_responses_continuation")
+
+        assert snapshot is not None
+        assert snapshot.rebuild_hash_matched_at_capture is None
+        assert snapshot.fidelity == "unknown"
+        assert snapshot.provider_request["previous_response_id"] == "resp_previous"
+
+    @pytest.mark.asyncio
+    async def test_legacy_delegated_marker_is_read_as_explicit_scope(self):
+        await _insert_usage_event(
+            usage_event_key="usage_legacy_scope",
+            call_id="call_legacy_scope",
+            conversation_id="conv_legacy_scope",
+        )
+        await _record_llm_request_snapshot(
+            _payload(
+                messages=[{"role": "system", "content": "Legacy child."}],
+                usage_event_key="usage_legacy_scope",
+                call_id="call_legacy_scope",
+                history_scope=None,
+                params={"model": "openai/gpt-5.4", "history_reconstruction": "scoped_unavailable"},
+            )
+        )
+
+        snapshot = await get_request_snapshot("call_legacy_scope")
+        assert snapshot is not None
+        assert snapshot.history_scope == "delegated"
 
 
 class TestRequestSnapshotRedaction:
@@ -591,6 +693,28 @@ class TestGetRequestSnapshotReadPath:
         assert set(snapshots) == {"call_batch_a", "call_batch_b"}
         assert snapshots["call_batch_a"].system == [{"role": "system", "content": "Prompt A."}]
         assert snapshots["call_batch_b"].system == [{"role": "system", "content": "Prompt B."}]
+
+    @pytest.mark.asyncio
+    async def test_usage_event_lookup_preserves_multiple_snapshots_for_one_call_id(self):
+        for usage_event_key, provider_input in (
+            ("usage_same_call_1", "first delta"),
+            ("usage_same_call_2", "second delta"),
+        ):
+            await record_llm_request_snapshot(
+                tenant_id=os.getenv("TENANT", "syncly"),
+                context=SimpleNamespace(call_id="call_same_call"),
+                usage_event_key=usage_event_key,
+                messages=[{"role": "system", "content": "Prompt."}],
+                tools=None,
+                params={"model": "openai/gpt-5.4", "provider_request": {"input": provider_input}},
+            )
+        await _drain_until_clear()
+
+        snapshots = await get_request_snapshots_by_usage_event_keys(["usage_same_call_1", "usage_same_call_2"])
+
+        assert set(snapshots) == {"usage_same_call_1", "usage_same_call_2"}
+        assert snapshots["usage_same_call_1"].provider_request["input"] == "first delta"
+        assert snapshots["usage_same_call_2"].provider_request["input"] == "second delta"
 
 
 class TestSnapshotReaper:

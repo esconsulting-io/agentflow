@@ -387,6 +387,29 @@ async def test_real_0182_to_0183_provider_poll_fencing_upgrade_and_guarded_downg
         engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_real_legacy_0182_monthly_spend_marker_upgrades_to_current_head() -> None:
+    """A tenant stamped by the retired 0182 migration needs no manual repair."""
+    async with _disposable_migration_database() as database_url:
+        await _upgrade(database_url, "0181_merge_artifact_mdx_head")
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.begin() as connection:
+            connection.execute(sa.text("CREATE TABLE llm_monthly_spend (id integer PRIMARY KEY)"))
+        engine.dispose()
+
+        returncode, output = await _run_alembic(database_url, "stamp", "0182_llm_monthly_spend")
+        assert returncode == 0, output
+        await _upgrade(database_url, "head")
+
+        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
+        with engine.connect() as connection:
+            assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == (
+                "0185_merge_provider_poll_and_snapshot_heads"
+            )
+            assert sa.inspect(connection).has_table("llm_monthly_spend")
+        engine.dispose()
+
+
 def test_migration_rejects_malformed_legacy_retry_count(monkeypatch: pytest.MonkeyPatch) -> None:
     """Structured legacy corruption must block deployment instead of being normalized."""
     migration = importlib.reload(importlib.import_module("migrations.versions.0169_batch_job_claim_fencing"))

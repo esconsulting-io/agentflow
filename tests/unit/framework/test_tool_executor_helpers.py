@@ -39,6 +39,7 @@ from framework.agents.tool_executor import (
     _response_part_type_for_dispatch_role,
     _runner_agent_context,
     _should_persist_interaction_event,
+    _sub_agent_scoped_history_known_empty,
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
@@ -754,6 +755,17 @@ def _prior_sub_agent_segment(tool_name: str) -> list[dict[str, object]]:
         },
         {"role": "tool", "tool_call_id": "prior_call", "name": tool_name, "content": "prior result", SEQ_KEY: 3},
     ]
+
+
+def test_empty_root_history_does_not_prove_scoped_history_is_empty():
+    context = _make_context(conversation_id="conv_hydrated_without_root_history", conversation_history=[])
+
+    assert not _sub_agent_scoped_history_known_empty(
+        context,
+        tool_name="ChildAgent",
+        before_seq=10,
+        assistant_tool_turn_index=0,
+    )
 
 
 def test_record_context_error_creates_list_on_first_call():

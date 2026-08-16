@@ -41,7 +41,7 @@ from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
-from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry
 from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
@@ -453,10 +453,6 @@ class PromptMixin:
         if not request_context.memory_enabled:
             return False
 
-        override = request_context.prompt_block_overrides.get("user_memory")
-        if isinstance(override, dict) and override.get("enabled") is False:
-            return False
-
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         if not isinstance(prompt_config, dict):
             return True
@@ -503,6 +499,8 @@ class PromptMixin:
                 raise_on_error=True,
                 memory_policy=request_context.memory_policy,
             )
+        except PromptBlockEmpty:
+            rendered = {}
         except Exception as exc:  # noqa: BLE001 - optional memory fails closed without breaking the model call
             logger.warning(
                 f"Live user memory refresh failed for agent '{self.name}'; omitting memory for this model call: {exc}",

@@ -4416,7 +4416,7 @@ class PostgreSQLDatabase(
         )
 
     @staticmethod
-    async def _lock_archival_dedup_scopes(
+    async def _lock_archival_scopes(
         session: AsyncSession,
         owner_user_id: str,
         scopes: Sequence[tuple[str, str | None]],
@@ -4542,7 +4542,7 @@ class PostgreSQLDatabase(
                 now = utc_now_naive()
                 if kind == "archival" and archival_dedup_threshold is not None:
                     assert content_embedding is not None
-                    await self._lock_archival_dedup_scopes(session, owner_user_id, [(scope, agent_id)])
+                    await self._lock_archival_scopes(session, owner_user_id, [(scope, agent_id)])
                     nearest_by_index = await self._find_nearest_archival_batch_in_session(
                         session,
                         owner_user_id,
@@ -4647,8 +4647,25 @@ class PostgreSQLDatabase(
         """Update an active memory by id, rewriting its ``content_embedding``."""
         try:
             async with self.async_session_factory() as session:
-                await self._lock_core_memory_budget(session, owner_user_id)
                 memory_uuid = uuid.UUID(memory_id)
+                probe = (
+                    await session.execute(
+                        select(Memory.kind, Memory.scope, Memory.agent_id).where(
+                            Memory.owner_user_id == owner_user_id,
+                            Memory.id == memory_uuid,
+                            Memory.deleted_at.is_(None),
+                        )
+                    )
+                ).one_or_none()
+                if probe is None:
+                    return None
+                row_kind, row_scope, row_agent_id = probe
+                # The archival dedup probe and every archival mutation for the
+                # same scope must share this lock. The service validates update
+                # scope/agent inputs before reaching the batch path.
+                await self._lock_archival_scopes(session, owner_user_id, [(row_scope, row_agent_id)])
+                if row_kind == "core" or kind == "core":
+                    await self._lock_core_memory_budget(session, owner_user_id)
                 stmt = (
                     select(Memory)
                     .where(
@@ -4725,6 +4742,7 @@ class PostgreSQLDatabase(
                 stmt = select(Memory).where(
                     Memory.owner_user_id == owner_user_id,
                     Memory.deleted_at.is_(None),
+                    or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                 )
                 if scope:
                     stmt = stmt.where(Memory.scope == scope)
@@ -4765,6 +4783,7 @@ class PostgreSQLDatabase(
                     .where(
                         Memory.owner_user_id == owner_user_id,
                         Memory.deleted_at.is_(None),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                     )
                 )
                 if scope:
@@ -4784,6 +4803,18 @@ class PostgreSQLDatabase(
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
+                probe = (
+                    await session.execute(
+                        select(Memory.scope, Memory.agent_id).where(
+                            Memory.owner_user_id == owner_user_id,
+                            Memory.id == memory_uuid,
+                            Memory.deleted_at.is_(None),
+                        )
+                    )
+                ).one_or_none()
+                if probe is None:
+                    return False
+                await self._lock_archival_scopes(session, owner_user_id, [probe])
                 stmt = (
                     select(Memory)
                     .where(
@@ -4816,11 +4847,23 @@ class PostgreSQLDatabase(
         """Apply memory row mutations in one transaction."""
         try:
             async with self.async_session_factory() as session, session.begin():
-                # Keep the archival probe and write in this transaction. The
-                # advisory locks serialize concurrent writes for the same scope;
-                # target locking below still handles a row deleted by an older
-                # writer that does not take this lock.
+                # Keep the archival probe and write in this transaction. Every
+                # archival mutation in a scope takes the same advisory lock so
+                # a stale dedup probe cannot recreate a row deleted meanwhile.
                 effective_operations = list(operations)
+                archival_write_scopes = [
+                    (operation.scope, operation.agent_id)
+                    for operation in operations
+                    if operation.action in {"update", "delete"}
+                    or (
+                        operation.action == "add"
+                        and archival_dedup_threshold is not None
+                        and operation.kind == "archival"
+                        and operation.content_embedding is not None
+                    )
+                ]
+                if archival_write_scopes:
+                    await self._lock_archival_scopes(session, owner_user_id, archival_write_scopes)
                 dedup_probes = [
                     MemoryDedupProbeData(
                         operation_index=index,
@@ -4838,11 +4881,6 @@ class PostgreSQLDatabase(
                 ]
                 if dedup_probes:
                     assert archival_dedup_threshold is not None
-                    await self._lock_archival_dedup_scopes(
-                        session,
-                        owner_user_id,
-                        [(probe.scope, probe.agent_id) for probe in dedup_probes],
-                    )
                     nearest_by_index = await self._find_nearest_archival_batch_in_session(
                         session, owner_user_id, dedup_probes
                     )
