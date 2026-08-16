@@ -107,7 +107,6 @@ from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
     ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
-    ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
     ArchivalRecallMatch,
     fuse_archival_matches,
@@ -4417,6 +4416,43 @@ class PostgreSQLDatabase(
         )
 
     @staticmethod
+    async def _lock_archival_dedup_scopes(
+        session: AsyncSession,
+        owner_user_id: str,
+        scopes: Sequence[tuple[str, str | None]],
+    ) -> None:
+        for scope, agent_id in sorted(set(scopes), key=lambda item: (item[0], item[1] or "")):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
+                {"lock_key": f"memory-archival-dedup:{owner_user_id}:{scope}:{agent_id or ''}"},
+            )
+
+    @staticmethod
+    async def _find_nearest_archival_batch_in_session(
+        session: AsyncSession,
+        owner_user_id: str,
+        probes: Sequence[MemoryDedupProbeData],
+    ) -> dict[int, tuple[str, float]]:
+        if not probes:
+            return {}
+        payload = [
+            {
+                "operation_index": probe.operation_index,
+                "scope": probe.scope,
+                "agent_id": probe.agent_id,
+                "query_embedding": vector_literal(probe.query_embedding),
+            }
+            for probe in probes
+        ]
+        effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
+        await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+        result = await session.execute(
+            text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
+            {"user_id": owner_user_id, "probes": json.dumps(payload)},
+        )
+        return {row["operation_index"]: (row["memory_id"], float(row["similarity"])) for row in result.mappings().all()}
+
+    @staticmethod
     async def _validate_core_memory_scope_budget(
         session: AsyncSession,
         owner_user_id: str,
@@ -4496,13 +4532,68 @@ class PostgreSQLDatabase(
         content_embedding: list[float] | None = None,
         source_conversation_id: str | None = None,
         valid_until: datetime | None = None,
+        archival_dedup_threshold: float | None = None,
     ) -> MemoryData:
-        """Create a memory row, storing ``content_embedding`` for archival rows."""
+        """Create a memory row, optionally deduplicating archival content atomically."""
         try:
             async with self.async_session_factory() as session:
                 if kind == "core":
                     await self._lock_core_memory_budget(session, owner_user_id)
                 now = utc_now_naive()
+                if kind == "archival" and archival_dedup_threshold is not None:
+                    assert content_embedding is not None
+                    await self._lock_archival_dedup_scopes(session, owner_user_id, [(scope, agent_id)])
+                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
+                        session,
+                        owner_user_id,
+                        [
+                            MemoryDedupProbeData(
+                                operation_index=0,
+                                scope=scope,
+                                agent_id=agent_id,
+                                query_embedding=content_embedding,
+                            )
+                        ],
+                    )
+                    nearest = nearest_by_index.get(0)
+                    if nearest is not None:
+                        target_id, similarity = nearest
+                        if similarity >= archival_dedup_threshold:
+                            target = (
+                                await session.execute(
+                                    select(Memory)
+                                    .where(
+                                        Memory.owner_user_id == owner_user_id,
+                                        Memory.id == uuid.UUID(target_id),
+                                        Memory.kind == "archival",
+                                        Memory.deleted_at.is_(None),
+                                    )
+                                    .with_for_update()
+                                )
+                            ).scalar_one_or_none()
+                            if target is not None:
+                                logger.info(
+                                    "archival add deduplicated onto existing row",
+                                    event="memory_archival_dedup_redirect",
+                                    data={
+                                        "user_id": owner_user_id,
+                                        "scope": scope,
+                                        "agent_id": agent_id,
+                                        "target_id": target_id,
+                                        "similarity": round(similarity, 4),
+                                    },
+                                )
+                                target.content = content
+                                if source_conversation_id is not None:
+                                    target.source_conversation_id = source_conversation_id
+                                target.valid_until = valid_until
+                                target.updated_at = now
+                                await session.flush()
+                                await self._write_memory_embeddings(
+                                    session, owner_user_id, [(target.id, content_embedding)]
+                                )
+                                await session.commit()
+                                return self._memory_to_data(target)
                 if kind == "core":
                     key = (scope, agent_id, content)
                     duplicate = (await self._find_core_memory_duplicates(session, owner_user_id, [key])).get(key)
@@ -4719,10 +4810,76 @@ class PostgreSQLDatabase(
         self,
         owner_user_id: str,
         operations: Sequence[MemoryMutationData],
+        *,
+        archival_dedup_threshold: float | None = None,
     ) -> list[MemoryData]:
         """Apply memory row mutations in one transaction."""
         try:
             async with self.async_session_factory() as session, session.begin():
+                # Keep the archival probe and write in this transaction. The
+                # advisory locks serialize concurrent writes for the same scope;
+                # target locking below still handles a row deleted by an older
+                # writer that does not take this lock.
+                effective_operations = list(operations)
+                dedup_probes = [
+                    MemoryDedupProbeData(
+                        operation_index=index,
+                        scope=operation.scope,
+                        agent_id=operation.agent_id,
+                        query_embedding=operation.content_embedding,
+                    )
+                    for index, operation in enumerate(operations)
+                    if (
+                        archival_dedup_threshold is not None
+                        and operation.action == "add"
+                        and operation.kind == "archival"
+                        and operation.content_embedding is not None
+                    )
+                ]
+                if dedup_probes:
+                    assert archival_dedup_threshold is not None
+                    await self._lock_archival_dedup_scopes(
+                        session,
+                        owner_user_id,
+                        [(probe.scope, probe.agent_id) for probe in dedup_probes],
+                    )
+                    nearest_by_index = await self._find_nearest_archival_batch_in_session(
+                        session, owner_user_id, dedup_probes
+                    )
+                    reserved_ids = {
+                        operation.id
+                        for operation in operations
+                        if operation.action in {"update", "delete"} and operation.id is not None
+                    }
+                    for probe in dedup_probes:
+                        nearest = nearest_by_index.get(probe.operation_index)
+                        if nearest is None:
+                            continue
+                        target_id, similarity = nearest
+                        if similarity < archival_dedup_threshold or target_id in reserved_ids:
+                            continue
+                        operation = operations[probe.operation_index]
+                        effective_operations[probe.operation_index] = operation.model_copy(
+                            update={
+                                "action": "update",
+                                "id": target_id,
+                                "dedup_redirect": True,
+                                "set_valid_until": True,
+                            }
+                        )
+                        reserved_ids.add(target_id)
+                        logger.info(
+                            "archival add deduplicated onto existing row",
+                            event="memory_archival_dedup_redirect",
+                            data={
+                                "user_id": owner_user_id,
+                                "scope": operation.scope,
+                                "agent_id": operation.agent_id,
+                                "target_id": target_id,
+                                "similarity": round(similarity, 4),
+                            },
+                        )
+                operations = tuple(effective_operations)
                 if any(
                     operation.kind == "core" or operation.action in {"update", "delete"} for operation in operations
                 ):
@@ -5124,82 +5281,4 @@ class PostgreSQLDatabase(
                 ]
         except SQLAlchemyError as e:
             logger.error(f"Failed to select archival candidates for {user_id}: {e}")
-            raise
-
-    async def find_nearest_archival(
-        self,
-        user_id: str,
-        *,
-        scope: str,
-        agent_id: str | None,
-        query_embedding: list[float],
-    ) -> tuple[str, float] | None:
-        """Return the nearest existing archival row in one scope and its cosine similarity.
-
-        ``None`` when the scope holds no embedded archival rows. Used by write-time
-        dedup to decide whether an archival ``add`` collapses into an existing row.
-        """
-        try:
-            async with self.async_session_factory() as session:
-                # The G7 dedup probe (LIMIT 1) has no keyword backstop: if HNSW's
-                # default ef_search=40 misses the true nearest row under the
-                # single-scope post-filter, dedup silently fails and duplicates
-                # accumulate. Use the full ef_search depth (well above LIMIT 1),
-                # capped at the shared max. SET LOCAL survives only inside a
-                # transaction; the session's autobegin transaction (opened by this
-                # SET LOCAL, never committed here) carries it to the SELECT below.
-                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
-                result = await session.execute(
-                    text(ARCHIVAL_SCOPE_NEAREST_SQL),
-                    {
-                        "user_id": user_id,
-                        "scope": scope,
-                        "agent_id": agent_id,
-                        "query_embedding": vector_literal(query_embedding),
-                    },
-                )
-                row = result.mappings().first()
-                if row is None:
-                    return None
-                # The branch SQL always projects a concrete similarity; a NULL
-                # means the query regressed — fail rather than coerce to 0.0.
-                return row["memory_id"], float(row["similarity"])
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to find nearest archival memory for {user_id}: {e}")
-            raise
-
-    async def find_nearest_archival_batch(
-        self,
-        user_id: str,
-        probes: Sequence[MemoryDedupProbeData],
-    ) -> dict[int, tuple[str, float]]:
-        """Return one nearest archival row per input probe in a set-based query."""
-        if not probes:
-            return {}
-        payload = [
-            {
-                "operation_index": probe.operation_index,
-                "scope": probe.scope,
-                "agent_id": probe.agent_id,
-                "query_embedding": vector_literal(probe.query_embedding),
-            }
-            for probe in probes
-        ]
-        try:
-            async with self.async_session_factory() as session:
-                # One session-local ANN setting plus one set-based lateral probe,
-                # regardless of the number of archival adds in the batch.
-                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
-                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
-                result = await session.execute(
-                    text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
-                    {"user_id": user_id, "probes": json.dumps(payload)},
-                )
-                return {
-                    row["operation_index"]: (row["memory_id"], float(row["similarity"]))
-                    for row in result.mappings().all()
-                }
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to batch-find nearest archival memories for {user_id}: {e}")
             raise

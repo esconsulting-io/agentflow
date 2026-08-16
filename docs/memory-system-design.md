@@ -335,6 +335,10 @@ The initial deterministic slice is implemented:
   guessing which row's provenance should win.
 - Core and archival dedup never cross user/agent scope boundaries. No content
   normalization or new semantic threshold was introduced for core rows.
+- Archival write-time dedup now probes and writes in one transaction. A
+  per-owner/scope/agent advisory lock prevents concurrent single-row or batch
+  writers from both missing the same novel fact; a vanished target still falls
+  back to inserting the original add.
 - Whitespace-only archival recall queries are trimmed before reaching the FTS
   branch, so the documented empty-query view-all behavior is consistent with
   the actual SQL bind.
@@ -345,9 +349,10 @@ The initial deterministic slice is implemented:
 The remaining lifecycle gaps are deliberate and visible:
 
 - Existing duplicate rows are not backfilled or merged.
-- Archival near-duplicate detection still uses the existing conservative
-  similarity probe and has a non-atomic probe/write race. It is not a
-  contradiction resolver.
+- Two novel near-duplicate archival adds inside one batch still remain separate:
+  neither row exists when the batch's existing-row probe runs. This is a small,
+  explicit follow-up if production evidence shows it matters; the atomic lock
+  does not turn the similarity threshold into a contradiction resolver.
 - Write-time core caps are enforced independently per scope. Rendering still
   applies one shared cap to user plus active-agent rows, but the database does
   not yet enforce the stronger invariant that every possible user-agent pair

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 import os
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -130,8 +132,9 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     assert results[3].id == redirect_id
     assert results[4].id != redirect_id
 
-    # The variable-size loops are gone: one target preload, one ANN batch, one
-    # transactional target lock, and one embedding UPDATE for the whole payload.
+    # The variable-size loops are gone: one scope lock, one target preload, one
+    # ANN batch, one transactional target lock, and one embedding UPDATE for the
+    # whole payload.
     assert sum("memory_target_preload" in statement for statement in statements) == 1
     assert sum("memory_batch_dedup" in statement for statement in statements) == 1
     assert sum("SET LOCAL hnsw.ef_search" in statement for statement in statements) == 1
@@ -163,6 +166,97 @@ async def test_mixed_batch_preserves_behavior_and_uses_constant_persistence_quer
     assert embedding_is_null[clear_id] is True
     assert embedding_is_null[redirect_id] is False
     assert embedding_is_null[results[4].id] is False
+
+
+async def test_concurrent_archival_creates_coalesce_in_one_row(
+    memory_case: MemoryTestCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+
+    async def embed(contents: list[str]) -> list[list[float]]:
+        return [_vector(0) for _ in contents]
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    results = await asyncio.gather(
+        memory_service.create_memory(user_id, "Acme renewal closes September 30.", "archival"),
+        memory_service.create_memory(user_id, "The Acme renewal closes September 30.", "archival"),
+    )
+
+    rows = await database.list_memories(user_id, kind="archival")
+    assert len(rows) == 1
+    assert results[0].id == results[1].id == rows[0].id
+    assert rows[0].content in {
+        "Acme renewal closes September 30.",
+        "The Acme renewal closes September 30.",
+    }
+
+
+async def test_concurrent_archival_batches_coalesce_in_one_row(
+    memory_case: MemoryTestCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+
+    async def embed(contents: list[str]) -> list[list[float]]:
+        return [_vector(0) for _ in contents]
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    async def add(content: str) -> list[MemoryData]:
+        return await memory_service.apply_memory_operations(
+            user_id,
+            [MemoryOperation(action="add", kind="archival", content=content)],
+        )
+
+    results = await asyncio.gather(
+        add("Acme renewal closes September 30."),
+        add("The Acme renewal closes September 30."),
+    )
+
+    rows = await database.list_memories(user_id, kind="archival")
+    assert len(rows) == 1
+    assert results[0][0].id == results[1][0].id == rows[0].id
+
+
+async def test_archival_batch_redirect_clears_existing_expiry(
+    memory_case: MemoryTestCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    [existing] = await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="Acme renewal closes September 30.",
+                content_embedding=_vector(0),
+                valid_until=datetime(2020, 1, 1),
+            )
+        ],
+    )
+
+    async def embed(contents: list[str]) -> list[list[float]]:
+        return [_vector(0) for _ in contents]
+
+    monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
+    monkeypatch.setattr(memory_service, "invalidate_user_prompt_block_cache", lambda **_: None)
+
+    [result] = await memory_service.apply_memory_operations(
+        user_id,
+        [MemoryOperation(action="add", kind="archival", content="The Acme renewal closes September 30.")],
+    )
+
+    assert result.id == existing.id
+    assert result.valid_until is None
 
 
 async def test_core_budget_rejects_service_create_without_partial_write(memory_case: MemoryTestCase) -> None:
@@ -415,11 +509,11 @@ async def test_vanished_dedup_redirect_falls_back_to_insert(
     )
     assert await database.delete_memory(user_id, stale.id) is True
 
-    async def return_vanished_target(_user_id, probes):
+    async def return_vanished_target(_session, _user_id, probes):
         assert len(probes) == 1
         return {probes[0].operation_index: (stale.id, 0.99)}
 
-    monkeypatch.setattr(database, "find_nearest_archival_batch", return_vanished_target)
+    monkeypatch.setattr(database, "_find_nearest_archival_batch_in_session", return_vanished_target)
     with (
         patch.object(memory_service, "get_database", new=AsyncMock(return_value=database)),
         patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[_vector(0)])),

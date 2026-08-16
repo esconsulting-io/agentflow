@@ -824,15 +824,15 @@ class MemoryMutationData(BaseModel):
     # write so the row and its vector land in one transaction.
     content_embedding: list[float] | None = None
     # True when this ``update`` is a write-time dedup redirect of an archival
-    # ``add`` onto a near-duplicate row probed in a separate session. If that
-    # target was soft-deleted between probe and write, the batch reverts this
-    # mutation to an insert of the original add rather than aborting — the add's
-    # scope/agent/kind/content/embedding are all carried on this row.
+    # ``add`` onto a near-duplicate row. If that target was soft-deleted before
+    # the target lock, the batch reverts this mutation to an insert of the
+    # original add rather than aborting — the add's scope/agent/kind/content/
+    # embedding are all carried on this row.
     dedup_redirect: bool = False
 
 
 class MemoryDedupProbeData(BaseModel):
-    """One archival-add vector probe in a sleep-time memory batch."""
+    """One archival-add vector probe used by the database write path."""
 
     operation_index: int
     scope: Literal["user", "agent"]

@@ -247,22 +247,8 @@ LIMIT :limit
 """
 
 
-# Write-time dedup probe (G7). The single nearest existing archival row in one
-# scope and its cosine similarity (``1 - distance``); ``id`` tie-breaks for a
-# deterministic pick when two rows are equidistant.
-ARCHIVAL_SCOPE_NEAREST_SQL = f"""
-SELECT
-    id::text AS memory_id,
-    (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS similarity
-FROM memories
-WHERE {_ARCHIVAL_SINGLE_SCOPE_FILTER}
-ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
-LIMIT 1
-"""
-
-
 # Set-based variant of the write-time dedup probe used by sleep-time batches.
-# Each input operation gets its nearest row independently; the service then
+# Each input operation gets its nearest row independently; the database then
 # reserves qualifying targets in input order so conflicts remain deterministic.
 ARCHIVAL_SCOPE_BATCH_NEAREST_SQL = """
 /* memory_batch_dedup */
