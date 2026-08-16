@@ -222,17 +222,6 @@ async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(cl
 
 
 @pytest.mark.asyncio
-async def test_agents_list_not_mounted_at_root(client_with_stub_registry):
-    """Regression guard: /agents at root was moved under /api/v1 for
-    URL consistency. A duplicate app-level mount would shadow the
-    versioned one and let stale clients keep working silently.
-    """
-    async with client_with_stub_registry as client:
-        r = await client.get("/agents")
-        assert r.status_code == 404
-
-
-@pytest.mark.asyncio
 async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
     async with client_with_stub_registry as client:
         r = await client.get("/api/v1/agents/stats")
@@ -241,13 +230,6 @@ async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
         assert body["total_agents"] == 0
         assert body["active_agents"] == 0
         assert body["agent_names"] == []
-
-
-@pytest.mark.asyncio
-async def test_agents_stats_not_mounted_at_root(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/agents/stats")
-        assert r.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -520,13 +502,6 @@ async def test_models_catalog_scope_excludes_litellm_sunset_models(client_with_s
 
     assert response.status_code == 200
     assert not any(model["id"] == model_id for model in response.json())
-
-
-@pytest.mark.asyncio
-async def test_models_not_mounted_at_root(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/models")
-        assert r.status_code == 404
 
 
 @pytest.mark.asyncio

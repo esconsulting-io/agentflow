@@ -306,14 +306,11 @@ class TestEdgeCases:
         assert len(chunks) == 0
 
     def test_very_short_text(self, basic_config):
-        """Test handling of very short text."""
+        """Very short text is discarded when it cannot meet the configured minimum."""
         chunker = RecursiveChunker(basic_config)
         chunks = chunker.chunk_text("Short text.")
 
-        if basic_config.discard_short_chunks:
-            assert len(chunks) == 0 or len(chunks[0].content) >= basic_config.min_chunk_size
-        else:
-            assert len(chunks) >= 0
+        assert chunks == []
 
     def test_very_long_single_sentence(self, basic_config):
         """Test handling of very long single sentence."""
