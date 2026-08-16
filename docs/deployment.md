@@ -128,8 +128,8 @@ and it does not update or restart ECS services. Tenant bootstrap therefore does
 not require an Auth0 Management API client or an AgentFlow machine token; Auth0
 organization setup and membership remain separate identity-plane operations.
 
-The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
-there is one deployment authority for ECS.
+`.github/workflows/publish-image.yml` publishes the application image; the
+`agentflow-infra` repository remains the only deployment authority for ECS.
 
 ### Revision 0169 claim-fencing deployment
 

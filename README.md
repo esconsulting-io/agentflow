@@ -160,7 +160,7 @@ live under `/api/v1/agent/{id}/context/*`.
 - [`scripts/eval/`](scripts/eval/) — Python eval pipeline (run → judge → upload).
 - Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals).
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
-- [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy
-  (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
+- [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), image publication
+  (`publish-image.yml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
   (`daily-pr-digest.yml`), and Code Reviewer PR review
   (`code-reviewer.yml`; see [`docs/code-reviewer.md`](docs/code-reviewer.md)).

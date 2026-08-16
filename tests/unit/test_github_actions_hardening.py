@@ -164,21 +164,6 @@ def test_test_reporting_is_junit_only_and_coverage_is_opt_in() -> None:
     assert "--cov=framework --cov=app --cov=tools --cov-report=term-missing" in makefile_text
 
 
-def test_legacy_deploy_workflow_is_manual_only_and_disabled() -> None:
-    workflow = _workflow("deploy.yaml")
-
-    assert workflow["permissions"] == {"contents": "read"}
-    assert set(_triggers(workflow)) == {"workflow_dispatch"}
-
-    jobs = workflow["jobs"]
-    assert set(jobs) == {"disabled"}
-    run_script = jobs["disabled"]["steps"][0]["run"]
-    assert "legacy in-repo deploy workflow is intentionally disabled" in run_script
-    assert ".github/workflows/publish-image.yml" in run_script
-    assert "agentflow-infra" in run_script
-    assert "exit 1" in run_script
-
-
 def test_publish_image_workflow_uses_only_oidc_and_read_permissions() -> None:
     workflow = _workflow("publish-image.yml")
 
@@ -255,13 +240,8 @@ def test_provision_tenant_workflow_dispatches_infra_for_dev_or_prod() -> None:
     assert "steps.request.outputs.tenant" in dispatch_step["with"]["inputs-json"]
 
 
-def test_deploy_workflow_does_not_depend_on_shared_ecs_env_script() -> None:
-    workflow_text = "\n".join(
-        [
-            (WORKFLOWS_DIR / "deploy.yaml").read_text(encoding="utf-8"),
-            (WORKFLOWS_DIR / "publish-image.yml").read_text(encoding="utf-8"),
-        ]
-    )
+def test_publish_image_workflow_does_not_depend_on_shared_ecs_env_script() -> None:
+    workflow_text = (WORKFLOWS_DIR / "publish-image.yml").read_text(encoding="utf-8")
 
     assert ".github/scripts/prepare_ecs_task_env.sh" not in workflow_text
     assert not Path(".github/scripts/prepare_ecs_task_env.sh").exists()
