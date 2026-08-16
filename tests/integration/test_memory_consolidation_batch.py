@@ -265,3 +265,87 @@ async def test_embedding_payload_failure_rolls_back_every_mutation(memory_case: 
         seeded[0].id: "original update",
         seeded[1].id: "original delete",
     }
+
+
+async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    other_user_id = f"memory-batch-{uuid4().hex}"
+    agent_a = f"agent-{uuid4().hex}"
+    agent_b = f"agent-{uuid4().hex}"
+    vector = _vector(0)
+    await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(action="add", kind="archival", content="user fact", content_embedding=vector),
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                scope="agent",
+                agent_id=agent_a,
+                content="agent A fact",
+                content_embedding=vector,
+            ),
+        ],
+    )
+
+    visible_to_a = await database.recall_archival_memories(
+        user_id,
+        "",
+        agent_id=agent_a,
+        limit=10,
+        query_embedding=None,
+    )
+    visible_to_b = await database.recall_archival_memories(
+        user_id,
+        "",
+        agent_id=agent_b,
+        limit=10,
+        query_embedding=None,
+    )
+    visible_to_other_user = await database.recall_archival_memories(
+        other_user_id,
+        "",
+        agent_id=agent_a,
+        limit=10,
+        query_embedding=None,
+    )
+
+    assert [(match.scope, match.agent_id, match.content) for match in visible_to_a] == [
+        ("user", None, "user fact"),
+        ("agent", agent_a, "agent A fact"),
+    ]
+    assert [(match.scope, match.agent_id, match.content) for match in visible_to_b] == [("user", None, "user fact")]
+    assert visible_to_other_user is None
+
+
+async def test_archival_vector_recall_applies_semantic_floor_in_real_postgres(memory_case: MemoryTestCase) -> None:
+    database, user_id = memory_case.database, memory_case.user_id
+    await _seed(
+        database,
+        user_id,
+        [
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="matching vector",
+                content_embedding=_vector(0),
+            ),
+            MemoryMutationData(
+                action="add",
+                kind="archival",
+                content="orthogonal vector",
+                content_embedding=_vector(1),
+            ),
+        ],
+    )
+
+    matches = await database.recall_archival_memories(
+        user_id,
+        "no lexical overlap",
+        limit=10,
+        min_score=0.99,
+        query_embedding=_vector(0),
+    )
+
+    assert [match.content for match in matches] == ["matching vector"]

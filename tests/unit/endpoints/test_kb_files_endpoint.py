@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from botocore.exceptions import ClientError
 import pytest
 
-from app.endpoints.knowledge_bases import files as files_endpoint
+from app.endpoints.knowledge_bases import files as files_endpoint, filter as filter_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -154,6 +154,81 @@ def _pgvector_kb(documents: list[dict]):
         ),
         vector_db,
     )
+
+
+@pytest.mark.asyncio
+async def test_filter_kb_documents_preserves_filter_pagination_and_response_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents = [
+        SimpleNamespace(
+            id="document-1",
+            content="x" * 501,
+            metadata={"category": "Support", "sentiment": "negative"},
+        ),
+        SimpleNamespace(
+            id="document-2",
+            content="short",
+            metadata={"category": "Support", "sentiment": "neutral"},
+        ),
+    ]
+
+    class _FilterKB:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def list_documents(self, **kwargs):
+            self.calls.append(kwargs)
+            return documents
+
+    kb = _FilterKB()
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+        return kb
+
+    monkeypatch.setattr(filter_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+
+    request = filter_endpoint.DocumentFilterRequest(
+        metadata_filters={"category": "Support"},
+        limit=2,
+        offset=4,
+        sort_by="category",
+        sort_order="desc",
+    )
+    response = await filter_endpoint.filter_kb_documents(
+        request=request,
+        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        current_user=_auth_user(),
+    )
+
+    assert kb.calls == [
+        {
+            "metadata_filters": {"category": "Support"},
+            "limit": 2,
+            "offset": 4,
+            "sort_by": "category",
+            "sort_order": "desc",
+        }
+    ]
+    assert response.model_dump() == {
+        "documents": [
+            {
+                "id": "document-1",
+                "content": f"{'x' * 500}...",
+                "content_length": 501,
+                "metadata": {"category": "Support", "sentiment": "negative"},
+            },
+            {
+                "id": "document-2",
+                "content": "short",
+                "content_length": 5,
+                "metadata": {"category": "Support", "sentiment": "neutral"},
+            },
+        ],
+        "total_returned": 2,
+        "filters_applied": {"category": "Support"},
+        "pagination": {"limit": 2, "offset": 4, "has_more": True, "returned": 2},
+    }
 
 
 @pytest.mark.asyncio

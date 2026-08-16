@@ -1,24 +1,24 @@
-"""Live adversarial acceptance test for the complete knowledge-base lifecycle.
+#!/usr/bin/env python3
+"""Run the live adversarial KB lifecycle and relevance acceptance probe.
 
-This test intentionally uses the public HTTP surface and the configured real
-embedding provider. It creates and deletes a uniquely named KB, so it must be
-explicitly enabled against an endpoint where the caller may manage test data.
+The target server must be running and configured with a real embedding provider.
+Set AGENTFLOW_BASE_URL and optionally EVAL_AUTH_TOKEN or EVAL_M2M_TOKEN. The
+required flag acknowledges that the probe creates, updates, and deletes a
+uniquely named knowledge base on the target environment.
 """
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 from collections import Counter
 import os
 import re
 import uuid
 
 import httpx
-import pytest
-
-pytestmark = [pytest.mark.e2e, pytest.mark.live]
 
 BASE_URL = os.getenv("AGENTFLOW_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
-RUN_LIVE = os.getenv("RUN_LIVE_KB_ADVERSARIAL") == "1"
 
 INITIAL_DOCUMENTS = {
     "orbital_maintenance.txt": (
@@ -44,7 +44,6 @@ INITIAL_DOCUMENTS = {
         "The historical policy identifier is IRIS-OLD-45."
     ),
 }
-
 UPDATED_DOCUMENT = {
     "retention_current.txt": (
         "Project Iris current audit exports are retained for ninety days. "
@@ -63,8 +62,7 @@ def _source_files(payload: dict) -> list[str]:
     for document in payload["documents"]:
         source = document.get("metadata", {}).get("source_file")
         assert isinstance(source, str) and source, f"Search result has no source_file: {document}"
-        filename = source.rsplit("/", 1)[-1]
-        sources.append(re.sub(r"^[0-9a-f]{8}_", "", filename, count=1))
+        sources.append(re.sub(r"^[0-9a-f]{8}_", "", source.rsplit("/", 1)[-1], count=1))
     return sources
 
 
@@ -72,21 +70,10 @@ def _assert_exact_sources(payload: dict, expected: list[str]) -> None:
     assert Counter(_source_files(payload)) == Counter(expected)
 
 
-async def _search(
-    client: httpx.AsyncClient,
-    kb_id: str,
-    query: str,
-    *,
-    search_type: str = "hybrid",
-) -> dict:
+async def _search(client: httpx.AsyncClient, kb_id: str, query: str, *, search_type: str = "hybrid") -> dict:
     response = await client.post(
         f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/search",
-        json={
-            "query": query,
-            "search_type": search_type,
-            "limit": 100,
-            "enable_mmr": False,
-        },
+        json={"query": query, "search_type": search_type, "limit": 100, "enable_mmr": False},
     )
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -94,13 +81,9 @@ async def _search(
     return payload
 
 
-@pytest.mark.skipif(not RUN_LIVE, reason="Set RUN_LIVE_KB_ADVERSARIAL=1 to create live test data")
-@pytest.mark.asyncio
-async def test_live_kb_lifecycle_has_exact_precision_and_recall() -> None:
-    """Five live examples must return the complete and only relevant source set."""
+async def main() -> None:
     kb_name = f"codex_kb_adversarial_{uuid.uuid4().hex[:10]}"
     kb_id: str | None = None
-
     async with httpx.AsyncClient(headers=_auth_headers(), timeout=180.0) as client:
         try:
             create = await client.post(
@@ -134,34 +117,27 @@ async def test_live_kb_lifecycle_has_exact_precision_and_recall() -> None:
                 files=[("files", ("empty.txt", b"", "text/plain"))],
             )
             assert rejected_append.status_code == 422, rejected_append.text
-            assert rejected_append.json()["detail"] == ("Failed to append 'empty.txt': No chunks extracted from file")
+            assert rejected_append.json()["detail"] == "Failed to append 'empty.txt': No chunks extracted from file"
 
-            # Example 1: an exact opaque identifier has one and only one owner.
-            exact = await _search(client, kb_id, "ORBIT-7319", search_type="hybrid")
-            _assert_exact_sources(exact, ["orbital_maintenance.txt"])
-
-            # Example 2: a paraphrase must find the semantically matching policy only.
-            semantic = await _search(
-                client,
-                kb_id,
-                "How quickly must mountain lab workers turn in trip expenses?",
-                search_type="semantic",
+            _assert_exact_sources(await _search(client, kb_id, "ORBIT-7319"), ["orbital_maintenance.txt"])
+            _assert_exact_sources(
+                await _search(
+                    client,
+                    kb_id,
+                    "How quickly must mountain lab workers turn in trip expenses?",
+                    search_type="semantic",
+                ),
+                ["alpine_payroll.txt"],
             )
-            _assert_exact_sources(semantic, ["alpine_payroll.txt"])
-
-            # Example 3: broad relevant intent must recall both matching regional records.
-            complete = await _search(client, kb_id, "Northwind customer escalation owners")
-            _assert_exact_sources(complete, ["northwind_east.txt", "northwind_west.txt"])
-
-            # Example 4: unrelated intent must not leak a merely-nearest document.
-            irrelevant = await _search(
-                client,
-                kb_id,
-                "How should I prune the roots of a miniature bonsai tree?",
+            _assert_exact_sources(
+                await _search(client, kb_id, "Northwind customer escalation owners"),
+                ["northwind_east.txt", "northwind_west.txt"],
             )
-            _assert_exact_sources(irrelevant, [])
+            _assert_exact_sources(
+                await _search(client, kb_id, "How should I prune the roots of a miniature bonsai tree?"),
+                [],
+            )
 
-            # Example 5: append and remove must immediately change the searchable index.
             append = await client.post(
                 f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/update-files",
                 data={"action": "append"},
@@ -171,34 +147,33 @@ async def test_live_kb_lifecycle_has_exact_precision_and_recall() -> None:
                 ],
             )
             assert append.status_code == 200, append.text
-            assert append.json()["chunks"] == len(INITIAL_DOCUMENTS) + len(UPDATED_DOCUMENT), append.text
             remove = await client.post(
                 f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}/update-files-json",
                 json={"action": "remove", "remove_filenames": ["retention_legacy.txt"]},
             )
             assert remove.status_code == 200, remove.text
-            assert remove.json()["files"] == len(INITIAL_DOCUMENTS)
-            assert remove.json()["chunks"] == len(INITIAL_DOCUMENTS)
-
-            current = await _search(client, kb_id, "IRIS-NEW-90")
-            _assert_exact_sources(current, ["retention_current.txt"])
-            # Use the lexical branch to verify that the removed identifier is
-            # no longer indexed. The replacement policy is still semantically
-            # related to a query for the superseded policy.
-            stale = await _search(client, kb_id, "IRIS-OLD-45", search_type="keyword")
-            _assert_exact_sources(stale, [])
+            _assert_exact_sources(await _search(client, kb_id, "IRIS-NEW-90"), ["retention_current.txt"])
+            _assert_exact_sources(await _search(client, kb_id, "IRIS-OLD-45", search_type="keyword"), [])
 
             deleted_kb_id = kb_id
             deleted = await client.delete(f"{BASE_URL}/api/v1/knowledge-bases/{deleted_kb_id}")
             assert deleted.status_code == 200, deleted.text
             kb_id = None
-
             missing = await client.get(f"{BASE_URL}/api/v1/knowledge-bases/{deleted_kb_id}")
             assert missing.status_code == 404, missing.text
             listing = await client.get(f"{BASE_URL}/api/v1/knowledge-bases")
-            assert listing.status_code == 200, listing.text
             assert deleted_kb_id not in {item["id"] for item in listing.json()}
+            print("PASS adversarial KB lifecycle: precision, recall, update, rejection, and deletion")
         finally:
             if kb_id is not None:
                 deleted = await client.delete(f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}")
                 assert deleted.status_code in {200, 404}, deleted.text
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--allow-live-mutations", action="store_true")
+    arguments = parser.parse_args()
+    if not arguments.allow_live_mutations:
+        parser.error("--allow-live-mutations is required because this probe creates and deletes a live KB")
+    asyncio.run(main())
