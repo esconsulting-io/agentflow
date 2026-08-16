@@ -227,7 +227,7 @@ async def test_redis_reservation_retries_same_lease_after_lost_response(monkeypa
 
 
 async def test_budget_requires_shared_redis(monkeypatch):
-    with pytest.raises(RuntimeError, match="Redis is required for budget enforcement"):
+    with pytest.raises(litellm_service.BudgetEnforcementUnavailable, match="REDIS_URL"):
         await litellm_service._reserve_budget_amount(
             litellm_service._budget_key("tenant-a"), cap=100.0, recorded_spend=0.0
         )
@@ -235,7 +235,7 @@ async def test_budget_requires_shared_redis(monkeypatch):
 
 async def test_configured_rate_limit_requires_shared_redis(monkeypatch):
     monkeypatch.setattr(litellm_service, "LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
-    with pytest.raises(RuntimeError, match="Redis is required for budget enforcement"):
+    with pytest.raises(litellm_service.BudgetEnforcementUnavailable, match="REDIS_URL"):
         await check_llm_rate_limit("tenant-a")
 
 

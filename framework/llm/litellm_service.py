@@ -1402,10 +1402,25 @@ def _user_budget_key(tenant_id: str, user_id: str) -> str:
     return f"budget_reservation:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
+class BudgetEnforcementUnavailable(RuntimeError):
+    """Raised when budget enforcement cannot run because Redis is not configured.
+
+    Budget enforcement is fail-closed by design: without the shared Redis
+    reservation store, no LLM or embedding request may dispatch. Inherits from
+    :class:`RuntimeError` so call sites that catch ``RuntimeError`` keep
+    working. The FastAPI handler in ``app/asgi.py`` maps this to an actionable
+    503 instead of a generic 500.
+    """
+
+
 def _require_budget_redis() -> Any:
     redis_client = _get_budget_redis()
     if redis_client is None:
-        raise RuntimeError("Redis is required for budget enforcement")
+        raise BudgetEnforcementUnavailable(
+            "Budget enforcement requires Redis but no budget Redis client is available (REDIS_URL is "
+            "unset or the client could not be created); LLM and embedding requests are refused "
+            "fail-closed. Configure REDIS_URL to restore service."
+        )
     return redis_client
 
 

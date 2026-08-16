@@ -41,6 +41,13 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+from framework.llm.litellm_service import (
+    BudgetEnforcementUnavailable,
+    LLMRateLimitExceeded,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+)
+from framework.services.s3_service import TenantStorageNotProvisioned
 from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
@@ -58,6 +65,16 @@ MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = MAX_ZIP_COMPRESSION_RATIO
+
+# Failures with dedicated 429/503 handlers in app/asgi.py; the endpoint's
+# broad exception handler must re-raise these after cleanup, not mask them.
+_OPERATIONAL_API_ERRORS = (
+    BudgetEnforcementUnavailable,
+    TenantStorageNotProvisioned,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+    LLMRateLimitExceeded,
+)
 
 
 def _accepted_creation_operation_response(operation: dict[str, Any]) -> JSONResponse:
@@ -616,6 +633,12 @@ async def create_kb_from_files(
                 shutil.rmtree(dir_path, ignore_errors=True)
         except OSError as cleanup_error:
             logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
+
+        # Operational failures with dedicated API mappings (429/503 handlers in
+        # app/asgi.py) must keep their identity after cleanup — masking them as
+        # a generic 500 hid the root cause from operators during live testing.
+        if isinstance(e, _OPERATIONAL_API_ERRORS):
+            raise
 
         raise HTTPException(status_code=500, detail="Error creating knowledge base") from e
     finally:

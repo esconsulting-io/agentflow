@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from framework.knowledge import base
 from framework.knowledge.base import Document
 from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
@@ -451,8 +452,14 @@ async def test_apply_batch_enrichment_swallows_processor_exception(
     monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FailingProcessor, raising=False)
 
     source = _FakeSource(enrichment_schema=MagicMock())
-    with caplog.at_level("WARNING", logger="framework.knowledge.base"):
+    # The module logs through the framework EnhancedLogger, whose stdlib logger
+    # does not propagate to root — attach the capture handler to it directly.
+    emitting_logger = base.logger.logger
+    emitting_logger.addHandler(caplog.handler)
+    try:
         await source._apply_batch_enrichment(items)
+    finally:
+        emitting_logger.removeHandler(caplog.handler)
 
     # Original metadata preserved verbatim — no partial write from the failing batch.
     assert items[0]["metadata"] == {"file_size": 1}

@@ -17,8 +17,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from framework.logging.enhanced_logger import request_id_var
 
 # Keep this above endpoint file-size caps so multipart metadata does not make a
-# valid max-size upload fail before the route-level file validator runs.
-DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
+# valid max-size upload fail before the route-level file validator runs. The
+# KB upload validator allows 100MB per file (framework.utils.file_utils
+# MAX_FILE_SIZE); a default below that made the documented per-file limit
+# unreachable — every upload over the body cap died here with a different
+# error shape before the file validator ever ran. 104MB = 100MB file + slack
+# for multipart boundaries and form fields. Operators can lower it via
+# AGENTFLOW_MAX_REQUEST_BODY_BYTES.
+DEFAULT_MAX_REQUEST_BODY_BYTES = 104 * 1024 * 1024
 MAX_REQUEST_BODY_BYTES_ENV = "AGENTFLOW_MAX_REQUEST_BODY_BYTES"
 
 

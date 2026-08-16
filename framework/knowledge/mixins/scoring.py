@@ -5,12 +5,12 @@ Functions for freshness/time-decay boosting and source metadata enrichment.
 """
 
 from datetime import datetime, timezone
-import logging
 import math
 
 from framework.knowledge.base import Document
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 def apply_freshness_boost(

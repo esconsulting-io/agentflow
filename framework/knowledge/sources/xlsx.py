@@ -1,10 +1,9 @@
 """Excel text extraction for knowledge ingestion (.xlsx, .xls)."""
 
-import logging
-
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 async def read_excel(file_path: str, max_rows: int | None = 1000) -> tuple[str, dict]:

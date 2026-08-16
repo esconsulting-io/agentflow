@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from enum import Enum
 from importlib import metadata as importlib_metadata
 import json
-import logging
 import os
 import re
 import threading
@@ -33,13 +32,14 @@ from framework.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL_REVISION,
 )
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
+from framework.logging.enhanced_logger import get_logger
 
 _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
 
 # Page markers emitted by the PDF reader (framework/knowledge/sources/pdf.py).
 _PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 def _count_tokens(text: str) -> int:

@@ -75,7 +75,12 @@ from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.database.errors import DatabaseBusyError
-from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.litellm_service import (
+    BudgetEnforcementUnavailable,
+    LLMRateLimitExceeded,
+    TenantBudgetExceeded,
+    UserBudgetExceeded,
+)
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.agent_chat_error_classifier import (
@@ -83,6 +88,7 @@ from framework.services.agent_chat_error_classifier import (
     PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
 )
 from framework.services.prompt_config_service import PromptConfigReadTimeout
+from framework.services.s3_service import TenantStorageNotProvisioned
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
@@ -421,6 +427,52 @@ async def request_lock_unavailable_handler(request: Request, exc: RequestLockUna
         message=REQUEST_LOCK_UNAVAILABLE_MESSAGE,
         retryable=True,
         retry_after_seconds=exc.retry_after_seconds,
+    )
+
+
+@app.exception_handler(TenantStorageNotProvisioned)
+async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantStorageNotProvisioned):
+    """Map a missing tenant S3 bucket to an actionable 503.
+
+    Bucket creation is owned by tenant provisioning, never by request paths,
+    so a missing bucket is an operator problem — not a client error and not a
+    generic 500.
+    """
+    logger.error(
+        f"Tenant storage not provisioned at {request.url.path}: {exc}",
+        event="tenant_storage.not_provisioned",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="tenant_storage_not_provisioned",
+        category="tenant_storage",
+        message=str(exc),
+        retryable=False,
+    )
+
+
+@app.exception_handler(BudgetEnforcementUnavailable)
+async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEnforcementUnavailable):
+    """Map a missing budget-enforcement Redis to an actionable 503.
+
+    Budget enforcement is fail-closed: without Redis no LLM or embedding
+    request may dispatch. Surfacing the misconfiguration as a generic 500
+    hid the root cause from operators during live testing.
+    """
+    logger.error(
+        f"Budget enforcement unavailable at {request.url.path}: {exc}",
+        event="budget_enforcement.unavailable",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="budget_enforcement_unavailable",
+        category="budget_enforcement",
+        message=str(exc),
+        retryable=False,
     )
 
 

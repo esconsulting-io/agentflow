@@ -7,7 +7,6 @@ consistent hybrid search behavior combining semantic and keyword search.
 
 from abc import abstractmethod
 import asyncio
-import logging
 from typing import Literal
 
 from framework.knowledge.base import Document
@@ -21,8 +20,9 @@ from framework.knowledge.mixins.scoring import (
     apply_freshness_boost,
     enrich_with_source_metadata,
 )
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 _THRESHOLD_CANDIDATE_MULTIPLIER = 4
 

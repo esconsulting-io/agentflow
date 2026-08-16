@@ -5,13 +5,13 @@ This module handles expanding search results to include surrounding
 chunks from the same source document for better context.
 """
 
-import logging
 from typing import Any, Protocol, runtime_checkable
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_context_score
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 @runtime_checkable

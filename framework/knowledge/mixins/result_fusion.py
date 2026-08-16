@@ -2,15 +2,15 @@
 
 from collections import defaultdict
 import hashlib
-import logging
 from typing import Any
 
 import numpy as np
 
 from framework.knowledge.base import Document
 from framework.knowledge.search_config import get_fusion_config
+from framework.logging.enhanced_logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 async def apply_maximal_marginal_relevance(

@@ -1,10 +1,9 @@
 """PowerPoint text extraction for knowledge ingestion (.pptx)."""
 
-import logging
-
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 async def read_powerpoint(file_path: str) -> tuple[str, dict]:

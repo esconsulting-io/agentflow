@@ -55,10 +55,17 @@ async def get_authorized_kb_from_database(
 ) -> KnowledgeBase:
     """Load a KB and enforce same-tenant owner/public/admin access."""
     is_admin = await _is_tenant_admin(current_user)
+    # Always the runtime (connection-only) load. Source-loading here made every
+    # write-authorized request (PUT, update-files, reindex submit) synchronously
+    # re-chunk and re-embed from the local staging directory whenever the KB's
+    # cache fingerprint had changed — a latency and cost hazard that also
+    # depends on staging files existing on the serving replica. Mutating
+    # operations own their source loading explicitly (``add_content`` and
+    # ``_rebuild_with_source_paths`` construct their own sources).
     kb = await get_kb_from_database(
         kb_id,
         include_unavailable=write or is_admin,
-        load_source=write,
+        load_source=False,
     )
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")

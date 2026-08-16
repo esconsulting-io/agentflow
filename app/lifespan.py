@@ -5,7 +5,7 @@ import os
 
 from fastapi import FastAPI
 
-from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, settings
+from config.settings import LOCAL_DEVELOPMENT_ENVIRONMENTS, REDIS_URL, settings
 from framework.knowledge import kb_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -49,6 +49,22 @@ def resolve_worker_mode() -> str:
     return worker_mode
 
 
+def _report_budget_enforcement_unconfigured() -> None:
+    """Surface a missing budget-enforcement Redis at boot, not mid-request.
+
+    Budget enforcement is fail-closed: without ``REDIS_URL`` every LLM and
+    embedding request is refused with a 503. During live testing this
+    misconfiguration was only discoverable one failed request at a time, so
+    name the consequence once, loudly, at startup.
+    """
+    if not REDIS_URL:
+        logger.error(
+            "REDIS_URL is not configured: budget enforcement is fail-closed, so every LLM and "
+            "embedding request on this replica will be refused with HTTP 503 until REDIS_URL is set.",
+            event="budget_enforcement.redis_unconfigured",
+        )
+
+
 def _enable_llmobs() -> None:
     """Enable Datadog LLM Observability if configured."""
     if os.environ.get("DD_LLMOBS_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
@@ -83,6 +99,7 @@ async def lifespan(app: FastAPI):
         event="application.process_role.resolved",
         data={"worker_mode": worker_mode, "background_workers_enabled": worker_mode in {"worker", "both"}},
     )
+    _report_budget_enforcement_unconfigured()
     _enable_llmobs()
 
     # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.

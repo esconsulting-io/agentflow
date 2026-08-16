@@ -7,6 +7,7 @@ Each tenant gets their own S3 bucket:
 API verified: boto3 v1.x
 """
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import mimetypes
@@ -32,6 +33,25 @@ _S3_BUCKET_MISSING_ERROR_CODES = frozenset({"404", "NoSuchBucket", "NotFound"})
 _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 _DEFAULT_BUCKET_PREFIX = "agentflow"
+
+
+class TenantStorageNotProvisioned(RuntimeError):
+    """Raised when a tenant-scoped S3 write hits a bucket that does not exist.
+
+    Bucket creation is owned by tenant provisioning
+    (``TenantProvisioner.provision_s3_bucket``), never by request paths. A
+    missing bucket therefore means the tenant was not (fully) provisioned;
+    surfacing that as a generic 500 hid the root cause during live testing.
+    The FastAPI handler in ``app/asgi.py`` maps this to an actionable 503.
+    """
+
+    def __init__(self, tenant: str, bucket_name: str) -> None:
+        self.tenant = tenant
+        self.bucket_name = bucket_name
+        super().__init__(
+            f"Tenant '{tenant}' storage bucket '{bucket_name}' does not exist. "
+            "Run tenant provisioning to create it before using file-backed features."
+        )
 
 
 def is_s3_object_missing_error(error: Exception) -> bool:
@@ -338,9 +358,19 @@ class S3Service:
                 ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
             )
 
-        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        await self._run_upload(upload_sync)
         logger.info(f"Uploaded bytes to S3: {s3_key} ({len(content):,} bytes)")
         return s3_key
+
+    async def _run_upload(self, upload_sync: Callable[[], None]) -> None:
+        """Run one blocking upload, naming a missing tenant bucket for what it is."""
+        try:
+            await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        except ClientError as error:
+            error_code = str(error.response.get("Error", {}).get("Code", ""))
+            if error_code in _S3_BUCKET_MISSING_ERROR_CODES:
+                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
+            raise
 
     async def upload_file(
         self,
@@ -382,7 +412,7 @@ class S3Service:
                     ExtraArgs={"ContentType": content_type, "Metadata": sanitized_metadata},
                 )
 
-        await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
+        await self._run_upload(upload_sync)
         # codeql[py/path-injection]
         logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
         return s3_key

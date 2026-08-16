@@ -5,16 +5,16 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from framework.knowledge.base.document import Document as Document
+from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.knowledge.chunking import ChunkingConfig
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,6 @@
 from collections.abc import AsyncGenerator
 import contextlib
 from dataclasses import dataclass
-import logging
 import os
 from pathlib import Path
 import shutil
@@ -19,10 +18,11 @@ from framework.knowledge.exceptions import IndexingError
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
+from framework.logging.enhanced_logger import get_logger
 from framework.utils.file_utils import safe_extract_zip, save_temp_file
 from framework.utils.timeout_utils import run_with_timeout
 
-logger = logging.getLogger(__name__)
+logger = get_logger()
 STRUCTURED_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx", ".xls", ".xlsx"})
 
 
