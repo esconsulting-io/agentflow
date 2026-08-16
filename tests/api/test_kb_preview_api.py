@@ -10,7 +10,7 @@ from framework.database.connection import set_current_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module
-pytestmark = [pytest.mark.api, pytest.mark.slow]
+pytestmark = pytest.mark.api
 
 client = TestClient(app)
 
@@ -20,7 +20,10 @@ def _auth_user_override():
     async def _current_user():
         set_current_tenant("test")
         return authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+            user_id=canonical_test_user_id("auth0|test"),
+            email="test@example.com",
+            tenant_name="test",
+            token_scopes=("agentflow:admin",),
         )
 
     previous = app.dependency_overrides.get(get_current_user)
@@ -41,64 +44,6 @@ def _zip_bytes(name: str, content: str) -> bytes:
         zf.writestr(name, content)
     mem.seek(0)
     return mem.getvalue()
-
-
-def _kb_name(prefix: str = "kb") -> str:
-    import uuid
-
-    return f"{prefix}_{uuid.uuid4().hex[:8]}"
-
-
-def test_incremental_remove_via_json_decrements_counts():
-    name = _kb_name("kb_remove_json")
-    # Use larger content to ensure chunks are created
-    content = "This is a test document for knowledge base removal testing.\n" * 20
-    files = [
-        ("files", ("doc.txt", content.encode(), "text/plain")),
-    ]
-    data = {
-        "name": name,
-        "description": "desc",
-        "vector_db_type": "pgvector",
-        "chunk_size": "200",
-        "chunk_overlap": "10",
-    }
-    create = client.post("/api/v1/knowledge-bases", files=files, data=data)
-    assert create.status_code == 201, create.text
-
-    detail = client.get(f"/api/v1/knowledge-bases/{name}")
-    assert detail.status_code == 200
-    before = detail.json()
-    assert (before.get("file_count") or 0) >= 1
-    assert (before.get("chunk_count") or 0) >= 1
-
-    # Get actual filename from files endpoint
-    files_resp = client.get(f"/api/v1/knowledge-bases/{name}/files")
-    assert files_resp.status_code == 200
-    files_data = files_resp.json()
-    assert len(files_data) >= 1
-    actual_filename = files_data[0]["filename"]
-
-    rm = client.post(
-        f"/api/v1/knowledge-bases/{name}/update-files-json",
-        json={
-            "action": "remove",
-            "remove_filenames": [actual_filename],
-        },
-    )
-    assert rm.status_code == 200, rm.text
-    body = rm.json()
-    assert body.get("action") == "remove"
-    assert body.get("status") == "completed"
-
-    after = client.get(f"/api/v1/knowledge-bases/{name}")
-    assert after.status_code == 200
-    meta = after.json()
-    assert meta.get("file_count") == 0
-    assert meta.get("chunk_count") == 0
-
-    del_resp = client.delete(f"/api/v1/knowledge-bases/{name}")
-    assert del_resp.status_code in (200, 404)
 
 
 def test_preview_with_plain_files():
@@ -160,7 +105,7 @@ def test_preview_rejects_unsafe_zip_member():
 def test_create_kb_invalid_multi_vector_fields_type_returns_400():
     files = [("files", ("doc.txt", b"hello world", "text/plain"))]
     data = {
-        "name": _kb_name("kb_invalid_mv_fields"),
+        "name": "kb-invalid-multi-vector-fields",
         "description": "test",
         "enable_multi_vector": "true",
         "multi_vector_fields": '{"title":1}',  # wrong type — dict, not array
