@@ -40,7 +40,7 @@ def test_available_artifacts_renders_catalog_without_teaching_body() -> None:
 
     assert "<available_artifacts>" in rendered
     assert "<name>report</name>" in rendered
-    assert "<label>Report</label>" in rendered
+    assert "<label>Report</label>" not in rendered
     assert "<description>Use when the user needs a polished report.</description>" in rendered
     assert "load_artifact_spec" in rendered
     assert "Before emitting any authored-XML type" in rendered

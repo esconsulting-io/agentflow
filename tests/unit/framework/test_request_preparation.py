@@ -377,6 +377,19 @@ def test_render_page_context_escapes_client_controlled_values():
     assert rendered.endswith("</page_context>")
 
 
+@pytest.mark.parametrize("page", [{}, {"page_id": None}, {"page_id": ""}, {"page_id": "   "}])
+def test_empty_page_context_is_omitted(page):
+    context = _build_request_context(
+        current_user=_user(),
+        user_settings={"capabilities": {"memoryEnabled": True}},
+        client_timezone="America/New_York",
+        session_context={"page": page},
+    )
+
+    assert _render_page_context(page) is None
+    assert "page" not in context.runtime_prompt_blocks
+
+
 def test_render_selection_context_escapes_client_controlled_values():
     rendered = _render_selection_context(
         {

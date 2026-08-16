@@ -13,7 +13,7 @@ from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
-from framework.wiki import count_wiki_pages, list_wiki_directory_summaries, list_wiki_page_summaries
+from framework.wiki import list_wiki_directory_summaries, list_wiki_page_summaries
 
 MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1
@@ -33,7 +33,6 @@ def _attr(value: str) -> str:
 
 
 def _render_xml(
-    page_count: int,
     pages: list[WikiPageSummaryData],
     directories: list[WikiDirectorySummaryData],
 ) -> str:
@@ -44,7 +43,6 @@ def _render_xml(
     directories_truncated = len(directories) > MAX_TOP_LEVEL_DIRECTORIES
 
     lines = ["<available_wiki>"]
-    lines.append(f"  <page_count>{page_count}</page_count>")
     if visible_directories:
         lines.append("  <top_level_directories>")
         for directory in visible_directories:
@@ -113,21 +111,16 @@ async def render() -> str:
         directories = [
             WikiDirectorySummaryData(name=name, page_count=count) for name, count in sorted(directory_counts.items())
         ]
-        return _render_xml(len(pages), pages, directories)
+        return _render_xml(pages, directories)
     try:
-        page_count = await count_wiki_pages(user_id)
-        if page_count <= 0:
-            raise PromptBlockEmpty()
         summaries, directories = await asyncio.gather(
             list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS),
             list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS),
         )
+        if not summaries and not directories:
+            raise PromptBlockEmpty()
     except Exception as e:  # noqa: BLE001 — prompt rendering should degrade if wiki storage is unavailable
         logger.debug(f"Wiki prompt map skipped for user_id={user_id}: {e}")
         raise PromptBlockEmpty() from e
 
-    return _render_xml(
-        page_count,
-        summaries,
-        directories,
-    )
+    return _render_xml(summaries, directories)

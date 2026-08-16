@@ -86,6 +86,18 @@ def test_file_tool_schemas_expose_bounds_and_write_requires_approval() -> None:
     assert "*.yaml" in directory_schema["properties"]["pattern"]["enum"]
 
 
+def test_file_tool_descriptions_preserve_source_ownership() -> None:
+    read_description = file_operations.read_file.get().description.lower()
+    search_description = file_operations.search_attachments.get().description.lower()
+    directory_description = file_operations.list_directory.get().description.lower()
+
+    assert "uuid" in read_description
+    assert "not the filename" in read_description
+    assert "file_id" in search_description
+    assert "uuid" in search_description
+    assert "search_attachments" in directory_description
+
+
 @pytest.mark.asyncio
 async def test_search_attachments_rejects_invalid_limit_before_search(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fail_search_attachment_files(**_kwargs):

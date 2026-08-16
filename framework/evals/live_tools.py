@@ -57,9 +57,19 @@ def should_execute_real_tool(tool_name: str, *, fixture_set: str | None = None) 
     return is_live_external_tool(tool_name)
 
 
+def is_fixture_tool_usable(tool_name: str, *, fixture_set: str) -> bool:
+    """Return whether a model can successfully execute ``tool_name`` in a fixture run."""
+    if should_execute_real_tool(tool_name, fixture_set=fixture_set):
+        return True
+    from framework.evals.dispatcher import fixture_set_includes_tool
+
+    return fixture_set_includes_tool(fixture_set, tool_name)
+
+
 __all__ = [
     "EVAL_LIVE_EXTERNAL_TOOLS",
     "FIXTURE_EVAL_ALWAYS_LIVE_TOOLS",
+    "is_fixture_tool_usable",
     "is_live_external_tool",
     "should_execute_real_tool",
 ]

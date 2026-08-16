@@ -1124,9 +1124,9 @@ def test_runtime_context_includes_both_datetime_and_page():
         )
     )
     assert len(context_blocks) == 2
-    datetime_context = next(block for block in context_blocks if "<datetime>" in block)
+    datetime_context = next(block for block in context_blocks if "<datetime " in block)
     page_context = next(block for block in context_blocks if "<page_context>" in block)
-    assert "<datetime>" in datetime_context
+    assert "<datetime " in datetime_context
     assert "<page_context>dash</page_context>" in page_context
 
 

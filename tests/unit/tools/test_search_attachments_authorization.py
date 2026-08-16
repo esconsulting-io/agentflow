@@ -327,6 +327,32 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     assert output_file.stat().st_mode & 0o777 == 0o600
 
 
+async def test_read_file_caps_workspace_content(monkeypatch, tmp_path):
+    monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
+    monkeypatch.setattr(file_operations, "MAX_FILE_READ_CHARS", 4)
+    clear_context()
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id=canonical_test_user_id("auth0|owner"),
+        is_tenant_admin=False,
+    )
+
+    try:
+        workspace = (
+            tmp_path
+            / "tenant-a"
+            / file_operations._safe_workspace_segment(canonical_test_user_id("auth0|owner"), "User")
+        )
+        workspace.mkdir(parents=True)
+        (workspace / "large.txt").write_text("0123456789")
+        output = await file_operations.read_file("large.txt")
+    finally:
+        clear_context()
+
+    assert output == "0123... [truncated to first 4 chars] ..."
+
+
 async def test_list_directory_allows_workspace_root(monkeypatch, tmp_path):
     monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
 

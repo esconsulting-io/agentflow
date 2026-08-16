@@ -73,6 +73,7 @@ from framework.context.tool_context import (
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
+from framework.evals.live_tools import is_fixture_tool_usable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import (
     GuardrailEvaluation,
@@ -1353,9 +1354,11 @@ class Agent(PromptMixin, Executable):
         *,
         request_context: RuntimeContext | None,
     ) -> list[dict[str, Any]]:
-        if request_context is not None and request_context.goal_mode_active:
-            return tools
+        fixture_set = request_context.eval_fixture_set if request_context is not None else None
+        is_goal_mode = request_context is not None and request_context.goal_mode_active
+
         filtered: list[dict[str, Any]] = []
+        changed = False
         for definition in tools:
             function = definition.get("function") if isinstance(definition, dict) else None
             provider_name = function.get("name") if isinstance(function, dict) else None
@@ -1364,10 +1367,20 @@ class Agent(PromptMixin, Executable):
                 continue
             tool_name = self.tool_manager.resolve_tool_name(provider_name)
             tool = self.tool_manager.get_tool(tool_name)
-            if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
+            if fixture_set is not None:
+                if tool is None:
+                    changed = True
+                    continue
+                if tool.role not in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) and not is_fixture_tool_usable(
+                    tool_name, fixture_set=fixture_set
+                ):
+                    changed = True
+                    continue
+            if not is_goal_mode and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
+                changed = True
                 continue
             filtered.append(definition)
-        if len(filtered) == len(tools):
+        if not changed:
             return tools
         return filtered
 

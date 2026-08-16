@@ -35,21 +35,13 @@ pytestmark = pytest.mark.unit
 def test_format_datetime_block_utc_only_when_no_tz():
     moment = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
     block = format_datetime_block(moment)
-    assert "<datetime>" in block
-    assert "utc_iso: 2026-04-20T14:30:00+00:00" in block
-    assert "utc_date: 2026-04-20" in block
-    assert "utc_day_of_week: Monday" in block
-    # No user-tz block when no tz passed
-    assert "user_timezone" not in block
+    assert block == '<datetime utc="2026-04-20T14:30:00Z"/>'
 
 
 def test_format_datetime_block_adds_user_local_when_tz_given():
     moment = datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc)
     block = format_datetime_block(moment, user_tz="America/New_York")
-    assert "utc_iso: 2026-04-20T14:30:00+00:00" in block
-    assert "user_timezone: America/New_York" in block
-    assert "user_iso: 2026-04-20T10:30:00-04:00" in block
-    assert "user_day_of_week: Monday" in block
+    assert block == '<datetime utc="2026-04-20T14:30:00Z" local="2026-04-20T10:30:00-04:00"/>'
 
 
 def test_format_datetime_block_treats_naive_as_utc():
@@ -260,6 +252,6 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
     assert live_stable_prefix == replayed_stable_prefix
     assert live_rendered[4]["role"] == MessageRole.SYSTEM
     assert "<request_context>" in live_rendered[4]["content"]
-    assert "<datetime>" in live_rendered[4]["content"]
+    assert "<datetime " in live_rendered[4]["content"]
     assert "<user_memory>" not in live_rendered[4]["content"]
     assert "<user_memory>" not in replayed[0]["content"]
