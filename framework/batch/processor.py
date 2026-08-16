@@ -3766,25 +3766,28 @@ async def process_kb_ingest_job(
             await heartbeat_task
 
 
-async def process_kb_refresh_job(
+async def process_kb_index_job(
     *,
     job_id: str,
     request_payload: dict[str, Any],
     tenant_id: str,
+    operation: str,
 ) -> None:
-    """Delegate durable KB refresh processing to the knowledge domain service."""
-    from framework.knowledge.refresh import process_kb_refresh_job as run_refresh
+    """Claim one durable KB index job and delegate it to the knowledge domain service."""
+    from framework.knowledge import refresh
 
+    runner = {
+        "kb_refresh": refresh.process_kb_refresh_job,
+        "kb_reindex": refresh.process_kb_reindex_job,
+    }[operation]
     ownership = await mark_processing(job_id)
     if ownership is None:
-        logger.info("Skipping KB refresh job because it is no longer queued", data={"job_id": job_id})
+        logger.info(f"Skipping {operation} job because it is no longer queued", data={"job_id": job_id})
         return
     heartbeat_stop = asyncio.Event()
-    heartbeat_task = _start_processing_lease_heartbeat(
-        ownership=ownership, role="kb_refresh", stop_event=heartbeat_stop
-    )
+    heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=operation, stop_event=heartbeat_stop)
     try:
-        await run_refresh(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
+        await runner(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
     except BatchJobClaimLost:
         return
     except Exception as exc:
@@ -3810,6 +3813,6 @@ __all__ = [
     "process_sub_agent_job",
     "process_tool_job",
     "process_kb_ingest_job",
-    "process_kb_refresh_job",
+    "process_kb_index_job",
     "wake_parent_with_child_message",
 ]

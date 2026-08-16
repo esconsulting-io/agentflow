@@ -37,7 +37,7 @@ from framework.batch.processor import (
     process_artifact_goal_follow_up_job,
     process_async_job,
     process_batch_job,
-    process_kb_refresh_job,
+    process_kb_index_job,
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
@@ -375,19 +375,23 @@ class BatchJobWorker(PollingWorker):
                 )
                 if dispatched:
                     logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
-            elif operation == "kb_refresh":
+            elif operation in ("kb_refresh", "kb_reindex"):
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
-                    operation="kb_refresh",
-                    task_name=f"kb_refresh_{job_id}",
-                    awaitable_factory=lambda: process_kb_refresh_job(
+                    operation=operation,
+                    task_name=f"{operation}_{job_id}",
+                    awaitable_factory=lambda: process_kb_index_job(
                         job_id=job_id,
                         request_payload=request_payload,
                         tenant_id=self.tenant,
+                        operation=operation,
                     ),
                 )
                 if dispatched:
-                    logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
+                    logger.info(
+                        "Dispatched KB index job",
+                        extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                    )
             elif operation == "system_kb_reindex":
                 from framework.knowledge.system_kb_reindex_job import process_system_kb_reindex_job
 

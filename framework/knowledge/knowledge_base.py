@@ -1108,6 +1108,7 @@ class KnowledgeBase:
         s3_key: str,
         force_reprocess: bool = False,
         skip_if_exists: bool = False,
+        source_file: str | None = None,
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         # API verified: boto3 S3 client v1.26+
@@ -1157,10 +1158,23 @@ class KnowledgeBase:
 
             if not chunks:
                 os.remove(local_path)
-                return {"status": "error", "message": "No chunks extracted from file"}
+                # Zero extractable chunks (image-only PDF, empty sheet) is a
+                # permanent property of the stored file, not a processing
+                # error. Build and ingest already tolerate it as a skip; the
+                # durable reindex must be able to as well, or the job re-fails
+                # at this file forever and ``needs_reindex`` never clears.
+                return {
+                    "status": "skipped_empty",
+                    "message": "No chunks extracted from file",
+                    "document_id": document_id,
+                    "file_hash": file_hash,
+                    "chunk_count": 0,
+                    "s3_key": s3_key,
+                }
 
+            indexed_source_file = source_file or s3_key
             for chunk in chunks:
-                chunk.metadata["source_file"] = s3_key
+                chunk.metadata["source_file"] = indexed_source_file
 
             chunks = await self._apply_contextual_retrieval(chunks)
 
@@ -1171,7 +1185,6 @@ class KnowledgeBase:
             existing = await self.vector_db.document_exists(document_id)
             status = "updated" if existing else "added"
 
-            source_file = chunks[0].metadata.get("source_file", Path(s3_key).name) if chunks else Path(s3_key).name
             self._stamp_cache_fingerprint(chunks)
 
             await self.vector_db.add_document_chunks(
@@ -1180,7 +1193,7 @@ class KnowledgeBase:
                 embeddings=embeddings,
                 file_hash=file_hash,
                 s3_key=s3_key,
-                source_file=source_file,
+                source_file=indexed_source_file,
             )
 
             os.remove(local_path)
@@ -1272,7 +1285,7 @@ class KnowledgeBase:
                     embeddings=embeddings,
                     file_hash=file_hash,
                     s3_key=s3_key,
-                    source_file=file_path.name,
+                    source_file=str(file_path),
                 )
             except Exception:  # noqa: BLE001 - compensate the uploaded object, then preserve the indexing failure
                 if s3_key and existing is None:

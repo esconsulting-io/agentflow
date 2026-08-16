@@ -113,7 +113,7 @@ class KnowledgeBaseRefreshProgress(BaseModel):
 
 
 class KnowledgeBaseRefreshResult(BaseModel):
-    """Terminal result of a successful atomic refresh."""
+    """Terminal result of a successful refresh or reindex."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -122,11 +122,11 @@ class KnowledgeBaseRefreshResult(BaseModel):
 
 
 class KnowledgeBaseRefreshError(BaseModel):
-    """Safe, bounded terminal refresh failure."""
+    """Safe, bounded terminal refresh or reindex failure."""
 
     model_config = ConfigDict(extra="forbid")
 
-    code: Literal["refresh_failed", "refresh_cancelled"]
+    code: Literal["refresh_failed", "refresh_cancelled", "reindex_failed", "reindex_cancelled"]
     message: StrictStr = Field(..., max_length=1000)
 
 

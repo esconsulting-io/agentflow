@@ -135,7 +135,9 @@ def test_refresh_response_rejects_uuid_constructor_type_error(monkeypatch: pytes
     monkeypatch.setattr(refresh_endpoint, "UUID", _UUIDProxy)
 
     with pytest.raises(HTTPException) as exc_info:
-        refresh_endpoint._strict_job_uuid({"id": "00000000-0000-0000-0000-000000000001"})
+        refresh_endpoint._strict_job_uuid(
+            {"id": "00000000-0000-0000-0000-000000000001"}, kind=refresh_endpoint._REFRESH_KIND
+        )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == {
@@ -345,7 +347,7 @@ async def test_published_index_validation_failure_terminalizes_and_requires_retr
 async def test_duplicate_refresh_submit_returns_active_durable_job(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Result:
         def first(self) -> SimpleNamespace:
-            return SimpleNamespace(id="existing-job", status="processing")
+            return SimpleNamespace(id="existing-job", status="processing", operation="kb_refresh")
 
     class _Session:
         def __init__(self) -> None:
@@ -439,7 +441,9 @@ def test_status_endpoint_rejects_wrong_tenant_job() -> None:
     job = _job(str(uuid4()), tenant_id="tenant-b", kb_id=kb_id)
 
     with pytest.raises(HTTPException) as exc_info:
-        refresh_endpoint._validated_refresh_job(job, kb_id=kb_id, tenant_id="tenant-a")
+        refresh_endpoint._validated_index_job(
+            job, kb_id=kb_id, tenant_id="tenant-a", kind=refresh_endpoint._REFRESH_KIND
+        )
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == {"code": "refresh_not_found", "message": "Refresh job not found"}
@@ -452,7 +456,7 @@ async def test_failed_status_response_is_redacted(monkeypatch: pytest.MonkeyPatc
     job = _job(job_id, kb_id=kb_id, status="failed")
     job["error"] = "provider returned api_key=plain-secret and Bearer abcdefghijklmnop"
 
-    response = await refresh_endpoint._refresh_response(job, kb_id=kb_id)
+    response = await refresh_endpoint._index_job_response(job, kb_id=kb_id, kind=refresh_endpoint._REFRESH_KIND)
 
     assert response.job_id == UUID(job_id)
     assert response.status.value == "failed"
