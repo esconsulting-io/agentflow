@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       digest_date:
-        description: Local digest date in YYYY-MM-DD format. Defaults to today in digest_timezone.
+        description: Local digest date in YYYY-MM-DD format. Defaults to the previous completed day.
         required: false
         type: string
       dry_run:

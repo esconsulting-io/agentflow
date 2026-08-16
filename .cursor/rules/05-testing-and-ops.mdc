@@ -345,11 +345,21 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 
 ## Daily PR Digest Workflow
 `.github/workflows/daily-pr-digest.yml` is a scheduled / manual digest run that delegates to the
-shared reusable workflow `esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main`. It runs
-on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
-`digest_timezone: UTC`, posts to the channel in `vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID`, and
-inherits secrets. Because logic is owned by the shared action, edits should target inputs
-(timezone, channel, dry-run) rather than reintroducing repo-local digest scripts.
+shared reusable workflow `esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main`.
+It runs on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
+`digest_timezone: UTC`, and defaults to the previous completed UTC day so merges after the scheduled run are included
+the next day. The shared action enriches merged-PR metadata, requests a categorized model summary, validates the model
+result, and falls back to a deterministic summary when the provider or response fails. Reruns and dated backfills update
+the existing bot-owned Slack message instead of posting a duplicate; provider fallback is delivered and then fails the
+run so degraded output stays visible.
+
+The caller inherits repository and organization Actions secrets into the reusable workflow. The organization must grant
+this repository access to `SYNCLINATOR_PROVIDER_API_KEY`, optional `SYNCLINATOR_CF_AIG_TOKEN`, and `SLACK_BOT_TOKEN`;
+environment secrets are not available unless the reusable-workflow job is explicitly bound to that environment. The
+provider key is required for every run. The Slack token is required only for non-dry runs; `dry_run: true` prints the
+rendered digest without posting. Non-dry runs fail closed when Slack configuration, history lookup, update, or posting
+fails. Because logic is owned by the shared action, edits should target inputs, secrets, or caller policy rather than
+reintroducing repo-local digest scripts.
 
 ## Code Reviewer PR Review Workflow
 `.github/workflows/code-reviewer.yml` is a PR review workflow that runs on non-draft `pull_request` events
