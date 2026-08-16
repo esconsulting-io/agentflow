@@ -145,7 +145,14 @@ async def _get_available_kbs(
         requested = [*(scoped_ids or []), *(kb_filter or [])]
         all_kbs = await list_registered_knowledge_bases(kb_ids=requested, limit=max(len(requested), 1))
     else:
-        all_kbs = await list_registered_knowledge_bases(limit=100)
+        # Agent executions always carry an agent_id; reaching this point means a
+        # context-less direct caller. Searching the whole tenant catalog on its
+        # behalf would mask the caller bug, so refuse instead.
+        raise ToolError(
+            "Knowledge base access requires an agent execution context, a run-scoped KB "
+            "allowlist, or an explicit knowledge_bases filter.",
+            tool_name="retrieval",
+        )
 
     if not all_kbs:
         return []
@@ -216,7 +223,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
     description=(
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
-        "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope. "
+        "Pass relevant KB IDs or names to the knowledge_bases parameter to narrow search scope. "
         "Each result chunk includes a percent-encoded 'source' field like "
         "'kb://<kb_id>/<document_id>' — "
         "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
@@ -237,7 +244,7 @@ async def retrieval(
 
     Args:
         query: Natural language search query.
-        knowledge_bases: KB IDs to search. Use your context to pick the most relevant KBs.
+        knowledge_bases: KB IDs or names to search. Use your context to pick the most relevant KBs.
         limit: Maximum evidence budget (default: 5). If search_metadata.truncated=true and the omitted tail may
             matter, search again with a higher limit (up to 20).
         search_type: "semantic", "keyword", or "hybrid" (default: "hybrid").

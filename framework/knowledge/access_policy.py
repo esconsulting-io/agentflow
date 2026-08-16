@@ -31,3 +31,27 @@ def filter_readable_knowledge_bases(
     return [
         kb for kb in knowledge_bases if can_read_knowledge_base(kb, user_id=user_id, is_tenant_admin=is_tenant_admin)
     ]
+
+
+def read_policy_sql_predicate(
+    *,
+    table_alias: str,
+    user_id: str | None,
+    is_tenant_admin: bool = False,
+) -> tuple[str, dict[str, str]]:
+    """SQL fragment + bind params applying the admin/public/owner read policy.
+
+    The fragment starts with `` AND `` so callers append it to an existing
+    ``WHERE`` clause, and the owner form binds ``:user_id`` — merge the
+    returned params into the statement's params and keep that bind name free.
+    Admins get an empty fragment (no filtering). This is the single SQL form
+    of :func:`can_read_knowledge_base` — keep them equivalent.
+    """
+    if is_tenant_admin:
+        return "", {}
+    if user_id:
+        return (
+            f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :user_id)",
+            {"user_id": user_id},
+        )
+    return f" AND {table_alias}.is_public = true", {}

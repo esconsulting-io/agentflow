@@ -12,7 +12,6 @@ from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_config import get_search_defaults
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
 
 
@@ -198,12 +197,3 @@ async def search_multiple_knowledge_bases(
             "fusion_method": "reciprocal_rank_fusion",
         },
     }
-
-
-@router.get(
-    "/search-defaults",
-    summary="Get Knowledge Base Search Defaults",
-    description="Returns the server-side YAML-derived defaults for KB search parameters.",
-)
-async def get_kb_search_defaults() -> dict[str, Any]:
-    return get_search_defaults()

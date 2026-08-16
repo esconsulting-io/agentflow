@@ -29,6 +29,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.models.memory_policy import MemoryPolicy
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -123,8 +124,8 @@ class FakeSession:
             records = list(self._records)
             if "k.available = true" in statement_lower:
                 records = [record for record in records if record.available]
-            if params and params.get("current_user_id"):
-                current_user_id = str(params["current_user_id"])
+            if params and params.get("user_id"):
+                current_user_id = str(params["user_id"])
                 records = [
                     record for record in records if record.is_public or record.created_by_user_id == current_user_id
                 ]
@@ -258,14 +259,14 @@ class FakeBrowsePool:
         return FakeBrowseAcquire(self.connection)
 
 
-class FakeBrowsePgVectorDB:
-    def __init__(self, *, table_name: str, kb_id: str, rows: list[dict[str, Any]]) -> None:
-        self.table_name = table_name
-        self.kb_id = kb_id
-        self.connection = FakeBrowseConnection(rows)
-        self._pool = FakeBrowsePool(self.connection)
-        self._ensure_pool = AsyncMock()
-        self._bootstrap = AsyncMock(side_effect=AssertionError("content reads must not bootstrap schema"))
+def _browse_pgvector_db(*, table_name: str, kb_id: str, rows: list[dict[str, Any]]) -> PGVectorDB:
+    """Real PGVectorDB over a canned pool so browse tests exercise the real SQL."""
+    vdb = PGVectorDB(dsn="postgresql://test-host/test-db", table_name=table_name, kb_id=kb_id)
+    vdb.connection = FakeBrowseConnection(rows)  # type: ignore[attr-defined]
+    vdb._pool = FakeBrowsePool(vdb.connection)  # type: ignore[assignment]
+    vdb._ensure_pool = AsyncMock()  # type: ignore[method-assign]
+    vdb._bootstrap = AsyncMock(side_effect=AssertionError("content reads must not bootstrap schema"))  # type: ignore[method-assign]
+    return vdb
 
 
 class FakeChatAgent:
@@ -841,19 +842,6 @@ async def test_availability_route_rejects_malformed_kb_id_before_database_access
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypatch):
-    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.get("/api/v1/knowledge-bases/search-defaults")
-
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    assert "global_search_defaults" in payload
-    assert "search_quality_presets" in payload
-
-
 async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
@@ -1073,8 +1061,24 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
     assert kb.initialize_calls == 0
 
 
-async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: AuthenticatedPrincipal):
+async def test_browse_kb_content_returns_chunks_with_frontend_fields(kb_catalog, auth_user: AuthenticatedPrincipal):
     kb = kb_catalog["public"]
+    kb._vector_db = _browse_pgvector_db(
+        table_name="kb_documents",
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": "public-alpha-chunk",
+                "content": "Alpha chunk body",
+                "chunk_metadata": {"source_file": "kb/alpha.txt", "chunk_number": 1},
+            },
+            {
+                "id": "public-beta-chunk",
+                "content": "Beta chunk body",
+                "chunk_metadata": {"source_file": "kb/beta.txt", "chunk_number": 2},
+            },
+        ],
+    )
 
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -1108,7 +1112,7 @@ async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
 ):
     kb = kb_catalog["public"]
     chunk_id = str(uuid4())
-    vector_db = FakeBrowsePgVectorDB(
+    vector_db = _browse_pgvector_db(
         table_name=table_name,
         kb_id=kb.id,
         rows=[
@@ -1157,10 +1161,25 @@ async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(
-    kb_catalog, auth_user: AuthenticatedPrincipal
-):
-    kb = kb_catalog["fallback"]
+async def test_browse_kb_content_flattened_returns_table_rows(kb_catalog, auth_user: AuthenticatedPrincipal):
+    kb = kb_catalog["public"]
+    kb._vector_db = _browse_pgvector_db(
+        table_name="kb_documents",
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": "flattened-chunk",
+                "content": "Flattened chunk body",
+                "chunk_metadata": {
+                    "source_file": "reports/flattened.txt",
+                    "chunk_number": 7,
+                    "llm_summary": "Flattened summary",
+                    "chunk_quality": {"token_count": 19},
+                    "language": "de",
+                },
+            }
+        ],
+    )
 
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -1175,9 +1194,9 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(
         assert payload["pagination"]["total_chunks"] == 1
         assert payload["pagination"]["page"] == 1
         assert payload["pagination"]["page_size"] == 20
-        assert payload["rows"][0]["source_file"] == "reports/fallback.txt"
+        assert payload["rows"][0]["source_file"] == "reports/flattened.txt"
         assert payload["rows"][0]["chunk_index"] == 7
-        assert payload["rows"][0]["description"] == "Fallback summary"
+        assert payload["rows"][0]["description"] == "Flattened summary"
         assert payload["rows"][0]["token_count"] == 19
         assert payload["rows"][0]["language"] == "de"
         assert payload["columns"] == [
@@ -1191,7 +1210,46 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(
             "created_date",
             "modified_date",
         ]
-        assert kb.search_calls == 1
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_rejects_non_pgvector_kb(kb_catalog, auth_user: AuthenticatedPrincipal):
+    kb = kb_catalog["fallback"]
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
+
+        assert response.status_code == 500, response.text
+        assert "unsupported vector_db_type 'faiss'" in response.json()["detail"]
+        assert kb.search_calls == 0
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_browse_kb_content_surfaces_database_failure_as_500(kb_catalog, auth_user: AuthenticatedPrincipal):
+    """A failing chunk query must return 500, not a 200 empty page that hides the outage."""
+    kb = kb_catalog["public"]
+    vdb = _browse_pgvector_db(table_name="kb_documents", kb_id=kb.id, rows=[])
+
+    async def _db_down(_statement: str, *_params: Any) -> int:
+        raise RuntimeError("connection refused")
+
+    vdb.connection.fetchval = _db_down  # type: ignore[method-assign]
+    kb._vector_db = vdb
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content")
+
+        assert response.status_code == 500, response.text
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

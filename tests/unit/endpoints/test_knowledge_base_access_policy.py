@@ -51,5 +51,15 @@ async def test_machine_principal_catalog_predicate_is_owner_or_public_not_admin(
         table_alias="kb",
     )
 
-    assert predicate == " AND (kb.is_public = true OR kb.created_by_user_id = :current_user_id)"
-    assert params == {"current_user_id": canonical_test_user_id("auth0|delegated")}
+    assert predicate == " AND (kb.is_public = true OR kb.created_by_user_id = :user_id)"
+    assert params == {"user_id": canonical_test_user_id("auth0|delegated")}
+
+
+async def test_admin_principal_catalog_predicate_is_unfiltered():
+    predicate, params = await knowledge_base_access_predicate(
+        _principal(user_id=canonical_test_user_id("auth0|admin"), scopes=["agentflow:admin"]),
+        table_alias="kb",
+    )
+
+    assert predicate == ""
+    assert params == {}

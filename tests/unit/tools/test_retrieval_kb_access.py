@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import clear_context, set_knowledge_bases
+from framework.exceptions import ToolError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
 
@@ -38,7 +39,7 @@ async def test_retrieval_kb_discovery_keeps_private_kbs_for_tenant_admin(monkeyp
         is_tenant_admin=True,
     )
 
-    kbs = await retrieval_module._get_available_kbs()
+    kbs = await retrieval_module._get_available_kbs(["private-kb", "public-kb"])
 
     assert [kb.id for kb in kbs] == ["private-kb", "public-kb"]
 
@@ -52,9 +53,25 @@ async def test_retrieval_kb_discovery_filters_private_kbs_for_non_owner(monkeypa
         user_id=canonical_test_user_id("auth0|reader"),
     )
 
-    kbs = await retrieval_module._get_available_kbs()
+    kbs = await retrieval_module._get_available_kbs(["private-kb", "public-kb"])
 
     assert [kb.id for kb in kbs] == ["public-kb"]
+
+
+@pytest.mark.asyncio
+async def test_kb_discovery_without_agent_scope_or_filter_refuses_tenant_wide_search(monkeypatch):
+    async def _unexpected_list_registered_kbs(**_kwargs):
+        raise AssertionError("Context-less callers must not list tenant KBs")
+
+    monkeypatch.setattr(retrieval_module, "list_registered_knowledge_bases", _unexpected_list_registered_kbs)
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="syncly",
+        user_id=canonical_test_user_id("auth0|reader"),
+    )
+
+    with pytest.raises(ToolError, match="agent execution context"):
+        await retrieval_module._get_available_kbs()
 
 
 @pytest.mark.asyncio

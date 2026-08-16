@@ -8,7 +8,10 @@ from fastapi import HTTPException
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.knowledge.access_policy import can_read_knowledge_base as _can_read_knowledge_base
+from framework.knowledge.access_policy import (
+    can_read_knowledge_base as _can_read_knowledge_base,
+    read_policy_sql_predicate,
+)
 from framework.knowledge.kb_lookup import (
     load_knowledge_base,
     load_knowledge_base_by_name,
@@ -99,11 +102,10 @@ async def knowledge_base_access_predicate(
     current_user: AuthenticatedPrincipal, *, table_alias: str = "k"
 ) -> tuple[str, dict[str, str]]:
     """SQL predicate fragment for catalog/list queries using the same read policy."""
-    if await _is_tenant_admin(current_user):
-        return "", {}
-    return (
-        f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :current_user_id)",
-        {"current_user_id": current_user.user_id},
+    return read_policy_sql_predicate(
+        table_alias=table_alias,
+        user_id=current_user.user_id,
+        is_tenant_admin=await _is_tenant_admin(current_user),
     )
 
 

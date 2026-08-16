@@ -67,6 +67,12 @@ async def _resolve_record(
 ) -> KnowledgeBase | None:
     """Return a live ``KnowledgeBase`` for ``record``, reusing the registry.
 
+    Availability is enforced by the callers' row queries (``available IS
+    TRUE`` unless ``include_unavailable``), so every record passed here is
+    already readable for the requested mode; disabling a KB bumps its
+    DB-managed ``updated_at``, which makes any cached instance stale and
+    forces the reload path below to evict or replace it.
+
     Cache hit only counts when the cached instance is not older than the
     row's ``updated_at`` (DB-managed ``onupdate``), so any KB config change
     — description, chunking, source, enrichment — invalidates the stale
@@ -81,17 +87,11 @@ async def _resolve_record(
     kb_id = str(record.id)
     cached = kb_registry.get_by_id(kb_id)
     if cached is not None and not _is_stale(cached, record) and _runtime_is_ready(cached, load_source=load_source):
-        if not include_unavailable and not await _is_currently_available(kb_id):
-            await _evict_cached(cached)
-            return None
         return cached
 
     async with _single_flight_kb_load(kb_id):
         cached = kb_registry.get_by_id(kb_id)
         if cached is not None and not _is_stale(cached, record):
-            if not include_unavailable and not await _is_currently_available(kb_id):
-                await _evict_cached(cached)
-                return None
             if not _runtime_is_ready(cached, load_source=load_source):
                 await cached.initialize(load_source=load_source)
             return cached
@@ -145,22 +145,6 @@ async def _evict_cached(kb: KnowledgeBase) -> None:
     removed = kb_registry.unregister_if_current(kb)
     if removed is not None:
         await _close_kb(removed)
-
-
-async def _is_currently_available(kb_id: str) -> bool:
-    """Re-check availability before returning a warm cached instance."""
-    from framework.database.connection import get_database
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.select(KnowledgeBaseModel.available).where(
-                KnowledgeBaseModel.id == kb_id,
-                KnowledgeBaseModel.is_active.is_(True),
-            )
-        )
-        available = result.scalar_one_or_none()
-    return bool(available)
 
 
 def _as_utc_aware(value: datetime | None) -> datetime | None:

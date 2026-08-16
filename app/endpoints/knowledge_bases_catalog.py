@@ -29,6 +29,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
+from framework.knowledge.search_contract import score_kind_for_search
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
@@ -163,7 +164,14 @@ async def search_agent_knowledge_base(
     )
     params = request.to_search_params(conversation_history=history)
     docs = await kb.search(query=params.query, params=params)
-    documents = search_documents_payload(docs)
+    # Same identity/scoring args as /knowledge-bases/{id}/search so results
+    # carry citation_id/source/viewer_locator regardless of entry point.
+    documents = search_documents_payload(
+        docs,
+        kb_id=kb.id,
+        score_kind=score_kind_for_search(request.search_type),
+        default_source_type=getattr(kb, "source_type", None),
+    )
     return {
         "agent_id": id,
         "knowledge_base_id": knowledge_base_id,

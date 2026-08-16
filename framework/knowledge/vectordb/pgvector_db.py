@@ -336,6 +336,42 @@ class PGVectorDB(HybridSearchMixin):
             WITH (m = 24, ef_construction = 200);
         """)
 
+    async def fetch_chunk_page(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        source_file: str | None = None,
+    ) -> tuple[int, list[Document]]:
+        """One page of this KB's chunks ordered by (source_file, chunk_number, id).
+
+        Returns ``(total_count, documents)``. ``source_file`` is the exact
+        persisted source identity, not a basename or pattern.
+        """
+        # Cast to UUID since migration creates kb_id as UUID type but PGVectorDB passes string
+        where_sql = "kb_id = $1::uuid"
+        params: list[Any] = [self.kb_id]
+        if source_file:
+            params.append(source_file)
+            where_sql += f" AND chunk_metadata->>'source_file' = ${len(params)}"
+        order_sql = (
+            "COALESCE(chunk_metadata->>'source_file', ''), "
+            "CASE WHEN (chunk_metadata->>'chunk_number') ~ '^[0-9]+$' "
+            "THEN (chunk_metadata->>'chunk_number')::int ELSE 0 END, "
+            "id"
+        )
+        page_sql = (
+            f"SELECT id, content, chunk_metadata FROM {self.table_name} WHERE {where_sql} "
+            f"ORDER BY {order_sql} LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}"
+        )
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            total_count = await conn.fetchval(f"SELECT COUNT(*) FROM {self.table_name} WHERE {where_sql}", *params)
+            rows = await conn.fetch(page_sql, *params, page_size, (page - 1) * page_size)
+        return total_count, [
+            Document(id=r["id"], content=r["content"], metadata=self._parse_row_metadata(r)) for r in rows
+        ]
+
     async def fetch_document_chunks(self, document_id: str) -> list[Document]:
         """
         Fetch all chunks for a given logical document (document_id), ordered by chunk_index.
@@ -1435,24 +1471,22 @@ class PGVectorDB(HybridSearchMixin):
         this function to silent-return-None semantics, which would hide
         connectivity issues from the existing 500 path.
         """
+        # An unscoped ``WHERE id = $1`` would let a same-tenant caller read
+        # chunks from any KB sharing the table. KB-backed instances always
+        # carry a kb_id (``KnowledgeBase._create_vector_db``); an unscoped
+        # instance calling this is a caller bug, not a lookup miss.
+        if not self.kb_id:
+            raise RuntimeError("fetch_document_by_id requires a KB-scoped PGVectorDB; kb_id is not set")
         await self._ensure_pool()
         async with self._pool.acquire() as conn:
             try:
-                if self.kb_id:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index, s3_key "
-                        f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
-                        doc_id,
-                        self.kb_id,
-                    )
-                else:
-                    row = await conn.fetchrow(
-                        f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index, s3_key "
-                        f"FROM {self.table_name} WHERE id = $1",
-                        doc_id,
-                    )
+                row = await conn.fetchrow(
+                    f"SELECT id, content, chunk_metadata, source_file, "
+                    f"document_id, chunk_index, s3_key "
+                    f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
+                    doc_id,
+                    self.kb_id,
+                )
                 if not row:
                     return None
                 md = self._parse_row_metadata(row)

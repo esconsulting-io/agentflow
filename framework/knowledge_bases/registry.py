@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import text as sa_text
 
+from framework.knowledge.access_policy import read_policy_sql_predicate
+
 
 @dataclass(slots=True, frozen=True)
 class KnowledgeBase:
@@ -46,12 +48,12 @@ async def list_knowledge_bases(
 
     access_clause = ""
     access_params: dict[str, str] = {}
-    if enforce_read_policy and not include_private:
-        if user_id:
-            access_clause = " AND (kb.is_public = true OR kb.created_by_user_id = :user_id)"
-            access_params["user_id"] = user_id
-        else:
-            access_clause = " AND kb.is_public = true"
+    if enforce_read_policy:
+        access_clause, access_params = read_policy_sql_predicate(
+            table_alias="kb",
+            user_id=user_id,
+            is_tenant_admin=include_private,
+        )
 
     async with db.async_session_factory() as session:
         if agent_id:

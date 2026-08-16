@@ -94,6 +94,24 @@ async def test_agent_kb_registry_user_facing_listing_applies_read_filter():
 
 
 @pytest.mark.asyncio
+async def test_agent_kb_registry_admin_listing_with_read_policy_is_unfiltered():
+    session = _Session([_row("private-kb", "Private KB")])
+
+    await registry.list_knowledge_bases(
+        db=_Db(session),
+        agent_id="agent-db-id",
+        user_id="auth0|admin",
+        include_private=True,
+        enforce_read_policy=True,
+    )
+
+    query = str(session.statements[0])
+    assert "is_public" not in query
+    assert "created_by_user_id" not in query
+    assert session.params[0] == {"agent_id": "agent-db-id"}
+
+
+@pytest.mark.asyncio
 async def test_agent_kb_registry_user_facing_listing_without_user_context_is_public_only():
     clear_context()
     session = _Session([_row("public-kb", "Public KB")])
