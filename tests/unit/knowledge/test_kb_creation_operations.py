@@ -59,6 +59,9 @@ class _ScalarListResult:
     def all(self) -> list[object]:
         return self.values
 
+    def __iter__(self):
+        return iter(self.values)
+
 
 def _operation(*, status: str = "queued", version: int = 2, terminal_intent: str | None = None):
     now = datetime.now(timezone.utc)
@@ -417,29 +420,24 @@ async def test_stranded_staging_recovery_revalidates_state_before_cleanup(
     compensate.assert_not_awaited()
 
 
+def _recovery_scan_results(
+    *,
+    stale: list[object] | None = None,
+    expiring: list[object] | None = None,
+) -> list[_ScalarListResult]:
+    return [
+        _ScalarListResult(stale or []),
+        _ScalarListResult([]),
+        _ScalarListResult(expiring or []),
+        _ScalarListResult([]),
+        _ScalarListResult([]),
+        _ScalarListResult([]),
+    ]
+
+
 async def test_recovery_counts_only_operations_transitioned_to_expired(monkeypatch) -> None:
-    class _Scalars(list):
-        def all(self):
-            return self
-
-    class _Result:
-        def __init__(self, values):
-            self.values = _Scalars(values)
-
-        def scalars(self):
-            return self.values
-
     operation = _operation(status="escalated")
-    session = _Session(
-        results=[
-            _Result([]),
-            _Result([]),
-            _Result([operation.id]),
-            _Result([]),
-            _Result([]),
-            _Result([]),
-        ]
-    )
+    session = _Session(results=_recovery_scan_results(expiring=[operation.id]))
     release = AsyncMock()
     monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
     monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
@@ -449,6 +447,127 @@ async def test_recovery_counts_only_operations_transitioned_to_expired(monkeypat
 
     assert result["expired"] == 0
     release.assert_awaited_once_with(str(operation.id), "tenant-1")
+
+
+async def test_recovery_requeues_stranded_queued_attempt(monkeypatch) -> None:
+    operation = _operation(status="queued")
+    operation.created_by_user_id = "user-1"
+    attempt = _attempt(status="queued")
+    attempt.operation_id = operation.id
+    attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 1
+    assert attempt.status == "queued"
+    assert attempt.version == 2
+    assert operation.version == 3
+    transition = session.added[0]
+    assert transition.from_status == "queued"
+    assert transition.to_status == "queued"
+    assert transition.actor_type == "recovery"
+    assert transition.outcome_code == "stale_queue_requeued"
+    create_job.assert_awaited_once()
+    assert create_job.await_args.kwargs["job_id"] == f"kb_create_{operation.id}_1_recovery_2"
+    assert "idempotency_key" not in create_job.await_args.kwargs
+
+
+async def test_recovery_requeues_lease_expired_attempt(monkeypatch) -> None:
+    operation = _operation(status="processing")
+    operation.created_by_user_id = "user-1"
+    attempt = _attempt(status="processing")
+    attempt.operation_id = operation.id
+    attempt.lease_token = "worker-lease"
+    attempt.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 1
+    assert attempt.status == "queued"
+    assert attempt.stage == "queued"
+    assert attempt.lease_token is None
+    assert attempt.lease_expires_at is None
+    assert operation.status == "queued"
+    transition = session.added[0]
+    assert transition.from_status == "processing"
+    assert transition.to_status == "queued"
+    assert transition.outcome_code == "stale_lease_requeued"
+    assert create_job.await_args.kwargs["job_id"] == f"kb_create_{operation.id}_1_recovery_2"
+
+
+async def test_recovery_moves_cancelled_stranded_queued_attempt_to_cleanup(monkeypatch) -> None:
+    operation = _operation(status="queued", terminal_intent="cancelled")
+    attempt = _attempt(status="queued")
+    attempt.operation_id = operation.id
+    attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    session = _Session(results=_recovery_scan_results(stale=[attempt]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_load_operation", AsyncMock(return_value=operation))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 0
+    assert attempt.status == "cleanup_pending"
+    assert operation.status == "cleanup_pending"
+    assert session.added[0].outcome_code == "cancel_requested"
+    create_job.assert_not_awaited()
+
+
+async def test_recovery_stale_scan_targets_expired_leases_and_stale_queued_attempts(monkeypatch) -> None:
+    statements: list[object] = []
+
+    class _RecordingSession(_Session):
+        async def execute(self, statement):
+            statements.append(statement)
+            return await super().execute(statement)
+
+    session = _RecordingSession(results=_recovery_scan_results())
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result == {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
+    from sqlalchemy.dialects import postgresql
+
+    stale_scan = str(statements[0].compile(dialect=postgresql.dialect()))
+    assert "kb_creation_attempts.status IN " in stale_scan
+    assert "kb_creation_attempts.lease_expires_at < " in stale_scan
+    assert "kb_creation_attempts.status = " in stale_scan
+    assert "kb_creation_attempts.updated_at < " in stale_scan
+    assert "FOR UPDATE SKIP LOCKED" in stale_scan
+    params = statements[0].compile().params
+    assert "queued" in params.values()
+    now = datetime.now(timezone.utc)
+    ages = sorted(now - value for value in params.values() if isinstance(value, datetime))
+    assert ages[0] <= timedelta(seconds=10)
+    assert timedelta(seconds=890) <= ages[-1] <= timedelta(seconds=910)
+
+
+async def test_delete_retained_input_rejects_unknown_storage(tmp_path) -> None:
+    local_file = tmp_path / "retained.txt"
+    local_file.write_text("data")
+    manifest = SimpleNamespace(
+        id=uuid.uuid4(),
+        object_key=str(local_file),
+        source_definition={"storage": "local"},
+    )
+
+    with pytest.raises(RuntimeError, match="Unsupported retained-input storage"):
+        await creation._delete_retained_input(manifest, "tenant-1")
+
+    assert local_file.exists()
 
 
 async def test_failure_rejects_a_replaced_worker_lease(monkeypatch) -> None:

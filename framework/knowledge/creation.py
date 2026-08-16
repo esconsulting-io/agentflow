@@ -1036,33 +1036,24 @@ async def _operation_context(operation_id: str, tenant_id: str) -> KBCreationOpe
         return operation
 
 
-async def _delete_retained_input(manifest: KBCreationSourceManifestModel, s3_service: Any | None) -> None:
+async def _delete_retained_input(manifest: KBCreationSourceManifestModel, tenant_id: str) -> None:
     if not manifest.object_key:
         return
-    if manifest.source_definition.get("storage") == "s3":
-        if s3_service is None:
-            raise RuntimeError("S3 service is required for retained input deletion")
-        await s3_service.delete_file(manifest.object_key)
-        return
-    path = Path(manifest.object_key)
-    if path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+    storage = manifest.source_definition.get("storage")
+    if storage != "s3":
+        raise RuntimeError(f"Unsupported retained-input storage {storage!r} for manifest {manifest.id}")
+    from framework.services.s3_service import get_s3_service
+
+    await get_s3_service(tenant_id).delete_file(manifest.object_key)
 
 
 async def release_retained_inputs(operation_id: str, tenant_id: str) -> None:
     """Delete operation-owned source custody after ready/expiry."""
     operation, manifests = await operation_execution_context(operation_id, tenant_id)
     failures = 0
-    s3_service: Any | None = None
     for manifest in manifests:
         try:
-            if manifest.object_key and manifest.source_definition.get("storage") == "s3" and s3_service is None:
-                from framework.services.s3_service import get_s3_service
-
-                s3_service = get_s3_service(tenant_id)
-            await _delete_retained_input(manifest, s3_service)
+            await _delete_retained_input(manifest, tenant_id)
         except Exception:  # noqa: BLE001 - ledger records the retryable custody failure.
             failures += 1
             continue
@@ -1184,7 +1175,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
     finalization_operation_ids: list[str] = []
     input_cleanup_operation_ids: list[str] = []
     stranded_staging_operation_ids: list[str] = []
-    staging_stale_before = now - timedelta(seconds=KB_CREATION_STALE_SECONDS)
+    stale_before = now - timedelta(seconds=KB_CREATION_STALE_SECONDS)
     async with get_async_session() as session:
         stale_attempts = (
             (
@@ -1193,8 +1184,16 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                     .join(KBCreationOperationModel)
                     .where(
                         KBCreationOperationModel.tenant_id == tenant_id,
-                        KBCreationAttemptModel.status.in_({"processing", "validating", "publishing"}),
-                        KBCreationAttemptModel.lease_expires_at < now,
+                        sa.or_(
+                            sa.and_(
+                                KBCreationAttemptModel.status.in_({"processing", "validating", "publishing"}),
+                                KBCreationAttemptModel.lease_expires_at < now,
+                            ),
+                            sa.and_(
+                                KBCreationAttemptModel.status == "queued",
+                                KBCreationAttemptModel.updated_at < stale_before,
+                            ),
+                        ),
                     )
                     .with_for_update(skip_locked=True)
                 )
@@ -1211,7 +1210,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                     .where(
                         KBCreationOperationModel.tenant_id == tenant_id,
                         KBCreationAttemptModel.status == "staging",
-                        KBCreationAttemptModel.updated_at < staging_stale_before,
+                        KBCreationAttemptModel.updated_at < stale_before,
                     )
                     .distinct()
                 )
@@ -1237,7 +1236,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                 actor_type="recovery",
                 actor_id=None,
                 expected_version=None,
-                outcome_code="stale_lease_requeued",
+                outcome_code="stale_queue_requeued" if previous == "queued" else "stale_lease_requeued",
             )
             await create_job_in_session(
                 session,
@@ -1338,7 +1337,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
         result = await _recover_stranded_staging_operation(
             staging_operation_id,
             tenant_id,
-            stale_before=staging_stale_before,
+            stale_before=stale_before,
         )
         if result["status"] == "failed_clean":
             cleaned += 1
