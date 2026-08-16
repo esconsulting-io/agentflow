@@ -79,17 +79,17 @@ async def test_explicit_kb_strategy_overrides_per_file_strategy(tmp_path: Path) 
 
 
 def test_kb_size_and_overlap_always_override_yaml_per_type_values() -> None:
-    config = resolve_chunking_config("markdown", ChunkingOverrides(chunk_size=512, overlap=64))
+    config = resolve_chunking_config("markdown", ChunkingOverrides(chunk_size=512, overlap=0.125))
 
     assert config.chunk_size == 512
-    assert config.overlap == 64
+    assert config.overlap == 0.125
     assert config.strategy is ChunkingStrategy.MARKDOWN
 
 
 def test_strategy_override_only_applies_when_set() -> None:
-    unset = resolve_chunking_config("code", ChunkingOverrides(chunk_size=800, overlap=80))
+    unset = resolve_chunking_config("code", ChunkingOverrides(chunk_size=800, overlap=0.1))
     explicit = resolve_chunking_config(
-        "code", ChunkingOverrides(chunk_size=800, overlap=80, strategy=ChunkingStrategy.RECURSIVE)
+        "code", ChunkingOverrides(chunk_size=800, overlap=0.1, strategy=ChunkingStrategy.RECURSIVE)
     )
 
     assert unset.strategy is ChunkingStrategy.CODE

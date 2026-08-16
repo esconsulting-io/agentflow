@@ -26,6 +26,20 @@ DEFAULT_CONTEXT_MAX_CHARS = 320
 # Default embedding dimension (OpenAI text-embedding-3-small native)
 DEFAULT_EMBEDDING_DIMENSION = 1536
 
+# =============================================================================
+# SEMANTIC CHUNKING BOUNDARY MODEL
+# =============================================================================
+
+# Local static embedding model (model2vec, CPU-only, no torch) used ONLY to
+# place semantic chunk boundaries — storage/search embeddings remain the KB's
+# LiteLLM embedder. Revision-pinned so every environment chunks identically;
+# scripts/prefetch_semantic_model.py bakes the snapshot into Docker images.
+SEMANTIC_BOUNDARY_MODEL = "minishlab/potion-base-32M"
+SEMANTIC_BOUNDARY_MODEL_REVISION = "1e5a03f8eeb2c98b928fbbd846f22f816360919f"
+# The ONNX export is unused by model2vec's safetensors loader; skipping it
+# roughly halves the snapshot download.
+SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS = ("onnx/*",)
+
 
 # =============================================================================
 # SEARCH CONFIGURATION

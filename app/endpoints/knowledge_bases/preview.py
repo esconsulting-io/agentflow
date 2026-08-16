@@ -239,7 +239,7 @@ async def preview_knowledge_base(
 
         # Absolute overlap is only known up front for an explicit uniform size;
         # under auto sizing each file derives it from its resolved size.
-        effective_chunk_overlap = int(chunk_size * overlap_percentage) if chunk_size is not None else None
+        absolute_overlap = int(chunk_size * overlap_percentage) if chunk_size is not None else None
 
         # Parse JSON inputs if provided
         default_metadata = parse_json_field(kb_metadata, "kb_metadata")
@@ -563,7 +563,7 @@ async def preview_knowledge_base(
                 ],
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": effective_chunk_overlap,
+                    "chunk_overlap": absolute_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -584,7 +584,7 @@ async def preview_knowledge_base(
                 "files": results,
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": effective_chunk_overlap,
+                    "chunk_overlap": absolute_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -673,7 +673,7 @@ async def preview_website_knowledge_base(
     )
     # Website preview resolves exactly one config, so the absolute overlap is
     # derived from the resolved size (YAML default under auto sizing).
-    effective_chunk_overlap = int(chunking_config.chunk_size * overlap_percentage)
+    absolute_overlap = int(chunking_config.chunk_size * overlap_percentage)
 
     source = WebsiteKnowledgeSource(
         url=website_url,
@@ -748,7 +748,7 @@ async def preview_website_knowledge_base(
     warnings: list[str] = []
     if crawl_delay > preview_crawl_delay:
         warnings.append("Preview crawl delay capped at 1 second per request.")
-    if effective_chunk_overlap > chunking_config.chunk_size * 0.5:
+    if absolute_overlap > chunking_config.chunk_size * 0.5:
         warnings.append("Chunk overlap is high (>50% of size); may cause redundancy.")
     if source.crawl_errors:
         warnings.append(f"{len(source.crawl_errors)} page(s) could not be crawled.")
@@ -758,7 +758,7 @@ async def preview_website_knowledge_base(
             "files": pages,
             "chunking": {
                 "chunk_size": chunking_config.chunk_size,
-                "chunk_overlap": effective_chunk_overlap,
+                "chunk_overlap": absolute_overlap,
                 "chunking_strategy": chunking_config.strategy.value,
             },
             "metrics": {

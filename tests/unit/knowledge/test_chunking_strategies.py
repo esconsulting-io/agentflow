@@ -40,6 +40,34 @@ def test_character_strategy_uses_fixed_character_windows() -> None:
     assert all(chunk.metadata["chunk_strategy"] == "character" for chunk in chunks)
 
 
+def test_token_strategy_uses_chonkie_windows_and_native_offsets() -> None:
+    chunker = DocumentSplitter.create_chunker(
+        ChunkingConfig(
+            strategy=ChunkingStrategy.TOKEN,
+            chunk_size=120,
+            max_tokens_per_chunk=120,
+            overlap=0.2,
+            add_document_context=False,
+        )
+    )
+    text = " ".join(f"token-{index}" for index in range(240))
+
+    chunks = chunker.chunk_text(text, {"source_file": "tokens.txt"})
+
+    assert len(chunks) > 1
+    assert all(chunk.token_count <= 120 for chunk in chunks)
+    assert all(chunk.metadata["chunk_strategy"] == "token_aware" for chunk in chunks)
+    for chunk in chunks:
+        start = chunk.metadata["chunk_position"]
+        end = chunk.metadata["chunk_end_position"]
+        assert text[start:end] == chunk.content
+        assert end - start == chunk.character_count
+
+    positions = [chunk.metadata["chunk_position"] for chunk in chunks]
+    assert positions == sorted(positions)
+    assert positions[1] < chunks[0].metadata["chunk_end_position"]
+
+
 def test_json_strategy_parses_json_objects_before_splitting() -> None:
     chunker = DocumentSplitter.create_chunker(
         ChunkingConfig(
@@ -73,32 +101,6 @@ def test_json_strategy_falls_back_for_invalid_json() -> None:
 
     assert chunks
     assert all(chunk.metadata["chunk_strategy"] == "recursive" for chunk in chunks)
-
-
-def test_persisted_semantic_strategy_degrades_to_default_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.knowledge import knowledge_base as knowledge_base_module
-
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        knowledge_base_module.logger, "warning", lambda message, *_args, **_kwargs: warnings.append(str(message))
-    )
-    kb = KnowledgeBase(
-        name="legacy-semantic",
-        description="",
-        source_paths=["doc.txt"],
-        source_type="file",
-        chunking_strategy="semantic",
-    )
-
-    resolved = kb._resolved_chunking_strategy()
-
-    assert resolved is None
-    assert any("Invalid chunking strategy" in warning for warning in warnings)
-
-
-def test_semantic_is_not_a_valid_strategy() -> None:
-    with pytest.raises(ValueError, match="Invalid chunking_strategy"):
-        parse_chunking_strategy("semantic")
 
 
 def test_chunking_config_accepts_public_api_chunk_size_limit() -> None:

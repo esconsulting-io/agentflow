@@ -116,7 +116,7 @@ def test_chunking_validation_matches_chunking_model_limits() -> None:
     assert f"between 100 and {MAX_KB_CHUNK_SIZE}" in exc.value.detail
 
 
-@pytest.mark.parametrize("strategy", ["made-up", "semantic"])
+@pytest.mark.parametrize("strategy", ["made-up"])
 def test_chunking_strategy_validation_rejects_unknown_values(strategy: str) -> None:
     with pytest.raises(HTTPException) as exc:
         validate_chunking_strategy(strategy)

@@ -69,6 +69,6 @@ document_types:
 # Global defaults (applied if not specified in document type config)
 global_defaults:
   chunk_size: 1200
-  overlap: 0.15  # Auto-detect: < 1.0 = percentage, >= 1.0 = absolute
+  overlap: 0.15  # Fraction of the resolved chunk size (0.15 = 15%)
   max_tokens_per_chunk: 1500
   merge_small_chunks: true

@@ -5,6 +5,7 @@ Tests for the enhanced chunking system.
 import os
 import tempfile
 
+from pydantic import ValidationError
 import pytest
 
 from framework.knowledge.base import Document
@@ -70,7 +71,7 @@ def basic_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.RECURSIVE,
         chunk_size=500,
-        overlap=50,
+        overlap=0.1,
         length_function=LengthFunction.CHARACTER,
     )
 
@@ -81,7 +82,7 @@ def token_aware_config():
     return ChunkingConfig(
         strategy=ChunkingStrategy.TOKEN,
         chunk_size=200,
-        overlap=30,
+        overlap=0.15,
         length_function=LengthFunction.TOKEN,
         min_tokens_per_chunk=25,
         max_tokens_per_chunk=300,
@@ -166,7 +167,7 @@ class TestFileKnowledgeSourceIntegration:
         try:
             # Create file source with enhanced chunking
             source = FileKnowledgeSource(
-                paths=[temp_file], chunking_overrides=ChunkingOverrides(chunk_size=100, overlap=10)
+                paths=[temp_file], chunking_overrides=ChunkingOverrides(chunk_size=100, overlap=0.1)
             )
 
             # Load documents
@@ -207,15 +208,9 @@ class TestFileKnowledgeSourceIntegration:
 
 
 class TestOverlapStrategies:
-    """Tests for different overlap strategies.
+    """Overlap is always a fraction of the resolved chunk size."""
 
-    The overlap field uses auto-detection:
-    - If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
-    - If overlap >= 1.0: Treat as absolute character/token count
-    """
-
-    def test_percentage_overlap(self):
-        """Test percentage-based overlap (overlap < 1.0)."""
+    def test_fractional_overlap(self):
         config = ChunkingConfig(
             overlap=0.2,  # 20% overlap
             chunk_size=500,
@@ -224,12 +219,12 @@ class TestOverlapStrategies:
         overlap = chunker._calculate_overlap(500)
         assert overlap == 100  # 20% of 500
 
-    def test_fixed_overlap(self):
-        """Test fixed/absolute overlap (overlap >= 1.0)."""
-        config = ChunkingConfig(overlap=150, chunk_size=500)  # 150 chars fixed
-        chunker = RecursiveChunker(config)
-        overlap = chunker._calculate_overlap(500)
-        assert overlap == 150
+    def test_absolute_overlap_values_are_rejected(self):
+        """Absolute counts (the old >= 1.0 auto-detect mode) fail validation."""
+        with pytest.raises(ValidationError):
+            ChunkingConfig(overlap=150, chunk_size=500)
+        with pytest.raises(ValidationError):
+            ChunkingConfig(overlap=1.0, chunk_size=500)
 
 
 class TestEdgeCases:

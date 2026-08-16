@@ -61,7 +61,8 @@ ENV LOG_LEVEL=INFO \
     DD_TRACE_ENABLED=false \
     DD_SITE=datadoghq.com \
     DD_TRACE_OPENAI_AGENTS_ENABLED=false \
-    UV_NO_DEV=1
+    UV_NO_DEV=1 \
+    HF_HOME=/opt/agentflow/hf-cache
 
 RUN groupadd --gid 1000 agentflow \
     && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
@@ -70,6 +71,11 @@ COPY --from=production-dependencies /opt/venv /opt/venv
 COPY --from=denoland/deno:bin-2.8.3 /deno /opt/agentflow/bin/deno
 COPY --from=sandbox-builder /build/main.bundle.js /opt/agentflow/runner/main.bundle.js
 COPY --chown=agentflow:agentflow . .
+
+# Bake the pinned semantic-chunking boundary model into the image so runtime
+# containers never download it (chunking.py resolves the snapshot cache-first).
+RUN python scripts/prefetch_semantic_model.py \
+    && chown -R agentflow:agentflow /opt/agentflow/hf-cache
 
 RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/uploads/attachments \
@@ -94,13 +100,17 @@ FROM base AS development
 ENV LOG_LEVEL=DEBUG \
     PYTHONPATH=/app \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8000 \
+    HF_HOME=/opt/agentflow/hf-cache
 
 RUN groupadd --gid 1000 agentflow \
     && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
 
 COPY --from=development-dependencies /opt/venv /opt/venv
 COPY --chown=agentflow:agentflow . .
+
+RUN python scripts/prefetch_semantic_model.py \
+    && chown -R agentflow:agentflow /opt/agentflow/hf-cache
 
 RUN mkdir -p /app/uploads/knowledge_bases \
     && mkdir -p /app/uploads/attachments \

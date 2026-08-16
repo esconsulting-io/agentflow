@@ -111,7 +111,7 @@ async def test_file_loader_publishes_exact_path_before_chunking(
     source_path.write_text("Exact local source bytes")
     source = FileKnowledgeSource(
         [str(source_path)],
-        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15),
         kb_metadata={"source_file": "caller-controlled-value"},
     )
 
@@ -146,7 +146,7 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
 
     source = FileKnowledgeSource(
         [str(archive_path)],
-        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15),
     )
     stable_source_file = f"{archive_path}!/nested/report.txt"
 

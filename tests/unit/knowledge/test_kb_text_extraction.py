@@ -17,7 +17,7 @@ pytestmark = pytest.mark.unit
 
 
 def _chunking_overrides() -> ChunkingOverrides:
-    return ChunkingOverrides(chunk_size=200, overlap=50)
+    return ChunkingOverrides(chunk_size=200, overlap=0.25)
 
 
 def _write_metrics_xlsx(xlsx_path: Path) -> None:

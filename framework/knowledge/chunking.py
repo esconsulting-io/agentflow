@@ -2,11 +2,13 @@ from abc import ABC
 import asyncio
 from dataclasses import dataclass
 from enum import Enum
+from importlib import metadata as importlib_metadata
 import json
 import logging
 import os
 import re
-from typing import Any
+import threading
+from typing import Any, cast
 
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
@@ -22,7 +24,14 @@ import tiktoken
 import yaml
 
 from framework.knowledge.base.document import Document
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.constants import (
+    DEFAULT_CHUNK_SIZE,
+    MAX_CONFIGURABLE_CHUNK_SIZE,
+    MIN_CONFIGURABLE_CHUNK_SIZE,
+    SEMANTIC_BOUNDARY_MODEL,
+    SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS,
+    SEMANTIC_BOUNDARY_MODEL_REVISION,
+)
 from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
 
 _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
@@ -75,6 +84,7 @@ class ChunkingStrategy(str, Enum):
     CODE = "code"
     JSON = "json"
     TOKEN = "token"
+    SEMANTIC = "semantic"
 
 
 _SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
@@ -118,6 +128,16 @@ _SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
         "value": ChunkingStrategy.TOKEN.value,
         "label": "Token-aware",
         "description": "Uses token counts for LLM context limits while preserving text boundaries.",
+        "available": True,
+    },
+    {
+        "value": ChunkingStrategy.SEMANTIC.value,
+        "label": "Semantic",
+        "description": (
+            "Splits where a small local embedding model detects topic shifts. Best boundaries for "
+            "mixed prose; indexing runs that model over every sentence (CPU-only, no API cost, "
+            "slower than recursive). Semantic chunks do not overlap."
+        ),
         "available": True,
     },
 )
@@ -169,9 +189,8 @@ class ChunkingConfig(BaseModel):
     # Size configuration
     chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=MIN_CONFIGURABLE_CHUNK_SIZE, le=MAX_CONFIGURABLE_CHUNK_SIZE)
 
-    # Overlap configuration (simplified)
-    overlap: float = Field(default=0.15, ge=0.0)
-    # Auto-detect mode: if < 1.0 = percentage (0.15 = 15%), if >= 1.0 = absolute (180 = 180 chars)
+    # Overlap as a fraction of the resolved chunk size (0.15 = 15%).
+    overlap: float = Field(default=0.15, ge=0.0, lt=1.0)
 
     # Quality controls
     min_tokens_per_chunk: int = Field(default=50, ge=1)
@@ -256,7 +275,7 @@ class BaseChunker(ABC):  # noqa: B024
             }
 
             chunk_start = chunk.metadata.get("chunk_position", 0)
-            chunk_end = chunk_start + len(chunk.content)
+            chunk_end = chunk.metadata.get("chunk_end_position", chunk_start + len(chunk.content))
 
             provenance = extract_chunk_provenance(text, chunk_start, chunk_end)
             chunk_provenance.update(provenance)
@@ -275,18 +294,8 @@ class BaseChunker(ABC):  # noqa: B024
             return len
 
     def _calculate_overlap(self, chunk_size: int) -> int:
-        """
-        Calculate overlap - auto-detects percentage vs absolute.
-
-        If overlap < 1.0: Treat as percentage (0.15 = 15% of chunk_size)
-        If overlap >= 1.0: Treat as absolute character/token count
-        """
-        if self.config.overlap < 1.0:
-            # Percentage mode (0.15 = 15%)
-            return int(chunk_size * self.config.overlap)
-        else:
-            # Absolute mode (180 = 180 chars)
-            return int(self.config.overlap)
+        """Absolute overlap for a chunk size; ``config.overlap`` is a fraction (0.15 = 15%)."""
+        return int(chunk_size * self.config.overlap)
 
     def _add_document_context(self, chunks: list[str], metadata: dict[str, Any] | None = None) -> list[str]:
         """Add document context to chunks if enabled."""
@@ -456,133 +465,52 @@ class CharacterChunker(BaseChunker):
 
 
 class TokenAwareChunker(BaseChunker):
-    """Token-aware chunking optimized for LLMs."""
+    """Fixed-size token chunking optimized for LLMs."""
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self._use_token_counting:
             raise RuntimeError(
                 "TokenAwareChunker requires TOKEN length function but tokenizer is not available. "
-                "LiteLLM must be installed for token-based chunking."
+                "The chunking configuration must use token length accounting."
             )
 
-        # Use character-based splitting initially, then apply token limits
-        overlap = self._calculate_overlap(self.config.chunk_size)
+        from chonkie import TokenChunker as ChonkieTokenChunker
 
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.config.chunk_size,
+        if not text or text.isspace():
+            return []
+
+        # ``max_tokens_per_chunk`` is a hard quality limit in the existing
+        # config, so the effective Chonkie window cannot exceed it.
+        chunk_size = min(self.config.chunk_size, self.config.max_tokens_per_chunk)
+        overlap = min(self._calculate_overlap(chunk_size), chunk_size - 1)
+        chonkie_chunks = ChonkieTokenChunker(
+            tokenizer=cast(Any, _TIKTOKEN_ENC),
+            chunk_size=chunk_size,
             chunk_overlap=overlap,
-            length_function=len,  # Use character length for initial splitting
-            separators=["\n\n", "\n", ". ", " ", ""],
-            keep_separator=True,
-        )
+        ).chunk(text)
+        chunks = self._add_document_context([chunk.text for chunk in chonkie_chunks], metadata)
 
-        # This chunker re-splits oversized chunks below, so source positions
-        # cannot survive; merge with placeholder positions and drop them.
-        merged = self._merge_small_chunks([(0, chunk) for chunk in splitter.split_text(text)])
-        chunks = self._add_document_context([chunk for _, chunk in merged], metadata)
-
-        return self._process_chunks_iteratively(chunks, metadata)
-
-    def _process_chunks_iteratively(self, chunks: list[str], metadata: dict[str, Any] | None) -> list[EnhancedDocument]:
-        """Process chunks iteratively to handle oversized chunks without recursion."""
-        # Constants for readability
-        MAX_SPLIT_DEPTH = 5
-        MIN_SPLIT_SIZE = 100
-
-        enhanced_docs = []
-        chunks_to_process = [(chunk, i, 0) for i, chunk in enumerate(chunks)]
-
-        while chunks_to_process:
-            chunk, original_index, split_depth = chunks_to_process.pop(0)
-            token_count = self._count_tokens(chunk)
-
-            # Handle oversized chunks
-            if token_count > self.config.max_tokens_per_chunk:
-                sub_chunks = self._split_oversized_chunk(chunk, split_depth, MAX_SPLIT_DEPTH, MIN_SPLIT_SIZE)
-                if sub_chunks:
-                    # Add sub-chunks back to processing queue
-                    for sub_chunk in sub_chunks:
-                        chunks_to_process.append((sub_chunk, original_index, split_depth + 1))
-                    continue
-
-            # Create final enhanced document
-            enhanced_doc = self._create_enhanced_document(
-                chunk,
-                token_count,
-                original_index,
-                split_depth,
-                metadata,
-                len(enhanced_docs),
-                len(chunks),
+        return [
+            EnhancedDocument(
+                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
+                content=chunk,
+                metadata={
+                    **(metadata or {}),
+                    "chunk_strategy": "token_aware",
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                    "original_chunk_index": i,
+                    "split_depth": 0,
+                    "chunk_position": chonkie_chunk.start_index,
+                    "chunk_end_position": chonkie_chunk.end_index,
+                },
+                token_count=self._count_tokens(chunk),
+                character_count=len(chunk),
+                chunk_index=i,
+                total_chunks=len(chunks),
             )
-            enhanced_docs.append(enhanced_doc)
-
-        return enhanced_docs
-
-    def _split_oversized_chunk(self, chunk: str, split_depth: int, max_depth: int, min_size: int) -> list[str] | None:
-        """Attempt to split an oversized chunk into smaller pieces."""
-        # Prevent infinite loops
-        if split_depth >= max_depth:
-            logger.warning("Max split depth reached for chunk, keeping as-is")
-            return None
-
-        # Calculate target size with gradual reduction
-        target_char_size = max(self.config.max_tokens_per_chunk * 4 // (split_depth + 1), min_size)
-
-        if target_char_size < min_size:
-            logger.warning(f"Target chunk size too small ({target_char_size}), keeping oversized chunk")
-            return None
-
-        try:
-            smaller_splitter = RecursiveCharacterTextSplitter(
-                chunk_size=target_char_size,
-                chunk_overlap=0,  # No overlap to prevent growth
-                length_function=len,  # Use character length
-                separators=["\n\n", "\n", ". ", " ", ""],
-                keep_separator=False,  # Don't keep separators to save space
-            )
-
-            sub_chunks = smaller_splitter.split_text(chunk)
-
-            # Only return sub-chunks if we actually split successfully
-            if len(sub_chunks) > 1:
-                logger.debug(f"Split chunk into {len(sub_chunks)} pieces at depth {split_depth}")
-                return sub_chunks
-            else:
-                logger.debug(f"Failed to split chunk at depth {split_depth}")
-                return None
-
-        except Exception as e:  # noqa: BLE001 — splitter errors vary; return None for caller to handle
-            logger.warning(f"Failed to split chunk: {e}")
-            return None
-
-    def _create_enhanced_document(
-        self,
-        chunk: str,
-        token_count: int,
-        original_index: int,
-        split_depth: int,
-        metadata: dict[str, Any] | None,
-        doc_index: int,
-        total_chunks: int,
-    ) -> EnhancedDocument:
-        """Create an enhanced document with proper metadata."""
-        return EnhancedDocument(
-            id=f"{(metadata or {}).get('source_file', 'unknown')}_{doc_index}",
-            content=chunk,
-            metadata={
-                **(metadata or {}),
-                "chunk_strategy": "token_aware",
-                "chunk_index": doc_index,
-                "total_chunks": total_chunks,
-                "original_chunk_index": original_index,
-                "split_depth": split_depth,
-            },
-            token_count=token_count,
-            character_count=len(chunk),
-            chunk_index=doc_index,
-            total_chunks=total_chunks,
-        )
+            for i, (chonkie_chunk, chunk) in enumerate(zip(chonkie_chunks, chunks, strict=True))
+        ]
 
 
 class JsonChunker(BaseChunker):
@@ -737,6 +665,157 @@ class CodeChunker(BaseChunker):
         ]
 
 
+# Boundary-detection knobs, pinned at chonkie's defaults. They are part of
+# ``semantic_chunking_fingerprint()``, so changing any of them consciously
+# rebuilds semantic KB indexes.
+_SEMANTIC_CHONKIE_PARAMS: dict[str, Any] = {
+    "threshold": 0.8,
+    "similarity_window": 3,
+    "min_sentences_per_chunk": 1,
+    "min_characters_per_sentence": 24,
+    "skip_window": 0,
+}
+
+
+class SemanticChunkingUnavailableError(RuntimeError):
+    """Semantic chunking was requested but its local boundary model cannot be provided."""
+
+
+def semantic_chunking_fingerprint() -> dict[str, Any]:
+    """Pinned identity of the semantic boundary detector.
+
+    Everything here changes the chunks semantic chunking produces, so all of it
+    enters ``build_kb_cache_fingerprint`` for semantic KBs: a chonkie upgrade,
+    a boundary-model change, or a knob change rebuilds affected indexes
+    consciously instead of serving chunks a different detector produced.
+    """
+    return {
+        "chonkie": importlib_metadata.version("chonkie"),
+        "model": SEMANTIC_BOUNDARY_MODEL,
+        "revision": SEMANTIC_BOUNDARY_MODEL_REVISION,
+        **_SEMANTIC_CHONKIE_PARAMS,
+    }
+
+
+def chonkie_token_chunking_fingerprint() -> dict[str, str]:
+    """Return the pinned engine identity for generic token chunking."""
+    return {"chonkie": importlib_metadata.version("chonkie")}
+
+
+_semantic_embeddings_lock = threading.Lock()
+_semantic_embeddings: Any | None = None
+
+
+def semantic_boundary_embeddings() -> Any:
+    """Load the boundary-detection embedding handler once per process.
+
+    The potion model is a static model2vec model (CPU-only, no torch,
+    deterministic) used ONLY to place chunk boundaries; storage and search
+    embeddings remain the KB's LiteLLM embedder. The snapshot is
+    revision-pinned and must be prefetched into the image cache (see
+    scripts/prefetch_semantic_model.py); runtime indexing never downloads it.
+
+    Raises SemanticChunkingUnavailableError when the model cannot be loaded —
+    semantic chunking never silently degrades to another strategy.
+    """
+    global _semantic_embeddings
+    with _semantic_embeddings_lock:
+        if _semantic_embeddings is None:
+            try:
+                from chonkie.embeddings.model2vec import Model2VecEmbeddings
+                from huggingface_hub import snapshot_download
+                from model2vec import StaticModel
+
+                class _Cl100kBudgetEmbeddings(Model2VecEmbeddings):
+                    """Boundary model whose chunker budgets in cl100k tokens.
+
+                    chonkie takes its size tokenizer from the embedding
+                    handler; returning the tiktoken encoding keeps semantic
+                    ``chunk_size`` in the same units as every other chunker.
+                    """
+
+                    def get_tokenizer(self):  # noqa: D102 — contract documented on the class
+                        return _TIKTOKEN_ENC
+
+                path = snapshot_download(
+                    SEMANTIC_BOUNDARY_MODEL,
+                    revision=SEMANTIC_BOUNDARY_MODEL_REVISION,
+                    ignore_patterns=list(SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS),
+                    local_files_only=True,
+                )
+                _semantic_embeddings = _Cl100kBudgetEmbeddings(model=StaticModel.from_pretrained(path))
+            except Exception as e:
+                raise SemanticChunkingUnavailableError(
+                    "Semantic chunking requires the local boundary model "
+                    f"'{SEMANTIC_BOUNDARY_MODEL}' (revision {SEMANTIC_BOUNDARY_MODEL_REVISION}), "
+                    f"which could not be loaded: {e}"
+                ) from e
+        return _semantic_embeddings
+
+
+class SemanticChunker(BaseChunker):
+    """Semantic boundary chunking backed by chonkie's local-model detector.
+
+    Boundaries land where the boundary model detects topic shifts (Savitzky-
+    Golay-filtered similarity minima over sentence windows). Groups exceeding
+    ``chunk_size`` (cl100k tokens) are split on sentence boundaries within the
+    group by chonkie.
+
+    Deliberate contract: semantic chunks do NOT apply sliding overlap.
+    Boundaries are meaning-chosen, and duplicating text across a semantic
+    boundary would defeat the point — ``config.overlap`` is ignored here.
+    """
+
+    def __init__(self, config: ChunkingConfig | None = None, **kwargs):
+        super().__init__(config, **kwargs)
+        # Built lazily so construction stays cheap on the event loop; the
+        # model loads inside chunk_text, which runs in a worker thread.
+        self._chonkie: Any | None = None
+
+    def _chonkie_chunker(self) -> Any:
+        if self._chonkie is None:
+            try:
+                from chonkie.chunker.semantic import SemanticChunker as ChonkieSemanticChunker
+
+                self._chonkie = ChonkieSemanticChunker(
+                    embedding_model=semantic_boundary_embeddings(),
+                    chunk_size=self.config.chunk_size,
+                    **_SEMANTIC_CHONKIE_PARAMS,
+                )
+            except SemanticChunkingUnavailableError:
+                raise
+            except Exception as e:
+                raise SemanticChunkingUnavailableError(f"Failed to construct the semantic chunker: {e}") from e
+        return self._chonkie
+
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
+        if not text or text.isspace():
+            return []
+
+        chonkie_chunks = list(self._chonkie_chunker().chunk(text))
+        chunks = self._add_document_context([chunk.text for chunk in chonkie_chunks], metadata)
+
+        return [
+            EnhancedDocument(
+                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
+                content=chunk,
+                metadata={
+                    **(metadata or {}),
+                    "chunk_strategy": "semantic",
+                    "chunk_index": i,
+                    "total_chunks": len(chunks),
+                    "chunk_position": chonkie_chunk.start_index,
+                    "chunk_end_position": chonkie_chunk.end_index,
+                },
+                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
+                character_count=len(chunk),
+                chunk_index=i,
+                total_chunks=len(chunks),
+            )
+            for i, (chonkie_chunk, chunk) in enumerate(zip(chonkie_chunks, chunks, strict=True))
+        ]
+
+
 class DocumentSplitter:
     """Factory for creating chunkers based on strategy."""
 
@@ -748,6 +827,7 @@ class DocumentSplitter:
         ChunkingStrategy.HTML: HtmlChunker,
         ChunkingStrategy.CODE: CodeChunker,
         ChunkingStrategy.JSON: JsonChunker,
+        ChunkingStrategy.SEMANTIC: SemanticChunker,
     }
 
     @staticmethod
@@ -808,11 +888,10 @@ def get_document_type_config(source_type: str) -> ChunkingConfig:
 class ChunkingOverrides:
     """KB-level chunking knobs applied on top of per-document-type YAML defaults.
 
-    ``overlap`` always overrides the YAML per-type value and follows the same
-    auto-detect rule as ``ChunkingConfig.overlap`` (< 1.0 = fraction of the
-    resolved chunk size, >= 1.0 = absolute). ``chunk_size`` and ``strategy``
-    override only when explicitly set (``None`` means "use the document type's
-    YAML value").
+    ``overlap`` always overrides the YAML per-type value and is a fraction of
+    the resolved chunk size, like ``ChunkingConfig.overlap``. ``chunk_size``
+    and ``strategy`` override only when explicitly set (``None`` means "use
+    the document type's YAML value").
     """
 
     chunk_size: int | None

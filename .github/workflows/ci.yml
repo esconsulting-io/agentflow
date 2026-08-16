@@ -356,6 +356,18 @@ jobs:
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
 
+      # Semantic chunking loads its pinned boundary model with
+      # local_files_only=True (indexing never downloads), so CI must provision
+      # the snapshot explicitly — exactly as the Docker image does at build.
+      - name: Cache semantic boundary model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-semantic-${{ hashFiles('framework/knowledge/constants.py') }}
+
+      - name: Prefetch semantic boundary model
+        run: uv run python scripts/prefetch_semantic_model.py
+
       - name: Run isolated unit shard
         env:
           CI_TEST_SHARD: unit
@@ -455,6 +467,17 @@ jobs:
               print(f'Application import failed: {exc}')
               sys.exit(1)
           "
+
+      # Same reason as the unit shard: the semantic boundary model is loaded
+      # with local_files_only=True and must be provisioned before pytest.
+      - name: Cache semantic boundary model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-semantic-${{ hashFiles('framework/knowledge/constants.py') }}
+
+      - name: Prefetch semantic boundary model
+        run: uv run python scripts/prefetch_semantic_model.py
 
       - name: Run serial database and security shard
         env:

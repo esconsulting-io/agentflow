@@ -66,6 +66,18 @@ class _FakeWebsiteKB:
         self.build_error = build_error
         self.last_force_rebuild: bool | None = None
 
+    def _create_chunking_config(self):
+        from framework.knowledge.chunking import ChunkingOverrides, parse_chunking_strategy, resolve_chunking_config
+
+        return resolve_chunking_config(
+            self.source_type,
+            ChunkingOverrides(
+                chunk_size=self.chunk_size,
+                overlap=self.overlap_percentage,
+                strategy=parse_chunking_strategy(self.chunking_strategy),
+            ),
+        )
+
     async def initialize(self, *, load_source: bool = True) -> None:
         self._initialized = True
 
