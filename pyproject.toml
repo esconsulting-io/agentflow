@@ -47,7 +47,7 @@ dependencies = [
     "markdown>=3.5",
     "jsonschema[format-nongpl]>=4.23.0",
     "numpy<2.0",
-    "mcp>=1.27.2,<2",
+    "mcp>=1.28.1,<2",
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
