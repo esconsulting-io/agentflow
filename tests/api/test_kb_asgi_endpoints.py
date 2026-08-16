@@ -1274,15 +1274,8 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     ):
         return description or "Generated test description"
 
-    def _fake_apply_adaptive_chunking_defaults(
-        *,
-        source_type: str,
-        file_paths: list[str],
-        chunk_size: int,
-        overlap_percentage: float,
-        chunking_strategy: str | None,
-    ):
-        return chunk_size, overlap_percentage, chunking_strategy
+    def _fake_apply_adaptive_chunk_size(file_paths: list[str], chunk_size: int) -> int:
+        return chunk_size
 
     class _FakeCreatedKB:
         def __init__(self):
@@ -1302,9 +1295,7 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
     monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _fake_save_uploaded_files)
     monkeypatch.setattr(create_from_files_endpoints, "determine_source_type", lambda _paths: "file")
-    monkeypatch.setattr(
-        create_from_files_endpoints, "apply_adaptive_chunking_defaults", _fake_apply_adaptive_chunking_defaults
-    )
+    monkeypatch.setattr(create_from_files_endpoints, "apply_adaptive_chunk_size", _fake_apply_adaptive_chunk_size)
     monkeypatch.setattr(create_from_files_endpoints, "parse_json_field", lambda _v, _f: None)
     monkeypatch.setattr(create_from_files_endpoints, "parse_multi_vector_fields", lambda _v: [])
     monkeypatch.setattr(create_from_files_endpoints, "parse_field_alphas", lambda _v: {})

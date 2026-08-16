@@ -46,7 +46,7 @@ from framework.knowledge.base import (
     Document as BaseDocument,
     SourceDocumentUnavailableError,
 )
-from framework.knowledge.chunking import DocumentSplitter, get_document_type_config, parse_chunking_strategy
+from framework.knowledge.chunking import DocumentSplitter, parse_chunking_strategy, resolve_chunking_config
 
 # Import constants
 from framework.knowledge.constants import (
@@ -322,7 +322,7 @@ class KnowledgeBase:
         try:
             return parse_chunking_strategy(self.chunking_strategy)
         except ValueError as e:
-            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; falling back to recursive")
+            logger.warning(f"Invalid chunking strategy for KB '{self.name}': {e}; using each document type's default")
             return None
 
     def _enrichment_source_kwargs(self) -> dict[str, Any]:
@@ -403,15 +403,19 @@ class KnowledgeBase:
                 continue
         return None
 
+    def _chunking_overrides(self) -> Any:
+        """KB-level chunking knobs that override per-document-type defaults."""
+        from framework.knowledge.chunking import ChunkingOverrides
+
+        return ChunkingOverrides(
+            chunk_size=self.chunk_size,
+            overlap=self.chunk_overlap,
+            strategy=self._resolved_chunking_strategy(),
+        )
+
     def _create_chunking_config(self) -> Any:
         """Apply KB overrides to the source type's canonical chunking defaults."""
-        chunking_config = get_document_type_config(self.source_type)
-        chunking_config.chunk_size = self.chunk_size
-        chunking_config.overlap = self.chunk_overlap
-        parsed_strategy = self._resolved_chunking_strategy()
-        if parsed_strategy:
-            chunking_config.strategy = parsed_strategy
-        return chunking_config
+        return resolve_chunking_config(self.source_type, self._chunking_overrides())
 
     async def _is_cache_valid(self) -> bool:
         """Check if KB already has data (no need to rebuild)."""
@@ -480,14 +484,12 @@ class KnowledgeBase:
         if not self.source_paths:
             raise ValueError(f"No source paths provided for knowledge base '{self.name}'")
 
-        chunking_config = self._create_chunking_config()
-
         enrichment_kwargs = self._enrichment_source_kwargs()
 
         if self.source_type == "url":
             return UrlKnowledgeSource(
                 urls=self.source_paths,
-                chunking_config=chunking_config,
+                chunking_config=self._create_chunking_config(),
                 **enrichment_kwargs,
             )
         if self.source_type == "website":
@@ -499,17 +501,17 @@ class KnowledgeBase:
                 url=self.source_paths[0],
                 max_depth=website_cfg.get("max_crawl_depth", 3),
                 max_pages=website_cfg.get("max_crawl_pages", 20),
-                chunking_config=chunking_config,
+                chunking_config=self._create_chunking_config(),
                 delay_between_requests=website_cfg.get("crawl_delay", 1.0),
                 exclude_patterns=website_cfg.get("exclude_patterns"),
                 include_patterns=website_cfg.get("include_patterns"),
                 **enrichment_kwargs,
             )
         # File-backed source types (file, pdf, docx, powerpoint/pptx, excel/xlsx) all share the
-        # unified file source, which dispatches per-extension extraction internally.
+        # unified file source, which resolves per-extension extraction and chunking internally.
         return FileKnowledgeSource(
             paths=self.source_paths,
-            chunking_config=chunking_config,
+            chunking_overrides=self._chunking_overrides(),
             **enrichment_kwargs,
         )
 
@@ -1061,10 +1063,9 @@ class KnowledgeBase:
                         "reason": reason,
                     }
 
-            chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[local_path],
-                chunking_config=chunk_cfg,
+                chunking_overrides=self._chunking_overrides(),
                 **self._enrichment_source_kwargs(),
             )
 
@@ -1195,10 +1196,9 @@ class KnowledgeBase:
                     "file_hash": file_hash,
                 }
 
-            chunk_cfg = self._create_chunking_config()
             source = FileKnowledgeSource(
                 paths=[str(file_path)],
-                chunking_config=chunk_cfg,
+                chunking_overrides=self._chunking_overrides(),
                 enrichment_schema=self.enrichment_schema,
                 kb_metadata=metadata or {},
             )

@@ -11,8 +11,9 @@ import zipfile
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import (
-    ChunkingConfig,
+    ChunkingOverrides,
     DocumentSplitter,
+    resolve_chunking_config,
 )
 from framework.knowledge.exceptions import IndexingError
 
@@ -26,8 +27,9 @@ STRUCTURED_FILE_SUFFIXES = frozenset({".docx", ".pdf", ".pptx", ".xls", ".xlsx"}
 
 
 async def extract_file_document(file_path: str, *, full_source: bool = False) -> tuple[str, dict, str]:
-    """Extract a file's unchunked text, extractor metadata, and canonical source_type."""
+    """Extract a file's unchunked text, extractor metadata, and extension-derived document type."""
     ext = Path(file_path).suffix.lower()
+    document_type = get_document_type_from_extension(ext)
 
     if ext == ".docx":
         # Reader modules are imported lazily on purpose: they pull heavy third-party
@@ -37,22 +39,22 @@ async def extract_file_document(file_path: str, *, full_source: bool = False) ->
         from framework.knowledge.sources.docx import read_docx
 
         content, metadata = await read_docx(file_path)
-        return content, metadata, "docx"
+        return content, metadata, document_type
     if ext == ".pdf":
         from framework.knowledge.sources.pdf import read_pdf
 
         content, metadata = await read_pdf(file_path)
-        return content, metadata, "pdf"
+        return content, metadata, document_type
     if ext in {".xlsx", ".xls"}:
         from framework.knowledge.sources.xlsx import read_excel
 
         content, metadata = await read_excel(file_path, max_rows=None if full_source else 1000)
-        return content, metadata, "excel"
+        return content, metadata, document_type
     if ext == ".pptx":
         from framework.knowledge.sources.pptx import read_powerpoint
 
         content, metadata = await read_powerpoint(file_path)
-        return content, metadata, "powerpoint"
+        return content, metadata, document_type
 
     content = await run_with_timeout(
         Path(file_path).read_text,
@@ -60,7 +62,7 @@ async def extract_file_document(file_path: str, *, full_source: bool = False) ->
         timeout_type="general",
         wrap_errors=False,
     )
-    return content, {}, get_document_type_from_extension(ext)
+    return content, {}, document_type
 
 
 async def extract_file_text(file_path: str, *, full_source: bool = False) -> str:
@@ -102,15 +104,14 @@ class FileKnowledgeSource(BaseKnowledgeSource):
     def __init__(
         self,
         paths: list[str],
-        chunking_config: ChunkingConfig,
+        chunking_overrides: ChunkingOverrides,
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ):
         self.paths = paths
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
-        self.chunking_config = chunking_config
-        self.chunker = DocumentSplitter.create_chunker(chunking_config)
+        self.chunking_overrides = chunking_overrides
         self._temp_dirs = []  # Track temp directories for cleanup
 
     def _extract_zip_files(self, paths: list[str]) -> list[_SourceFile]:
@@ -162,7 +163,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             try:
-                content, extraction_metadata, source_type = await extract_file_document(file_path)
+                content, extraction_metadata, document_type = await extract_file_document(file_path)
             except Exception as e:
                 raise IndexingError(
                     f"Failed to extract '{source_file.source_file}': {e}", document_path=file_path
@@ -173,7 +174,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 continue
 
             metadata = {
-                "source_type": source_type,
+                "source_type": document_type,
                 "file_name": Path(file_path).name,
                 "last_modified": os.path.getmtime(file_path),
                 "file_size": os.path.getsize(file_path),
@@ -189,6 +190,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     "source_file": source_file.source_file,
                     "content": content,
                     "metadata": metadata,
+                    "document_type": document_type,
                 }
             )
 
@@ -199,7 +201,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             local_path = file_data["path"]
             file_data["metadata"]["source_file"] = source_file
             self._record_local_source_document(source_file, local_path)
-            chunks = await self.chunker.chunk_text_with_metadata(
+            chunking_config = resolve_chunking_config(file_data["document_type"], self.chunking_overrides)
+            chunker = DocumentSplitter.create_chunker(chunking_config)
+            chunks = await chunker.chunk_text_with_metadata(
                 file_data["content"],
                 local_path,
                 file_data["metadata"],
@@ -213,7 +217,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                     metadata={
                         **chunk.metadata,
                         "source_file": source_file,
-                        "chunking_strategy": self.chunking_config.strategy.value,
+                        "chunking_strategy": chunking_config.strategy.value,
                         "token_count": chunk.token_count,
                         "character_count": chunk.character_count,
                     },

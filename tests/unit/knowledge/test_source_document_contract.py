@@ -6,7 +6,7 @@ import zipfile
 import pytest
 
 from framework.knowledge.base import BaseKnowledgeSource, SourceDocumentUnavailableError
-from framework.knowledge.chunking import get_document_type_config
+from framework.knowledge.chunking import BaseChunker, ChunkingOverrides, get_document_type_config
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
 
@@ -111,11 +111,11 @@ async def test_file_loader_publishes_exact_path_before_chunking(
     source_path.write_text("Exact local source bytes")
     source = FileKnowledgeSource(
         [str(source_path)],
-        chunking_config=get_document_type_config("file"),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180),
         kb_metadata={"source_file": "caller-controlled-value"},
     )
 
-    async def chunk(content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(self, content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
         source_document = source.get_source_document(file_path)
         assert source_document.local_path == source_path
         assert content == "Exact local source bytes"
@@ -127,7 +127,7 @@ async def test_file_loader_publishes_exact_path_before_chunking(
             )
         ]
 
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
+    monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)
 
     documents = [document async for document in source.load()]
 
@@ -146,11 +146,11 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
 
     source = FileKnowledgeSource(
         [str(archive_path)],
-        chunking_config=get_document_type_config("file"),
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=180),
     )
     stable_source_file = f"{archive_path}!/nested/report.txt"
 
-    async def chunk(content: str, local_path: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(self, content: str, local_path: str, metadata: dict, *, enable_llm_enrichment: bool):
         source_document = source.get_source_document(stable_source_file)
         assert source_document.local_path == Path(local_path)
         assert content == "Exact archive member bytes"
@@ -162,7 +162,7 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
             )
         ]
 
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
+    monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)
 
     documents = [document async for document in source.load()]
 

@@ -21,7 +21,7 @@ from starlette.datastructures import Headers
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
-    apply_adaptive_chunking_defaults,
+    apply_adaptive_chunk_size,
     assign_kb_to_main_agent,
     create_kb_instance,
     generate_kb_description_if_missing,
@@ -424,14 +424,9 @@ async def create_kb_from_files(
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
 
-        # Apply adaptive chunking defaults (optimizes chunk_size and strategy based on file types)
-        chunk_size, overlap_percentage, chunking_strategy = apply_adaptive_chunking_defaults(
-            source_type=source_type,
-            file_paths=saved_files,
-            chunk_size=chunk_size,
-            overlap_percentage=overlap_percentage,
-            chunking_strategy=chunking_strategy,
-        )
+        # Adapt the KB-level chunk_size to the corpus when the user left the
+        # default; chunking strategy is resolved per file at ingestion time.
+        chunk_size = apply_adaptive_chunk_size(saved_files, chunk_size)
 
         from framework.knowledge.creation import (
             CreationConflictError,

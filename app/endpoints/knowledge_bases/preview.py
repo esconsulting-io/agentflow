@@ -26,15 +26,17 @@ from app.endpoints.knowledge_bases.processors import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
 from framework.knowledge.chunking import (
-    get_document_type_config,
+    ChunkingOverrides,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
+    resolve_chunking_config,
 )
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
+from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -163,19 +165,6 @@ def _sanitize_preview_sample(value: str, max_chars: int = 300) -> str:
     return cleaned[:max_chars]
 
 
-def _source_type_from_ext(path: str) -> str:
-    ext = Path(path).suffix.lower()
-    if ext == ".pdf":
-        return "pdf"
-    elif ext == ".docx":
-        return "docx"
-    elif ext == ".pptx":
-        return "powerpoint"
-    elif ext in (".xlsx", ".xls"):
-        return "excel"
-    return "file"
-
-
 def _base_preview_suggestions(
     metadata_keys: set[str],
     field_candidates: set[str],
@@ -199,12 +188,6 @@ def _base_preview_suggestions(
         suggestions["kb_description"] = None
         suggestions["metadata_suggestions"] = []
     return suggestions
-
-
-# Note: SSE streaming support plan (non-breaking):
-# - Add optional query/body param `stream=true` to progressively send file previews via Server-Sent Events.
-# - Keep current JSON behavior for `stream=false` (default). SSE will chunk per-file results as events.
-# - Implementation sketch retained for future enablement; intentionally not wired to avoid breaking clients.
 
 
 @router.post("/preview")
@@ -284,18 +267,17 @@ async def preview_knowledge_base(
         async def _process_file(file_item: dict[str, str]) -> dict[str, Any]:
             file_path = file_item.get("path")
             original_name = file_item.get("original_name")
-            source_type = _source_type_from_ext(file_path)
-            chunking_config = get_document_type_config(source_type)
-            # Override size and overlap
-            chunking_config.chunk_size = chunk_size
-            chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
-            # Optional strategy override
-            if strategy_override:
-                chunking_config.strategy = strategy_override
+            document_type = get_document_type_from_extension(file_path)
 
+            # Same per-file resolution as ingestion: extension-derived document
+            # type, KB-level size/overlap always applied, strategy only when set.
             src = FileKnowledgeSource(
                 paths=[file_path],
-                chunking_config=chunking_config,
+                chunking_overrides=ChunkingOverrides(
+                    chunk_size=chunk_size,
+                    overlap=effective_chunk_overlap,
+                    strategy=strategy_override,
+                ),
                 kb_metadata=default_metadata,
             )
 
@@ -360,7 +342,7 @@ async def preview_knowledge_base(
             return {
                 "filename": Path(file_path).name,
                 "original_name": original_name or Path(file_path).name,
-                "source_type": source_type,
+                "source_type": document_type,
                 "error": load_error,
                 "chunks": chunks,
                 "metrics": {
@@ -402,12 +384,14 @@ async def preview_knowledge_base(
                     )
                     yield f"event: suggestions\ndata: {json.dumps(suggestions)}\n\n"
 
-                    # Done summary
+                    # Done summary; warnings again in full so per-file load
+                    # failures appended after the header event are not lost.
                     done = {
                         "metrics": {
                             "total_files_sampled": len(preview_files),
                             "total_sampled_chunks": total_chunks,
-                        }
+                        },
+                        "warnings": warnings,
                     }
                     yield f"event: done\ndata: {json.dumps(done)}\n\n"
                 except (RuntimeError, OSError):
@@ -575,7 +559,7 @@ async def preview_knowledge_base(
                 ],
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": chunk_overlap,
+                    "chunk_overlap": effective_chunk_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -596,7 +580,7 @@ async def preview_knowledge_base(
                 "files": results,
                 "chunking": {
                     "chunk_size": chunk_size,
-                    "chunk_overlap": chunk_overlap,
+                    "chunk_overlap": effective_chunk_overlap,
                     "chunking_strategy": chunking_strategy,
                 },
                 "metrics": {
@@ -674,11 +658,14 @@ async def preview_website_knowledge_base(
     preview_crawl_delay = min(crawl_delay, _MAX_PREVIEW_CRAWL_DELAY_SECONDS)
     max_chunks_per_page = max(1, min(20, int(max_chunks_per_page or 5)))
 
-    chunking_config = get_document_type_config("website")
-    chunking_config.chunk_size = chunk_size
-    chunking_config.overlap = effective_chunk_overlap if effective_chunk_overlap >= 1 else overlap_percentage
-    if strategy_override:
-        chunking_config.strategy = strategy_override
+    chunking_config = resolve_chunking_config(
+        "website",
+        ChunkingOverrides(
+            chunk_size=chunk_size,
+            overlap=effective_chunk_overlap,
+            strategy=strategy_override,
+        ),
+    )
 
     source = WebsiteKnowledgeSource(
         url=website_url,

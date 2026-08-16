@@ -7,6 +7,7 @@ import pytest
 
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
+    apply_adaptive_chunk_size,
     parse_field_alphas,
     parse_url_patterns,
     resolve_overlap_percentage,
@@ -15,6 +16,29 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_website_crawl_config,
 )
+from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+
+
+def test_adaptive_chunk_size_keeps_user_customized_size(tmp_path) -> None:
+    md_path = tmp_path / "guide.md"
+    md_path.write_text("# heading\n\nbody\n")
+
+    assert apply_adaptive_chunk_size([str(md_path)], 555) == 555
+
+
+def test_adaptive_chunk_size_adapts_default_to_predominant_extension(tmp_path) -> None:
+    md_path = tmp_path / "guide.md"
+    md_path.write_text("# heading\n\nbody\n")
+
+    assert apply_adaptive_chunk_size([str(md_path)], DEFAULT_CHUNK_SIZE) == 1000
+
+
+def test_adaptive_chunk_size_raises_default_for_large_corpus(tmp_path) -> None:
+    big_path = tmp_path / "corpus.txt"
+    with big_path.open("wb") as handle:
+        handle.truncate(51 * 1024 * 1024)  # sparse; st_size is what matters
+
+    assert apply_adaptive_chunk_size([str(big_path)], DEFAULT_CHUNK_SIZE) == 1500
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:
@@ -102,9 +126,10 @@ def test_chunking_validation_matches_chunking_model_limits() -> None:
     assert f"between 100 and {MAX_KB_CHUNK_SIZE}" in exc.value.detail
 
 
-def test_chunking_strategy_validation_rejects_unknown_values() -> None:
+@pytest.mark.parametrize("strategy", ["made-up", "semantic"])
+def test_chunking_strategy_validation_rejects_unknown_values(strategy: str) -> None:
     with pytest.raises(HTTPException) as exc:
-        validate_chunking_strategy("made-up")
+        validate_chunking_strategy(strategy)
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail

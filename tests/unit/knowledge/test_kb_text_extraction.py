@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import docx as docx_lib
 import pytest
 
-from framework.knowledge.chunking import ChunkingConfig
+from framework.knowledge.chunking import BaseChunker, ChunkingOverrides
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.docx import read_docx
 from framework.knowledge.sources.file import FileKnowledgeSource
@@ -16,8 +16,8 @@ from framework.knowledge.sources.xlsx import read_excel
 pytestmark = pytest.mark.unit
 
 
-def _chunking_config() -> ChunkingConfig:
-    return ChunkingConfig(chunk_size=200, chunk_overlap=50)
+def _chunking_overrides() -> ChunkingOverrides:
+    return ChunkingOverrides(chunk_size=200, overlap=50)
 
 
 def _write_metrics_xlsx(xlsx_path: Path) -> None:
@@ -81,7 +81,7 @@ async def test_corrupt_excel_file_fails_the_load_and_names_the_file(tmp_path: Pa
     bad_path = tmp_path / "bad.xlsx"
     bad_path.write_bytes(b"this is not a spreadsheet")
 
-    source = FileKnowledgeSource(paths=[str(good_path), str(bad_path)], chunking_config=_chunking_config())
+    source = FileKnowledgeSource(paths=[str(good_path), str(bad_path)], chunking_overrides=_chunking_overrides())
 
     with pytest.raises(IndexingError, match="bad.xlsx"):
         _ = [document async for document in source.load()]
@@ -92,13 +92,13 @@ async def test_excel_chunk_metadata_contract(monkeypatch: pytest.MonkeyPatch, tm
     xlsx_path = tmp_path / "metrics.xlsx"
     _write_metrics_xlsx(xlsx_path)
 
-    source = FileKnowledgeSource(paths=[str(xlsx_path)], chunking_config=_chunking_config())
+    source = FileKnowledgeSource(paths=[str(xlsx_path)], chunking_overrides=_chunking_overrides())
 
-    async def chunk(content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(self, content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
         assert enable_llm_enrichment is False
         return [SimpleNamespace(id="chunk", content=content, metadata=metadata, token_count=2, character_count=17)]
 
-    monkeypatch.setattr(source.chunker, "chunk_text_with_metadata", chunk)
+    monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)
 
     documents = [document async for document in source.load()]
 
@@ -110,6 +110,6 @@ async def test_excel_chunk_metadata_contract(monkeypatch: pytest.MonkeyPatch, tm
     assert metadata["file_extension"] == ".xlsx"
     assert metadata["sheet_count"] == 2
     assert [sheet["sheet_name"] for sheet in metadata["sheets"]] == ["Cities", "Products"]
-    assert metadata["chunking_strategy"] == source.chunking_config.strategy.value
+    assert metadata["chunking_strategy"] == "recursive"
     assert metadata["token_count"] == 2
     assert metadata["character_count"] == 17
