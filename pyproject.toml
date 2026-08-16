@@ -18,7 +18,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "aiohttp>=3.14.0",
+    "aiohttp>=3.14.3",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
     "Babel>=2.18.0,<3",
@@ -35,7 +35,7 @@ dependencies = [
     "extruct>=0.18.0",
     "fastapi>=0.109.0",
     "greenlet>=3.0.0",
-    "h2>=4.3.0",
+    "h2>=4.4.1",
     "html5lib>=1.1",
     "httpx>=0.27",
     "imageio-ffmpeg>=0.6.0",
@@ -51,14 +51,14 @@ dependencies = [
     "openai>=2.24.0",
     "openpyxl>=3.0.10",
     "pandas>=2.0.0",
-    "pillow>=9.0.0",
+    "pillow>=12.3.0",
     "psycopg[binary]>=3.1",
     "pydub>=0.25.1",
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.13.0",
     "pymupdf>=1.23.0",
-    "pypdf>=6.12.0",
+    "pypdf>=6.15.0",
     "pyyaml",
     "python-docx",
     "python-dotenv>=1.2.2",
@@ -98,6 +98,9 @@ package = true
 # they are pinned here so a re-lock cannot quietly drop back to a version with a
 # known advisory.
 constraint-dependencies = [
+    # CVE-2026-7246: click.edit() command injection. Reaches us through
+    # LiteLLM, NLTK, Safety, Typer, and Uvicorn.
+    "click>=8.3.3",
     # CVE-2026-49825: Cleaner fails to sanitise URLs in namespaced URL
     # attributes. Reaches us via lxml[html-clean] through extruct / html-text.
     "lxml-html-clean>=0.4.5",
